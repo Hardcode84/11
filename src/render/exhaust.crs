@@ -1,0 +1,170 @@
+const plumeHistoryTicks: i32 = 144i32;
+const flame: u32 = 0u32;
+const ember: u32 = 1u32;
+const vapor: u32 = 2u32;
+record Particle {
+    pos: Vec;
+    vel: Vec;
+    kind: u32;
+    life: f32;
+    age: f32;
+    size: f32;
+    strength: f32;
+    solidFuel: bool;
+}
+record Exhaust {
+    particles: [Particle; 6144];
+    count: usize;
+}
+record Nozzle {
+    pos: Vec;
+    vel: Vec;
+    jet: Vec;
+    right: Vec;
+    forward: Vec;
+    power: f32;
+    air: f32;
+    solidFuel: bool;
+}
+fn nozzle(w: read World, p: read Part) -> Nozzle {
+    var b: read Body = read w.bodies[p.body as usize];
+    var arm: Vec = sub(p.pos, b.center);
+    arm.y = arm.y - p.half;
+    var pos: Vec = add(b.pos, global(read b.pose, arm));
+    var cmd: Vec = control(read w, read b, p.body);
+    var axis: Vec = thrustAxis(p.kind, cmd);
+    return make Nozzle {
+        pos: pos,
+        vel: add(b.vel, global(read b.pose, wedge(b.spin, arm))),
+        jet: global(read b.pose, mul(axis, -1f64)),
+        right: b.pose.x,
+        forward: b.pose.z,
+        power: p.power,
+        air: sqrt(airDensity(mag(pos)) as f32 / 1.2f32),
+        solidFuel: p.kind == solid
+    };
+}
+fn variation(seed: mut u32) -> f32 {
+    seed = seed ^ (seed << 13u32);
+    seed = seed ^ (seed >> 17u32);
+    seed = seed ^ (seed << 5u32);
+    return (seed >> 8u32) as f32 / 16777216f32;
+}
+fn drift(p: mut Particle, seconds: f32) -> unit {
+    var dt: f64 = seconds as f64;
+    p.age = p.age + seconds;
+    if p.kind == vapor {
+        var decay: f64 = exp64(-2.2f64 * dt);
+        var wind: Vec = add(mul(normal(p.pos), 2.4f64), vec(1.9f64, 0f64, 0.6f64));
+        var rel: Vec = sub(p.vel, wind);
+        p.pos = add(p.pos, add(mul(wind, dt), mul(rel, (1f64 - decay) / 2.2f64)));
+        p.vel = add(wind, mul(rel, decay));
+    } else {
+        p.pos = add(p.pos, mul(p.vel, dt));
+    }
+    var gap: f64 = mag(p.pos) - radius as f64;
+    if gap < 0.14f64 {
+        var up: Vec = normal(p.pos);
+        var tangent: Vec = sub(p.vel, mul(up, inner(up, p.vel)));
+        var out: f64 = 1f64;
+        if p.kind == vapor {
+            out = 2.8f64;
+        }
+        p.pos = add(p.pos, mul(up, 0.14f64 - gap));
+        p.vel = add(mul(tangent, out), mul(up, 1.8f64));
+    }
+}
+fn releaseParticle(
+    cloud: mut Exhaust,
+    n: read Nozzle,
+    kind: u32,
+    delay: f32,
+    seed: mut u32
+) -> unit {
+    var t: f32 = variation(mut seed);
+    var life: f32 = 0.073f32 + t * 0.041f32;
+    if kind == vapor {
+        life = 1.45f32 + 0.9f32 * t;
+    } else if kind == ember {
+        life = 0.19f32 + 0.15f32 * t;
+    }
+    var a: Rotation = rotation(fullCircle * variation(mut seed) as f64);
+    var side: Vec = add(mul(n.right, a.c), mul(n.forward, a.s));
+    var spread: f32 = variation(mut seed);
+    var width: f32 = 0.62f32;
+    if n.solidFuel {
+        width = 0.44f32;
+    }
+    var power: f32 = sqrt(n.power);
+    var size: f32 = width * (0.78f32 + variation(mut seed) * 0.6f32);
+    var strength: f32 = power;
+    var speedOut: f32 = (48f32 + variation(mut seed) * 24f32) * power;
+    var scatter: f32 = spread * (2f32 + 11f32 * (1f32 - n.air));
+    if kind == vapor {
+        scatter = 2f32 + 9f32 * spread;
+        speedOut = 26f32 * power;
+        strength = power * n.air;
+        if !n.solidFuel {
+            strength = strength * 0.68f32;
+        }
+    } else if kind == ember {
+        size = 0.062f32 + 0.062f32 * spread;
+        scatter = 4f32 + spread * 16f32;
+        speedOut = speedOut * 0.7f32;
+    }
+    var start: Vec = sub(n.pos, mul(n.vel, delay as f64));
+    var rel: Vec = add(mul(n.jet, speedOut as f64), mul(side, scatter as f64));
+    var p: Particle = make Particle {
+        pos: add(start, mul(side, (width * spread * 0.55f32) as f64)),
+        vel: add(n.vel, rel),
+        kind: kind,
+        life: life,
+        age: 0f32,
+        size: size,
+        strength: strength,
+        solidFuel: n.solidFuel
+    };
+    drift(mut p, delay);
+    cloud.particles[cloud.count] = p;
+    cloud.count = cloud.count + 1usize;
+}
+fn emitJet(cloud: mut Exhaust, n: read Nozzle, part: u32, tickId: u32) -> unit {
+    var seed: u32 = (tickId * 2654435761u32) ^ ((part + 1u32) * 2246822519u32);
+    var j: i32 = 0i32;
+    while j < 6i32 {
+        var delay: f32 = (j as f32 + variation(mut seed)) / (6f32 * tickRate as f32);
+        releaseParticle(mut cloud, read n, flame, delay, mut seed);
+        j = j + 1i32;
+    }
+    if n.air > 0f32 && (tickId + part) % 2u32 == 0u32 {
+        releaseParticle(mut cloud, read n, vapor, 0f32, mut seed);
+    }
+    if n.solidFuel && (tickId + part) % 2u32 == 0u32 {
+        releaseParticle(mut cloud, read n, ember, 0f32, mut seed);
+    }
+}
+fn ageExhaust(cloud: mut Exhaust, dt: f32) -> unit {
+    var kept: usize = 0usize;
+    var i: usize = 0usize;
+    while i < cloud.count {
+        var p: Particle = cloud.particles[i];
+        if p.age + dt < p.life {
+            drift(mut p, dt);
+            cloud.particles[kept] = p;
+            kept = kept + 1usize;
+        }
+        i = i + 1usize;
+    }
+    cloud.count = kept;
+}
+fn emitExhaust(cloud: mut Exhaust, w: read World) -> unit {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var part: read Part = read w.parts[i];
+        if part.power > 0f32 {
+            var n: Nozzle = nozzle(read w, read part);
+            emitJet(mut cloud, read n, i as u32, w.ticks as u32);
+        }
+        i = i + 1usize;
+    }
+}

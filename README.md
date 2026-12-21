@@ -99,6 +99,8 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 
 The vehicle stays on the pad until you press **Space** or click **Launch**. You can set the throttle and select guidance before ignition. The engines use no fuel before ignition. If thrust is too low after ignition, increase the throttle. The mission clock starts at liftoff.
 
+Each engine has its own exhaust plume. The liquid engines have blue flames. The solid boosters have orange flames and emit sparks. Smoke spreads across the pad and becomes thinner as air density decreases. The engines produce no smoke above 18 km.
+
 The first stage command keeps your guidance selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic ascent guidance. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. The next liquid engine uses the current throttle setting.
 
 For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Switch guidance off. Press **Enter**, then **Space**. Press **X** after five seconds. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep touchdown speed below 11 m/s.
@@ -123,7 +125,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/sim/` | Define the parts. Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
-| `src/render/` | Project geometry, draw meshes and text, and manage graphics resources. |
+| `src/render/` | Project geometry, draw meshes and text, update exhaust particles and manage graphics resources. |
 | `src/storage/` | Encode, validate, save and load vehicle designs. |
 | `src/native/` | Supply the trusted platform, data and graphics adapters. |
 | `tests/game/` | Exercise the game with `--test` and `--smoke`. |
