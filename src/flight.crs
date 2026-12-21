@@ -56,6 +56,11 @@ fn release(w: mut World, kick: bool) -> unit {
     }
 }
 fn stageVehicle(w: mut World) -> unit {
+    if w.phase != flying {
+        w.phase = padIgnited;
+        w.event = caption("IGNITION");
+        return;
+    }
     if w.boosters > 0i32 {
         var i: i32 = 0i32;
         while i < w.n {
@@ -233,7 +238,7 @@ fn control(w: read World, b: read Body, id: i32) -> Vec {
     if id != 0i32 {
         return zero();
     }
-    var cmd: Vec = vec(w.yawInput as f64, w.roll as f64, -w.steer as f64);
+    var cmd: Vec = w.command;
     return vec(
         clamp((cmd.x - 3f64 * b.spin.x) as f32, -1f32, 1f32) as f64,
         clamp((cmd.y - 3f64 * b.spin.y) as f32, -1f32, 1f32) as f64,
@@ -386,10 +391,19 @@ fn ground(w: read World, id: i32) -> Contact {
     hit.gap = (r - radius as f64 + low) as f32;
     return hit;
 }
+fn contactSpeed(b: read Body, hit: read Contact) -> f64 {
+    return inner(local(read b.pose, b.vel), hit.axis) + inner(
+        b.spin,
+        wedge(hit.arm, hit.axis)
+    );
+}
 fn touchdown(w: mut World, id: i32, hit: read Contact) -> unit {
     var b: read Body = read w.bodies[id as usize];
     var lever: Vec = wedge(hit.arm, hit.axis);
-    var vn: f64 = inner(local(read b.pose, b.vel), hit.axis) + inner(b.spin, lever);
+    var vn: f64 = contactSpeed(read b, read hit);
+    if vn > 0f64 {
+        return;
+    }
     var j: f64 = -vn / (1f64 / b.mass + inner(lever, global(read b.inv, lever)));
     var push: Vec = mul(hit.axis, j);
     var i: i32 = 0i32;
@@ -428,11 +442,10 @@ fn pointNose(w: mut World, direction: Vec) -> f32 {
     var transverse: f64 = norm(target.x, target.z);
     var error: f32 = atan2_64(transverse, target.y) as f32;
     var scale: f32 = min(1f32, 2f32 * error);
-    w.steer = scale;
-    w.yawInput = 0f32;
+    w.command = vec(0f64, 0f64, -scale as f64);
     if transverse > 1e-12f64 {
-        w.steer = scale * (target.x / transverse) as f32;
-        w.yawInput = scale * (target.z / transverse) as f32;
+        w.command.z = -(scale * (target.x / transverse) as f32) as f64;
+        w.command.x = (scale * (target.z / transverse) as f32) as f64;
     }
     return error;
 }
@@ -453,8 +466,6 @@ fn guidance(w: mut World) -> unit {
     }
     if w.engine < 0i32 {
         w.pilot = false;
-        w.steer = 0f32;
-        w.yawInput = 0f32;
         return;
     }
     if feed(read w) < 0i32 && w.boosters == 0i32 {
@@ -462,8 +473,6 @@ fn guidance(w: mut World) -> unit {
             stageVehicle(mut w);
         } else {
             w.pilot = false;
-            w.steer = 0f32;
-            w.yawInput = 0f32;
             w.event = caption("OUT OF FUEL");
             w.throttle = 0f32;
             return;
@@ -494,8 +503,6 @@ fn guidance(w: mut World) -> unit {
             w.throttle = 0f32;
             w.pilot = false;
             w.event = caption("ORBIT ACHIEVED");
-            w.steer = 0f32;
-            w.yawInput = 0f32;
             return;
         }
     }
@@ -513,7 +520,7 @@ fn contactTime(w: mut World, id: i32, t: f64) -> f64 {
         var old: Body = w.bodies[id as usize];
         advance(mut w.bodies[id as usize], t);
         var hit: Contact = ground(read w, id);
-        if hit.gap <= 0f32 {
+        if hit.gap <= 0f32 && contactSpeed(read w.bodies[id as usize], read hit) <= 0f64 {
             var lo: f64 = 0f64;
             var hi: f64 = t;
             var j: i32 = 0i32;
@@ -553,17 +560,79 @@ fn advanceBody(w: mut World, id: i32, t: f64) -> Result!(bool, Label) {
     }
     return ok!(bool, Label)(true);
 }
-fn tick(w: mut World, dt: f64) -> Result!(bool, Label) {
+fn assist(w: read World) -> i32 {
+    if !w.invertSas || w.pilot || w.deployed {
+        return w.hold;
+    }
+    if w.hold == 0i32 {
+        return stability;
+    }
+    return 0i32;
+}
+fn captureAttitude(w: mut World) -> unit {
+    w.target = w.bodies[0usize].pose.y;
+    w.rollRef = w.bodies[0usize].pose.z;
+}
+fn attitudeCommand(w: mut World) -> unit {
+    w.command = w.stick;
     if w.pilot {
         guidance(mut w);
+        return;
     }
-    if w.hold != 0i32 && mag(w.bodies[0usize].vel) > 1e-6f64 {
-        var dir: Vec = mul(normal(w.bodies[0usize].vel), w.hold as f64);
+    var mode: i32 = assist(read w);
+    if mode == 0i32 {
+        return;
+    }
+    if inner(w.stick, w.stick) > 0f64 {
+        captureAttitude(mut w);
+        return;
+    }
+    if mode == stability {
+        var up: Vec = local(read w.bodies[0usize].pose, w.rollRef);
+        var target: Vec = w.target;
+        pointNose(mut w, target);
+        w.command.y = clamp(2f32 * atan2_64(up.x, up.z) as f32, -1f32, 1f32) as f64;
+    } else if mag(w.bodies[0usize].vel) > 1e-6f64 {
+        var dir: Vec = mul(normal(w.bodies[0usize].vel), mode as f64);
         pointNose(mut w, dir);
     }
+}
+fn liftOff(w: mut World, t: f64) -> bool {
+    var thrust: f64 = 0f64;
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = read w.parts[i as usize];
+        if p.power > 0f32 {
+            var spec: EngineSpec = engineSpec(p.kind);
+            thrust = thrust + p.power as f64 * spec.thrust;
+        }
+        i = i + 1i32;
+    }
+    var b: read Body = read w.bodies[0usize];
+    if thrust <= b.mass * mu() / inner(b.pos, b.pos) {
+        drain(mut w, 0i32, t);
+        w.event = caption("ON PAD  /  INCREASE THROTTLE");
+        if feed(read w) < 0i32 {
+            w.event = caption("OUT OF FUEL  /  RETRY");
+        }
+        return false;
+    }
+    w.phase = flying;
+    w.event = caption("LIFTOFF");
+    return true;
+}
+fn tick(w: mut World, dt: f64) -> Result!(bool, Label) {
+    if w.phase == padReady {
+        return ok!(bool, Label)(true);
+    }
+    attitudeCommand(mut w);
     var left: f64 = dt;
     while left > 0f64 && !w.crashed && !w.landed {
         var t: f64 = interval(mut w, left);
+        if w.phase == padIgnited && !liftOff(mut w, t) {
+            left = left - t;
+            continue;
+        }
         var id: i32 = 0i32;
         var broken: bool = false;
         while id < w.nb {
@@ -597,7 +666,7 @@ fn tick(w: mut World, dt: f64) -> Result!(bool, Label) {
     return ok!(bool, Label)(true);
 }
 fn underControl(w: read World) -> bool {
-    return w.pilot || w.hold != 0i32 || w.steer != 0f32 || w.yawInput != 0f32 || w.roll != 0f32 || mag(
+    return w.pilot || assist(read w) != 0i32 || inner(w.stick, w.stick) > 0f64 || mag(
         w.bodies[0usize].spin
     ) > 0.00005f64 || (w.throttle > 0f32 && feed(read w) >= 0i32);
 }
@@ -639,6 +708,9 @@ fn canCoast(w: read World, seconds: f32) -> bool {
     return true;
 }
 fn simulate(w: mut World, ticks: i32) -> Result!(bool, Label) {
+    if w.phase == padReady {
+        return ok!(bool, Label)(true);
+    }
     var n: i32 = ticks;
     while n > 0i32 && !w.landed && !w.crashed {
         if !canCoast(read w, 1f32 / 60f32) {

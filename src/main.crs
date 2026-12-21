@@ -23,7 +23,19 @@ fn newGame() -> Game {
         actual: 0f32
     };
 }
+const pointForward: i32 = -3i32;
+const pointBack: i32 = -4i32;
+const toBay: i32 = -5i32;
 fn flightClick(h: read Host) -> i32 {
+    if inside(read h, 22f32, 714f32, 108f32, 35f32) {
+        return pointForward;
+    }
+    if inside(read h, 140f32, 714f32, 142f32, 35f32) {
+        return pointBack;
+    }
+    if inside(read h, 292f32, 714f32, 100f32, 35f32) {
+        return 116i32;
+    }
     if inside(read h, 641f32, 15f32, 43f32, 39f32) {
         return 44i32;
     }
@@ -34,10 +46,10 @@ fn flightClick(h: read Host) -> i32 {
         return 109i32;
     }
     if inside(read h, 1030f32, 15f32, 109f32, 39f32) {
-        return 112i32;
+        return 27i32;
     }
     if inside(read h, 1150f32, 15f32, 111f32, 39f32) {
-        return 98i32;
+        return toBay;
     }
     if inside(read h, 1052f32, 265f32, 192f32, 44f32) {
         return 103i32;
@@ -48,39 +60,50 @@ fn flightClick(h: read Host) -> i32 {
     return 0i32;
 }
 fn guidanceInput(w: mut World, key: i32) -> unit {
-    if key == 103i32 && !w.deployed && w.engine >= 0i32 {
+    if w.deployed {
+        return;
+    }
+    if key == 103i32 && w.engine >= 0i32 {
         w.pilot = !w.pilot;
         w.hold = 0i32;
         w.event = caption("MANUAL");
         if w.pilot {
             w.event = caption("ASCENT GUIDANCE");
         }
+        return;
     }
-    if (key == 113i32 || key == 101i32) && !w.deployed {
-        var target: i32 = 1i32;
-        if key == 113i32 {
-            target = -1i32;
-        }
-        if target == w.hold {
-            target = 0i32;
-        }
-        w.pilot = false;
-        w.hold = target;
+    var mode: i32 = stability;
+    if key == pointForward {
+        mode = 1i32;
+    } else if key == pointBack {
+        mode = -1i32;
+    } else if key != 116i32 {
+        return;
+    }
+    if w.hold == mode || (key == 116i32 && w.hold != 0i32) {
+        mode = 0i32;
+    }
+    w.pilot = false;
+    w.hold = mode;
+    captureAttitude(mut w);
+    w.event = caption("SAS ON");
+    if mode == 0i32 {
+        w.event = caption("SAS OFF");
     }
 }
 fn engineInput(w: mut World, key: i32) -> unit {
-    if key == 120i32 || key == 122i32 || key == 32i32 {
-        w.pilot = false;
-        if key == 120i32 {
-            w.throttle = 0f32;
-            w.event = caption("CUTOFF");
+    if key == 32i32 {
+        if w.phase == flying {
+            w.pilot = false;
         }
-        if key == 122i32 && !w.deployed {
+        stageVehicle(mut w);
+    } else if key == 120i32 || (key == 122i32 && !w.deployed) {
+        w.pilot = false;
+        w.throttle = 0f32;
+        w.event = caption("CUTOFF");
+        if key == 122i32 {
             w.throttle = 1f32;
             w.event = caption("FULL POWER");
-        }
-        if key == 32i32 {
-            stageVehicle(mut w);
         }
     }
 }
@@ -93,7 +116,8 @@ fn input(game: mut Game, h: read Host, key: i32) -> unit {
         key = flightClick(read h);
     }
 
-    if key == 98i32 || key == 114i32 {
+    var menu: bool = game.paused || game.w.landed || game.w.crashed;
+    if key == toBay || (menu && (key == 98i32 || key == 114i32)) {
         game.mode = 0i32;
         game.launch = assemble(mut game.w, read game.plan);
         if key == 114i32 {
@@ -114,8 +138,15 @@ fn input(game: mut Game, h: read Host, key: i32) -> unit {
     }
 }
 fn timeInput(game: mut Game, key: i32) -> unit {
-    if key == 112i32 {
+    if key == 27i32 {
         game.paused = !game.paused;
+    }
+    if game.w.phase != flying {
+        return;
+    }
+    if key == 47i32 {
+        game.warp = 0i32;
+        game.backlog = game.backlog % 1000000u64;
     }
     if key == 44i32 && game.warp > 0i32 {
         game.warp = game.warp - 1i32;
@@ -124,31 +155,43 @@ fn timeInput(game: mut Game, key: i32) -> unit {
         game.warp = game.warp + 1i32;
     }
 }
+fn keyAxis(positive: i32, negative: i32) -> f64 {
+    return (held(positive) as i32 - held(negative) as i32) as f64;
+}
+fn manualControl(w: mut World, stick: Vec, throttle: f32, invert: bool, us: u64) -> unit {
+    if w.phase != flying {
+        stick = zero();
+    }
+    var turning: bool = inner(stick, stick) > 0f64;
+    if w.invertSas != invert || (inner(w.stick, w.stick) > 0f64 && !turning) {
+        captureAttitude(mut w);
+    }
+    w.invertSas = invert;
+    w.stick = stick;
+    if turning && w.hold != 0i32 {
+        w.hold = stability;
+    }
+    if (turning || throttle != 0f32) && w.pilot {
+        w.pilot = false;
+        w.event = caption("MANUAL");
+    }
+    if throttle != 0f32 && !w.deployed {
+        w.throttle = clamp(w.throttle + throttle * us as f32 * 0.00000065f32, 0f32, 1f32);
+    }
+}
 fn update(game: mut Game, us: u64) -> Result!(bool, Label) {
     if game.mode == 0i32 || game.paused || game.w.landed || game.w.crashed {
         game.actual = 0f32;
         return ok!(bool, Label)(true);
     }
-    game.w.steer = (held(100i32) as i32 - held(97i32) as i32) as f32;
-    game.w.yawInput = (held(105i32) as i32 - held(107i32) as i32) as f32;
-    game.w.roll = (held(108i32) as i32 - held(106i32) as i32) as f32;
-    var turning: bool = game.w.steer != 0f32 || game.w.yawInput != 0f32 || game.w.roll != 0f32;
-    var change: f32 = (held(119i32) as i32 - held(115i32) as i32) as f32;
-    if turning {
-        game.w.hold = 0i32;
-    }
-    if turning || change != 0f32 {
-        if game.w.pilot {
-            game.w.pilot = false;
-            game.w.event = caption("MANUAL");
-        }
-        if !game.w.deployed {
-            game.w.throttle = clamp(
-                game.w.throttle + change * us as f32 * 0.00000065f32,
-                0f32,
-                1f32
-            );
-        }
+    var pitch: f64 = keyAxis(115i32, 119i32);
+    var yaw: f64 = keyAxis(100i32, 97i32);
+    var roll: f64 = keyAxis(101i32, 113i32);
+    var throttle: f32 = keyAxis(leftShift, leftCtrl) as f32;
+    manualControl(mut game.w, vec(pitch, roll, -yaw), throttle, held(102i32), us);
+    if game.w.phase == padReady {
+        game.actual = 0f32;
+        return ok!(bool, Label)(true);
     }
     var rate: i32 = rates(game.warp as usize);
     game.backlog = game.backlog + us * 60u64 * rate as u64;
@@ -215,7 +258,7 @@ fn pump(win: read Window, h: mut Host, game: mut Game) -> Result!(bool, Failure)
             resetTool(mut game.ed);
             continue;
         }
-        if key == -1i32 || key == 27i32 {
+        if key == -1i32 || (key == 27i32 && game.mode == 0i32) {
             return ok!(bool, Failure)(false);
         }
         if key == 0x40000044i32 {
@@ -251,16 +294,23 @@ fn smokeStep(game: mut Game, h: mut Host, step: i32) -> Result!(bool, Label) {
     }
     if step == 3i32 {
         input(mut game, read h, 13i32);
-        return simulate(mut game.w, 90i32);
+        return simulate(mut game.w, 600i32);
     }
     if step == 4i32 {
-        return simulate(mut game.w, 3600i32);
+        if game.w.elapsed != 0f64 || game.w.boosters != 4i32 {
+            return err!(bool, Label)(caption("Pad hold failed"));
+        }
+        input(mut game, read h, 32i32);
+        return simulate(mut game.w, 90i32);
     }
     if step == 5i32 {
+        return simulate(mut game.w, 3600i32);
+    }
+    if step == 6i32 {
         input(mut game, read h, 109i32);
         return simulate(mut game.w, 4000i32);
     }
-    if step == 6i32 {
+    if step == 7i32 {
         var o: Orbit = elements(read game.w.bodies[0usize]);
         if o.peri <= airTop || ab(o.inclination - 30f32) > 0.2f32 {
             return err!(bool, Label)(caption("Inclined ascent failed"));
@@ -305,7 +355,7 @@ fn play(gfx: mut Graphics, frames: mut Presentation, state: mut Session) -> Resu
         }
         if state.smoke && displayed.shown {
             state.step = state.step + 1i32;
-            if state.step == 7i32 {
+            if state.step == 8i32 {
                 return ok!(bool, Failure)(false);
             }
             let value(advanced) = smokeStep(
@@ -315,7 +365,7 @@ fn play(gfx: mut Graphics, frames: mut Presentation, state: mut Session) -> Resu
             ) else error(e) {
                 return err!(bool, Failure)(flightFailure(read e));
             }
-            if state.step == 4i32 {
+            if state.step == 5i32 {
                 return ok!(bool, Failure)(true);
             }
         }
