@@ -7,7 +7,10 @@ SDK := build/sdk/usr
 SHADER_LLVM ?= $(abspath build/spirv-llvm)
 SPIRV_VAL ?= $(or $(abspath $(wildcard $(SDK)/bin/spirv-val)),$(shell command -v spirv-val))
 CRUST := crust/build/crust compile.crs
-SOURCES := crust/lib/result.crs $(wildcard src/*.crs)
+SIMULATION := crust/lib/result.crs $(wildcard src/math/*.crs src/sim/*.crs)
+GAME := $(SIMULATION) $(wildcard src/game/*.crs)
+RENDER := $(GAME) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs
+SOURCES := $(RENDER) $(filter-out src/input/events.crs,$(wildcard src/app/*.crs src/input/*.crs src/ui/*.crs tests/game/*.crs))
 LIBS := --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
 bootstrap: | build
@@ -55,7 +58,14 @@ check-ownership: build/apsides
 	check_rejection raw-handle 'opaque fields are private to the trusted implementation'; \
 	check_rejection use-after-move 'value is uninitialized or has been moved'
 
-test: all check-ownership
+# Compile the inner layers without any declarations from their callers.
+.PHONY: check-layers
+check-layers: | bootstrap
+	$(CRUST) --simulation --check $(SIMULATION)
+	$(CRUST) --game --check $(GAME)
+	$(CRUST) --render --check $(RENDER)
+
+test: all check-ownership check-layers
 	./build/apsides --test
 
 .PHONY: smoke

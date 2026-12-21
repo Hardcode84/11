@@ -1,0 +1,141 @@
+record Contact {
+    gap: f32;
+    part: i32;
+    arm: Vec;
+    axis: Vec;
+}
+fn ground(w: read World, id: i32) -> Contact {
+    var b: read Body = read w.bodies[id as usize];
+    var r: f64 = mag(b.pos);
+    var axis: Vec = local(read b.pose, mul(b.pos, 1f64 / r));
+    var side: Vec = vec(axis.x, 0f64, axis.z);
+    if mag(side) > 1e-10f64 {
+        side = normal(side);
+    } else {
+        side = zero();
+    }
+    var low: f64 = 10000f64;
+    var hit: Contact = make Contact {
+        gap: 0f32,
+        part: -1i32,
+        arm: zero(),
+        axis: axis
+    };
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = read w.parts[i as usize];
+        if p.body == id {
+            var arm: Vec = sub(sub(p.pos, b.center), mul(side, p.width));
+            var h: f64 = p.half;
+            if axis.y > 0f64 {
+                h = -h;
+            }
+            arm.y = arm.y + h;
+            var depth: f64 = inner(axis, arm);
+            if depth < low {
+                low = depth;
+                hit.part = i;
+                hit.arm = arm;
+            }
+        }
+        i = i + 1i32;
+    }
+    hit.gap = (r - radius as f64 + low) as f32;
+    return hit;
+}
+fn contactSpeed(b: read Body, hit: read Contact) -> f64 {
+    return inner(local(read b.pose, b.vel), hit.axis) + inner(
+        b.spin,
+        wedge(hit.arm, hit.axis)
+    );
+}
+fn touchdown(w: mut World, id: i32, hit: read Contact) -> unit {
+    var b: read Body = read w.bodies[id as usize];
+    var lever: Vec = wedge(hit.arm, hit.axis);
+    var vn: f64 = contactSpeed(read b, read hit);
+    if vn > 0f64 {
+        return;
+    }
+    var j: f64 = -vn / (1f64 / b.mass + inner(lever, global(read b.inv, lever)));
+    var push: Vec = mul(hit.axis, j);
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: mut Part = mut w.parts[i as usize];
+        i = i + 1i32;
+        if p.body == id {
+            p.force = zero();
+            p.torque = zero();
+            p.power = 0f32;
+        }
+    }
+    var struck: mut Part = mut w.parts[hit.part as usize];
+    struck.force = push;
+    struck.torque = wedge(sub(hit.arm, sub(struck.pos, b.center)), push);
+    var a: Vec = mul(push, 1f64 / b.mass);
+    var alpha: Vec = global(read b.inv, mul(lever, j));
+    recover(mut w, id, a, alpha, true);
+    if id == 0i32 {
+        w.impact = hit.part;
+        w.landed = speed(read w.bodies[0usize]) < 11f32 && ab(vn as f32) < 11f32;
+        w.crashed = !w.landed;
+        w.event = evCrashed;
+        if w.landed {
+            w.event = evLanded;
+        }
+    }
+    var landed: mut Body = mut w.bodies[id as usize];
+    var joint: Vec = add(landed.center, hit.arm);
+    impulse(mut landed, joint, push);
+    landed.grounded = true;
+}
+fn contactTime(w: mut World, id: i32, t: f64) -> f64 {
+    if altitude(read w.bodies[id as usize]) < 120f32 + speed(read w.bodies[id as usize]) * t as f32 {
+        var old: Body = w.bodies[id as usize];
+        advance(mut w.bodies[id as usize], t);
+        var hit: Contact = ground(read w, id);
+        if hit.gap <= 0f32 && contactSpeed(read w.bodies[id as usize], read hit) <= 0f64 {
+            var lo: f64 = 0f64;
+            var hi: f64 = t;
+            var j: i32 = 0i32;
+            while j < 26i32 {
+                var mid: f64 = (lo + hi) / 2f64;
+                w.bodies[id as usize] = old;
+                advance(mut w.bodies[id as usize], mid);
+                hit = ground(read w, id);
+                if hit.gap > 0f32 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+                j = j + 1i32;
+            }
+            t = hi;
+        }
+        w.bodies[id as usize] = old;
+    }
+    return t;
+}
+fn liftOff(w: mut World, t: f64) -> bool {
+    var thrust: f64 = 0f64;
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = read w.parts[i as usize];
+        if p.power > 0f32 {
+            var spec: EngineSpec = engineSpec(p.kind);
+            thrust = thrust + p.power as f64 * spec.thrust;
+        }
+        i = i + 1i32;
+    }
+    var b: read Body = read w.bodies[0usize];
+    if thrust <= b.mass * mu() / inner(b.pos, b.pos) {
+        drain(mut w, 0i32, t);
+        w.event = evLowThrust;
+        if feed(read w) < 0i32 {
+            w.event = evPadDepleted;
+        }
+        return false;
+    }
+    w.phase = flying;
+    w.event = evLiftoff;
+    return true;
+}

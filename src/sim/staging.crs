@@ -1,0 +1,161 @@
+fn scan(w: mut World) -> unit {
+    w.split = -1i32;
+    w.engine = -1i32;
+    w.boosters = 0i32;
+    w.canopy = -1i32;
+    w.thrustMax = 0f32;
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = read w.parts[i as usize];
+        if p.body == 0i32 {
+            if p.kind == ring {
+                w.split = i;
+                w.engine = -1i32;
+                w.thrustMax = 0f32;
+            }
+            if p.kind == motor || p.kind == vacuum {
+                w.engine = i;
+            }
+            if p.kind == solid {
+                w.boosters = w.boosters + 1i32;
+            }
+            var spec: EngineSpec = engineSpec(p.kind);
+            w.thrustMax = w.thrustMax + spec.thrust as f32;
+            if p.kind == chute {
+                w.canopy = i;
+            }
+        }
+        i = i + 1i32;
+    }
+}
+fn impulse(b: mut Body, joint: Vec, j: Vec) -> unit {
+    b.vel = add(b.vel, global(read b.pose, mul(j, 1f64 / b.mass)));
+    b.spin = add(b.spin, global(read b.inv, wedge(sub(joint, b.center), j)));
+}
+// Open marked parent edges in one event. The part index remains the edge identifier.
+fn release(w: mut World, kick: bool) -> unit {
+    var old: Body = w.bodies[0usize];
+
+    var start: i32 = w.nb;
+    var i: i32 = 1i32;
+    while i < w.n {
+        if w.parts[i as usize].body == 0i32 {
+            if w.parts[i as usize].fail {
+                w.parts[i as usize].body = w.nb;
+                w.bodies[w.nb as usize] = old;
+                w.nb = w.nb + 1i32;
+            } else {
+                w.parts[i as usize].body = w.parts[w.parts[i as usize].parent as usize].body;
+            }
+        }
+        i = i + 1i32;
+    }
+    i = 0i32;
+    while i < w.nb {
+        if i == 0i32 || i >= start {
+            properties(mut w, i);
+            recenter(mut w.bodies[i as usize], old.center);
+        }
+        i = i + 1i32;
+    }
+    i = 1i32;
+    while i < w.n {
+        if w.parts[i as usize].fail {
+            w.parts[i as usize].fail = false;
+            if kick {
+                var joint: Vec = w.parts[i as usize].joint;
+                var j: Vec = vec(0f64, -4000f64, 0f64);
+                if radial(w.parts[i as usize].kind) {
+                    j = add(
+                        mul(w.parts[i as usize].radialDir, 2200f64),
+                        vec(0f64, -220f64, 0f64)
+                    );
+                }
+                var parent: usize = w.parts[i as usize].parent as usize;
+                var parentBody: usize = w.parts[parent].body as usize;
+                impulse(mut w.bodies[w.parts[i as usize].body as usize], joint, j);
+                impulse(mut w.bodies[parentBody], joint, mul(j, -1f64));
+            }
+            w.parts[i as usize].parent = -1i32;
+        }
+        i = i + 1i32;
+    }
+    scan(mut w);
+    if w.canopy < 0i32 {
+        w.deployed = false;
+    }
+}
+const stageIgnite: u32 = 0u32;
+const stageBurning: u32 = 1u32;
+const stageBoosters: u32 = 2u32;
+const stageSeparate: u32 = 3u32;
+const stageDeploy: u32 = 4u32;
+const stageNone: u32 = 5u32;
+fn nextStage(w: read World) -> u32 {
+    if w.phase == padReady {
+        return stageIgnite;
+    }
+    if w.phase == padIgnited {
+        return stageBurning;
+    }
+    if w.boosters > 0i32 {
+        return stageBoosters;
+    }
+    if w.split >= 0i32 {
+        return stageSeparate;
+    }
+    if w.canopy >= 0i32 && !w.deployed {
+        return stageDeploy;
+    }
+    return stageNone;
+}
+fn stageVehicle(w: mut World) -> unit {
+    var next: u32 = nextStage(read w);
+    if next == stageBurning {
+        return;
+    }
+    if next == stageIgnite {
+        w.phase = padIgnited;
+        w.event = evIgnition;
+        return;
+    }
+    if next == stageBoosters {
+        var i: i32 = 0i32;
+        while i < w.n {
+            var p: mut Part = mut w.parts[i as usize];
+            if p.body == 0i32 && p.kind == solid {
+                p.fail = true;
+            }
+            i = i + 1i32;
+        }
+        release(mut w, true);
+        w.event = evBoostersClear;
+    } else if next == stageSeparate {
+        w.parts[w.split as usize].fail = true;
+        release(mut w, true);
+        w.event = evSeparated;
+    } else if next == stageDeploy {
+        var b: read Body = read w.bodies[0usize];
+        if altitude(read b) > 6000f32 || speed(read b) > 290f32 {
+            w.event = evChuteUnsafe;
+            return;
+        }
+        w.hold = 0i32;
+        w.deployed = true;
+        w.throttle = 0f32;
+        w.event = evDeployed;
+    } else {
+        w.event = evNoStages;
+    }
+}
+fn boostersBurning(w: read World) -> bool {
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = read w.parts[i as usize];
+        if p.body == 0i32 && p.kind == solid && p.fuel > 0f64 {
+            return true;
+        }
+        i = i + 1i32;
+    }
+    return false;
+}

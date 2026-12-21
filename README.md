@@ -55,7 +55,7 @@ Use the side of a tank on the bottom stage for boosters and fins. Move the point
 | Click empty space in the bay during placement | Add an axial part to the bottom |
 | 1 through 9 | Add a part immediately. Radial parts use the last tank and the current symmetry setting. |
 | Click the rocket or a row in the right panel | Select a part or group |
-| X or Shift+X | Cycle forward or backward through 1, 2, 3, 4, 6 and 8 copies |
+| X or Shift+X | Cycle forward or backward through 1, 2, 3, 4, 6 and 8 copies. For an installed group, the editor skips counts that do not fit. |
 | Q or E | Turn a radial group by 90°. Hold Shift for 15° steps. |
 | T | Turn the radial preview or selected group by 15° |
 | M | Move the selection. Click the new attachment point. |
@@ -108,15 +108,36 @@ The active step is 1/60 s. Fuel depletion and ground contact can divide a step. 
 
 Lyra has a radius of 180 km and a surface acceleration of 8 m/s². The atmosphere is stationary. Free flight above the atmosphere uses a two-body solution with universal variables. The solver limits each coast interval before atmospheric entry.
 
-The flight state and the orbital solver use the native Crust `f64` type. Controls, display values and shaders use `f32`. The build uses the standard Crust C backend.
+The flight state and the orbital solver use the native Crust `f64` type. The attitude commands use vehicle axes and `f64` values. The throttle, display values and shaders use `f32`. The build uses the standard Crust C backend.
+
+## Source layout
+
+| Directory | Responsibility |
+| --- | --- |
+| `src/app/` | Start a session. Route events, file operations and frame requests. |
+| `src/input/` | Map keys and modifiers to commands. Read the pilot axes and throttle. |
+| `src/game/` | Apply commands. Manage the design, undo history, flight modes and mission clock. |
+| `src/sim/` | Define the parts. Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
+| `src/math/` | Supply scalar, vector and rotation functions. |
+| `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
+| `src/render/` | Project geometry, draw meshes and text, and manage graphics resources. |
+| `src/storage/` | Encode, validate, save and load vehicle designs. |
+| `src/native/` | Supply the trusted platform, data and graphics adapters. |
+| `tests/game/` | Exercise the game with `--test` and `--smoke`. |
+
+For a new control, define its command in `src/game/actions.crs`. Map the key in `src/input/`. Use the same command in the button list for the applicable view. The display and pointer tests use the same rectangles. Keep key codes and screen coordinates out of the game rules.
+
+Use `src/sim/parts.crs` to change part properties. The assembly bay and the physics model read the same values. To change the order of the parts in the bay, edit `src/game/catalog.crs`.
+
+Run `make check-layers` to check the source dependencies. The compiler checks the simulation first. It then checks the game with the simulation. These two checks exclude the window system, graphics and user interface. The third check builds the graphics and storage code without the views, key bindings or application loop.
 
 ## Resource ownership
 
-The Crust compiler checks the ownership of values in `src/*.crs`. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
+The Crust compiler checks ownership in the game sources and tests. The trusted adapters are listed in `compile.crs`. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
-The session owns the game state. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
+The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
 
-The files in `src/native/` contain the trusted adapters. The list is in `compile.crs`. Crust generates resource cleanup for these files. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
+Crust generates resource cleanup for the trusted adapters. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
 
 ## Verification
 

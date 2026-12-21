@@ -1,0 +1,134 @@
+record Pick {
+    row: i32;
+    part: i32;
+    spot: Vec;
+}
+fn snapMount(game: read Game, pick: Pick) -> Mount {
+    var ed: read Editor = read game.ed;
+    var slot: i32 = (
+        atan2_64(pick.spot.z, pick.spot.x) * mountSlots as f64 / fullCircle + mountSlots as f64 + 0.5f64
+    ) as i32;
+    var p: read Part = read game.w.parts[pick.part as usize];
+    var low: f64 = radialHeight(read p, ed.tool, 0i32);
+    var span: f64 = radialHeight(read p, ed.tool, topLevel) - low;
+    var level: i32 = clamp(
+        ((pick.spot.y - low) * topLevel as f64 / span + 0.5f64) as f32,
+        0f32,
+        topLevel as f32
+    ) as i32;
+    return make Mount {
+        parent: pick.row,
+        count: ed.count,
+        slot: (slot + ed.twist) % mountSlots,
+        level: level
+    };
+}
+fn insertRow(plan: mut Design, k: i32, row: i32) -> unit {
+    var i: i32 = plan.n;
+    while i > row {
+        var source: usize = (i - 1i32) as usize;
+        var m: Mount = plan.mounts[source];
+        if m.parent >= row {
+            m.parent = m.parent + 1i32;
+        }
+        plan.mounts[i as usize] = m;
+        plan.items[i as usize] = plan.items[source];
+        i = i - 1i32;
+    }
+    plan.items[row as usize] = k;
+    plan.mounts[row as usize] = make Mount {
+        parent: 0i32,
+        count: 0i32,
+        slot: 0i32,
+        level: 0i32
+    };
+    plan.n = plan.n + 1i32;
+}
+fn shiftRow(index: i32, from: i32, to: i32) -> i32 {
+    if index == from {
+        return to;
+    }
+    if index > from && index <= to {
+        return index - 1i32;
+    }
+    if index < from && index >= to {
+        return index + 1i32;
+    }
+    return index;
+}
+fn relocate(plan: mut Design, from: i32, to: i32) -> unit {
+    var original: Design = plan;
+    var i: i32 = 1i32;
+    while i < plan.n {
+        var dst: usize = shiftRow(i, from, to) as usize;
+        var m: Mount = original.mounts[i as usize];
+        m.parent = shiftRow(m.parent, from, to);
+        plan.mounts[dst] = m;
+        plan.items[dst] = original.items[i as usize];
+        i = i + 1i32;
+    }
+}
+fn placeAxial(plan: mut Design, ed: read Editor, pick: Pick) -> Result!(i32, Label) {
+    var row: i32 = plan.n;
+    if pick.row >= 0i32 && axial(plan.items[pick.row as usize]) && ed.tool != chute {
+        row = pick.row + 1i32;
+    }
+    if ed.selected > 0i32 {
+        if row > ed.selected {
+            row = row - 1i32;
+        }
+        relocate(mut plan, ed.selected, row);
+        var i: i32 = 0i32;
+        while i < row {
+            if radial(plan.items[i as usize]) && plan.mounts[i as usize].parent == row {
+                return err!(i32, Label)(caption("MOVE RADIALS FIRST"));
+            }
+            i = i + 1i32;
+        }
+    } else {
+        insertRow(mut plan, ed.tool, row);
+    }
+    return ok!(i32, Label)(row);
+}
+fn propose(game: read Game, pick: Pick, plan: mut Design) -> Result!(i32, Label) {
+    var ed: read Editor = read game.ed;
+    if ed.selected <= 0i32 && plan.n == maxRows {
+        return err!(i32, Label)(caption("STACK FULL"));
+    }
+    if !radial(ed.tool) {
+        return placeAxial(mut plan, read ed, pick);
+    }
+    if pick.row < 0i32 {
+        return err!(i32, Label)(caption("POINT AT A TANK"));
+    }
+    var row: i32 = ed.selected;
+    var m: Mount = snapMount(read game, pick);
+    if row < 0i32 {
+        row = plan.n;
+        insertRow(mut plan, ed.tool, row);
+    } else if pick.row > row {
+        relocate(mut plan, row, pick.row);
+        row = pick.row;
+        m.parent = m.parent - 1i32;
+    }
+    plan.mounts[row as usize] = m;
+    return ok!(i32, Label)(row);
+}
+
+fn placeGroup(game: mut Game, pick: Pick) -> unit {
+    var plan: Design = game.plan;
+    let value(row) = propose(read game, pick, mut plan) else error(e) {
+        game.notice = e;
+        return;
+    }
+    acceptGroup(mut game, read plan, row);
+}
+
+fn previewPlacement(game: read Game, pick: Pick, candidate: mut World) -> Result!(i32, Label) {
+    var plan: Design = game.plan;
+    let value(row) = propose(read game, pick, mut plan) else error(e) {
+        return err!(i32, Label)(move e);
+    }
+    assemble(mut candidate, read plan);
+    return ok!(i32, Label)(row);
+}

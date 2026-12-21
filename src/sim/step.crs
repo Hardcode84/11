@@ -1,0 +1,153 @@
+const tickRate: i32 = 60i32;
+const maxBatch: i32 = 600i32;
+fn advance(b: mut Body, t: f64) -> unit {
+    b.vel = add(b.vel, mul(global(read b.pose, b.force), t / b.mass));
+    b.pos = add(b.pos, mul(b.vel, t));
+    var torque: Vec = b.torque;
+    spinStep(mut b, t, torque);
+}
+fn advanceBody(w: mut World, id: i32, t: f64) -> Result!(bool, Label) {
+    if w.bodies[id as usize].grounded {
+        return ok!(bool, Label)(true);
+    }
+    if freeArc(read w, id, t as f32) {
+        return coast(mut w.bodies[id as usize], t);
+    }
+    advance(mut w.bodies[id as usize], t);
+    drain(mut w, id, t);
+    var b: read Body = read w.bodies[id as usize];
+    if altitude(read b) < 120f32 + speed(read b) * t as f32 {
+        var hit: Contact = ground(read w, id);
+        if hit.gap <= 0.0000001f32 {
+            touchdown(mut w, id, read hit);
+        }
+    }
+    return ok!(bool, Label)(true);
+}
+fn tick(w: mut World, dt: f64) -> Result!(bool, Label) {
+    if w.phase == padReady {
+        return ok!(bool, Label)(true);
+    }
+    attitudeCommand(mut w);
+    var left: f64 = dt;
+    while left > 0f64 && !w.crashed && !w.landed {
+        var t: f64 = interval(mut w, left);
+        if w.phase == padIgnited && !liftOff(mut w, t) {
+            left = left - t;
+            continue;
+        }
+        var id: i32 = 0i32;
+        var broken: bool = false;
+        while id < w.nb {
+            if !w.bodies[id as usize].grounded {
+                if freeArc(read w, id, t as f32) {
+                    id = id + 1i32;
+                    continue;
+                }
+                if forces(mut w, id) {
+                    broken = true;
+                }
+                t = contactTime(mut w, id, t);
+            }
+            id = id + 1i32;
+        }
+        id = 0i32;
+        while id < w.nb {
+            let value(advanced) = advanceBody(mut w, id, t) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+            id = id + 1i32;
+        }
+        w.elapsed = w.elapsed + t;
+        left = left - t;
+        if broken {
+            release(mut w, false);
+            w.event = evBroken;
+            w.pilot = false;
+        }
+    }
+    return ok!(bool, Label)(true);
+}
+fn underControl(w: read World) -> bool {
+    return w.pilot || assist(read w) != 0i32 || inner(w.stick, w.stick) > 0f64 || mag(
+        w.bodies[0usize].spin
+    ) > 0.00005f64 || (w.throttle > 0f32 && feed(read w) >= 0i32);
+}
+fn freeArc(w: read World, id: i32, seconds: f32) -> bool {
+    var b: read Body = read w.bodies[id as usize];
+    if b.grounded {
+        return true;
+    }
+    if id == 0i32 && underControl(read w) {
+        return false;
+    }
+    if mag(b.spin) * seconds as f64 > 0.08f64 {
+        return false;
+    }
+    var h: f32 = altitude(read b);
+    if h < airTop {
+        return false;
+    }
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = read w.parts[i as usize];
+        i = i + 1i32;
+        if p.body == id && p.kind == solid && p.fuel > 0f64 {
+            return false;
+        }
+    }
+    // Above the surface, acceleration cannot exceed 8 metres per second squared.
+    var travel: f32 = seconds * (speed(read b) + 4f32 * seconds);
+    return h - travel > airTop + 0.1f32 && travel < 0.2f32 * (radius + h);
+}
+fn canCoast(w: read World, seconds: f32) -> bool {
+    var id: i32 = 0i32;
+    while id < w.nb {
+        if !freeArc(read w, id, seconds) {
+            return false;
+        }
+        id = id + 1i32;
+    }
+    return true;
+}
+fn simulate(w: mut World, ticks: i32) -> Result!(bool, Label) {
+    if w.phase == padReady {
+        return ok!(bool, Label)(true);
+    }
+    var n: i32 = ticks;
+    while n > 0i32 && !w.landed && !w.crashed {
+        if !canCoast(read w, 1f32 / tickRate as f32) {
+            let value(advanced) = tick(mut w, 1f64 / tickRate as f64) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+            n = n - 1i32;
+            continue;
+        }
+        var batch: i32 = n;
+        if batch > maxBatch {
+            batch = maxBatch;
+        }
+        while batch > 1i32 && !canCoast(read w, batch as f32 / tickRate as f32) {
+            batch = batch / 2i32;
+        }
+        var t: f64 = batch as f64 / tickRate as f64;
+        var partIndex: i32 = 0i32;
+        while partIndex < w.n {
+            w.parts[partIndex as usize].power = 0f32;
+            partIndex = partIndex + 1i32;
+        }
+        var i: i32 = 0i32;
+        while i < w.nb {
+            var b: mut Body = mut w.bodies[i as usize];
+            if !b.grounded {
+                let value(advanced) = coast(mut b, t) else error(e) {
+                    return err!(bool, Label)(move e);
+                }
+            }
+            i = i + 1i32;
+        }
+        w.elapsed = w.elapsed + t;
+        n = n - batch;
+    }
+    return ok!(bool, Label)(true);
+}

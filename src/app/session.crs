@@ -1,0 +1,127 @@
+record Session {
+    host: InputState;
+    view: ViewState;
+    game: Game;
+    smoke: bool;
+    step: i32;
+    last: u64;
+}
+fn play(gfx: mut Graphics, frames: mut Presentation, state: mut Session) -> Result!(
+    bool,
+    Failure
+) {
+    while true {
+        if !state.smoke {
+            var now: u64 = clockUs();
+            let value(updated) = update(mut state.game, readPilot(), now - state.last) else error(
+                e
+            ) {
+                return err!(bool, Failure)(flightFailure(read e));
+            }
+            state.last = now;
+            let value(running) = pump(
+                read gfx.window,
+                mut state.host,
+                mut state.view,
+                mut state.game
+            ) else error(e) {
+                return err!(bool, Failure)(move e);
+            }
+            if !running {
+                return ok!(bool, Failure)(false);
+            }
+            if state.host.resize {
+                return ok!(bool, Failure)(true);
+            }
+        }
+        moveCameras(mut state.view, read state.game, mut state.host);
+        display(mut gfx.canvas, read state.game, read state.view, read state.host);
+        let value(displayed) = present(mut gfx, mut frames) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+        if state.smoke && displayed.shown {
+            state.step = state.step + 1i32;
+            if state.step == 8i32 {
+                return ok!(bool, Failure)(false);
+            }
+            let value(advanced) = smokeStep(
+                mut state.game,
+                mut state.view,
+                mut state.host,
+                state.step
+            ) else error(e) {
+                return err!(bool, Failure)(flightFailure(read e));
+            }
+            if state.step == 5i32 {
+                return ok!(bool, Failure)(true);
+            }
+        }
+        if displayed.resize {
+            return ok!(bool, Failure)(true);
+        }
+    }
+}
+fn playChain(gfx: mut Graphics, state: mut Session, size: read Dimensions) -> Result!(
+    bool,
+    Failure
+) {
+    let value(frames) = configure(read gfx, read size) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    state.host.resize = false;
+    var outcome: Result!(bool, Failure) = play(mut gfx, mut frames, mut state);
+    let value(idle) = waitIdle(read gfx.dev) else error(e) {
+        if !outcome.ok {
+            diagnose(read outcome.data.error);
+        }
+        return err!(bool, Failure)(move e);
+    }
+    return move outcome;
+}
+fn runGame(smoke: bool) -> Result!(i32, Failure) {
+    let value(gfx) = openGraphics() else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    var state: Session = make Session {
+        host: newInput(),
+        view: startViews(),
+        game: newGame(),
+        smoke: smoke,
+        step: 0i32,
+        last: clockUs()
+    };
+    while true {
+        let value(size) = measure(read gfx.window, read gfx.dev, read gfx.surface) else error(e) {
+            return err!(i32, Failure)(move e);
+        }
+        if !drawable(read size) {
+            let value(active) = pump(
+                read gfx.window,
+                mut state.host,
+                mut state.view,
+                mut state.game
+            ) else error(e) {
+                return err!(i32, Failure)(move e);
+            }
+            if !active {
+                break;
+            }
+            pauseDisplay();
+            continue;
+        }
+        let value(resize) = playChain(mut gfx, mut state, read size) else error(e) {
+            return err!(i32, Failure)(move e);
+        }
+        if !resize {
+            break;
+        }
+    }
+    return ok!(i32, Failure)(0i32);
+}
+fn startGame(smoke: bool) -> i32 {
+    let value(status) = runGame(smoke) else error(problem) {
+        diagnose(read problem);
+        return 1i32;
+    }
+    return status;
+}

@@ -1,0 +1,177 @@
+const historySize: i32 = 16i32;
+record Editor {
+    tool: i32;
+    selected: i32;
+    count: i32;
+    twist: i32;
+    history: [Design; 16];
+    start: i32;
+    used: i32;
+}
+fn startEditor() -> Editor {
+    var ed: Editor = blankEditor();
+    ed.tool = 0i32;
+    ed.selected = -1i32;
+    ed.count = 2i32;
+    ed.twist = 0i32;
+    ed.start = 0i32;
+    ed.used = 0i32;
+    return ed;
+}
+fn resetTool(ed: mut Editor) -> unit {
+    ed.tool = 0i32;
+    ed.selected = -1i32;
+    ed.twist = 0i32;
+}
+fn remember(ed: mut Editor, plan: read Design) -> unit {
+    ed.history[((ed.start + ed.used) % historySize) as usize] = plan;
+    if ed.used < historySize {
+        ed.used = ed.used + 1i32;
+    } else {
+        ed.start = (ed.start + 1i32) % historySize;
+    }
+}
+fn undo(game: mut Game) -> unit {
+    var ed: mut Editor = mut game.ed;
+    if ed.used == 0i32 {
+        game.notice = caption("NO UNDO");
+        return;
+    }
+    ed.used = ed.used - 1i32;
+    game.plan = ed.history[((ed.start + ed.used) % historySize) as usize];
+    resetTool(mut ed);
+    rebuild(mut game);
+    game.notice = caption("UNDONE");
+}
+fn removeGroup(game: mut Game, row: i32) -> unit {
+    if row <= 0i32 {
+        return;
+    }
+    remember(mut game.ed, read game.plan);
+    var plan: mut Design = mut game.plan;
+    var original: Design = plan;
+    var i: i32 = row + 1i32;
+    var dst: i32 = row;
+    while i < plan.n {
+        var k: i32 = plan.items[i as usize];
+        var m: Mount = plan.mounts[i as usize];
+        i = i + 1i32;
+        if radial(k) && m.parent == row {
+            continue;
+        }
+        if radial(k) && m.parent > row {
+            var parent: i32 = m.parent;
+            var index: i32 = row;
+            while index < parent {
+                if index == row || (
+                    radial(original.items[index as usize]) && original.mounts[index as usize].parent == row
+                ) {
+                    m.parent = m.parent - 1i32;
+                }
+                index = index + 1i32;
+            }
+        }
+        plan.items[dst as usize] = k;
+        plan.mounts[dst as usize] = m;
+        dst = dst + 1i32;
+    }
+    plan.n = dst;
+    rebuild(mut game);
+    resetTool(mut game.ed);
+}
+fn nextCount(n: i32) -> i32 {
+    if n < 4i32 {
+        return n + 1i32;
+    }
+    if n < 8i32 {
+        return n + 2i32;
+    }
+    return 1i32;
+}
+fn acceptGroup(game: mut Game, plan: read Design, row: i32) -> unit {
+    let value(accepted) = tryGroup(mut game, read plan, row) else error(problem) {
+        game.notice = problem;
+        return;
+    }
+}
+fn tryGroup(game: mut Game, plan: read Design, row: i32) -> Result!(bool, Label) {
+    var test: World = blankWorld();
+    var launch: Result!(bool, Label) = assemble(mut test, read plan);
+    if !test.fit.ok {
+        return err!(bool, Label)(test.fit.data.error);
+    }
+    remember(mut game.ed, read game.plan);
+    game.plan = plan;
+    game.w = test;
+    game.launch = move launch;
+    selectRow(mut game, row);
+    return ok!(bool, Label)(true);
+}
+fn selectRow(game: mut Game, row: i32) -> unit {
+    resetTool(mut game.ed);
+    game.ed.selected = row;
+    if row > 0i32 && radial(game.plan.items[row as usize]) {
+        game.ed.count = game.plan.mounts[row as usize].count;
+    }
+}
+fn previousCount(n: i32) -> i32 {
+    if n == 1i32 {
+        return 8i32;
+    }
+    if n > 4i32 {
+        return n - 2i32;
+    }
+    return n - 1i32;
+}
+fn cycleCount(n: i32, action: u32) -> i32 {
+    if action == actFewerCopies {
+        return previousCount(n);
+    }
+    return nextCount(n);
+}
+fn cycleGroup(game: mut Game, row: i32, action: u32) -> unit {
+    var plan: Design = game.plan;
+    var start: i32 = plan.mounts[row as usize].count;
+    var count: i32 = cycleCount(start, action);
+    var first: i32 = count;
+    while count != start {
+        plan.mounts[row as usize].count = count;
+        let value(accepted) = tryGroup(mut game, read plan, row) else error(problem) {
+            game.notice = problem;
+            count = cycleCount(count, action);
+            continue;
+        }
+        if count != first {
+            game.notice = caption("SKIPPED INVALID");
+        }
+        return;
+    }
+}
+fn symmetry(game: mut Game, action: u32) -> unit {
+    var row: i32 = game.ed.selected;
+    var attached: bool = row > 0i32 && game.ed.tool == 0i32 && radial(
+        game.plan.items[row as usize]
+    );
+    if action == actMoreCopies || action == actFewerCopies {
+        if attached {
+            cycleGroup(mut game, row, action);
+        } else {
+            game.ed.count = cycleCount(game.ed.count, action);
+        }
+        return;
+    }
+    var turn: i32 = 1i32;
+    if action == actTurnLeft || action == actTurnRight {
+        turn = mountSlots / 4i32;
+    }
+    if action == actTurnLeft || action == actNudgeLeft {
+        turn = mountSlots - turn;
+    }
+    if !attached {
+        game.ed.twist = (game.ed.twist + turn) % mountSlots;
+        return;
+    }
+    var plan: Design = game.plan;
+    plan.mounts[row as usize].slot = (plan.mounts[row as usize].slot + turn) % mountSlots;
+    acceptGroup(mut game, read plan, row);
+}

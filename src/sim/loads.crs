@@ -1,0 +1,90 @@
+fn diagonal(a: Vec, b: Vec) -> Vec {
+    return vec(a.x * b.x, a.y * b.y, a.z * b.z);
+}
+fn limitLoad(w: mut World, i: i32, axialLoad: f32, shear: f32, bend: f32) -> bool {
+    var load: f32 = axialLoad;
+    var limit: f32 = 500000f32;
+    if shear > 220000f32 {
+        load = shear;
+        limit = 220000f32;
+    }
+    if bend > 650000f32 {
+        load = bend;
+        limit = 650000f32;
+    }
+    if load <= limit {
+        return false;
+    }
+    w.parts[i as usize].fail = true;
+    w.failed = i;
+    w.failureTime = w.elapsed;
+    w.failureLoad = load;
+    w.failureLimit = limit;
+    return true;
+}
+fn residuals(w: mut World, id: i32, a: Vec, alpha: Vec, spin: Vec) -> unit {
+    var centerOfMass: Vec = w.bodies[id as usize].center;
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: mut Part = mut w.parts[i as usize];
+        i = i + 1i32;
+        if p.body == id {
+            var arm: Vec = sub(p.pos, centerOfMass);
+            var accel: Vec = add(
+                add(a, wedge(alpha, arm)),
+                wedge(spin, wedge(spin, arm))
+            );
+            p.residual = sub(mul(accel, p.mass), p.force);
+            var intrinsic: Vec = add(
+                diagonal(p.unitI, alpha),
+                wedge(spin, diagonal(p.unitI, spin))
+            );
+            p.moment = add(
+                sub(mul(intrinsic, p.mass), p.torque),
+                wedge(arm, p.residual)
+            );
+        }
+    }
+}
+fn recover(w: mut World, id: i32, a: Vec, alpha: Vec, impact: bool) -> bool {
+    var spin: Vec = w.bodies[id as usize].spin;
+    if impact {
+        spin = zero();
+    }
+    residuals(mut w, id, a, alpha, spin);
+    var failed: bool = false;
+    var i: i32 = w.n;
+    while i > 0i32 {
+        i = i - 1i32;
+        var p: mut Part = mut w.parts[i as usize];
+        if p.body == id && p.parent >= 0i32 {
+            var axis: Vec = vec(0f64, 1f64, 0f64);
+            if radial(p.kind) {
+                axis = p.radialDir;
+            }
+            var reaction: Vec = p.residual;
+            var moment: Vec = p.moment;
+            var bend: Vec = sub(
+                moment,
+                wedge(sub(p.joint, w.bodies[id as usize].center), reaction)
+            );
+            var along: f64 = inner(axis, reaction);
+            var shear: f32 = mag(sub(reaction, mul(axis, along))) as f32;
+            var axialLoad: f32 = ab(along as f32);
+            p.load = max(axialLoad, shear);
+            p.twist = ab(inner(axis, bend) as f32);
+            p.bend = mag(sub(bend, mul(axis, inner(axis, bend)))) as f32;
+            var bending: f32 = max(p.bend, p.twist);
+            var parentIndex: usize = p.parent as usize;
+            w.parts[parentIndex].residual = add(w.parts[parentIndex].residual, reaction);
+            w.parts[parentIndex].moment = add(w.parts[parentIndex].moment, moment);
+            if id == 0i32 && !impact {
+                w.peak = max(w.peak, max(axialLoad, shear));
+                if limitLoad(mut w, i, axialLoad, shear, bending) {
+                    failed = true;
+                }
+            }
+        }
+    }
+    return failed;
+}
