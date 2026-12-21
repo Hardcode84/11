@@ -1,0 +1,318 @@
+# Vehicle physics for modular spacecraft
+
+**Status** — Proposed design. Section 1 includes a measured result for a one-dimensional model. Section 8 gives the tests for a flight engine.
+
+## Design decision
+
+Use one rigid body for each set of parts that move together. Keep the attachment graph for construction, structural loads and separation. Give a mechanism only the degrees of freedom that its motion requires.
+
+A rocket with 1,000 fixed parts has six degrees of freedom in free flight. Each part has a constant pose in the body frame. The flight solver has no joint equations for the fixed attachments. A weak mount can still break under load.
+
+| Operation | Representation | Result |
+| --- | --- | --- |
+| Build a vehicle | Parts and attachment edges | Rigid bodies, mechanisms and load paths |
+| Fly a rigid assembly | Mass, inertia and applied loads | One pose and one velocity field |
+| Check a mount | Forces and moments on each side | Load at the attachment point |
+| Hit the ground | Compound collision shape | Body impulse and local impact data |
+| Release a stage | Graph with the released edges removed | New bodies with continuous point velocities |
+
+Start with a two-stage rocket. Give it two radial boosters, a heavy payload and a gimballed engine. Fly it under thrust, turn it and release the boosters. Measure the trajectory, mount loads, separation velocities and time per tick. Use this same vehicle for the tests in section 8.
+
+## 1. Why a stack of fixed joints can move
+
+Consider a 100,000 kg stack at rest in a vacuum. Ignore gravity. Apply 2,000,000 N at the base for 1/60 s. A rigid stack gains 0.333333 m/s at every point.
+
+Divide the same mass into equal sections. Apply the full impulse to the bottom section. In each sweep, visit adjacent pairs from the base to the nose. Give both sections in each pair their mean velocity. This operation conserves momentum. The next pair can change the velocity of a section that the solver just corrected.
+
+The table gives the velocities after eight sweeps. Advance all positions once with these velocities to calculate the loss of length. The last column gives the first sweep at which every speed is within 1% of the rigid speed.
+
+| Sections | Base (m/s) | Nose (m/s) | Length loss (cm) | Sweeps to 1% |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 0.654602 | 0.137529 | 0.8618 | 53 |
+| 50 | 3.273010 | <0.000001 | 5.4550 | 1,342 |
+| 100 | 6.546021 | <0.000001 | 10.9100 | 5,368 |
+
+Run this example with Python 3. It measures the first step of a sequential impulse solver with zero initial joint impulses. Measure the frame time separately with the flight replay in section 8.
+
+```python
+from math import isclose
+
+dt = 1 / 60
+mass = 100_000
+impulse = 2_000_000 * dt
+speed = impulse / mass
+
+for n in (10, 50, 100):
+    v = [0.0] * n
+    v[0] = impulse / (mass / n)
+    sweep = 0
+    first = None
+    while True:
+        sweep += 1
+        for i in range(n - 1):
+            v[i] = v[i + 1] = (v[i] + v[i + 1]) / 2
+        if sweep == 8:
+            base, nose = v[0], v[-1]
+            loss_cm = 100 * dt * (base - nose)
+            assert isclose(sum(v) * mass / n, impulse)
+        if first is None and max(abs(x - speed) for x in v) < 0.01 * speed:
+            first = sweep
+        if sweep >= 8 and first is not None:
+            print(n, f"{base:.6f}", f"{nose:.6f}", f"{loss_cm:.4f}", first)
+            break
+```
+
+The example shows why a check of total momentum alone can miss a large error in shape. Use fixed local poses to preserve the shape by construction.
+
+## 2. Build the flight model
+
+Use SI units and double precision. Give each part and each attachment a stable identifier. Keep the body frame fixed to the structure. Its origin stays at the same material point as fuel drains.
+
+At assembly time, validate the part definitions and the attachment graph. Check the units, finite values, mass properties, endpoints and allowed motions. Require a positive mass and a positive definite inertia tensor for each free body. Report the affected part or assembly if a check fails.
+
+1. Find the connected components of the fixed attachments. Include locked docking ports.
+2. Build one body for each component. Store each part pose relative to its body.
+3. Build a local hierarchy of collision bounds. Keep the part identifier on each shape.
+4. For a tree, store the parent edge of each part. Order the parts so that children precede parents.
+5. For a structure with redundant load paths, retain all edges. Use the stiffness model in section 4.
+6. Connect the bodies at the movable joints. A hinge adds one angle. A piston adds one displacement.
+
+For the first flight test, use fixed attachments with a tree topology. Reject a vehicle with an unsupported mechanism or load path at assembly time. An arbitrary spanning tree can put the full load on the wrong mount.
+
+### Mass properties
+
+For part `i`, let `m_i` be its mass and `p_i` its center of mass in the body frame. Let `J_i` be its inertia about that center in part axes. The rotation `R_i` maps part axes to body axes. In the equations below, `E` is the identity matrix and `T` denotes transpose.
+
+```text
+D(p) = dot(p, p) E - p p^T
+M    = sum(m_i)
+s    = sum(m_i p_i)
+I_O  = sum(R_i J_i R_i^T + m_i D(p_i))
+c    = s / M
+I_C  = I_O - M D(c)
+```
+
+Cache the dry contributions to `M`, `s` and `I_O`. For each tank that changes, subtract its old contribution and add its new contribution. Use the fill state to calculate the fuel mass, center and inertia. Rebuild the sums from the parts after a split or a merge.
+
+### Fuel removal
+
+For the first model, assume that fuel moves with the tank until removal. Represent exhaust thrust by a force at the nozzle. Neglect the motion of fuel in the feed lines. Use the same mass flow for thrust and tank depletion.
+
+Hold the masses constant during each integration interval. At the end of the interval, remove the consumed fuel with its local rigid velocity. Keep the pose and velocity of the material frame continuous. For a change from `c_old` to `c_new`, use the body-to-world rotation `R`. Express the angular velocity `omega` in world axes.
+
+```text
+delta = R (c_new - c_old)
+x_new = x_old + delta
+v_new = v_old + omega × delta
+```
+
+Here `x` and `v` refer to the current center of mass. Keep `omega` unchanged during this mass update. Apply the thrust impulse only once. Split an interval at tank depletion. Check the burn against the ideal rocket equation as the step size decreases.
+
+## 3. Advance an active vehicle
+
+Start with a fixed step of 1/60 s. Split a step at a scheduled release, fuel cutoff or detected time of impact. Use the same simulation time for all bodies that can interact.
+
+For each interval, use one local inertial frame. Express all vectors and inertia tensors in its axes. Let `x` be the vehicle center of mass. Each force `f` acts at a point `q` on a specified part. Keep pure torques as separate inputs.
+
+```text
+F     = sum(f)
+tau   = sum((q - x) × f + torque)
+I     = R I_C R^T
+a     = F / M
+alpha = inverse(I) (tau - omega × (I omega))
+```
+
+For uniform gravity, assign `m_i g` to every part at its center. Use those contributions once in the body sum. This gives zero support load in free fall.
+
+1. Read the controls. Calculate the available propellant and the interval duration.
+2. Evaluate thrust, gravity, aerodynamic forces and control torques. Keep the loads on each part.
+3. Calculate the free motion. Solve the active contacts and mechanisms with the same body masses and inertias.
+4. Recover the continuous loads and the impact impulses at the attachments. Use the geometry at the time of each load.
+5. Advance the pose. Apply the mass update. Process releases and failures at the interval boundary.
+6. Publish the completed state. Interpolate between completed states for display.
+
+For the first free-flight integrator, update linear velocity before position. Integrate angular momentum in inertial axes with the applied torque. Calculate angular velocity from the current inertia and angular momentum. Advance orientation with a unit quaternion for the rotation over the interval. Normalize the result. Recalculate angular momentum after a mass change from the new inertia and angular velocity.
+
+Measure attitude and energy error in torque-free rotation. Repeat the test at half the step size. A change in the display frame rate must have no effect on the physics result for the same timed inputs.
+
+## 4. Calculate structural loads
+
+### One load path
+
+Cut the edge between a parent and a child. The parent must supply the force and moment that make the entire child subtree follow the vehicle.
+
+Use a common reference point for all moments in the sum. The following calculation uses the vehicle center `x`. For each part, let `x_i` be its center and `I_i` its inertia about that center in simulation axes. Let `f_i` and `t_i` be the external force and the external moment about `x_i`.
+
+```text
+r_i = x_i - x
+a_i = a + alpha × r_i + omega × (omega × r_i)
+b_i = m_i a_i - f_i
+h_i = I_i alpha + omega × (I_i omega) - t_i + r_i × b_i
+```
+
+Initialize each part with `b_i` and `h_i`. Visit the children before their parents.
+
+```text
+for each non-root part i in child-first order:
+    q = attachment point on the edge from parent[i] to i
+    force_on_child  = b[i]
+    moment_on_child = h[i] - (q - x) × b[i]
+    record the force and moment in the attachment axes
+    b[parent[i]] += b[i]
+    h[parent[i]] += h[i]
+```
+
+For a continuous load, use the actual acceleration after the solver includes all support reactions. The two sums at the root must be zero within numerical error. Check this residual in tests. Resolve the force into axial and shear components. Resolve the moment into bending and torsion. Compare each component with the specified attachment strength. Record the failed edge, load, limit and time.
+
+**Example.** A 10 t payload sits above tanks of 20 t and 30 t. A 10 t engine supplies 1,400 kN. Ignore gravity and drag. The acceleration is 20 m/s².
+
+| Cut | Mass above the cut | Compression |
+| --- | ---: | ---: |
+| Under the payload | 10 t | 200 kN |
+| Between the tanks | 30 t | 600 kN |
+| Above the engine | 60 t | 1,200 kN |
+
+A 500 kN mount between the tanks fails. Two equal and opposite thrust forces on the same axis can also break a mount. Their total force and moment are zero. Keep both forces in the part records.
+
+### More than one load path
+
+A brace can give a load two paths through the structure. Equilibrium alone cannot determine the force in each path. Specify the axial stiffness of a strut and the bending, axial and torsional stiffness of a beam.
+
+Assemble the stiffness matrix `K` in body axes. Use the applied forces and moments **minus** the inertial loads as the right-hand side `f`. Express each moment about its structural node. Remove the six free rigid motions of a connected body. Solve `K u = f` for small displacements and rotations. Use the element displacements to calculate the end loads.
+
+Reuse the matrix factorization while the geometry, topology, stiffness and supports stay constant. If a free motion remains, identify the mechanism or the missing support. A free hinge requires a motion coordinate. An arbitrary diagonal stiffness would change the load distribution.
+
+Test two parallel axial members with stiffnesses in a 1:3 ratio. A common displacement under a total load of 400 kN must give 100 kN and 300 kN. Reverse the order of the edges and repeat the test.
+
+This calculation assumes slow load changes relative to elastic vibration. Use separate impact criteria for sudden changes of velocity.
+
+## 5. Contacts, separation and docking
+
+### Contact and impact
+
+Use the body bounds to find candidate pairs. Search the local shape hierarchies only for pairs that can touch. Exclude pairs of shapes on the same rigid body. Keep the point, normal, part identifier and impulse for each contact. Use a swept collision test when a shape can cross an obstacle in one step.
+
+Apply the contact impulse to the body at the contact point. Let `delta_v` and `delta_omega` be the changes in center velocity and angular velocity from the impact alone. For an impact, use the change in momentum to recover the impulse at each mount. Use the same tree sum as in section 4 with these replacements at the instant of impact.
+
+```text
+b_i = m_i (delta_v + delta_omega × r_i) - external_impulse_i
+h_i = I_i delta_omega - external_angular_impulse_i + r_i × b_i
+```
+
+The external angular impulse is about the part center. Test impact limits in N·s and N·m·s. Dividing a collision impulse by the frame duration gives a force that changes with the frame rate.
+
+For sustained ground support, include the support reaction in the continuous load calculation. If the solver gives a support impulse, average it over its physics interval. Account for each impulse once. Test a stationary vehicle on its legs under gravity and a single off-center touchdown.
+
+### Release and failure
+
+Process all edges that open at the same event time together. Find connected components again. An intact brace can keep two sections connected after a decoupler opens.
+
+For each new body, compute its mass properties and center `x_j` at the event time. Retain the world pose of every part. Use the following velocities before any separation impulse.
+
+```text
+v_j     = v_old + omega_old × (x_j - x_old)
+omega_j = omega_old
+```
+
+For example, a booster 3 m from the spin axis has a relative tangential speed of 0.6 m/s at 0.2 rad/s. Giving it the velocity of the old center would remove this speed.
+
+Apply equal and opposite decoupler impulses at the same world point. Include the moment of each impulse about its new body center. Rebuild the collision filters before the next contact query. Start a new display history for each new body at the separation pose.
+
+### Docking
+
+Solve contact and capture before a hard lock. At lock, use the combined center `x` and inertia `I`. Express both bodies in the same inertial frame at the same time.
+
+```text
+P     = sum(m_j v_j)
+L_x   = sum(I_j omega_j + (x_j - x) × (m_j v_j))
+v     = P / sum(m_j)
+omega = inverse(I) L_x
+```
+
+An ideal passive lock can dissipate kinetic energy. Check that the lock conserves linear and angular momentum and that kinetic energy does not increase. Add the locked edge to the structural graph. A second docking port can create a redundant load path.
+
+## 6. Control the cost per tick
+
+Keep part masses, centers, inertias, parent indices and load sums in dense arrays. Store active engines, tanks and exposed aerodynamic surfaces in separate lists. Allocate the work arrays when the assembly changes. Keep allocation and graph construction out of the regular flight step.
+
+| Work | Cost for one rigid assembly |
+| --- | --- |
+| Integrate free motion after the force sum | Constant |
+| Update mass properties for k changed tanks | O(k) |
+| Evaluate e engines and a surfaces with known exposure | O(e + a) |
+| Recover loads on a tree of n parts | O(n) |
+| Find components with n parts and b edges | O(n + b) |
+| Sweep c contact constraints for s iterations | O(c × s) for independent rigid bodies |
+
+Measure collision searches, aerodynamic exposure updates, matrix factorization and structural solves separately. Their costs depend on geometry and connectivity. A constant cost for pose integration still leaves a linear pass over a loaded tree.
+
+Run independent groups of interacting bodies on separate workers. Use a stable order for force sums and simultaneous events. Measure the longest group as well as total worker time. A single large vehicle can determine the time for a tick.
+
+### Simulation time and distance
+
+Use a common clock for physics and scheduled events. Keep the elapsed time that the simulation still has to process. Limit the number of catch-up ticks per display frame. If the backlog grows, reduce the requested time acceleration and show the actual simulation rate. Never skip a release, a burn or an impact to clear the backlog.
+
+| Condition | Action |
+| --- | --- |
+| Active thrust, drag, contact or control | Integrate the active state at fixed steps with event splits. |
+| Two-body coast with no other force | Propagate the center directly from its orbital state and epoch. |
+| Additional gravitational sources | Use a numerical orbit integrator with an error bound. |
+| Stable contact with no input or change in support | Put the body to sleep. Wake it on a load, terrain or contact change. |
+
+Before a coast, establish the next safe propagation interval. Check scheduled burns and staging times. Bound the time to atmospheric entry, terrain contact, an encounter or a change of gravity model. If the interval can contain an encounter, locate the first crossing or resume active integration before it. Endpoint distance checks can miss a complete flyby.
+
+Keep attitude, angular momentum and resource state at the same epoch as the orbit. A two-body orbit solution gives only the motion of the center. Advance torque-free rotation separately. Resume active simulation if attitude changes affect forces or controls.
+
+For close flight, use a common local frame for position and velocity. Store its epoch, origin and velocity. Subtract the same origin and velocity from all participants. Use inertial axes and constant frame velocity between frame changes. If the origin accelerates, subtract its acceleration from the equations of motion. Give the renderer camera-relative positions.
+
+## 7. Add motion only where the vehicle needs it
+
+For a tree of mechanisms, use reduced coordinates and the articulated-body algorithm. Keep one coordinate per independent joint motion. Solve loop closure and contact constraints explicitly. For a wheel, distinguish suspension travel, wheel spin and tire contact.
+
+If the flight tests require elastic vibration, use the stiffness model from section 4. For a fixed mass distribution, solve the generalized eigenvalue problem for the elastic modes.
+
+```text
+K phi_j = w_j^2 M_struct phi_j
+phi_j^T M_struct phi_j = 1
+q_j'' + 2 zeta_j w_j q_j' + w_j^2 q_j = phi_j^T f
+```
+
+Here `M_struct` is the structural mass matrix. The mode shape is `phi_j`, the angular frequency is `w_j`, and the damping ratio is `zeta_j`. Exclude rigid motion. Select modes by their effect on the measured response at engines, sensors and mounts.
+
+Use the deformed poses for thrust, aerodynamic forces and sensors. Include the motion of each mode in point velocities at release. When the mass distribution changes, check the modal frequencies against a new solution. Transfer displacement and velocity to the new basis before use. Verify the response against a beam with a known natural frequency. Check momentum at separation again.
+
+## 8. Acceptance tests
+
+Use the rocket from the design decision. Save the vehicle definition, timed inputs and initial state with the results. For the control run, use the same physical rocket with the fewest fixed sections. Subdivide the tanks to reach 10, 100, 1,000 and 10,000 parts. Preserve the mass distribution, outer shape, exposed surfaces, thrust points and physical mount locations. Keep the added cuts rigid.
+
+| Test | Required observation |
+| --- | --- |
+| Straight ascent | The local poses of fixed parts stay constant. The center follows the constant-force solution within integration error. |
+| Gimbal step and one booster cutoff | The angular acceleration agrees with the applied moment. The loads at common cuts agree across subdivisions. |
+| Free fall and opposed thrust | Uniform free fall gives zero mount loads. Opposed axial forces give a load at the intervening cut. |
+| Fuel drain | The material frame stays continuous. For constant exhaust speed and zero gravity, the speed gain converges to `v_e ln(M_start / M_end)`. |
+| Overload and bracing | The 500 kN mount fails in the stack example. The parallel members carry the specified load fractions. |
+| Spinning release | Every point keeps its velocity before ejection. Check total momentum about one common origin before and after the event. |
+| Dock and release | A passive lock adds no kinetic energy. A release with an intact second path leaves one body. |
+| Landing | The legs carry the vehicle weight at rest. The first strike identifies the correct part and produces the correct angular impulse. |
+| Coast and return | The active and orbital states agree at handoff. A fast encounter between two sample times wakes both vehicles before contact. |
+
+For a release without external impulse, target a relative error below `1e-10` in both momentum sums. Divide each error by the sum of the magnitudes of its contributions across the separated bodies. For angular momentum, count spin and orbital terms separately. If a scale is zero, check the absolute error against a declared tolerance in SI units.
+
+### Timing experiment and decision
+
+1. Record the CPU, compiler, build options, worker count and tick rate. Use a release build.
+2. Replay the same timed flight at 60 Hz. Warm up the simulation before each run. Measure at least 10,000 active ticks per size across repeated runs.
+3. Record median, 95th percentile and maximum wall time per tick. Report staging, contact and rebuild times separately. Keep these events in the full distribution.
+4. Record the number of bodies, active contacts, solver iterations, part visits and allocations. Measure display time and simulated seconds per wall second separately.
+5. Repeat with half the time step. Compare the trajectory, event times and peak loads with the control run.
+
+Use one 1,000-part rocket in atmospheric flight for the timing target. On the recorded CPU, aim for a 95th percentile below 1 ms per physics tick. A 60 Hz clock gives 16.67 ms for a complete tick at normal speed. Check the maximum event cost and the backlog even if the percentile target passes.
+
+Require a flight replay with correct loads and separation before adding elastic modes. If the timing target fails, use the measured cost of each phase to select the next experiment. The stack experiment in section 1 establishes only the convergence cost of its joint model.
+
+## References
+
+- [Felipe Falanghe on vehicle physics in KitHack](https://www.reddit.com/r/KerbalSpaceProgram/comments/1hft3i1/ama_with_felipe_harvester_falanghe_creator_of/) describes separate systems for rigid motion and internal loads.
+- [PhysX joint configuration](https://nvidia-omniverse.github.io/PhysX/physx/5.4.1/docs/Joints.html) describes convergence and mass ratios in iterative joint solvers.
+- [MuJoCo computation](https://mujoco.readthedocs.io/en/stable/computation/index.html) describes rigid-body dynamics, inverse dynamics and contact constraints.
