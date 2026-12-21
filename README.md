@@ -50,16 +50,18 @@ Use the side of a tank on the bottom stage for boosters and fins. Move the point
 
 | In the assembly bay | Action |
 | --- | --- |
-| Click a part in the left panel | Start a placement preview |
+| Hold Tab | Show part data, height, mass center, top view, thrust, fuel and camera controls |
+| Move the pointer over a part in the list on the left | Show the data for that part |
+| Click a part in the list on the left | Start a placement preview |
 | Click a part on the rocket during placement | Insert below that part or attach to the side of a tank |
 | Click empty space in the bay during placement | Add an axial part to the bottom |
 | 1 through 9 | Add a part immediately. Radial parts use the last tank and the current symmetry setting. |
-| Click the rocket or a row in the right panel | Select a part or group |
+| Click the rocket or a row in the vehicle list | Select a part or group |
 | X or Shift+X | Cycle forward or backward through 1, 2, 3, 4, 6 and 8 copies. For an installed group, the editor skips counts that do not fit. |
 | Q or E | Turn a radial group by 90°. Hold Shift for 15° steps. |
 | T | Turn the radial preview or selected group by 15° |
 | M | Move the selection. Click the new attachment point. |
-| Delete or the X on a row | Remove the part or group. Removal of a tank also removes its attached groups. |
+| Delete or the X that appears when you point at a row | Remove the part or group. Removal of a tank also removes its attached groups. |
 | Backspace | Remove the last row |
 | Ctrl+Z or U | Undo an edit |
 | Esc | Cancel placement or clear the selection. With no selection, exit. |
@@ -87,6 +89,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
 | G | Switch automatic ascent guidance on or off |
 | M | Switch between the vehicle and the orbital map |
+| Hold Tab | Show flight data and key controls. On the map, also show the color key. |
 | Right drag or mouse wheel | Rotate the view or change the zoom |
 | , or . | Decrease or increase time acceleration from 1× to 200× |
 | / | Return to normal speed |
