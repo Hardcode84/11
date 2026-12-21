@@ -232,6 +232,18 @@ fn offsets(p: *Part, b: *Body, rot: *Rotation) -> unit {
     p -> rx = dot(x, y, rot -> c, rot -> s);
     p -> ry = cross(x, y, rot -> c, rot -> s);
 }
+fn dragArea(kind: i32, deployed: bool, v: f64) -> f64 {
+    if kind == pod {
+        return 0.65f64;
+    }
+    if kind == solid {
+        return 0.27f64;
+    }
+    if kind == chute && deployed {
+        return 1100f64 / (1f64 + sq(v / 14f64));
+    }
+    return 0.04f64;
+}
 fn forces(w: *World, id: i32) -> bool {
     var b: *Body = &w -> bodies[id as usize];
     var r: f64 = norm(b -> x, b -> y);
@@ -283,16 +295,7 @@ fn forces(w: *World, id: i32) -> bool {
             var vx: f64 = b -> vx + b -> spin * p -> ry;
             var vy: f64 = b -> vy - b -> spin * p -> rx;
             var v: f64 = norm(vx, vy);
-            var area: f64 = 0.04f64;
-            if p -> kind == pod {
-                area = 0.65f64;
-            }
-            if p -> kind == solid {
-                area = 0.27f64;
-            }
-            if p -> kind == chute && w -> deployed {
-                area = 1100f64 / (1f64 + sq(v / 14f64));
-            }
+            var area: f64 = dragArea(p -> kind, w -> deployed, v);
             var drag: f64 = -0.5f64 * (rho * (v * area));
             p -> fx = p -> fx + drag * vx;
             p -> fy = p -> fy + drag * vy;
@@ -449,21 +452,21 @@ fn touchdown(w: *World, id: i32, hit: *Contact) -> unit {
     impulse(b, b -> x + hit -> x, b -> y + hit -> y, struck -> fx, struck -> fy);
     b -> grounded = true;
 }
+fn boostersBurning(w: *World) -> bool {
+    var i: i32 = 0i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        if p -> body == 0i32 && p -> kind == solid && p -> fuel > 0f64 {
+            return true;
+        }
+        i = i + 1i32;
+    }
+    return false;
+}
 fn guidance(w: *World) -> unit {
     var b: *Body = &w -> bodies[0usize];
-    if w -> boosters > 0i32 {
-        var fueled: bool = false;
-        var i: i32 = 0i32;
-        while i < w -> n {
-            var p: *Part = &w -> parts[i as usize];
-            i = i + 1i32;
-            if p -> body == 0i32 && p -> kind == solid && p -> fuel > 0f64 {
-                fueled = true;
-            }
-        }
-        if !fueled {
-            stageVehicle(w);
-        }
+    if w -> boosters > 0i32 && !boostersBurning(w) {
+        stageVehicle(w);
     }
     if w -> engine < 0i32 {
         w -> pilot = false;
@@ -514,6 +517,53 @@ fn guidance(w: *World) -> unit {
         w -> throttle = 0.1f32;
     }
 }
+fn contactTime(w: *World, id: i32, t: f64) -> f64 {
+    var b: *Body = &w -> bodies[id as usize];
+    if altitude(b) < 120f32 + speed(b) * t as f32 {
+        var old: Body = *b;
+        var hit: Contact = uninit;
+        advance(b, t);
+        ground(w, id, &hit);
+        if hit.gap <= 0f32 {
+            var lo: f64 = 0f64;
+            var hi: f64 = t;
+            var j: i32 = 0i32;
+            while j < 26i32 {
+                var mid: f64 = (lo + hi) / 2f64;
+                *b = old;
+                advance(b, mid);
+                ground(w, id, &hit);
+                if hit.gap > 0f32 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+                j = j + 1i32;
+            }
+            t = hi;
+        }
+        * b = old;
+    }
+    return t;
+}
+fn advanceBody(w: *World, id: i32, t: f64) -> unit {
+    var b: *Body = &w -> bodies[id as usize];
+    if !b -> grounded {
+        if freeArc(w, id, t as f32) {
+            coast(b, t);
+        } else {
+            advance(b, t);
+            drain(w, id, t);
+        }
+        if altitude(b) < 120f32 + speed(b) * t as f32 {
+            var hit: Contact = uninit;
+            ground(w, id, &hit);
+            if hit.gap <= 0.0000001f32 {
+                touchdown(w, id, &hit);
+            }
+        }
+    }
+}
 fn tick(w: *World, dt: f64) -> unit {
     if w -> pilot {
         guidance(w);
@@ -541,52 +591,13 @@ fn tick(w: *World, dt: f64) -> unit {
                 if forces(w, id) {
                     broken = true;
                 }
-                if altitude(b) < 120f32 + speed(b) * t as f32 {
-                    var old: Body = *b;
-                    var hit: Contact = uninit;
-                    advance(b, t);
-                    ground(w, id, &hit);
-                    if hit.gap <= 0f32 {
-                        var lo: f64 = 0f64;
-                        var hi: f64 = t;
-                        var j: i32 = 0i32;
-                        while j < 26i32 {
-                            var mid: f64 = (lo + hi) / 2f64;
-                            *b = old;
-                            advance(b, mid);
-                            ground(w, id, &hit);
-                            if hit.gap > 0f32 {
-                                lo = mid;
-                            } else {
-                                hi = mid;
-                            }
-                            j = j + 1i32;
-                        }
-                        t = hi;
-                    }
-                    * b = old;
-                }
+                t = contactTime(w, id, t);
             }
             id = id + 1i32;
         }
         id = 0i32;
         while id < w -> nb {
-            var b: *Body = &w -> bodies[id as usize];
-            if !b -> grounded {
-                if freeArc(w, id, t as f32) {
-                    coast(b, t);
-                } else {
-                    advance(b, t);
-                    drain(w, id, t);
-                }
-                if altitude(b) < 120f32 + speed(b) * t as f32 {
-                    var hit: Contact = uninit;
-                    ground(w, id, &hit);
-                    if hit.gap <= 0.0000001f32 {
-                        touchdown(w, id, &hit);
-                    }
-                }
-            }
+            advanceBody(w, id, t);
             id = id + 1i32;
         }
         w -> elapsed = w -> elapsed + t;

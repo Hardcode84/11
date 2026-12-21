@@ -87,3 +87,15 @@ make smoke
 ```
 
 The shader build runs the Vulkan 1.2 validator on both modules.
+
+## Commit checks
+
+Install pre-commit 4 or later. Run these commands once in each checkout.
+
+```sh
+make bootstrap
+pre-commit install
+pre-commit run --all-files
+```
+
+The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `src/platform.crs`, `src/files.crs` and `src/renderer.crs`. If a hook changes a file, check the change and stage the file again.
