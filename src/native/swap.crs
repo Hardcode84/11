@@ -1,0 +1,274 @@
+record Dimensions {
+    extent: VkExtent2D;
+    viewport: VkViewport;
+    caps: VkSurfaceCapabilitiesKHR;
+}
+opaque;
+fn drawable(size: read Dimensions) -> bool {
+    return size.extent.width != 0u32 && size.extent.height != 0u32;
+}
+fn measure(win: read Window, dev: read Device, surface: read Surface) -> Result!(
+    Dimensions,
+    Failure
+) {
+    var size: Dimensions = uninit;
+    clear(&size as *u8, sizeof(Dimensions));
+    var caps: VkSurfaceCapabilitiesKHR = uninit;
+    var status: i32 = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+        dev.gpu,
+        surface.ptr,
+        &caps
+    );
+    if status != 0i32 {
+        return err!(Dimensions, Failure)(
+            failure("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", status)
+        );
+    }
+    size.extent = caps.currentExtent;
+    if size.extent.width == ~0u32 {
+        var w: i32 = uninit;
+        var ht: i32 = uninit;
+        if !SDL_GetWindowSizeInPixels(win.ptr, &w, &ht) {
+            return err!(Dimensions, Failure)(sdlFailure("SDL_GetWindowSizeInPixels"));
+        }
+        size.extent.width = w as u32;
+        size.extent.height = ht as u32;
+    }
+    if size.extent.width == 0u32 || size.extent.height == 0u32 {
+        return ok!(Dimensions, Failure)(move size);
+    }
+    var x: f32 = size.extent.width as f32;
+    var y: f32 = size.extent.height as f32;
+    var scale: f32 = min(x / 1280f32, y / 800f32);
+    size.viewport = make VkViewport {
+        x: (x - 1280f32 * scale) * 0.5f32,
+        y: (y - 800f32 * scale) * 0.5f32,
+        width: 1280f32 * scale,
+        height: 800f32 * scale,
+        minDepth: 0f32,
+        maxDepth: 1f32
+    };
+    size.caps = caps;
+    return ok!(Dimensions, Failure)(move size);
+}
+resource Chain {
+    device: *u8;
+    ptr: *u8;
+    format: u32;
+    size: Dimensions;
+}
+opaque drop destroyChain;
+fn destroyChain(obj: mut Chain) -> unit {
+    vkDestroySwapchainKHR(obj.device, obj.ptr, null(*u8));
+}
+fn newChain(dev: read Device, surface: read Surface, size: read Dimensions) -> Result!(
+    Chain,
+    Failure
+) {
+    var caps: VkSurfaceCapabilitiesKHR = size.caps;
+    var result: *u8 = uninit;
+    var n: u32 = uninit;
+    var status: i32 = vkGetPhysicalDeviceSurfaceFormatsKHR(
+        dev.gpu,
+        surface.ptr,
+        &n,
+        null(*VkSurfaceFormatKHR)
+    );
+    if status != 0i32 {
+        return err!(Chain, Failure)(failure("vkGetPhysicalDeviceSurfaceFormatsKHR", status));
+    }
+    let value(entries) = array(n, sizeof(VkSurfaceFormatKHR)) else error(e) {
+        return err!(Chain, Failure)(move e);
+    }
+    var formats: *VkSurfaceFormatKHR = entries.ptr as *VkSurfaceFormatKHR;
+    status = vkGetPhysicalDeviceSurfaceFormatsKHR(dev.gpu, surface.ptr, &n, formats);
+    if status != 0i32 {
+        return err!(Chain, Failure)(failure("vkGetPhysicalDeviceSurfaceFormatsKHR", status));
+    }
+    var i: u32 = 0u32;
+    while i < n && formats[i as usize].format != VK_FORMAT_B8G8R8A8_UNORM && formats[i as usize].format != VK_FORMAT_R8G8B8A8_UNORM {
+        i = i + 1u32;
+    }
+    if i == n {
+        return err!(Chain, Failure)(
+            failure("Vulkan requires an RGBA8 or BGRA8 UNORM surface", 0i32)
+        );
+    }
+    var surfaceFmt: VkSurfaceFormatKHR = formats[i as usize];
+
+    var info: VkSwapchainCreateInfoKHR = uninit;
+    clear(&info as *u8, sizeof(VkSwapchainCreateInfoKHR));
+    info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    info.surface = surface.ptr;
+    info.minImageCount = caps.minImageCount;
+    info.imageFormat = surfaceFmt.format;
+    info.imageColorSpace = surfaceFmt.colorSpace;
+    info.imageExtent = size.extent;
+    info.imageArrayLayers = 1u32;
+    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    info.preTransform = caps.currentTransform;
+    info.compositeAlpha = caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha;
+    info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    info.clipped = 1u32;
+
+    status = vkCreateSwapchainKHR(dev.ptr, &info, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Chain, Failure)(failure("vkCreateSwapchainKHR", status));
+    }
+    return ok!(Chain, Failure)(
+        make Chain {
+            device: dev.ptr,
+            ptr: result,
+            format: surfaceFmt.format,
+            size: size
+        }
+    );
+}
+fn depthImage(dev: read Device, size: read Dimensions) -> Result!(Image, Failure) {
+    var result: *u8 = uninit;
+    var di: VkImageCreateInfo = uninit;
+    clear(&di as *u8, sizeof(VkImageCreateInfo));
+    di.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    di.imageType = VK_IMAGE_TYPE_2D;
+    di.format = VK_FORMAT_D32_SFLOAT;
+    di.extent = make VkExtent3D {
+        width: size.extent.width,
+        height: size.extent.height,
+        depth: 1u32
+    };
+    di.mipLevels = 1u32;
+    di.arrayLayers = 1u32;
+    di.samples = 1u32;
+    di.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+
+    var status: i32 = vkCreateImage(dev.ptr, &di, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Image, Failure)(failure("vkCreateImage", status));
+    }
+    return ok!(Image, Failure)(
+        make Image {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}
+
+fn depthMemory(dev: read Device, image: read Image) -> Result!(Memory, Failure) {
+    var req: VkMemoryRequirements = uninit;
+    vkGetImageMemoryRequirements(dev.ptr, image.ptr, &req);
+    return allocate(read dev, &req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+}
+fn depthView(dev: read Device, image: read Image, mem: read Memory) -> Result!(
+    ImageView,
+    Failure
+) {
+    var status: i32 = vkBindImageMemory(dev.ptr, image.ptr, mem.ptr, 0u64);
+    if status != 0i32 {
+        return err!(ImageView, Failure)(failure("vkBindImageMemory", status));
+    }
+    return view(read dev, image.ptr, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT);
+}
+resource Framebuffer {
+    device: *u8;
+    ptr: *u8;
+}
+opaque drop destroyFramebuffer;
+fn destroyFramebuffer(obj: mut Framebuffer) -> unit {
+    vkDestroyFramebuffer(obj.device, obj.ptr, null(*u8));
+}
+resource Targets {
+    storage: Bytes;
+    ptr: *Target;
+    count: u32;
+}
+opaque drop destroyTargets;
+fn destroyTargets(obj: mut Targets) -> unit {
+    while obj.count > 0u32 {
+        obj.count = obj.count - 1u32;
+        var item: Target = move obj.ptr[obj.count as usize];
+        drop item;
+    }
+}
+fn createFramebuffer(
+    dev: read Device,
+    chain: read Chain,
+    pass: read Pass,
+    color: read ImageView,
+    depth: read ImageView
+) -> Result!(Framebuffer, Failure) {
+    var result: *u8 = uninit;
+    var targets: [*u8; 2] = make [*u8; 2] {
+        color.ptr,
+        depth.ptr
+    };
+    var fi: VkFramebufferCreateInfo = uninit;
+    clear(&fi as *u8, sizeof(VkFramebufferCreateInfo));
+    fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fi.renderPass = pass.ptr;
+    fi.attachmentCount = 2u32;
+    fi.pAttachments = &targets[0usize];
+    fi.width = chain.size.extent.width;
+    fi.height = chain.size.extent.height;
+    fi.layers = 1u32;
+
+    var status: i32 = vkCreateFramebuffer(dev.ptr, &fi, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Framebuffer, Failure)(failure("vkCreateFramebuffer", status));
+    }
+    return ok!(Framebuffer, Failure)(
+        make Framebuffer {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}
+fn newTargets(dev: read Device, chain: read Chain, pass: read Pass, depth: read ImageView) -> Result!(
+    Targets,
+    Failure
+) {
+    var count: u32 = 0u32;
+    var status: i32 = vkGetSwapchainImagesKHR(dev.ptr, chain.ptr, &count, null(**u8));
+    if status != 0i32 {
+        return err!(Targets, Failure)(failure("vkGetSwapchainImagesKHR", status));
+    }
+    let value(images) = array(count, sizeof(*u8)) else error(e) {
+        return err!(Targets, Failure)(move e);
+    }
+    var handles: **u8 = images.ptr as **u8;
+    status = vkGetSwapchainImagesKHR(dev.ptr, chain.ptr, &count, handles);
+    if status != 0i32 {
+        return err!(Targets, Failure)(failure("vkGetSwapchainImagesKHR", status));
+    }
+    let value(storage) = array(count, sizeof(Target)) else error(e) {
+        return err!(Targets, Failure)(move e);
+    }
+    var ptr: *Target = storage.ptr as *Target;
+    var targets: Targets = make Targets {
+        storage: move storage,
+        ptr: ptr,
+        count: 0u32
+    };
+    while targets.count < count {
+        var i: usize = targets.count as usize;
+        let value(color) = view(
+            read dev,
+            handles[i],
+            chain.format,
+            VK_IMAGE_ASPECT_COLOR_BIT
+        ) else error(e) {
+            return err!(Targets, Failure)(move e);
+        }
+        let value(item) = newTarget(read dev, read chain, read pass, read depth, move color) else error(
+            e
+        ) {
+            return err!(Targets, Failure)(move e);
+        }
+        var slot: *Target = &targets.ptr[i];
+        *slot = move item;
+        targets.count = targets.count + 1u32;
+    }
+    return ok!(Targets, Failure)(move targets);
+}
+fn chainFormat(chain: read Chain) -> u32 {
+    return chain.format;
+}

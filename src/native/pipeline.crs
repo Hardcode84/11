@@ -1,0 +1,237 @@
+fn view(dev: read Device, image: *u8, format: u32, aspect: u32) -> Result!(ImageView, Failure) {
+    var info: VkImageViewCreateInfo = uninit;
+    clear(&info as *u8, sizeof(VkImageViewCreateInfo));
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    info.image = image;
+    info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    info.format = format;
+    info.subresourceRange = make VkImageSubresourceRange {
+        aspectMask: aspect,
+        baseMipLevel: 0u32,
+        levelCount: 1u32,
+        baseArrayLayer: 0u32,
+        layerCount: 1u32
+    };
+
+    var result: *u8 = uninit;
+    var status: i32 = vkCreateImageView(dev.ptr, &info, null(*u8), &result);
+    if status != 0i32 {
+        return err!(ImageView, Failure)(failure("vkCreateImageView", status));
+    }
+    return ok!(ImageView, Failure)(
+        make ImageView {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}
+fn shader(dev: read Device, path: *u8) -> Result!(Shader, Failure) {
+    let value(bytes) = shaderBytes(path) else error(e) {
+        return err!(Shader, Failure)(move e);
+    }
+
+    var code: *u32 = bytes.ptr as *u32;
+    var size: usize = bytes.size;
+    if size < 20usize || size % 4usize != 0usize || code[0usize] != 0x07230203u32 {
+        return err!(Shader, Failure)(failure("Invalid SPIR-V module", 0i32));
+    }
+    var info: VkShaderModuleCreateInfo = uninit;
+    clear(&info as *u8, sizeof(VkShaderModuleCreateInfo));
+    info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    info.codeSize = size;
+    info.pCode = code;
+
+    var module: *u8 = uninit;
+    var status: i32 = vkCreateShaderModule(dev.ptr, &info, null(*u8), &module);
+    if status != 0i32 {
+        return err!(Shader, Failure)(failure("vkCreateShaderModule", status));
+    }
+    return ok!(Shader, Failure)(
+        make Shader {
+            device: dev.ptr,
+            ptr: module
+        }
+    );
+}
+fn newPass(dev: read Device, format: u32) -> Result!(Pass, Failure) {
+    var result: *u8 = uninit;
+    var attachments: [VkAttachmentDescription; 2] = uninit;
+    clear(&attachments as *u8, sizeof([VkAttachmentDescription; 2]));
+    attachments[0usize].format = format;
+    attachments[0usize].samples = 1u32;
+    attachments[0usize].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachments[0usize].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachments[0usize].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    attachments[1usize].format = VK_FORMAT_D32_SFLOAT;
+    attachments[1usize].samples = 1u32;
+    attachments[1usize].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachments[1usize].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachments[1usize].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    var color: VkAttachmentReference = uninit;
+    clear(&color as *u8, sizeof(VkAttachmentReference));
+    color.attachment = 0u32;
+    color.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    var z: VkAttachmentReference = uninit;
+    clear(&z as *u8, sizeof(VkAttachmentReference));
+    z.attachment = 1u32;
+    z.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    var subpass: VkSubpassDescription = uninit;
+    clear(&subpass as *u8, sizeof(VkSubpassDescription));
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1u32;
+    subpass.pColorAttachments = &color;
+    subpass.pDepthStencilAttachment = &z;
+
+    var rp: VkRenderPassCreateInfo = uninit;
+    clear(&rp as *u8, sizeof(VkRenderPassCreateInfo));
+    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rp.attachmentCount = 2u32;
+    rp.pAttachments = &attachments[0usize];
+    rp.subpassCount = 1u32;
+    rp.pSubpasses = &subpass;
+
+    var status: i32 = vkCreateRenderPass(dev.ptr, &rp, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Pass, Failure)(failure("vkCreateRenderPass", status));
+    }
+    return ok!(Pass, Failure)(
+        make Pass {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}
+fn createPipeline(
+    dev: read Device,
+    layout: read Layout,
+    pass: read Pass,
+    vs: read Shader,
+    fs: read Shader
+) -> Result!(Pipeline, Failure) {
+    var result: *u8 = uninit;
+    var shaders: [VkPipelineShaderStageCreateInfo; 2] = uninit;
+    clear(&shaders as *u8, sizeof([VkPipelineShaderStageCreateInfo; 2]));
+    shaders[0usize].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shaders[0usize].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    shaders[0usize].module = vs.ptr;
+    shaders[0usize].pName = "main";
+    shaders[1usize].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shaders[1usize].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    shaders[1usize].module = fs.ptr;
+    shaders[1usize].pName = "main";
+
+    var binding: VkVertexInputBindingDescription = uninit;
+    clear(&binding as *u8, sizeof(VkVertexInputBindingDescription));
+    binding.binding = 0u32;
+    binding.stride = sizeof(Vertex) as u32;
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+    var attrs: [VkVertexInputAttributeDescription; 3] = uninit;
+    clear(&attrs as *u8, sizeof([VkVertexInputAttributeDescription; 3]));
+    attrs[0usize].location = 0u32;
+    attrs[0usize].binding = 0u32;
+    attrs[0usize].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attrs[0usize].offset = 0u32;
+    attrs[1usize].location = 1u32;
+    attrs[1usize].binding = 0u32;
+    attrs[1usize].format = VK_FORMAT_R32_UINT;
+    attrs[1usize].offset = 12u32;
+    attrs[2usize].location = 2u32;
+    attrs[2usize].binding = 0u32;
+    attrs[2usize].format = VK_FORMAT_R32_SFLOAT;
+    attrs[2usize].offset = 16u32;
+
+    var inputs: VkPipelineVertexInputStateCreateInfo = uninit;
+    clear(&inputs as *u8, sizeof(VkPipelineVertexInputStateCreateInfo));
+    inputs.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    inputs.vertexBindingDescriptionCount = 1u32;
+    inputs.pVertexBindingDescriptions = &binding;
+    inputs.vertexAttributeDescriptionCount = 3u32;
+    inputs.pVertexAttributeDescriptions = &attrs[0usize];
+
+    var ia: VkPipelineInputAssemblyStateCreateInfo = uninit;
+    clear(&ia as *u8, sizeof(VkPipelineInputAssemblyStateCreateInfo));
+    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    var vp: VkPipelineViewportStateCreateInfo = uninit;
+    clear(&vp as *u8, sizeof(VkPipelineViewportStateCreateInfo));
+    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    vp.viewportCount = 1u32;
+    vp.scissorCount = 1u32;
+
+    var raster: VkPipelineRasterizationStateCreateInfo = uninit;
+    clear(&raster as *u8, sizeof(VkPipelineRasterizationStateCreateInfo));
+    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.lineWidth = 1f32;
+
+    var ms: VkPipelineMultisampleStateCreateInfo = uninit;
+    clear(&ms as *u8, sizeof(VkPipelineMultisampleStateCreateInfo));
+    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    ms.rasterizationSamples = 1u32;
+
+    var ds: VkPipelineDepthStencilStateCreateInfo = uninit;
+    clear(&ds as *u8, sizeof(VkPipelineDepthStencilStateCreateInfo));
+    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    ds.depthTestEnable = 1u32;
+    ds.depthWriteEnable = 1u32;
+    ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+
+    var blend: VkPipelineColorBlendAttachmentState = uninit;
+    clear(&blend as *u8, sizeof(VkPipelineColorBlendAttachmentState));
+    blend.colorWriteMask = 15u32;
+
+    var bs: VkPipelineColorBlendStateCreateInfo = uninit;
+    clear(&bs as *u8, sizeof(VkPipelineColorBlendStateCreateInfo));
+    bs.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    bs.attachmentCount = 1u32;
+    bs.pAttachments = &blend;
+
+    var dyn: [u32; 2] = uninit;
+    clear(&dyn as *u8, sizeof([u32; 2]));
+    dyn[0usize] = VK_DYNAMIC_STATE_VIEWPORT;
+    dyn[1usize] = VK_DYNAMIC_STATE_SCISSOR;
+    var dynamic: VkPipelineDynamicStateCreateInfo = uninit;
+    clear(&dynamic as *u8, sizeof(VkPipelineDynamicStateCreateInfo));
+    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamic.dynamicStateCount = 2u32;
+    dynamic.pDynamicStates = &dyn[0usize];
+
+    var info: VkGraphicsPipelineCreateInfo = uninit;
+    clear(&info as *u8, sizeof(VkGraphicsPipelineCreateInfo));
+    info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    info.stageCount = 2u32;
+    info.pStages = &shaders[0usize];
+    info.pVertexInputState = &inputs;
+    info.pInputAssemblyState = &ia;
+    info.pViewportState = &vp;
+    info.pRasterizationState = &raster;
+    info.pMultisampleState = &ms;
+    info.pDepthStencilState = &ds;
+    info.pColorBlendState = &bs;
+    info.pDynamicState = &dynamic;
+    info.layout = layout.ptr;
+    info.renderPass = pass.ptr;
+
+    var status: i32 = vkCreateGraphicsPipelines(
+        dev.ptr,
+        null(*u8),
+        1u32,
+        &info,
+        null(*u8),
+        &result
+    );
+    if status != 0i32 {
+        return err!(Pipeline, Failure)(failure("vkCreateGraphicsPipelines", status));
+    }
+    return ok!(Pipeline, Failure)(
+        make Pipeline {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}

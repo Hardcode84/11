@@ -1,703 +1,199 @@
-fn allocate(h: *Host, req: *VkMemoryRequirements, flags: u32) -> *u8 {
-    var props: VkPhysicalDeviceMemoryProperties = uninit;
-    vkGetPhysicalDeviceMemoryProperties(h -> gpu, &props);
-    var i: u32 = 0u32;
-    while i < props.memoryTypeCount {
-        if (req -> memoryTypeBits & (1u32 << i)) != 0u32 && (
-            props.memoryTypes[i as usize].propertyFlags & flags
-        ) == flags {
-            break;
-        }
-        i = i + 1u32;
-    }
-    if i == props.memoryTypeCount {
-        fail("Vulkan memory type unavailable");
-    }
-    var info: VkMemoryAllocateInfo = uninit;
-    clear(&info as *u8, sizeof(VkMemoryAllocateInfo));
-    info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    info.allocationSize = req -> size;
-    info.memoryTypeIndex = i;
-
-    var result: *u8 = uninit;
-    check(
-        vkAllocateMemory(h -> device, &info, null(*u8), &result),
-        "vkAllocateMemory"
-    );
-    return result;
+const vertexCount: usize = 600000usize;
+fn vertexBytes() -> u64 {
+    return vertexCount as u64 * sizeof(Vertex) as u64;
 }
-fn view(h: *Host, image: *u8, format: u32, aspect: u32) -> *u8 {
-    var info: VkImageViewCreateInfo = uninit;
-    clear(&info as *u8, sizeof(VkImageViewCreateInfo));
-    info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    info.image = image;
-    info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    info.format = format;
-    info.subresourceRange = make VkImageSubresourceRange {
-        aspectMask: aspect,
-        baseMipLevel: 0u32,
-        levelCount: 1u32,
-        baseArrayLayer: 0u32,
-        layerCount: 1u32
+
+record Host {
+    resize: bool;
+    mx: f32;
+    my: f32;
+    wheel: i32;
+    drag: i32;
+}
+fn newHost() -> Host {
+    return make Host {
+        resize: false,
+        mx: 0f32,
+        my: 0f32,
+        wheel: 0i32,
+        drag: 0i32
     };
-
-    var result: *u8 = uninit;
-    check(
-        vkCreateImageView(h -> device, &info, null(*u8), &result),
-        "vkCreateImageView"
-    );
-    return result;
 }
-fn shader(h: *Host, path: *u8) -> *u8 {
-    var size: usize = uninit;
-    var dir: *u8 = basePath();
-    if dir == null(*u8) {
-        fail(SDL_GetError());
-    }
-    var file: *u8 = join(dir, path);
-    var code: *u32 = loadFile(file, &size) as *u32;
-    free(file);
-    if code == null(*u32) {
-        fail(SDL_GetError());
-    }
-    if size < 20usize || size % 4usize != 0usize || code[0usize] != 0x07230203u32 {
-        fail("Invalid SPIR-V module");
-    }
-    var info: VkShaderModuleCreateInfo = uninit;
-    clear(&info as *u8, sizeof(VkShaderModuleCreateInfo));
-    info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    info.codeSize = size;
-    info.pCode = code;
-
-    var module: *u8 = uninit;
-    check(
-        vkCreateShaderModule(h -> device, &info, null(*u8), &module),
-        "vkCreateShaderModule"
-    );
-    free(code as *u8);
-    return module;
+record Canvas {
+    memory: Memory;
+    buffer: Buffer;
+    mapping: Mapping;
+    n: usize;
+    layer: f32;
+    h: Host;
 }
-fn createPipeline(h: *Host, format: u32) -> unit {
-    var attachments: [VkAttachmentDescription; 2] = uninit;
-    clear(&attachments as *u8, sizeof([VkAttachmentDescription; 2]));
-    attachments[0usize].format = format;
-    attachments[0usize].samples = 1u32;
-    attachments[0usize].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachments[0usize].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachments[0usize].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    attachments[1usize].format = VK_FORMAT_D32_SFLOAT;
-    attachments[1usize].samples = 1u32;
-    attachments[1usize].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachments[1usize].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachments[1usize].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-
-    var color: VkAttachmentReference = uninit;
-    clear(&color as *u8, sizeof(VkAttachmentReference));
-    color.attachment = 0u32;
-    color.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-    var z: VkAttachmentReference = uninit;
-    clear(&z as *u8, sizeof(VkAttachmentReference));
-    z.attachment = 1u32;
-    z.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-
-    var subpass: VkSubpassDescription = uninit;
-    clear(&subpass as *u8, sizeof(VkSubpassDescription));
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1u32;
-    subpass.pColorAttachments = &color;
-    subpass.pDepthStencilAttachment = &z;
-
-    var rp: VkRenderPassCreateInfo = uninit;
-    clear(&rp as *u8, sizeof(VkRenderPassCreateInfo));
-    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    rp.attachmentCount = 2u32;
-    rp.pAttachments = &attachments[0usize];
-    rp.subpassCount = 1u32;
-    rp.pSubpasses = &subpass;
-
-    check(
-        vkCreateRenderPass(h -> device, &rp, null(*u8), &h -> pass),
-        "vkCreateRenderPass"
-    );
-    var vs: *u8 = shader(h, "shaders/vert.spv");
-    var fs: *u8 = shader(h, "shaders/frag.spv");
-    var shaders: [VkPipelineShaderStageCreateInfo; 2] = uninit;
-    clear(&shaders as *u8, sizeof([VkPipelineShaderStageCreateInfo; 2]));
-    shaders[0usize].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    shaders[0usize].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    shaders[0usize].module = vs;
-    shaders[0usize].pName = "main";
-    shaders[1usize].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    shaders[1usize].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    shaders[1usize].module = fs;
-    shaders[1usize].pName = "main";
-
-    var binding: VkVertexInputBindingDescription = uninit;
-    clear(&binding as *u8, sizeof(VkVertexInputBindingDescription));
-    binding.binding = 0u32;
-    binding.stride = 20u32;
-    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-
-    var attrs: [VkVertexInputAttributeDescription; 3] = uninit;
-    clear(&attrs as *u8, sizeof([VkVertexInputAttributeDescription; 3]));
-    attrs[0usize].location = 0u32;
-    attrs[0usize].binding = 0u32;
-    attrs[0usize].format = VK_FORMAT_R32G32B32_SFLOAT;
-    attrs[0usize].offset = 0u32;
-    attrs[1usize].location = 1u32;
-    attrs[1usize].binding = 0u32;
-    attrs[1usize].format = VK_FORMAT_R32_UINT;
-    attrs[1usize].offset = 12u32;
-    attrs[2usize].location = 2u32;
-    attrs[2usize].binding = 0u32;
-    attrs[2usize].format = VK_FORMAT_R32_SFLOAT;
-    attrs[2usize].offset = 16u32;
-
-    var inputs: VkPipelineVertexInputStateCreateInfo = uninit;
-    clear(&inputs as *u8, sizeof(VkPipelineVertexInputStateCreateInfo));
-    inputs.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    inputs.vertexBindingDescriptionCount = 1u32;
-    inputs.pVertexBindingDescriptions = &binding;
-    inputs.vertexAttributeDescriptionCount = 3u32;
-    inputs.pVertexAttributeDescriptions = &attrs[0usize];
-
-    var ia: VkPipelineInputAssemblyStateCreateInfo = uninit;
-    clear(&ia as *u8, sizeof(VkPipelineInputAssemblyStateCreateInfo));
-    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
-    var vp: VkPipelineViewportStateCreateInfo = uninit;
-    clear(&vp as *u8, sizeof(VkPipelineViewportStateCreateInfo));
-    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-    vp.viewportCount = 1u32;
-    vp.scissorCount = 1u32;
-
-    var raster: VkPipelineRasterizationStateCreateInfo = uninit;
-    clear(&raster as *u8, sizeof(VkPipelineRasterizationStateCreateInfo));
-    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.lineWidth = 1f32;
-
-    var ms: VkPipelineMultisampleStateCreateInfo = uninit;
-    clear(&ms as *u8, sizeof(VkPipelineMultisampleStateCreateInfo));
-    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    ms.rasterizationSamples = 1u32;
-
-    var ds: VkPipelineDepthStencilStateCreateInfo = uninit;
-    clear(&ds as *u8, sizeof(VkPipelineDepthStencilStateCreateInfo));
-    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    ds.depthTestEnable = 1u32;
-    ds.depthWriteEnable = 1u32;
-    ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-
-    var blend: VkPipelineColorBlendAttachmentState = uninit;
-    clear(&blend as *u8, sizeof(VkPipelineColorBlendAttachmentState));
-    blend.colorWriteMask = 15u32;
-
-    var bs: VkPipelineColorBlendStateCreateInfo = uninit;
-    clear(&bs as *u8, sizeof(VkPipelineColorBlendStateCreateInfo));
-    bs.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    bs.attachmentCount = 1u32;
-    bs.pAttachments = &blend;
-
-    var dyn: [u32; 2] = uninit;
-    clear(&dyn as *u8, sizeof([u32; 2]));
-    dyn[0usize] = VK_DYNAMIC_STATE_VIEWPORT;
-    dyn[1usize] = VK_DYNAMIC_STATE_SCISSOR;
-    var dynamic: VkPipelineDynamicStateCreateInfo = uninit;
-    clear(&dynamic as *u8, sizeof(VkPipelineDynamicStateCreateInfo));
-    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic.dynamicStateCount = 2u32;
-    dynamic.pDynamicStates = &dyn[0usize];
-
-    var info: VkGraphicsPipelineCreateInfo = uninit;
-    clear(&info as *u8, sizeof(VkGraphicsPipelineCreateInfo));
-    info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    info.stageCount = 2u32;
-    info.pStages = &shaders[0usize];
-    info.pVertexInputState = &inputs;
-    info.pInputAssemblyState = &ia;
-    info.pViewportState = &vp;
-    info.pRasterizationState = &raster;
-    info.pMultisampleState = &ms;
-    info.pDepthStencilState = &ds;
-    info.pColorBlendState = &bs;
-    info.pDynamicState = &dynamic;
-    info.layout = h -> layout;
-    info.renderPass = h -> pass;
-
-    check(
-        vkCreateGraphicsPipelines(
-            h -> device,
-            null(*u8),
-            1u32,
-            &info,
-            null(*u8),
-            &h -> pipeline
-        ),
-        "vkCreateGraphicsPipelines"
-    );
-    vkDestroyShaderModule(h -> device, vs, null(*u8));
-    vkDestroyShaderModule(h -> device, fs, null(*u8));
+record Graphics {
+    video: Video;
+    window: Window;
+    instance: Instance;
+    surface: Surface;
+    dev: Device;
+    layout: Layout;
+    canvas: Canvas;
+    commands: Commands;
+    available: Semaphore;
+    fence: Fence;
 }
-fn discardSwap(h: *Host) -> unit {
-    if h -> swap == null(*u8) {
-        return;
+record Target {
+    rendered: Semaphore;
+    color: ImageView;
+    targetFrame: Framebuffer;
+}
+fn newTarget(
+    dev: read Device,
+    chain: read Chain,
+    pass: read Pass,
+    depth: read ImageView,
+    color: ImageView
+) -> Result!(Target, Failure) {
+    let value(rendered) = semaphore(read dev) else error(e) {
+        return err!(Target, Failure)(move e);
     }
-    check(vkDeviceWaitIdle(h -> device), "vkDeviceWaitIdle");
-    var i: u32 = 0u32;
-    while i < h -> count {
-        vkDestroyFramebuffer(h -> device, h -> frames[i as usize], null(*u8));
-        vkDestroyImageView(h -> device, h -> views[i as usize], null(*u8));
-        vkDestroySemaphore(h -> device, h -> rendered[i as usize], null(*u8));
-        i = i + 1u32;
+    let value(targetFrame) = createFramebuffer(
+        read dev,
+        read chain,
+        read pass,
+        read color,
+        read depth
+    ) else error(e) {
+        return err!(Target, Failure)(move e);
     }
-    free(h -> frames as *u8);
-    free(h -> views as *u8);
-    free(h -> rendered as *u8);
-    vkDestroyPipeline(h -> device, h -> pipeline, null(*u8));
-    vkDestroyRenderPass(h -> device, h -> pass, null(*u8));
-    vkDestroyImageView(h -> device, h -> depthView, null(*u8));
-    vkDestroyImage(h -> device, h -> depth, null(*u8));
-    vkFreeMemory(h -> device, h -> depthMem, null(*u8));
-    vkDestroySwapchainKHR(h -> device, h -> swap, null(*u8));
-    h -> swap = null(*u8);
-}
-fn semaphore(h: *Host) -> *u8 {
-    var info: VkSemaphoreCreateInfo = uninit;
-    clear(&info as *u8, sizeof(VkSemaphoreCreateInfo));
-    info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-
-    var result: *u8 = uninit;
-    check(
-        vkCreateSemaphore(h -> device, &info, null(*u8), &result),
-        "vkCreateSemaphore"
-    );
-    return result;
-}
-fn configure(h: *Host) -> bool {
-    var caps: VkSurfaceCapabilitiesKHR = uninit;
-    check(
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(h -> gpu, h -> surface, &caps),
-        "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"
-    );
-    h -> extent = caps.currentExtent;
-    if h -> extent.width == ~0u32 {
-        var w: i32 = uninit;
-        var ht: i32 = uninit;
-        if !SDL_GetWindowSizeInPixels(h -> window, &w, &ht) {
-            fail(SDL_GetError());
+    return ok!(Target, Failure)(
+        make Target {
+            rendered: move rendered,
+            color: move color,
+            targetFrame: move targetFrame
         }
-        h -> extent.width = w as u32;
-        h -> extent.height = ht as u32;
-    }
-    if h -> extent.width == 0u32 || h -> extent.height == 0u32 {
-        return false;
-    }
-    discardSwap(h);
-    var x: f32 = h -> extent.width as f32;
-    var y: f32 = h -> extent.height as f32;
-    var scale: f32 = min(x / 1280f32, y / 800f32);
-    h -> viewport = make VkViewport {
-        x: (x - 1280f32 * scale) * 0.5f32,
-        y: (y - 800f32 * scale) * 0.5f32,
-        width: 1280f32 * scale,
-        height: 800f32 * scale,
-        minDepth: 0f32,
-        maxDepth: 1f32
-    };
-    var n: u32 = uninit;
-    check(
-        vkGetPhysicalDeviceSurfaceFormatsKHR(
-            h -> gpu,
-            h -> surface,
-            &n,
-            null(*VkSurfaceFormatKHR)
-        ),
-        "vkGetPhysicalDeviceSurfaceFormatsKHR"
     );
-    var formats: *VkSurfaceFormatKHR = array(n, sizeof(VkSurfaceFormatKHR)) as *VkSurfaceFormatKHR;
-    check(
-        vkGetPhysicalDeviceSurfaceFormatsKHR(h -> gpu, h -> surface, &n, formats),
-        "vkGetPhysicalDeviceSurfaceFormatsKHR"
-    );
-    var i: u32 = 0u32;
-    while i < n && formats[i as usize].format != VK_FORMAT_B8G8R8A8_UNORM && formats[i as usize].format != VK_FORMAT_R8G8B8A8_UNORM {
-        i = i + 1u32;
-    }
-    if i == n {
-        fail("Vulkan requires an RGBA8 or BGRA8 UNORM surface");
-    }
-    var surfaceFmt: VkSurfaceFormatKHR = formats[i as usize];
-    free(formats as *u8);
-    var info: VkSwapchainCreateInfoKHR = uninit;
-    clear(&info as *u8, sizeof(VkSwapchainCreateInfoKHR));
-    info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-    info.surface = h -> surface;
-    info.minImageCount = caps.minImageCount;
-    info.imageFormat = surfaceFmt.format;
-    info.imageColorSpace = surfaceFmt.colorSpace;
-    info.imageExtent = h -> extent;
-    info.imageArrayLayers = 1u32;
-    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    info.preTransform = caps.currentTransform;
-    info.compositeAlpha = caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha;
-    info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-    info.clipped = 1u32;
-
-    check(
-        vkCreateSwapchainKHR(h -> device, &info, null(*u8), &h -> swap),
-        "vkCreateSwapchainKHR"
-    );
-    createPipeline(h, surfaceFmt.format);
-    var di: VkImageCreateInfo = uninit;
-    clear(&di as *u8, sizeof(VkImageCreateInfo));
-    di.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    di.imageType = VK_IMAGE_TYPE_2D;
-    di.format = VK_FORMAT_D32_SFLOAT;
-    di.extent = make VkExtent3D {
-        width: h -> extent.width,
-        height: h -> extent.height,
-        depth: 1u32
-    };
-    di.mipLevels = 1u32;
-    di.arrayLayers = 1u32;
-    di.samples = 1u32;
-    di.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-
-    check(vkCreateImage(h -> device, &di, null(*u8), &h -> depth), "vkCreateImage");
-    var req: VkMemoryRequirements = uninit;
-    vkGetImageMemoryRequirements(h -> device, h -> depth, &req);
-    h -> depthMem = allocate(h, &req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    check(
-        vkBindImageMemory(h -> device, h -> depth, h -> depthMem, 0u64),
-        "vkBindImageMemory"
-    );
-    h -> depthView = view(h, h -> depth, di.format, VK_IMAGE_ASPECT_DEPTH_BIT);
-    check(
-        vkGetSwapchainImagesKHR(h -> device, h -> swap, &h -> count, null(**u8)),
-        "vkGetSwapchainImagesKHR"
-    );
-    var images: **u8 = array(h -> count, sizeof(*u8)) as **u8;
-    h -> views = array(h -> count, sizeof(*u8)) as **u8;
-    h -> frames = array(h -> count, sizeof(*u8)) as **u8;
-    h -> rendered = array(h -> count, sizeof(*u8)) as **u8;
-    check(
-        vkGetSwapchainImagesKHR(h -> device, h -> swap, &h -> count, images),
-        "vkGetSwapchainImagesKHR"
-    );
-    i = 0u32;
-    while i < h -> count {
-        h -> rendered[i as usize] = semaphore(h);
-        h -> views[i as usize] = view(
-            h,
-            images[i as usize],
-            surfaceFmt.format,
-            VK_IMAGE_ASPECT_COLOR_BIT
-        );
-        var targets: [*u8; 2] = make [*u8; 2] {
-            h -> views[i as usize],
-            h -> depthView
-        };
-        var fi: VkFramebufferCreateInfo = uninit;
-        clear(&fi as *u8, sizeof(VkFramebufferCreateInfo));
-        fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-        fi.renderPass = h -> pass;
-        fi.attachmentCount = 2u32;
-        fi.pAttachments = &targets[0usize];
-        fi.width = h -> extent.width;
-        fi.height = h -> extent.height;
-        fi.layers = 1u32;
-
-        check(
-            vkCreateFramebuffer(h -> device, &fi, null(*u8), &h -> frames[i as usize]),
-            "vkCreateFramebuffer"
-        );
-        i = i + 1u32;
-    }
-    free(images as *u8);
-    h -> resize = false;
-    return true;
 }
-fn suitable(h: *Host, candidate: *u8) -> bool {
-    var fp: VkPhysicalDeviceFloatControlsProperties = uninit;
-    clear(&fp as *u8, sizeof(VkPhysicalDeviceFloatControlsProperties));
-    fp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
-
-    var props2: VkPhysicalDeviceProperties2 = uninit;
-    clear(&props2 as *u8, sizeof(VkPhysicalDeviceProperties2));
-    props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-    props2.pNext = &fp as *u8;
-
-    vkGetPhysicalDeviceProperties2(candidate, &props2);
-    if props2.properties.apiVersion < 4202496u32 || fp.shaderSignedZeroInfNanPreserveFloat32 == 0u32 || fp.shaderRoundingModeRTEFloat32 == 0u32 {
-        return false;
+record Frame {
+    shown: bool;
+    resize: bool;
+}
+record Presentation {
+    chain: Chain;
+    depthMem: Memory;
+    depth: Image;
+    depthView: ImageView;
+    pass: Pass;
+    pipeline: Pipeline;
+    targets: Targets;
+}
+fn newCanvas(dev: read Device) -> Result!(Canvas, Failure) {
+    let value(buf) = newBuffer(read dev) else error(e) {
+        return err!(Canvas, Failure)(move e);
     }
-    var n: u32 = uninit;
-    vkGetPhysicalDeviceQueueFamilyProperties(candidate, &n, null(*VkQueueFamilyProperties));
-    var props: *VkQueueFamilyProperties = array(n, sizeof(VkQueueFamilyProperties)) as *VkQueueFamilyProperties;
-    vkGetPhysicalDeviceQueueFamilyProperties(candidate, &n, props);
-    h -> family = 0u32;
-    while h -> family < n {
-        var supported: u32 = uninit;
-        check(
-            vkGetPhysicalDeviceSurfaceSupportKHR(
-                candidate,
-                h -> family,
-                h -> surface,
-                &supported
-            ),
-            "vkGetPhysicalDeviceSurfaceSupportKHR"
-        );
-        if supported != 0u32 && (
-            props[h -> family as usize].queueFlags & VK_QUEUE_GRAPHICS_BIT
-        ) != 0u32 {
-            break;
+    let value(mem) = vertexMemory(read dev, read buf) else error(e) {
+        return err!(Canvas, Failure)(move e);
+    }
+    let value(mapping) = mapBuffer(read dev, read buf, read mem) else error(e) {
+        return err!(Canvas, Failure)(move e);
+    }
+    return ok!(Canvas, Failure)(
+        make Canvas {
+            memory: move mem,
+            buffer: move buf,
+            mapping: move mapping,
+            n: 0usize,
+            layer: 0f32,
+            h: newHost()
         }
-        h -> family = h -> family + 1u32;
-    }
-    free(props as *u8);
-    return h -> family < n;
+    );
 }
-fn openWindow(h: *Host) -> *u8 {
-    clear(h as *u8, sizeof(Host));
-    if !SDL_Init(32u32) {
-        fail(SDL_GetError());
+fn openGraphics() -> Result!(Graphics, Failure) {
+    let value(video) = startVideo() else error(e) {
+        return err!(Graphics, Failure)(move e);
     }
-    h -> window = SDL_CreateWindow("Apsides | Flight Works", 1280i32, 800i32, 0x10000020u64);
-    if h -> window == null(*u8) {
-        fail(SDL_GetError());
+    let value(win) = newWindow(read video) else error(e) {
+        return err!(Graphics, Failure)(move e);
     }
-    var n: u32 = uninit;
-    var extensions: **u8 = SDL_Vulkan_GetInstanceExtensions(&n);
-    if extensions == null(**u8) {
-        fail(SDL_GetError());
+    let value(inst) = newInstance(read win) else error(e) {
+        return err!(Graphics, Failure)(move e);
     }
-    var app: VkApplicationInfo = uninit;
-    clear(&app as *u8, sizeof(VkApplicationInfo));
-    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app.apiVersion = 4202496u32;
-
-    var ci: VkInstanceCreateInfo = uninit;
-    clear(&ci as *u8, sizeof(VkInstanceCreateInfo));
-    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    ci.pApplicationInfo = &app;
-    ci.enabledExtensionCount = n;
-    ci.ppEnabledExtensionNames = extensions;
-
-    check(vkCreateInstance(&ci, null(*u8), &h -> instance), "vkCreateInstance");
-
-    if !SDL_Vulkan_CreateSurface(h -> window, h -> instance, null(*u8), &h -> surface) {
-        fail(SDL_GetError());
+    let value(surface) = newSurface(read win, read inst) else error(e) {
+        return err!(Graphics, Failure)(move e);
     }
-    check(
-        vkEnumeratePhysicalDevices(h -> instance, &n, null(**u8)),
-        "vkEnumeratePhysicalDevices"
-    );
-    var gpus: **u8 = array(n, sizeof(*u8)) as **u8;
-    check(
-        vkEnumeratePhysicalDevices(h -> instance, &n, gpus),
-        "vkEnumeratePhysicalDevices"
-    );
-    var i: u32 = 0u32;
-    while i < n {
-        if suitable(h, gpus[i as usize]) {
-            h -> gpu = gpus[i as usize];
-            break;
+    let value(dev) = newDevice(read inst, read surface) else error(e) {
+        return err!(Graphics, Failure)(move e);
+    }
+    let value(layout) = newLayout(read dev) else error(e) {
+        return err!(Graphics, Failure)(move e);
+    }
+    let value(canvas) = newCanvas(read dev) else error(e) {
+        return err!(Graphics, Failure)(move e);
+    }
+    let value(commands) = newCommands(read dev) else error(e) {
+        return err!(Graphics, Failure)(move e);
+    }
+    let value(available) = semaphore(read dev) else error(e) {
+        return err!(Graphics, Failure)(move e);
+    }
+    let value(fence) = newFence(read dev) else error(e) {
+        return err!(Graphics, Failure)(move e);
+    }
+    return ok!(Graphics, Failure)(
+        make Graphics {
+            video: move video,
+            window: move win,
+            instance: move inst,
+            surface: move surface,
+            dev: move dev,
+            layout: move layout,
+            canvas: move canvas,
+            commands: move commands,
+            available: move available,
+            fence: move fence
         }
-        i = i + 1u32;
-    }
-    free(gpus as *u8);
-    if h -> gpu == null(*u8) {
-        fail("Need Vulkan 1.2 with float controls and presentation");
-    }
-    var priority: f32 = 1f32;
-    var qi: VkDeviceQueueCreateInfo = uninit;
-    clear(&qi as *u8, sizeof(VkDeviceQueueCreateInfo));
-    qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    qi.queueFamilyIndex = h -> family;
-    qi.queueCount = 1u32;
-    qi.pQueuePriorities = &priority;
-
-    var ext: *u8 = "VK_KHR_swapchain";
-    var dc: VkDeviceCreateInfo = uninit;
-    clear(&dc as *u8, sizeof(VkDeviceCreateInfo));
-    dc.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    dc.queueCreateInfoCount = 1u32;
-    dc.pQueueCreateInfos = &qi;
-    dc.enabledExtensionCount = 1u32;
-    dc.ppEnabledExtensionNames = &ext;
-
-    check(vkCreateDevice(h -> gpu, &dc, null(*u8), &h -> device), "vkCreateDevice");
-    vkGetDeviceQueue(h -> device, h -> family, 0u32, &h -> queue);
-    var li: VkPipelineLayoutCreateInfo = uninit;
-    clear(&li as *u8, sizeof(VkPipelineLayoutCreateInfo));
-    li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-
-    check(
-        vkCreatePipelineLayout(h -> device, &li, null(*u8), &h -> layout),
-        "vkCreatePipelineLayout"
     );
-    var bi: VkBufferCreateInfo = uninit;
-    clear(&bi as *u8, sizeof(VkBufferCreateInfo));
-    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bi.size = 600000u64 * 20u64;
-    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-
-    check(
-        vkCreateBuffer(h -> device, &bi, null(*u8), &h -> buffer),
-        "vkCreateBuffer"
-    );
-    var req: VkMemoryRequirements = uninit;
-    vkGetBufferMemoryRequirements(h -> device, h -> buffer, &req);
-    h -> memory = allocate(
-        h,
-        &req,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-    );
-    check(
-        vkBindBufferMemory(h -> device, h -> buffer, h -> memory, 0u64),
-        "vkBindBufferMemory"
-    );
-    var p: *u8 = uninit;
-    check(
-        vkMapMemory(h -> device, h -> memory, 0u64, bi.size, 0u32, &p),
-        "vkMapMemory"
-    );
-    var poolInfo: VkCommandPoolCreateInfo = uninit;
-    clear(&poolInfo as *u8, sizeof(VkCommandPoolCreateInfo));
-    poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    poolInfo.queueFamilyIndex = h -> family;
-
-    check(
-        vkCreateCommandPool(h -> device, &poolInfo, null(*u8), &h -> pool),
-        "vkCreateCommandPool"
-    );
-    var ai: VkCommandBufferAllocateInfo = uninit;
-    clear(&ai as *u8, sizeof(VkCommandBufferAllocateInfo));
-    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    ai.commandPool = h -> pool;
-    ai.commandBufferCount = 1u32;
-
-    check(
-        vkAllocateCommandBuffers(h -> device, &ai, &h -> cmd),
-        "vkAllocateCommandBuffers"
-    );
-    h -> available = semaphore(h);
-    var fi: VkFenceCreateInfo = uninit;
-    clear(&fi as *u8, sizeof(VkFenceCreateInfo));
-    fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-
-    check(vkCreateFence(h -> device, &fi, null(*u8), &h -> fence), "vkCreateFence");
-    h -> resize = true;
-    configure(h);
-    return p;
 }
-fn present(h: *Host, vertices: u32) -> unit {
-    if h -> resize && !configure(h) {
-        SDL_Delay(16u32);
-        return;
+fn newPipeline(dev: read Device, layout: read Layout, pass: read Pass) -> Result!(
+    Pipeline,
+    Failure
+) {
+    let value(vs) = shader(read dev, "shaders/vert.spv") else error(e) {
+        return err!(Pipeline, Failure)(move e);
     }
-    var idx: u32 = uninit;
-    var r: i32 = vkAcquireNextImageKHR(
-        h -> device,
-        h -> swap,
-        ~0u64,
-        h -> available,
-        null(*u8),
-        &idx
-    );
-    if r == VK_ERROR_OUT_OF_DATE_KHR {
-        h -> resize = true;
-        return;
+    let value(fs) = shader(read dev, "shaders/frag.spv") else error(e) {
+        return err!(Pipeline, Failure)(move e);
     }
-    if r != VK_SUBOPTIMAL_KHR {
-        check(r, "vkAcquireNextImageKHR");
-    }
-    check(vkResetCommandBuffer(h -> cmd, 0u32), "vkResetCommandBuffer");
-    var begin: VkCommandBufferBeginInfo = uninit;
-    clear(&begin as *u8, sizeof(VkCommandBufferBeginInfo));
-    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-
-    check(vkBeginCommandBuffer(h -> cmd, &begin), "vkBeginCommandBuffer");
-    var clears: [VkClearValue; 2] = uninit;
-    clear(&clears as *u8, sizeof([VkClearValue; 2]));
-    clears[1usize].values[0usize] = 1f32;
-    var rect: VkRect2D = uninit;
-    clear(&rect as *u8, sizeof(VkRect2D));
-    rect.offset = make VkOffset2D {
-        x: 0i32,
-        y: 0i32
-    };
-    rect.extent = h -> extent;
-
-    var ri: VkRenderPassBeginInfo = uninit;
-    clear(&ri as *u8, sizeof(VkRenderPassBeginInfo));
-    ri.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    ri.renderPass = h -> pass;
-    ri.framebuffer = h -> frames[idx as usize];
-    ri.renderArea = rect;
-    ri.clearValueCount = 2u32;
-    ri.pClearValues = &clears[0usize];
-
-    vkCmdBeginRenderPass(h -> cmd, &ri, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(h -> cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, h -> pipeline);
-    vkCmdSetViewport(h -> cmd, 0u32, 1u32, &h -> viewport);
-    vkCmdSetScissor(h -> cmd, 0u32, 1u32, &rect);
-    var offset: u64 = 0u64;
-    vkCmdBindVertexBuffers(h -> cmd, 0u32, 1u32, &h -> buffer, &offset);
-    vkCmdDraw(h -> cmd, vertices, 1u32, 0u32, 0u32);
-    vkCmdEndRenderPass(h -> cmd);
-    check(vkEndCommandBuffer(h -> cmd), "vkEndCommandBuffer");
-    var stage: u32 = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    var si: VkSubmitInfo = uninit;
-    clear(&si as *u8, sizeof(VkSubmitInfo));
-    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.waitSemaphoreCount = 1u32;
-    si.pWaitSemaphores = &h -> available;
-    si.pWaitDstStageMask = &stage;
-    si.commandBufferCount = 1u32;
-    si.pCommandBuffers = &h -> cmd;
-    si.signalSemaphoreCount = 1u32;
-    si.pSignalSemaphores = &h -> rendered[idx as usize];
-
-    check(vkQueueSubmit(h -> queue, 1u32, &si, h -> fence), "vkQueueSubmit");
-    var presentation: VkPresentInfoKHR = uninit;
-    clear(&presentation as *u8, sizeof(VkPresentInfoKHR));
-    presentation.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    presentation.waitSemaphoreCount = 1u32;
-    presentation.pWaitSemaphores = &h -> rendered[idx as usize];
-    presentation.swapchainCount = 1u32;
-    presentation.pSwapchains = &h -> swap;
-    presentation.pImageIndices = &idx;
-
-    r = vkQueuePresentKHR(h -> queue, &presentation);
-    if r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR {
-        h -> resize = true;
-    } else {
-        check(r, "vkQueuePresentKHR");
-    }
-    check(
-        vkWaitForFences(h -> device, 1u32, &h -> fence, 1u32, ~0u64),
-        "vkWaitForFences"
-    );
-    check(vkResetFences(h -> device, 1u32, &h -> fence), "vkResetFences");
+    return createPipeline(read dev, read layout, read pass, read vs, read fs);
 }
-fn closeWindow(h: *Host) -> unit {
-    discardSwap(h);
-    vkDestroyFence(h -> device, h -> fence, null(*u8));
-    vkDestroySemaphore(h -> device, h -> available, null(*u8));
-    vkDestroyCommandPool(h -> device, h -> pool, null(*u8));
-    vkUnmapMemory(h -> device, h -> memory);
-    vkDestroyBuffer(h -> device, h -> buffer, null(*u8));
-    vkFreeMemory(h -> device, h -> memory, null(*u8));
-    vkDestroyPipelineLayout(h -> device, h -> layout, null(*u8));
-    vkDestroyDevice(h -> device, null(*u8));
-    vkDestroySurfaceKHR(h -> instance, h -> surface, null(*u8));
-    vkDestroyInstance(h -> instance, null(*u8));
-    SDL_DestroyWindow(h -> window);
-    SDL_Quit();
+fn configure(gfx: read Graphics, size: read Dimensions) -> Result!(Presentation, Failure) {
+    let value(chain) = newChain(read gfx.dev, read gfx.surface, read size) else error(e) {
+        return err!(Presentation, Failure)(move e);
+    }
+    let value(pass) = newPass(read gfx.dev, chainFormat(read chain)) else error(e) {
+        return err!(Presentation, Failure)(move e);
+    }
+    let value(pipeline) = newPipeline(read gfx.dev, read gfx.layout, read pass) else error(e) {
+        return err!(Presentation, Failure)(move e);
+    }
+    let value(depth) = depthImage(read gfx.dev, read size) else error(e) {
+        return err!(Presentation, Failure)(move e);
+    }
+    let value(mem) = depthMemory(read gfx.dev, read depth) else error(e) {
+        return err!(Presentation, Failure)(move e);
+    }
+    let value(zView) = depthView(read gfx.dev, read depth, read mem) else error(e) {
+        return err!(Presentation, Failure)(move e);
+    }
+    let value(targets) = newTargets(read gfx.dev, read chain, read pass, read zView) else error(e) {
+        return err!(Presentation, Failure)(move e);
+    }
+    return ok!(Presentation, Failure)(
+        make Presentation {
+            chain: move chain,
+            depthMem: move mem,
+            depth: move depth,
+            depthView: move zView,
+            pass: move pass,
+            pipeline: move pipeline,
+            targets: move targets
+        }
+    );
 }

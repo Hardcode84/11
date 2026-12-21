@@ -1,0 +1,305 @@
+fn newInstance(win: read Window) -> Result!(Instance, Failure) {
+    var result: *u8 = uninit;
+    var n: u32 = uninit;
+    var extensions: **u8 = SDL_Vulkan_GetInstanceExtensions(&n);
+    if extensions == null(**u8) {
+        return err!(Instance, Failure)(sdlFailure("SDL_Vulkan_GetInstanceExtensions"));
+    }
+    var app: VkApplicationInfo = uninit;
+    clear(&app as *u8, sizeof(VkApplicationInfo));
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.apiVersion = 4202496u32;
+
+    var ci: VkInstanceCreateInfo = uninit;
+    clear(&ci as *u8, sizeof(VkInstanceCreateInfo));
+    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ci.pApplicationInfo = &app;
+    ci.enabledExtensionCount = n;
+    ci.ppEnabledExtensionNames = extensions;
+
+    var status: i32 = vkCreateInstance(&ci, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Instance, Failure)(failure("vkCreateInstance", status));
+    }
+
+    return ok!(Instance, Failure)(
+        make Instance {
+            ptr: result
+        }
+    );
+}
+fn newSurface(win: read Window, inst: read Instance) -> Result!(Surface, Failure) {
+    var result: *u8 = uninit;
+    if !SDL_Vulkan_CreateSurface(win.ptr, inst.ptr, null(*u8), &result) {
+        return err!(Surface, Failure)(sdlFailure("SDL_Vulkan_CreateSurface"));
+    }
+    return ok!(Surface, Failure)(
+        make Surface {
+            instance: inst.ptr,
+            ptr: result
+        }
+    );
+}
+fn queueFamily(surface: read Surface, candidate: *u8) -> Result!(u32, Failure) {
+    var fp: VkPhysicalDeviceFloatControlsProperties = uninit;
+    clear(&fp as *u8, sizeof(VkPhysicalDeviceFloatControlsProperties));
+    fp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
+
+    var props2: VkPhysicalDeviceProperties2 = uninit;
+    clear(&props2 as *u8, sizeof(VkPhysicalDeviceProperties2));
+    props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    props2.pNext = &fp as *u8;
+
+    vkGetPhysicalDeviceProperties2(candidate, &props2);
+    if props2.properties.apiVersion < 4202496u32 || fp.shaderSignedZeroInfNanPreserveFloat32 == 0u32 || fp.shaderRoundingModeRTEFloat32 == 0u32 {
+        return ok!(u32, Failure)(~0u32);
+    }
+    var n: u32 = uninit;
+    vkGetPhysicalDeviceQueueFamilyProperties(candidate, &n, null(*VkQueueFamilyProperties));
+    let value(storage) = array(n, sizeof(VkQueueFamilyProperties)) else error(e) {
+        return err!(u32, Failure)(move e);
+    }
+    var props: *VkQueueFamilyProperties = storage.ptr as *VkQueueFamilyProperties;
+    vkGetPhysicalDeviceQueueFamilyProperties(candidate, &n, props);
+    var family: u32 = 0u32;
+    while family < n {
+        var supported: u32 = uninit;
+        var status: i32 = vkGetPhysicalDeviceSurfaceSupportKHR(
+            candidate,
+            family,
+            surface.ptr,
+            &supported
+        );
+        if status != 0i32 {
+            return err!(u32, Failure)(failure("vkGetPhysicalDeviceSurfaceSupportKHR", status));
+        }
+        if supported != 0u32 && (props[family as usize].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0u32 {
+            return ok!(u32, Failure)(family);
+        }
+        family = family + 1u32;
+    }
+    return ok!(u32, Failure)(~0u32);
+}
+fn newDevice(inst: read Instance, surface: read Surface) -> Result!(Device, Failure) {
+    var n: u32 = uninit;
+    var status: i32 = vkEnumeratePhysicalDevices(inst.ptr, &n, null(**u8));
+    if status != 0i32 {
+        return err!(Device, Failure)(failure("vkEnumeratePhysicalDevices", status));
+    }
+    let value(storage) = array(n, sizeof(*u8)) else error(e) {
+        return err!(Device, Failure)(move e);
+    }
+    var gpus: **u8 = storage.ptr as **u8;
+    status = vkEnumeratePhysicalDevices(inst.ptr, &n, gpus);
+    if status != 0i32 {
+        return err!(Device, Failure)(failure("vkEnumeratePhysicalDevices", status));
+    }
+
+    var i: u32 = 0u32;
+    while i < n {
+        var gpu: *u8 = gpus[i as usize];
+        let value(family) = queueFamily(read surface, gpu) else error(e) {
+            return err!(Device, Failure)(move e);
+        }
+        if family != ~0u32 {
+            return openDevice(gpu, family);
+        }
+        i = i + 1u32;
+    }
+    return err!(Device, Failure)(
+        failure("Need Vulkan 1.2 with float controls and presentation", 0i32)
+    );
+}
+fn openDevice(gpu: *u8, family: u32) -> Result!(Device, Failure) {
+    var dev: *u8 = uninit;
+    var queue: *u8 = uninit;
+    var priority: f32 = 1f32;
+    var qi: VkDeviceQueueCreateInfo = uninit;
+    clear(&qi as *u8, sizeof(VkDeviceQueueCreateInfo));
+    qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    qi.queueFamilyIndex = family;
+    qi.queueCount = 1u32;
+    qi.pQueuePriorities = &priority;
+
+    var ext: *u8 = "VK_KHR_swapchain";
+    var dc: VkDeviceCreateInfo = uninit;
+    clear(&dc as *u8, sizeof(VkDeviceCreateInfo));
+    dc.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    dc.queueCreateInfoCount = 1u32;
+    dc.pQueueCreateInfos = &qi;
+    dc.enabledExtensionCount = 1u32;
+    dc.ppEnabledExtensionNames = &ext;
+
+    var status: i32 = vkCreateDevice(gpu, &dc, null(*u8), &dev);
+    if status != 0i32 {
+        return err!(Device, Failure)(failure("vkCreateDevice", status));
+    }
+    vkGetDeviceQueue(dev, family, 0u32, &queue);
+    return ok!(Device, Failure)(
+        make Device {
+            ptr: dev,
+            gpu: gpu,
+            queue: queue,
+            family: family
+        }
+    );
+}
+fn newLayout(dev: read Device) -> Result!(Layout, Failure) {
+    var result: *u8 = uninit;
+    var li: VkPipelineLayoutCreateInfo = uninit;
+    clear(&li as *u8, sizeof(VkPipelineLayoutCreateInfo));
+    li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+
+    var status: i32 = vkCreatePipelineLayout(dev.ptr, &li, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Layout, Failure)(failure("vkCreatePipelineLayout", status));
+    }
+    return ok!(Layout, Failure)(
+        make Layout {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}
+fn newBuffer(dev: read Device) -> Result!(Buffer, Failure) {
+    var result: *u8 = uninit;
+    var bi: VkBufferCreateInfo = uninit;
+    clear(&bi as *u8, sizeof(VkBufferCreateInfo));
+    bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bi.size = vertexBytes();
+    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+
+    var status: i32 = vkCreateBuffer(dev.ptr, &bi, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Buffer, Failure)(failure("vkCreateBuffer", status));
+    }
+    return ok!(Buffer, Failure)(
+        make Buffer {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}
+fn newFence(dev: read Device) -> Result!(Fence, Failure) {
+    var result: *u8 = uninit;
+    var fi: VkFenceCreateInfo = uninit;
+    clear(&fi as *u8, sizeof(VkFenceCreateInfo));
+    fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+
+    var status: i32 = vkCreateFence(dev.ptr, &fi, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Fence, Failure)(failure("vkCreateFence", status));
+    }
+    return ok!(Fence, Failure)(
+        make Fence {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}
+fn semaphore(dev: read Device) -> Result!(Semaphore, Failure) {
+    var info: VkSemaphoreCreateInfo = uninit;
+    clear(&info as *u8, sizeof(VkSemaphoreCreateInfo));
+    info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+
+    var result: *u8 = uninit;
+    var status: i32 = vkCreateSemaphore(dev.ptr, &info, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Semaphore, Failure)(failure("vkCreateSemaphore", status));
+    }
+    return ok!(Semaphore, Failure)(
+        make Semaphore {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}
+fn newCommands(dev: read Device) -> Result!(Commands, Failure) {
+    var pool: *u8 = uninit;
+    var poolInfo: VkCommandPoolCreateInfo = uninit;
+    clear(&poolInfo as *u8, sizeof(VkCommandPoolCreateInfo));
+    poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    poolInfo.queueFamilyIndex = dev.family;
+
+    var status: i32 = vkCreateCommandPool(dev.ptr, &poolInfo, null(*u8), &pool);
+    if status != 0i32 {
+        return err!(Commands, Failure)(failure("vkCreateCommandPool", status));
+    }
+    var commands: Commands = make Commands {
+        device: dev.ptr,
+        pool: pool,
+        cmd: null(*u8)
+    };
+    var ai: VkCommandBufferAllocateInfo = uninit;
+    clear(&ai as *u8, sizeof(VkCommandBufferAllocateInfo));
+    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ai.commandPool = pool;
+    ai.commandBufferCount = 1u32;
+
+    status = vkAllocateCommandBuffers(dev.ptr, &ai, &commands.cmd);
+    if status != 0i32 {
+        return err!(Commands, Failure)(failure("vkAllocateCommandBuffers", status));
+    }
+    return ok!(Commands, Failure)(move commands);
+}
+fn allocate(dev: read Device, req: *VkMemoryRequirements, flags: u32) -> Result!(Memory, Failure) {
+    var props: VkPhysicalDeviceMemoryProperties = uninit;
+    vkGetPhysicalDeviceMemoryProperties(dev.gpu, &props);
+    var i: u32 = 0u32;
+    while i < props.memoryTypeCount {
+        if (req -> memoryTypeBits & (1u32 << i)) != 0u32 && (
+            props.memoryTypes[i as usize].propertyFlags & flags
+        ) == flags {
+            break;
+        }
+        i = i + 1u32;
+    }
+    if i == props.memoryTypeCount {
+        return err!(Memory, Failure)(failure("Vulkan memory type unavailable", 0i32));
+    }
+    var info: VkMemoryAllocateInfo = uninit;
+    clear(&info as *u8, sizeof(VkMemoryAllocateInfo));
+    info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    info.allocationSize = req -> size;
+    info.memoryTypeIndex = i;
+
+    var result: *u8 = uninit;
+    var status: i32 = vkAllocateMemory(dev.ptr, &info, null(*u8), &result);
+    if status != 0i32 {
+        return err!(Memory, Failure)(failure("vkAllocateMemory", status));
+    }
+    return ok!(Memory, Failure)(
+        make Memory {
+            device: dev.ptr,
+            ptr: result
+        }
+    );
+}
+fn mapBuffer(dev: read Device, buf: read Buffer, mem: read Memory) -> Result!(Mapping, Failure) {
+    var status: i32 = vkBindBufferMemory(dev.ptr, buf.ptr, mem.ptr, 0u64);
+    if status != 0i32 {
+        return err!(Mapping, Failure)(failure("vkBindBufferMemory", status));
+    }
+    var p: *u8 = uninit;
+    status = vkMapMemory(dev.ptr, mem.ptr, 0u64, vertexBytes(), 0u32, &p);
+    if status != 0i32 {
+        return err!(Mapping, Failure)(failure("vkMapMemory", status));
+    }
+    return ok!(Mapping, Failure)(
+        make Mapping {
+            device: dev.ptr,
+            memory: mem.ptr,
+            data: p as *Vertex
+        }
+    );
+}
+fn vertexMemory(dev: read Device, buf: read Buffer) -> Result!(Memory, Failure) {
+    var req: VkMemoryRequirements = uninit;
+    vkGetBufferMemoryRequirements(dev.ptr, buf.ptr, &req);
+    return allocate(
+        read dev,
+        &req,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+    );
+}

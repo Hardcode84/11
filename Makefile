@@ -6,8 +6,8 @@ all: build/apsides build/shaders/vert.spv build/shaders/frag.spv
 SDK := build/sdk/usr
 SHADER_LLVM ?= $(abspath build/spirv-llvm)
 SPIRV_VAL ?= $(or $(abspath $(wildcard $(SDK)/bin/spirv-val)),$(shell command -v spirv-val))
-CRUST := crust/build/crust crust/stages/build/run.crs stages/c/tool.crs
-SOURCES := $(wildcard src/*.crs)
+CRUST := crust/build/crust compile.crs
+SOURCES := crust/lib/result.crs $(wildcard src/*.crs)
 LIBS := --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
 bootstrap: | build
@@ -30,13 +30,32 @@ build/shaders/%.spv: shaders/%.spv | build
 	mkdir -p build/shaders
 	cp $< $@
 
-build/apsides: $(SOURCES) Makefile .gitmodules | bootstrap build
+crust/lib/result.crs: | bootstrap
+	test -f $@
+
+build/apsides: compile.crs $(wildcard tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all
 	./build/apsides
 
-test: all
+# Each fixture must fail at the expected ownership rule.
+.PHONY: check-ownership
+check-ownership: build/apsides
+	@set -eu; check_rejection() { \
+		file=tests/ownership/$$1.crs; log=build/$$1.log; \
+		if $(CRUST) --check $(SOURCES) "$$file" >"$$log" 2>&1; then \
+			echo "$$file passed unexpectedly" >&2; exit 1; \
+		fi; \
+		grep -F "$$file:" "$$log" | grep -F "error: $$2" >/dev/null || { cat "$$log"; exit 1; }; \
+	}; \
+	check_rejection borrow 'access conflicts with an active payload loan'; \
+	check_rejection inactive-result 'conditional field requires proof of its active tag'; \
+	check_rejection manual-destroy 'destructor calls require drop of an owned value'; \
+	check_rejection raw-handle 'opaque fields are private to the trusted implementation'; \
+	check_rejection use-after-move 'value is uninitialized or has been moved'
+
+test: all check-ownership
 	./build/apsides --test
 
 .PHONY: smoke

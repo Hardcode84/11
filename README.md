@@ -75,9 +75,19 @@ Lyra has a radius of 180 km and a surface acceleration of 8 m/s². The atmospher
 
 The flight state and the orbital solver use the native Crust `f64` type. Controls, display values and shaders use `f32`. The build uses the standard Crust C backend.
 
+## Resource ownership
+
+The Crust compiler checks the ownership of values in `src/*.crs`. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
+
+The session owns the game state. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
+
+The files in `src/native/` contain the trusted adapters. The list is in `compile.crs`. Crust generates resource cleanup for these files. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
+
 ## Verification
 
-Run `make test` for flight tests without a display. Run `make smoke` with a display to draw the bay, flight and map through Vulkan. Run `make bundle` to make the binary package in `build/`.
+Run `make test` without a display. The tests check flight behavior and vehicle files. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+
+Run `make smoke` with a display. The test draws the bay, flight and map through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 
 The repository contains the SPIR-V files from the two Crust shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
 
@@ -98,4 +108,4 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `src/platform.crs`, `src/files.crs` and `src/renderer.crs`. If a hook changes a file, check the change and stage the file again.
+The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `platform.crs`, `files.crs`, `device.crs` and `swap.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.
