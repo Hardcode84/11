@@ -1,12 +1,11 @@
-fn impulse(b: mut Body, x: f64, y: f64, px: f64, py: f64) -> unit {
-    b.vx = b.vx + px / b.mass;
-    b.vy = b.vy + py / b.mass;
-    b.spin = b.spin + cross(x - b.x, y - b.y, px, py) / b.inertia;
+fn impulse(b: mut Body, joint: Vec, j: Vec) -> unit {
+    b.vel = add(b.vel, global(read b.pose, mul(j, 1f64 / b.mass)));
+    b.spin = add(b.spin, global(read b.inv, wedge(sub(joint, b.center), j)));
 }
 // Open marked parent edges in one event. The part index remains the edge identifier.
 fn release(w: mut World, kick: bool) -> unit {
     var old: Body = w.bodies[0usize];
-    var rot: Rotation = rotation(old.angle);
+
     var start: i32 = w.nb;
     var i: i32 = 1i32;
     while i < w.n {
@@ -25,7 +24,7 @@ fn release(w: mut World, kick: bool) -> unit {
     while i < w.nb {
         if i == 0i32 || i >= start {
             properties(mut w, i);
-            recenter(mut w.bodies[i as usize], old.cx, old.cy);
+            recenter(mut w.bodies[i as usize], old.center);
         }
         i = i + 1i32;
     }
@@ -33,35 +32,28 @@ fn release(w: mut World, kick: bool) -> unit {
     while i < w.n {
         if w.parts[i as usize].fail {
             w.parts[i as usize].fail = false;
-            var dx: f64 = w.parts[i as usize].jointX - old.cx;
-            var dy: f64 = w.parts[i as usize].jointY - old.cy;
-            var x: f64 = old.x + dot(dx, dy, rot.c, rot.s);
-            var y: f64 = old.y + cross(dx, dy, rot.c, rot.s);
             if kick {
-                var jx: f64 = 0f64;
-                var jy: f64 = -4000f64;
-                if w.parts[i as usize].kind == solid {
-                    jx = w.parts[i as usize].jointX * 2200f64;
-                    jy = -220f64;
+                var joint: Vec = w.parts[i as usize].joint;
+                var j: Vec = vec(0f64, -4000f64, 0f64);
+                if radial(w.parts[i as usize].kind) {
+                    j = add(
+                        mul(w.parts[i as usize].radialDir, 2200f64),
+                        vec(0f64, -220f64, 0f64)
+                    );
                 }
-                var px: f64 = dot(jx, jy, rot.c, rot.s);
-                var py: f64 = cross(jx, jy, rot.c, rot.s);
                 var parent: usize = w.parts[i as usize].parent as usize;
                 var parentBody: usize = w.parts[parent].body as usize;
-                impulse(
-                    mut w.bodies[w.parts[i as usize].body as usize],
-                    x,
-                    y,
-                    px,
-                    py
-                );
-                impulse(mut w.bodies[parentBody], x, y, -px, -py);
+                impulse(mut w.bodies[w.parts[i as usize].body as usize], joint, j);
+                impulse(mut w.bodies[parentBody], joint, mul(j, -1f64));
             }
             w.parts[i as usize].parent = -1i32;
         }
         i = i + 1i32;
     }
     scan(mut w);
+    if w.canopy < 0i32 {
+        w.deployed = false;
+    }
 }
 fn stageVehicle(w: mut World) -> unit {
     if w.boosters > 0i32 {
@@ -147,172 +139,176 @@ fn interval(w: mut World, dt: f64) -> f64 {
     }
     return t;
 }
-fn recover(
-    w: mut World,
-    id: i32,
-    rot: read Rotation,
-    ax: f64,
-    ay: f64,
-    alpha: f64,
-    impact: bool
-) -> bool {
-    var b: read Body = read w.bodies[id as usize];
-    var spin2: f64 = sq(b.spin);
-    if impact {
-        spin2 = 0f64;
+fn diagonal(a: Vec, b: Vec) -> Vec {
+    return vec(a.x * b.x, a.y * b.y, a.z * b.z);
+}
+fn limitLoad(w: mut World, i: i32, axialLoad: f32, shear: f32, bend: f32) -> bool {
+    var load: f32 = axialLoad;
+    var limit: f32 = 500000f32;
+    if shear > 220000f32 {
+        load = shear;
+        limit = 220000f32;
     }
+    if bend > 650000f32 {
+        load = bend;
+        limit = 650000f32;
+    }
+    if load <= limit {
+        return false;
+    }
+    w.parts[i as usize].fail = true;
+    w.failed = i;
+    w.failureTime = w.elapsed;
+    w.failureLoad = load;
+    w.failureLimit = limit;
+    return true;
+}
+fn residuals(w: mut World, id: i32, a: Vec, alpha: Vec, spin: Vec) -> unit {
+    var centerOfMass: Vec = w.bodies[id as usize].center;
     var i: i32 = 0i32;
-    var failed: bool = false;
     while i < w.n {
         var p: mut Part = mut w.parts[i as usize];
-        if p.body == id {
-            p.bx = p.mass * (ax + alpha * p.ry - spin2 * p.rx) - p.fx;
-            p.by = p.mass * (ay - alpha * p.rx - spin2 * p.ry) - p.fy;
-            p.moment = p.inertia * alpha - p.torque + cross(p.rx, p.ry, p.bx, p.by);
-        }
         i = i + 1i32;
+        if p.body == id {
+            var arm: Vec = sub(p.pos, centerOfMass);
+            var accel: Vec = add(
+                add(a, wedge(alpha, arm)),
+                wedge(spin, wedge(spin, arm))
+            );
+            p.residual = sub(mul(accel, p.mass), p.force);
+            var intrinsic: Vec = add(
+                diagonal(p.unitI, alpha),
+                wedge(spin, diagonal(p.unitI, spin))
+            );
+            p.moment = add(
+                sub(mul(intrinsic, p.mass), p.torque),
+                wedge(arm, p.residual)
+            );
+        }
     }
+}
+fn recover(w: mut World, id: i32, a: Vec, alpha: Vec, impact: bool) -> bool {
+    var spin: Vec = w.bodies[id as usize].spin;
+    if impact {
+        spin = zero();
+    }
+    residuals(mut w, id, a, alpha, spin);
+    var failed: bool = false;
+    var i: i32 = w.n;
     while i > 0i32 {
         i = i - 1i32;
         var p: mut Part = mut w.parts[i as usize];
         if p.body == id && p.parent >= 0i32 {
-            var dx: f64 = p.jointX - b.cx;
-            var dy: f64 = p.jointY - b.cy;
-            var bend: f64 = p.moment - cross(
-                dot(dx, dy, rot.c, rot.s),
-                cross(dx, dy, rot.c, rot.s),
-                p.bx,
-                p.by
-            );
-            var axialLoad: f32 = ab(dot(p.bx, p.by, rot.s, rot.c) as f32);
-            var shear: f32 = ab(cross(p.bx, p.by, rot.s, rot.c) as f32);
-            if p.kind == solid {
-                var old: f32 = shear;
-                shear = axialLoad;
-                axialLoad = old;
+            var axis: Vec = vec(0f64, 1f64, 0f64);
+            if radial(p.kind) {
+                axis = p.radialDir;
             }
+            var reaction: Vec = p.residual;
+            var moment: Vec = p.moment;
+            var bend: Vec = sub(
+                moment,
+                wedge(sub(p.joint, w.bodies[id as usize].center), reaction)
+            );
+            var along: f64 = inner(axis, reaction);
+            var shear: f32 = mag(sub(reaction, mul(axis, along))) as f32;
+            var axialLoad: f32 = ab(along as f32);
             p.load = max(axialLoad, shear);
-            p.bend = ab(bend as f32);
+            p.twist = ab(inner(axis, bend) as f32);
+            p.bend = mag(sub(bend, mul(axis, inner(axis, bend)))) as f32;
+            var bending: f32 = max(p.bend, p.twist);
+            var parentIndex: usize = p.parent as usize;
+            w.parts[parentIndex].residual = add(w.parts[parentIndex].residual, reaction);
+            w.parts[parentIndex].moment = add(w.parts[parentIndex].moment, moment);
             if id == 0i32 && !impact {
-                w.peak = max(w.peak, p.load);
-                if axialLoad > 500000f32 || shear > 220000f32 || p.bend > 650000f32 {
-                    p.fail = true;
+                w.peak = max(w.peak, max(axialLoad, shear));
+                if limitLoad(mut w, i, axialLoad, shear, bending) {
                     failed = true;
-                    w.failed = i;
-                    w.failureTime = w.elapsed;
-                    w.failureLoad = axialLoad;
-                    w.failureLimit = 500000f32;
-                    if shear > 220000f32 {
-                        w.failureLoad = shear;
-                        w.failureLimit = 220000f32;
-                    }
-                    if p.bend > 650000f32 {
-                        w.failureLoad = p.bend;
-                        w.failureLimit = 650000f32;
-                    }
                 }
             }
-
-            var parentIndex: usize = p.parent as usize;
-            var bx: f64 = p.bx;
-            var by: f64 = p.by;
-            var moment: f64 = p.moment;
-            var parent: mut Part = mut w.parts[parentIndex];
-            parent.bx = parent.bx + bx;
-            parent.by = parent.by + by;
-            parent.moment = parent.moment + moment;
         }
     }
     return failed;
 }
-fn offsets(p: mut Part, b: read Body, rot: read Rotation) -> unit {
-    var x: f64 = p.x - b.cx;
-    var y: f64 = p.y - b.cy;
-    p.rx = dot(x, y, rot.c, rot.s);
-    p.ry = cross(x, y, rot.c, rot.s);
+fn control(w: read World, b: read Body, id: i32) -> Vec {
+    if id != 0i32 {
+        return zero();
+    }
+    var cmd: Vec = vec(w.yawInput as f64, w.roll as f64, -w.steer as f64);
+    return vec(
+        clamp((cmd.x - 3f64 * b.spin.x) as f32, -1f32, 1f32) as f64,
+        clamp((cmd.y - 3f64 * b.spin.y) as f32, -1f32, 1f32) as f64,
+        clamp((cmd.z - 3f64 * b.spin.z) as f32, -1f32, 1f32) as f64
+    );
 }
-fn dragArea(kind: i32, deployed: bool, v: f64) -> f64 {
-    if kind == pod {
-        return 0.65f64;
+fn applyThrust(p: mut Part, cmd: Vec) -> unit {
+    if p.kind == pod {
+        p.torque = vec(cmd.x * 18000f64, cmd.y * 3500f64, cmd.z * 18000f64);
     }
-    if kind == solid {
-        return 0.27f64;
+    if p.power <= 0f32 {
+        return;
     }
-    if kind == chute && deployed {
-        return 1100f64 / (1f64 + sq(v / 14f64));
+    var spec: EngineSpec = engineSpec(p.kind);
+    var axis: Vec = vec(0f64, 1f64, 0f64);
+    if p.kind != solid {
+        axis = rotate(deltaRotation(vec(cmd.x, 0f64, cmd.z), -0.085f64), axis);
     }
-    return 0.04f64;
+    var thrust: Vec = mul(axis, spec.thrust * p.power as f64);
+    p.force = add(p.force, thrust);
+    p.torque = add(p.torque, wedge(vec(0f64, -p.half, 0f64), thrust));
+}
+fn aero(p: mut Part, vel: Vec, rho: f64, deployed: bool) -> unit {
+    var v: f64 = mag(vel);
+    var area: f64 = 0.04f64;
+    if p.kind == pod {
+        area = 0.65f64;
+    }
+    if p.kind == solid {
+        area = 0.27f64;
+    }
+    if p.kind == chute && deployed {
+        area = 1100f64 / (1f64 + sq(v / 14f64));
+    }
+    if p.kind == fins {
+        area = 0.01f64;
+        var side: Vec = wedge(p.radialDir, vec(0f64, 1f64, 0f64));
+        p.force = sub(p.force, mul(side, rho * v * 0.3f64 * inner(vel, side)));
+    }
+    p.force = sub(p.force, mul(vel, 0.5f64 * rho * v * area));
 }
 fn forces(w: mut World, id: i32) -> bool {
+    var cmd: Vec = control(read w, read w.bodies[id as usize], id);
     var b: mut Body = mut w.bodies[id as usize];
-    var r: f64 = norm(b.x, b.y);
-    var gravity: f64 = -(mu() / (sq(r) * r));
-    var gx: f64 = b.x * gravity;
-    var gy: f64 = b.y * gravity;
-    var rot: Rotation = rotation(b.angle);
+    var r: f64 = mag(b.pos);
+    var gravity: Vec = local(read b.pose, mul(b.pos, -mu() / (sq(r) * r)));
+    var vel: Vec = local(read b.pose, b.vel);
     var rho: f64 = 0f64;
     if (r - radius as f64) as f32 < airTop {
         rho = 1.2f64 * exp64((radius as f64 - r) / 3000f64);
     }
-    var steer: f32 = 0f32;
-    if id == 0i32 {
-        steer = w.steer;
-        if ab(b.spin as f32) > 0.00005f32 {
-            steer = clamp(steer - b.spin as f32 * 3f32, -1f32, 1f32);
-        }
-    }
-    b.fx = 0f64;
-    b.fy = 0f64;
-    b.torque = 0f64;
+    b.force = zero();
+    b.torque = zero();
     var i: i32 = 0i32;
     while i < w.n {
         var p: mut Part = mut w.parts[i as usize];
         i = i + 1i32;
-        if p.body != id {
-            continue;
-        }
-        offsets(mut p, read b, read rot);
-        p.fx = p.mass * gx;
-        p.fy = p.mass * gy;
-        p.torque = 0f64;
-        if p.kind == pod {
-            p.torque = (steer * 18000f32) as f64;
-        }
-        if p.power > 0f32 {
-            var spec: EngineSpec = engineSpec(p.kind);
-            var force: f64 = spec.thrust * p.power as f64;
-            var direction: Rotation = rot;
-            if p.kind != solid && steer != 0f32 {
-                var gimbal: f64 = (-0.085f32 * steer) as f64;
-                direction = rotation(b.angle + gimbal);
-                p.torque = p.torque - p.half * force * sin64(gimbal);
+        if p.body == id {
+            var arm: Vec = sub(p.pos, b.center);
+            p.force = mul(gravity, p.mass);
+            p.torque = zero();
+            applyThrust(mut p, cmd);
+            if rho != 0f64 {
+                aero(mut p, add(vel, wedge(b.spin, arm)), rho, w.deployed);
             }
-            p.fx = p.fx + force * direction.s;
-            p.fy = p.fy + force * direction.c;
+            b.force = add(b.force, p.force);
+            b.torque = add(b.torque, add(p.torque, wedge(arm, p.force)));
         }
-        if rho != 0f64 {
-            var vx: f64 = b.vx + b.spin * p.ry;
-            var vy: f64 = b.vy - b.spin * p.rx;
-            var v: f64 = norm(vx, vy);
-            var area: f64 = dragArea(p.kind, w.deployed, v);
-            var drag: f64 = -0.5f64 * (rho * (v * area));
-            p.fx = p.fx + drag * vx;
-            p.fy = p.fy + drag * vy;
-            if p.kind == fins {
-                var side: f64 = rho * v * (0.6f64 * cross(vy, vx, rot.c, rot.s));
-                // Lateral force opposes the local transverse velocity.
-                p.fx = p.fx - side * rot.c;
-                p.fy = p.fy + side * rot.s;
-            }
-        }
-        b.fx = b.fx + p.fx;
-        b.fy = b.fy + p.fy;
-        b.torque = b.torque + (p.torque + cross(p.rx, p.ry, p.fx, p.fy));
     }
-    var ax: f64 = b.fx / b.mass;
-    var ay: f64 = b.fy / b.mass;
-    var alpha: f64 = b.torque / b.inertia;
-    return recover(mut w, id, read rot, ax, ay, alpha, false);
+    var a: Vec = mul(b.force, 1f64 / b.mass);
+    var alpha: Vec = global(
+        read b.inv,
+        sub(b.torque, wedge(b.spin, global(read b.inertia, b.spin)))
+    );
+    return recover(mut w, id, a, alpha, false);
 }
 fn drain(w: mut World, id: i32, t: f64) -> unit {
     var i: i32 = 0i32;
@@ -327,75 +323,62 @@ fn drain(w: mut World, id: i32, t: f64) -> unit {
                 p.fuel = 0f64;
             }
             massDelta(mut w.bodies[id as usize], read p, p.fuel - prior);
-            p.mass = dry(p.kind as usize) as f64 + p.fuel;
-            p.inertia = p.mass * p.unitI;
+            p.mass = p.dryMass + p.fuel;
+
             changed = true;
         }
     }
     if changed {
         var b: mut Body = mut w.bodies[id as usize];
-        var x: f64 = b.cx;
-        var y: f64 = b.cy;
+        var old: Vec = b.center;
         principal(mut b);
-        recenter(mut b, x, y);
+        recenter(mut b, old);
     }
 }
 fn advance(b: mut Body, t: f64) -> unit {
-    b.vx = b.vx + t * (b.fx / b.mass);
-    b.vy = b.vy + t * (b.fy / b.mass);
-    b.x = b.x + t * b.vx;
-    b.y = b.y + t * b.vy;
-    b.spin = b.spin + t * (b.torque / b.inertia);
-    b.angle = b.angle + t * b.spin;
+    b.vel = add(b.vel, mul(global(read b.pose, b.force), t / b.mass));
+    b.pos = add(b.pos, mul(b.vel, t));
+    var torque: Vec = b.torque;
+    spinStep(mut b, t, torque);
 }
 record Contact {
     gap: f32;
     part: i32;
-    x: f64;
-    y: f64;
-    nx: f64;
-    ny: f64;
+    arm: Vec;
+    axis: Vec;
 }
 fn ground(w: read World, id: i32) -> Contact {
+    var b: read Body = read w.bodies[id as usize];
+    var r: f64 = mag(b.pos);
+    var axis: Vec = local(read b.pose, mul(b.pos, 1f64 / r));
+    var side: Vec = vec(axis.x, 0f64, axis.z);
+    if mag(side) > 1e-10f64 {
+        side = normal(side);
+    } else {
+        side = zero();
+    }
+    var low: f64 = 10000f64;
     var hit: Contact = make Contact {
         gap: 0f32,
         part: -1i32,
-        x: 0f64,
-        y: 0f64,
-        nx: 0f64,
-        ny: 0f64
+        arm: zero(),
+        axis: axis
     };
-    var b: read Body = read w.bodies[id as usize];
-    var r: f64 = norm(b.x, b.y);
-    hit.nx = b.x / r;
-    hit.ny = b.y / r;
-    var rot: Rotation = rotation(b.angle);
-    var nx: f64 = cross(hit.ny, hit.nx, rot.c, rot.s);
-    var ny: f64 = dot(hit.nx, hit.ny, rot.s, rot.c);
-    var low: f64 = 10000f64;
     var i: i32 = 0i32;
     while i < w.n {
         var p: read Part = read w.parts[i as usize];
         if p.body == id {
-            var side: f64 = p.width;
-            if nx > 0f64 {
-                side = -side;
-            }
-            if ab(nx as f32) < 0.000001f32 {
-                side = 0f64;
-            }
+            var arm: Vec = sub(sub(p.pos, b.center), mul(side, p.width));
             var h: f64 = p.half;
-            if ny > 0f64 {
+            if axis.y > 0f64 {
                 h = -h;
             }
-            var dx: f64 = p.x - b.cx + side;
-            var dy: f64 = p.y - b.cy + h;
-            var depth: f64 = dot(dx, dy, nx, ny);
+            arm.y = arm.y + h;
+            var depth: f64 = inner(axis, arm);
             if depth < low {
                 low = depth;
                 hit.part = i;
-                hit.x = dot(dx, dy, rot.c, rot.s);
-                hit.y = cross(dx, dy, rot.c, rot.s);
+                hit.arm = arm;
             }
         }
         i = i + 1i32;
@@ -404,40 +387,30 @@ fn ground(w: read World, id: i32) -> Contact {
     return hit;
 }
 fn touchdown(w: mut World, id: i32, hit: read Contact) -> unit {
-    var body: read Body = read w.bodies[id as usize];
-    var rot: Rotation = rotation(body.angle);
-    var lever: f64 = cross(hit.x, hit.y, hit.nx, hit.ny);
-    var vn: f64 = dot(body.vx, body.vy, hit.nx, hit.ny) + body.spin * lever;
-    var j: f64 = -(vn / (1f64 / body.mass + sq(lever) / body.inertia));
+    var b: read Body = read w.bodies[id as usize];
+    var lever: Vec = wedge(hit.arm, hit.axis);
+    var vn: f64 = inner(local(read b.pose, b.vel), hit.axis) + inner(b.spin, lever);
+    var j: f64 = -vn / (1f64 / b.mass + inner(lever, global(read b.inv, lever)));
+    var push: Vec = mul(hit.axis, j);
     var i: i32 = 0i32;
     while i < w.n {
         var p: mut Part = mut w.parts[i as usize];
         i = i + 1i32;
         if p.body == id {
-            offsets(mut p, read w.bodies[id as usize], read rot);
-            p.fx = 0f64;
-            p.fy = 0f64;
-            p.torque = 0f64;
+            p.force = zero();
+            p.torque = zero();
             p.power = 0f32;
         }
     }
-
     var struck: mut Part = mut w.parts[hit.part as usize];
-    struck.fx = j * hit.nx;
-    struck.fy = j * hit.ny;
-    struck.torque = cross(
-        hit.x - struck.rx,
-        hit.y - struck.ry,
-        struck.fx,
-        struck.fy
-    );
-    var ax: f64 = struck.fx / body.mass;
-    var ay: f64 = struck.fy / body.mass;
-    var alpha: f64 = j * lever / body.inertia;
-    recover(mut w, id, read rot, ax, ay, alpha, true);
+    struck.force = push;
+    struck.torque = wedge(sub(hit.arm, sub(struck.pos, b.center)), push);
+    var a: Vec = mul(push, 1f64 / b.mass);
+    var alpha: Vec = global(read b.inv, mul(lever, j));
+    recover(mut w, id, a, alpha, true);
     if id == 0i32 {
         w.impact = hit.part;
-        w.landed = speed(read w.bodies[id as usize]) < 11f32 && ab(vn as f32) < 11f32;
+        w.landed = speed(read w.bodies[0usize]) < 11f32 && ab(vn as f32) < 11f32;
         w.crashed = !w.landed;
         w.event = caption("HARD IMPACT");
         if w.landed {
@@ -445,11 +418,23 @@ fn touchdown(w: mut World, id: i32, hit: read Contact) -> unit {
         }
     }
     var landed: mut Body = mut w.bodies[id as usize];
-    var x: f64 = landed.x + hit.x;
-    var y: f64 = landed.y + hit.y;
-    var contactPart: read Part = read w.parts[hit.part as usize];
-    impulse(mut landed, x, y, contactPart.fx, contactPart.fy);
+    var joint: Vec = add(landed.center, hit.arm);
+    impulse(mut landed, joint, push);
     landed.grounded = true;
+}
+fn pointNose(w: mut World, direction: Vec) -> f32 {
+    w.target = direction;
+    var target: Vec = local(read w.bodies[0usize].pose, direction);
+    var transverse: f64 = norm(target.x, target.z);
+    var error: f32 = atan2_64(transverse, target.y) as f32;
+    var scale: f32 = min(1f32, 2f32 * error);
+    w.steer = scale;
+    w.yawInput = 0f32;
+    if transverse > 1e-12f64 {
+        w.steer = scale * (target.x / transverse) as f32;
+        w.yawInput = scale * (target.z / transverse) as f32;
+    }
+    return error;
 }
 fn boostersBurning(w: read World) -> bool {
     var i: i32 = 0i32;
@@ -469,6 +454,7 @@ fn guidance(w: mut World) -> unit {
     if w.engine < 0i32 {
         w.pilot = false;
         w.steer = 0f32;
+        w.yawInput = 0f32;
         return;
     }
     if feed(read w) < 0i32 && w.boosters == 0i32 {
@@ -477,19 +463,22 @@ fn guidance(w: mut World) -> unit {
         } else {
             w.pilot = false;
             w.steer = 0f32;
+            w.yawInput = 0f32;
             w.event = caption("OUT OF FUEL");
             w.throttle = 0f32;
             return;
         }
     }
-    var r: f64 = norm(w.bodies[0usize].x, w.bodies[0usize].y);
+    var r: f64 = mag(w.bodies[0usize].pos);
     var h: f32 = (r - radius as f64) as f32;
-    var radial: f32 = atan2_64(w.bodies[0usize].x, w.bodies[0usize].y) as f32;
+    var upDir: Vec = normal(w.bodies[0usize].pos);
+    var plane: Rotation = rotation(w.course as f64);
+    var tangent: Vec = normal(wedge(vec(plane.s, 0f64, -plane.c), upDir));
     var tilt: f32 = clamp((h - 3200f32) / 14500f32, 0f32, 1f32) * 1.44f32;
     w.throttle = 1f32;
     if h > 14500f32 {
         var up: f32 = vertical(read w.bodies[0usize], r);
-        var horizontal: f32 = east(read w.bodies[0usize], r);
+        var horizontal: f32 = inner(w.bodies[0usize].vel, tangent) as f32;
         var circular: f32 = sqrt(mu() as f32 / (radius + h));
         var target: f32 = clamp((34000f32 - h) / 36f32, -30f32, 320f32);
         var lift: f32 = (target - up) * 0.065f32 + (circular * circular - horizontal * horizontal) / (
@@ -506,11 +495,15 @@ fn guidance(w: mut World) -> unit {
             w.pilot = false;
             w.event = caption("ORBIT ACHIEVED");
             w.steer = 0f32;
+            w.yawInput = 0f32;
             return;
         }
     }
-    var error: f32 = wrap(radial + tilt - w.bodies[0usize].angle as f32);
-    w.steer = clamp(error * 1.7f32, -1f32, 1f32);
+    var targetDir: Vec = add(
+        mul(upDir, cos(tilt) as f64),
+        mul(tangent, sin(tilt) as f64)
+    );
+    var error: f32 = pointNose(mut w, targetDir);
     if h > 14500f32 && ab(error) > 0.5f32 {
         w.throttle = 0.1f32;
     }
@@ -564,13 +557,9 @@ fn tick(w: mut World, dt: f64) -> Result!(bool, Label) {
     if w.pilot {
         guidance(mut w);
     }
-    if w.hold != 0i32 {
-        var mainBody: read Body = read w.bodies[0usize];
-        var target: f32 = atan2_64(mainBody.vx, mainBody.vy) as f32;
-        if w.hold < 0i32 {
-            target = target + pi;
-        }
-        w.steer = clamp(wrap(target - mainBody.angle as f32) * 2f32, -1f32, 1f32);
+    if w.hold != 0i32 && mag(w.bodies[0usize].vel) > 1e-6f64 {
+        var dir: Vec = mul(normal(w.bodies[0usize].vel), w.hold as f64);
+        pointNose(mut w, dir);
     }
     var left: f64 = dt;
     while left > 0f64 && !w.crashed && !w.landed {
@@ -607,16 +596,20 @@ fn tick(w: mut World, dt: f64) -> Result!(bool, Label) {
     }
     return ok!(bool, Label)(true);
 }
+fn underControl(w: read World) -> bool {
+    return w.pilot || w.hold != 0i32 || w.steer != 0f32 || w.yawInput != 0f32 || w.roll != 0f32 || mag(
+        w.bodies[0usize].spin
+    ) > 0.00005f64 || (w.throttle > 0f32 && feed(read w) >= 0i32);
+}
 fn freeArc(w: read World, id: i32, seconds: f32) -> bool {
     var b: read Body = read w.bodies[id as usize];
     if b.grounded {
         return true;
     }
-    if id == 0i32 && (
-        w.pilot || w.hold != 0i32 || w.steer != 0f32 || ab(b.spin as f32) > 0.00005f32 || (
-            w.throttle > 0f32 && feed(read w) >= 0i32
-        )
-    ) {
+    if id == 0i32 && underControl(read w) {
+        return false;
+    }
+    if mag(b.spin) * seconds as f64 > 0.08f64 {
         return false;
     }
     var h: f32 = altitude(read b);

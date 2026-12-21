@@ -4,6 +4,7 @@ fn newGame() -> Game {
     var world: World = blankWorld();
     var launch: Result!(bool, Label) = assemble(mut world, read plan);
     return make Game {
+        ed: startEditor(),
         launch: move launch,
         plan: plan,
         notice: caption(""),
@@ -12,7 +13,10 @@ fn newGame() -> Game {
         warp: 0i32,
         paused: false,
         guide: true,
+        mapYaw: 0.23f32,
+        mapPitch: 0.46f32,
         yaw: 0.31f32,
+        pitch: 0.14f32,
         zoom: 1f32,
         mapZoom: 1f32,
         backlog: 0u64,
@@ -126,11 +130,14 @@ fn update(game: mut Game, us: u64) -> Result!(bool, Label) {
         return ok!(bool, Label)(true);
     }
     game.w.steer = (held(100i32) as i32 - held(97i32) as i32) as f32;
+    game.w.yawInput = (held(105i32) as i32 - held(107i32) as i32) as f32;
+    game.w.roll = (held(108i32) as i32 - held(106i32) as i32) as f32;
+    var turning: bool = game.w.steer != 0f32 || game.w.yawInput != 0f32 || game.w.roll != 0f32;
     var change: f32 = (held(119i32) as i32 - held(115i32) as i32) as f32;
-    if game.w.steer != 0f32 {
+    if turning {
         game.w.hold = 0i32;
     }
-    if game.w.steer != 0f32 || change != 0f32 {
+    if turning || change != 0f32 {
         if game.w.pilot {
             game.w.pilot = false;
             game.w.event = caption("MANUAL");
@@ -158,9 +165,28 @@ fn update(game: mut Game, us: u64) -> Result!(bool, Label) {
     return simulate(mut game.w, due as i32);
 }
 fn display(g: mut Canvas, game: mut Game) -> unit {
-    game.yaw = game.yaw + g.h.drag as f32 * 0.01f32;
+    if game.mode == 2i32 {
+        game.mapYaw = game.mapYaw + g.h.drag as f32 * 0.01f32;
+        game.mapPitch = clamp(
+            game.mapPitch + g.h.lift as f32 * 0.008f32,
+            -1.56f32,
+            1.56f32
+        );
+    } else {
+        game.yaw = game.yaw + g.h.drag as f32 * 0.01f32;
+        game.pitch = clamp(game.pitch + g.h.lift as f32 * 0.008f32, -1.38f32, 1.38f32);
+    }
+    g.h.lift = 0i32;
     g.h.drag = 0i32;
     if game.mode == 0i32 {
+        game.ed.zoom = clamp(game.ed.zoom + g.h.wheel as f32 * 0.1f32, 0.5f32, 2.4f32);
+        var half: f32 = (game.w.top - game.w.bottom) * 0.5f32;
+        var lens: Camera = bayCamera(read game);
+        game.ed.shift = clamp(
+            game.ed.shift + g.h.pan as f32 / lens.scale,
+            -half,
+            half
+        );
         hangar(mut g, read game);
     } else {
         if game.mode == 1i32 {
@@ -173,6 +199,7 @@ fn display(g: mut Canvas, game: mut Game) -> unit {
         hud(mut g, read game);
     }
     g.h.wheel = 0i32;
+    g.h.pan = 0i32;
 }
 fn pump(win: read Window, h: mut Host, game: mut Game) -> Result!(bool, Failure) {
     while true {
@@ -181,6 +208,12 @@ fn pump(win: read Window, h: mut Host, game: mut Game) -> Result!(bool, Failure)
         }
         if key == 0i32 {
             return ok!(bool, Failure)(true);
+        }
+        if key == 27i32 && game.mode == 0i32 && (
+            game.ed.tool != 0i32 || game.ed.selected >= 0i32
+        ) {
+            resetTool(mut game.ed);
+            continue;
         }
         if key == -1i32 || key == 27i32 {
             return ok!(bool, Failure)(false);
@@ -194,17 +227,46 @@ fn pump(win: read Window, h: mut Host, game: mut Game) -> Result!(bool, Failure)
         }
     }
 }
-fn smokeStep(game: mut Game, h: read Host, step: i32) -> Result!(bool, Label) {
+fn smokeStep(game: mut Game, h: mut Host, step: i32) -> Result!(bool, Label) {
     if step == 1i32 {
+        input(mut game, read h, 8i32);
+        input(mut game, read h, 8i32);
+        h.mx = 150f32;
+        h.my = 489f32;
+        input(mut game, read h, -2i32);
+        input(mut game, read h, 120i32);
+        input(mut game, read h, 120i32);
+        h.mx = 650f32;
+        h.my = 492f32;
+    }
+    if step == 2i32 {
+        input(mut game, read h, -2i32);
+        input(mut game, read h, 93i32);
+        input(mut game, read h, 93i32);
+        if !game.launch.ok || game.w.boosters != 4i32 {
+            return err!(bool, Label)(caption("Four booster assembly failed"));
+        }
+        h.drag = 66i32;
+        h.lift = 94i32;
+    }
+    if step == 3i32 {
         input(mut game, read h, 13i32);
         return simulate(mut game.w, 90i32);
     }
-    if step == 2i32 {
+    if step == 4i32 {
         return simulate(mut game.w, 3600i32);
     }
-    if step == 3i32 {
+    if step == 5i32 {
         input(mut game, read h, 109i32);
         return simulate(mut game.w, 4000i32);
+    }
+    if step == 6i32 {
+        var o: Orbit = elements(read game.w.bodies[0usize]);
+        if o.peri <= airTop || ab(o.inclination - 30f32) > 0.2f32 {
+            return err!(bool, Label)(caption("Inclined ascent failed"));
+        }
+        h.drag = 64i32;
+        h.lift = 80i32;
     }
     return ok!(bool, Label)(true);
 }
@@ -243,17 +305,17 @@ fn play(gfx: mut Graphics, frames: mut Presentation, state: mut Session) -> Resu
         }
         if state.smoke && displayed.shown {
             state.step = state.step + 1i32;
-            if state.step == 4i32 {
+            if state.step == 7i32 {
                 return ok!(bool, Failure)(false);
             }
             let value(advanced) = smokeStep(
                 mut state.game,
-                read gfx.canvas.h,
+                mut gfx.canvas.h,
                 state.step
             ) else error(e) {
                 return err!(bool, Failure)(flightFailure(read e));
             }
-            if state.step == 2i32 {
+            if state.step == 4i32 {
                 return ok!(bool, Failure)(true);
             }
         }

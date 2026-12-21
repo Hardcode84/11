@@ -67,8 +67,9 @@ clean:
 
 .PHONY: bundle
 bundle: all
-	mkdir -p build/apsides-linux-x86_64/shaders build/apsides-linux-x86_64/sdl
+	mkdir -p build/apsides-linux-x86_64/shaders build/apsides-linux-x86_64/sdl build/apsides-linux-x86_64/docs
 	cp build/apsides README.md build/apsides-linux-x86_64/
+	cp docs/vehicle-physics.md build/apsides-linux-x86_64/docs/
 	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/
 	cp shaders/vert.spv shaders/frag.spv build/apsides-linux-x86_64/shaders/
 	tar -czf build/apsides-linux-x86_64.tar.gz -C build apsides-linux-x86_64

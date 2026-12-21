@@ -22,39 +22,67 @@ On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Versi
 
 ## First flight
 
-1. Keep the preset vehicle and guidance on. Press **Enter**.
-2. Press **M** to see the map. Press **.** three times for 10× time acceleration.
-3. Watch the booster release and the stage separation. Guidance cuts the engine when the periapsis exceeds 24.5 km.
-4. Check the lowest point (PE) and the highest point (AP). Keep PE above the atmosphere at 18 km.
-5. Press **,** three times for normal speed. Press **M** to see the rocket.
+1. Keep the preset vehicle and guidance on. Press **]** twice to set a 30° inclination.
+2. Press **Enter** to launch. Drag with the right mouse button to look around the rocket.
+3. Press **M** to see the map. Press **.** three times for 10× time acceleration.
+4. Watch the booster release and the stage separation. Guidance cuts the engine when the periapsis exceeds 24.5 km.
+5. Check the lowest point (PE) and the highest point (AP). Keep PE above the atmosphere at 18 km.
+6. Press **P** to pause. Rotate the map to compare the orbit with the equator. Press **P** again to continue.
+7. Press **,** three times for normal speed. Press **M** to see the rocket.
 
-The cyan line shows the predicted path with gravity alone. Thrust and drag change this path. The dashed lines show the paths of released parts. The thin blue circle shows the top of the atmosphere. The orange needle shows the vehicle direction. The green circle shows the velocity direction.
+The cyan line shows the predicted path with gravity alone. Thrust and drag change this path. The blue dashed lines show the paths of released parts. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
-## Controls
+## Assemble a vehicle
+
+Start at the crew pod. Add a tank and an engine for each stage. Put a separator between stages. Attach a parachute to the pod for recovery. The bay accepts 16 rows and 48 physical parts.
+
+For a vehicle with four boosters, do these steps.
+
+1. Press **R** to restore the preset. Press **Backspace** twice to remove the fins and boosters.
+2. Click **Boosters**. Move the pointer to the center of the large tank on the lower stage.
+3. Press **X** until the indicator shows **4X**. Use **T** to turn the group in 15° steps.
+4. Check the top view. Each circle shows one booster. A red preview shows an invalid position.
+5. Click the tank to attach the group. Check the mass and the thrust-to-weight ratio (TWR).
+6. Press **Esc** to clear the selection. Press **Enter** to launch.
+
+Use the side of a tank on the bottom stage for boosters and fins. Move the pointer up or down for five attachment heights. The group has one row. Each copy has its own mass, forces and mount. A single booster can move the thrust axis away from the mass center. This can cause the vehicle to turn.
 
 | In the assembly bay | Action |
 | --- | --- |
-| Click a part or press 1 through 9 | Add the part |
-| Click a stack row | Remove that part |
-| Backspace | Remove the last part |
+| Click a part in the left panel | Start a placement preview |
+| Click a part on the rocket during placement | Insert below that part or attach to the side of a tank |
+| Click empty space in the bay during placement | Add an axial part to the bottom |
+| 1 through 9 | Add a part immediately. Radial parts use the last tank and the current symmetry setting. |
+| Click the rocket or a row in the right panel | Select a part or group |
+| X | Cycle through 1, 2, 3, 4, 6 and 8 copies |
+| T | Turn the radial preview or selected group by 15° |
+| M | Move the selection. Click the new attachment point. |
+| Delete or the X on a row | Remove the part or group. Removal of a tank also removes its attached groups. |
+| Backspace or U | Remove the last row or undo an edit |
+| Esc | Cancel placement or clear the selection. With no selection, exit. |
+| Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
+| [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
 | C or R | Start a new vehicle or restore the preset |
-| S or L | Save or load one vehicle in the SDL preferences directory |
+| S or L | Save or load the vehicle, mount settings and launch direction in the SDL preferences directory |
 | G | Switch ascent guidance on or off |
-| Enter or Space | Launch |
-| Drag with the right mouse button | Rotate the view |
+| Enter or Space | Launch the installed parts |
 
-Start at the crew pod. Add a tank and an engine for each stage. Put a separator between stages. Add boosters and fins after the last engine. Attach a parachute for recovery. The bay accepts 16 rows. One booster row adds two parts.
+## Fly the vehicle
+
+The controls use the vehicle axes. The camera moves independently. The attitude indicator shows the sky in blue and the ground in orange. The amber mark at the center shows the nose direction. The green circle shows the direction of travel. If the velocity points behind the vehicle, a red cross shows the opposite direction. The pink mark shows the guidance target.
 
 | In flight | Action |
 | --- | --- |
-| A or D | Turn left or right |
+| A or D | Change pitch. At launch, D turns the nose east. |
+| I or K | Change yaw. At launch, I turns the nose north. |
+| J or L | Roll about the long axis |
 | W or S | Increase or decrease liquid engine throttle |
 | X or Z | Cut thrust or set full throttle |
 | Space | Release boosters, separate the next stage or deploy the parachute |
 | G | Switch ascent guidance on or off |
 | Q or E | Point against or along the velocity vector. Press the same key again to release the hold. |
 | M | Switch between the vehicle and the orbital map |
-| Mouse wheel | Change the zoom |
+| Right drag or mouse wheel | Rotate the view or change the zoom |
 | , or . | Decrease or increase time acceleration from 1× to 200× |
 | P | Pause or resume |
 | R or B | Launch again or return to the bay |
@@ -67,7 +95,7 @@ For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Switch
 
 ## Simulation
 
-The [vehicle design](docs/vehicle-physics.md) specifies the equations. This demo uses the fixed attachment tree and the planar form of the equations. Flight has two translation axes and one rotation axis. The vehicle models are three-dimensional. Each connected set of parts has one rigid body. Each part keeps its own applied forces. The solver calculates the force and bending moment at each mount. The axial, shear and bending limits are 500 kN, 220 kN and 650 kN·m.
+The [vehicle design](docs/vehicle-physics.md) specifies the equations. Flight has three translation axes and three rotation axes. Each connected set of parts has one rigid body and a fixed attachment tree. The solver uses the full inertia tensor. It advances the attitude with quaternion rotations and keeps angular momentum in inertial axes during each step. The solver calculates the forces and moments at each mount. The axial limit is 500 kN. The shear limit is 220 kN. The bending and torsion limits are 650 kN·m each.
 
 The active step is 1/60 s. Fuel depletion and ground contact can divide a step. At separation, each new center gets the local rigid velocity. The ejectors apply opposite impulses at a common point. Ground contact ends the flight of each body. Released bodies pass through each other. The demo has no docking, hinges or braces.
 
@@ -85,9 +113,9 @@ The files in `src/native/` contain the trusted adapters. The list is in `compile
 
 ## Verification
 
-Run `make test` without a display. The tests check flight behavior and vehicle files. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+Run `make test` without a display. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
-Run `make smoke` with a display. The test draws the bay, flight and map through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
+Run `make smoke` with a display. The test installs four boosters in the bay, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 
 The repository contains the SPIR-V files from the two Crust shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
 

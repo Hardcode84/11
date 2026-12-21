@@ -1,0 +1,142 @@
+record Vec {
+    x: f64;
+    y: f64;
+    z: f64;
+}
+fn vec(x: f64, y: f64, z: f64) -> Vec {
+    return make Vec {
+        x: x,
+        y: y,
+        z: z
+    };
+}
+fn zero() -> Vec {
+    return vec(0f64, 0f64, 0f64);
+}
+fn add(a: Vec, b: Vec) -> Vec {
+    return vec(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+fn sub(a: Vec, b: Vec) -> Vec {
+    return vec(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+fn mul(a: Vec, k: f64) -> Vec {
+    return vec(a.x * k, a.y * k, a.z * k);
+}
+fn inner(a: Vec, b: Vec) -> f64 {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+fn wedge(a: Vec, b: Vec) -> Vec {
+    return vec(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x
+    );
+}
+fn mag(a: Vec) -> f64 {
+    return sqrt64(inner(a, a));
+}
+fn normal(a: Vec) -> Vec {
+    return mul(a, 1f64 / mag(a));
+}
+record Axes {
+    x: Vec;
+    y: Vec;
+    z: Vec;
+}
+fn axes(x: Vec, y: Vec, z: Vec) -> Axes {
+    return make Axes {
+        x: x,
+        y: y,
+        z: z
+    };
+}
+fn identity() -> Axes {
+    return axes(
+        vec(1f64, 0f64, 0f64),
+        vec(0f64, 1f64, 0f64),
+        vec(0f64, 0f64, 1f64)
+    );
+}
+fn local(r: read Axes, v: Vec) -> Vec {
+    return vec(inner(r.x, v), inner(r.y, v), inner(r.z, v));
+}
+fn global(r: read Axes, v: Vec) -> Vec {
+    return add(add(mul(r.x, v.x), mul(r.y, v.y)), mul(r.z, v.z));
+}
+fn viewAxes(yaw: f32, pitch: f32) -> Axes {
+    var a: Rotation = rotation(yaw as f64);
+    var b: Rotation = rotation(pitch as f64);
+    var x: Vec = vec(a.c, 0f64, a.s);
+    var z: Vec = vec(-a.s * b.c, b.s, a.c * b.c);
+    return axes(x, wedge(z, x), z);
+}
+fn relative(r: read Axes, b: read Axes) -> Axes {
+    return axes(local(read r, b.x), local(read r, b.y), local(read r, b.z));
+}
+fn compose(r: read Axes, b: read Axes) -> Axes {
+    return axes(global(read r, b.x), global(read r, b.y), global(read r, b.z));
+}
+fn horizontalFrame(pos: Vec) -> Axes {
+    var up: Vec = normal(pos);
+    var right: Vec = vec(pos.y, -pos.x, 0f64);
+    if inner(right, right) < 1e-14f64 {
+        right = vec(1f64, 0f64, 0f64);
+    }
+    right = normal(right);
+    return axes(right, up, wedge(right, up));
+}
+record Quaternion {
+    w: f64;
+    v: Vec;
+}
+fn deltaRotation(rate: Vec, t: f64) -> Quaternion {
+    var n: f64 = mag(rate);
+    if n < 1e-15f64 {
+        return make Quaternion {
+            w: 1f64,
+            v: zero()
+        };
+    }
+    var r: Rotation = rotation(n * t * 0.5f64);
+    return make Quaternion {
+        w: r.c,
+        v: mul(rate, r.s / n)
+    };
+}
+fn rotate(q: Quaternion, v: Vec) -> Vec {
+    var s: Vec = mul(wedge(q.v, v), 2f64);
+    return add(v, add(mul(s, q.w), wedge(q.v, s)));
+}
+fn orient(r: read Axes, q: Quaternion) -> Axes {
+    var y: Vec = normal(global(read r, rotate(q, vec(0f64, 1f64, 0f64))));
+    var z: Vec = normal(
+        wedge(global(read r, rotate(q, vec(1f64, 0f64, 0f64))), y)
+    );
+    return axes(wedge(y, z), y, z);
+}
+fn parallelAxis(tensor: mut Axes, p: Vec, m: f64) -> unit {
+    var x: Vec = vec(sq(p.y) + sq(p.z), -p.x * p.y, -p.x * p.z);
+    var y: Vec = vec(x.y, sq(p.x) + sq(p.z), -p.y * p.z);
+    var z: Vec = vec(x.z, y.z, sq(p.x) + sq(p.y));
+    tensor.x = add(tensor.x, mul(x, m));
+    tensor.y = add(tensor.y, mul(y, m));
+    tensor.z = add(tensor.z, mul(z, m));
+}
+fn inverse(tensor: read Axes) -> Axes {
+    var a: Vec = wedge(tensor.y, tensor.z);
+    var scale: f64 = 1f64 / inner(a, tensor.x);
+    return axes(
+        mul(a, scale),
+        mul(wedge(tensor.z, tensor.x), scale),
+        mul(wedge(tensor.x, tensor.y), scale)
+    );
+}
+fn spinStep(b: mut Body, t: f64, torque: Vec) -> unit {
+    var initial: Vec = global(read b.inertia, b.spin);
+    var half: Vec = add(initial, mul(torque, 0.5f64 * t));
+    var adjust: Vec = sub(half, mul(wedge(b.spin, initial), 0.5f64 * t));
+    var mid: Vec = global(read b.inv, adjust);
+    var momentum: Vec = global(read b.pose, add(initial, mul(torque, t)));
+    b.pose = orient(read b.pose, deltaRotation(mid, t));
+    b.spin = global(read b.inv, local(read b.pose, momentum));
+}

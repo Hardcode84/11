@@ -81,60 +81,62 @@ fn engineSpec(kind: i32) -> EngineSpec {
         exhaust: 0f64
     };
 }
+record Mount {
+    parent: i32;
+    count: i32;
+    slot: i32;
+    level: i32;
+}
 record Design {
+    course: i32;
     items: [i32; 16];
+    mounts: [Mount; 16];
     n: i32;
 }
 record Part {
     kind: i32;
     parent: i32;
+    row: i32;
     body: i32;
-    x: f64;
-    y: f64;
+    pos: Vec;
+    joint: Vec;
+    radialDir: Vec;
     half: f64;
     width: f64;
-    jointX: f64;
-    jointY: f64;
     mass: f64;
+    dryMass: f64;
     fuel: f64;
-    inertia: f64;
-    unitI: f64;
-    fx: f64;
-    fy: f64;
-    torque: f64;
-    rx: f64;
-    ry: f64;
-    bx: f64;
-    by: f64;
-    moment: f64;
+    unitI: Vec;
+    force: Vec;
+    torque: Vec;
+    residual: Vec;
+    moment: Vec;
     burn: f64;
     power: f32;
     load: f32;
     bend: f32;
+    twist: f32;
     fail: bool;
 }
 record Body {
     grounded: bool;
-    x: f64;
-    y: f64;
-    vx: f64;
-    vy: f64;
-    angle: f64;
-    spin: f64;
+    pos: Vec;
+    vel: Vec;
+    pose: Axes;
+    spin: Vec;
     mass: f64;
-    cx: f64;
-    cy: f64;
-    inertia: f64;
-    firstX: f64;
-    firstY: f64;
-    originI: f64;
-    fx: f64;
-    fy: f64;
-    torque: f64;
+    center: Vec;
+    inertia: Axes;
+    inv: Axes;
+    first: Vec;
+    originI: Axes;
+    force: Vec;
+    torque: Vec;
 }
 record World {
-    parts: [Part; 32];
-    bodies: [Body; 32];
+    fit: Result!(bool, Label);
+    parts: [Part; 48];
+    bodies: [Body; 48];
     n: i32;
     nb: i32;
     engine: i32;
@@ -148,6 +150,10 @@ record World {
     event: Label;
     throttle: f32;
     steer: f32;
+    yawInput: f32;
+    roll: f32;
+    course: f32;
+    target: Vec;
     hold: i32;
     pilot: bool;
     elapsed: f64;
@@ -162,6 +168,7 @@ record World {
     failureLimit: f32;
 }
 fn preset(plan: mut Design) -> unit {
+    plan = blankDesign();
     plan.n = 9i32;
     plan.items = make [i32; 16] {
         pod,
@@ -181,6 +188,8 @@ fn preset(plan: mut Design) -> unit {
         0i32,
         0i32
     };
+    plan.mounts[7usize] = autoMount(read plan, 7i32);
+    plan.mounts[8usize] = autoMount(read plan, 8i32);
 }
 fn axial(k: i32) -> bool {
     return k != solid && k != chute && k != fins;
@@ -188,14 +197,12 @@ fn axial(k: i32) -> bool {
 fn height(k: i32) -> f32 {
     return (heightCm(k as usize) as f32) * 0.01f32;
 }
-fn createPart(w: mut World, k: i32, parent: i32, x: f64, y: f64, jx: f64, jy: f64) -> unit {
+fn createPart(w: mut World, k: i32, parent: i32, pos: Vec, joint: Vec) -> unit {
     var p: mut Part = mut w.parts[w.n as usize];
     p.kind = k;
     p.parent = parent;
-    p.x = x;
-    p.y = y;
-    p.jointX = jx;
-    p.jointY = jy;
+    p.pos = pos;
+    p.joint = joint;
     p.half = heightCm(k as usize) as f64 / 200f64;
     p.width = 1f64;
     if k == solid {
@@ -205,32 +212,38 @@ fn createPart(w: mut World, k: i32, parent: i32, x: f64, y: f64, jx: f64, jy: f6
         p.width = 0.58f64;
     }
     if k == fins {
-        p.width = 2f64;
+        p.width = 0.38f64;
     }
     p.fuel = capacity(k as usize) as f64;
-    p.mass = dry(k as usize) as f64 + p.fuel;
-    p.unitI = sq(p.width) / 4f64 + sq(p.half) / 3f64;
-    p.inertia = p.mass * p.unitI;
+    p.dryMass = dry(k as usize) as f64;
+    if k == fins {
+        p.dryMass = 25f64;
+    }
+    p.mass = p.dryMass + p.fuel;
+    var lateral: f64 = sq(p.width) / 4f64 + sq(p.half) / 3f64;
+    p.unitI = vec(lateral, sq(p.width) * 0.5f64, lateral);
     w.totalFuel = w.totalFuel + p.fuel as f32;
     w.n = w.n + 1i32;
 }
 fn massDelta(b: mut Body, p: read Part, dm: f64) -> unit {
     b.mass = b.mass + dm;
-    b.firstX = b.firstX + dm * p.x;
-    b.firstY = b.firstY + dm * p.y;
-    b.originI = b.originI + dm * (p.unitI + (sq(p.x) + sq(p.y)));
+    b.first = add(b.first, mul(p.pos, dm));
+    parallelAxis(mut b.originI, p.pos, dm);
+    b.originI.x.x = b.originI.x.x + p.unitI.x * dm;
+    b.originI.y.y = b.originI.y.y + p.unitI.y * dm;
+    b.originI.z.z = b.originI.z.z + p.unitI.z * dm;
 }
 fn principal(b: mut Body) -> unit {
-    b.cx = b.firstX / b.mass;
-    b.cy = b.firstY / b.mass;
-    b.inertia = b.originI - b.mass * (sq(b.cx) + sq(b.cy));
+    b.center = mul(b.first, 1f64 / b.mass);
+    b.inertia = b.originI;
+    parallelAxis(mut b.inertia, b.center, -b.mass);
+    b.inv = inverse(read b.inertia);
 }
 fn properties(w: mut World, id: i32) -> unit {
     var b: mut Body = mut w.bodies[id as usize];
     b.mass = 0f64;
-    b.firstX = 0f64;
-    b.firstY = 0f64;
-    b.originI = 0f64;
+    b.first = zero();
+    b.originI = axes(zero(), zero(), zero());
     var i: i32 = 0i32;
     while i < w.n {
         var p: read Part = read w.parts[i as usize];
@@ -241,16 +254,10 @@ fn properties(w: mut World, id: i32) -> unit {
     }
     principal(mut b);
 }
-fn recenter(b: mut Body, oldX: f64, oldY: f64) -> unit {
-    var x: f64 = b.cx - oldX;
-    var y: f64 = b.cy - oldY;
-    var rot: Rotation = rotation(b.angle);
-    var dx: f64 = dot(x, y, rot.c, rot.s);
-    var dy: f64 = cross(x, y, rot.c, rot.s);
-    b.x = b.x + dx;
-    b.y = b.y + dy;
-    b.vx = b.vx + b.spin * dy;
-    b.vy = b.vy - b.spin * dx;
+fn recenter(b: mut Body, old: Vec) -> unit {
+    var d: Vec = sub(b.center, old);
+    b.pos = add(b.pos, global(read b.pose, d));
+    b.vel = add(b.vel, global(read b.pose, wedge(b.spin, d)));
 }
 fn scan(w: mut World) -> unit {
     w.split = -1i32;
@@ -288,53 +295,100 @@ record Stack {
     fuelPart: i32;
     end: f64;
     hasMotor: bool;
-    hasFins: bool;
-    hasSolid: bool;
+    separator: i32;
+    hasRadials: bool;
 }
-fn addRadial(w: mut World, stack: mut Stack, k: i32) -> unit {
-    if stack.fuelPart < 0i32 {
-        stack.launch = err!(bool, Label)(caption("ADD A TANK FIRST"));
-    } else if w.parts[stack.last as usize].parent != stack.fuelPart {
-        stack.launch = err!(bool, Label)(caption("MOUNT ON TANK"));
+fn radial(k: i32) -> bool {
+    return k == solid || k == fins;
+}
+fn radialDir(slot: i32, i: i32, count: i32) -> Vec {
+    var r: Rotation = rotation(
+        6.283185307179586f64 * (slot as f64 / 24f64 + i as f64 / count as f64)
+    );
+    return vec(r.c, 0f64, r.s);
+}
+fn autoMount(plan: read Design, row: i32) -> Mount {
+    var parent: i32 = row - 1i32;
+    while parent > 0i32 {
+        var k: i32 = plan.items[parent as usize];
+        if k == tank || k == longTank || k == ring {
+            break;
+        }
+        parent = parent - 1i32;
     }
-    if !stack.hasMotor {
-        stack.launch = err!(bool, Label)(caption("ADD ENGINE FIRST"));
+    if plan.items[row as usize] == fins {
+        return make Mount {
+            parent: parent,
+            count: 4i32,
+            slot: 3i32,
+            level: 0i32
+        };
     }
+    return make Mount {
+        parent: parent,
+        count: 2i32,
+        slot: 0i32,
+        level: 2i32
+    };
+}
+fn radialHeight(p: read Part, k: i32, level: i32) -> f64 {
+    var lower: f64 = p.pos.y - p.half;
     if k == solid {
-        if stack.hasSolid {
-            stack.launch = err!(bool, Label)(caption("ONE BOOSTER PAIR"));
+        return lower + 1.2f64 + (2f64 * p.half - 2.4f64) * level as f64 / 4f64;
+    }
+    return lower + 0.7f64 + (2f64 * p.half - 1.4f64) * level as f64 / 4f64;
+}
+fn blocked(w: read World, k: i32, pos: Vec) -> bool {
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = read w.parts[i as usize];
+        i = i + 1i32;
+        if radial(p.kind) && ab((p.pos.y - pos.y) as f32) < p.half as f32 + height(k) * 0.5f32 {
+            var d: f64 = 0.12f64;
+            if k == solid {
+                d = 0.66f64;
+            }
+            var extra: f64 = 0.12f64;
+            if p.kind == solid {
+                extra = 0.66f64;
+            }
+            if sq(pos.x - p.pos.x) + sq(pos.z - p.pos.z) < sq(d + extra) {
+                return true;
+            }
         }
-        stack.hasSolid = true;
-        var mid: f64 = stack.end + 2.9f64;
-        if stack.hasMotor {
-            mid = mid + 2f64 * w.parts[stack.last as usize].half;
+    }
+    return false;
+}
+fn addRadial(w: mut World, stack: mut Stack, k: i32, mount: Mount) -> unit {
+    var parent: i32 = 0i32;
+    while parent < w.n && w.parts[parent as usize].row != mount.parent {
+        parent = parent + 1i32;
+    }
+    if parent == w.n || (
+        w.parts[parent as usize].kind != tank && w.parts[parent as usize].kind != longTank
+    ) {
+        w.fit = err!(bool, Label)(caption("PICK A TANK"));
+        return;
+    }
+    if parent <= stack.separator {
+        w.fit = err!(bool, Label)(caption("MOUNT ON BASE STAGE"));
+        return;
+    }
+    var y: f64 = radialHeight(read w.parts[parent as usize], k, mount.level);
+    var distance: f64 = 1.38f64;
+    if k == solid {
+        distance = 1.78f64;
+    }
+    var i: i32 = 0i32;
+    while i < mount.count {
+        var dir: Vec = radialDir(mount.slot, i, mount.count);
+        var pos: Vec = vec(dir.x * distance, y, dir.z * distance);
+        if blocked(read w, k, pos) {
+            w.fit = err!(bool, Label)(caption("MOUNTS OVERLAP"));
         }
-        if mid > -4.049f64 {
-            stack.launch = err!(bool, Label)(caption("STACK TOO SHORT"));
-        }
-        var side: i32 = -1i32;
-        while side <= 1i32 {
-            createPart(
-                mut w,
-                k,
-                stack.fuelPart,
-                side as f64 * 1.78f64,
-                mid,
-                side as f64,
-                mid
-            );
-            side = side + 2i32;
-        }
-    } else {
-        if stack.hasFins {
-            stack.launch = err!(bool, Label)(caption("ONE FIN SET ONLY"));
-        }
-        stack.hasFins = true;
-        var finY: f64 = stack.end + 0.7f64;
-        if stack.hasMotor {
-            finY = finY + 2f64 * w.parts[stack.last as usize].half;
-        }
-        createPart(mut w, k, stack.fuelPart, 0f64, finY, 0f64, finY);
+        createPart(mut w, k, parent, pos, vec(dir.x, y, dir.z));
+        w.parts[(w.n - 1i32) as usize].radialDir = dir;
+        i = i + 1i32;
     }
 }
 fn addAxial(w: mut World, stack: mut Stack, k: i32) -> unit {
@@ -345,9 +399,10 @@ fn addAxial(w: mut World, stack: mut Stack, k: i32) -> unit {
         if !stack.hasMotor {
             stack.launch = err!(bool, Label)(caption("NEED ENGINE ABOVE"));
         }
-        if stack.hasSolid || stack.hasFins {
+        if stack.hasRadials {
             stack.launch = err!(bool, Label)(caption("RADIALS ON BASE"));
         }
+        stack.separator = w.n;
         stack.hasMotor = false;
         stack.fuelPart = -1i32;
     }
@@ -361,7 +416,13 @@ fn addAxial(w: mut World, stack: mut Stack, k: i32) -> unit {
         stack.fuelPart = w.n;
     }
     var len: f64 = heightCm(k as usize) as f64 / 100f64;
-    createPart(mut w, k, stack.last, 0f64, stack.end - len / 2f64, 0f64, stack.end);
+    createPart(
+        mut w,
+        k,
+        stack.last,
+        vec(0f64, stack.end - len / 2f64, 0f64),
+        vec(0f64, stack.end, 0f64)
+    );
     stack.last = w.n - 1i32;
     stack.end = stack.end - len;
 }
@@ -379,32 +440,58 @@ fn assemble(w: mut World, plan: read Design) -> Result!(bool, Label) {
         fuelPart: -1i32,
         end: 1.15f64,
         hasMotor: false,
-        hasFins: false,
-        hasSolid: false
+        separator: -1i32,
+        hasRadials: false
     };
     var hasChute: bool = false;
     var i: i32 = 0i32;
     w.top = 1.15f32;
     while i < plan.n {
+        var first: i32 = w.n;
         var k: i32 = plan.items[i as usize];
         if k == chute {
             if hasChute {
                 stack.launch = err!(bool, Label)(caption("ONE CHUTE ONLY"));
             }
             hasChute = true;
-            createPart(mut w, k, 0i32, 0f64, 1.425f64, 0f64, 1.15f64);
+            createPart(
+                mut w,
+                k,
+                0i32,
+                vec(0f64, 1.425f64, 0f64),
+                vec(0f64, 1.15f64, 0f64)
+            );
             w.top = 1.7f32;
         } else if k == fins || k == solid {
-            addRadial(mut w, mut stack, k);
+            stack.hasRadials = true;
+            var mount: Mount = plan.mounts[i as usize];
+            if w.n + mount.count > 48i32 - (plan.n - i - 1i32) {
+                w.fit = err!(bool, Label)(caption("48 PART LIMIT"));
+            } else {
+                addRadial(mut w, mut stack, k, mount);
+            }
         } else {
             addAxial(mut w, mut stack, k);
+        }
+        while first < w.n {
+            w.parts[first as usize].row = i;
+            first = first + 1i32;
         }
         i = i + 1i32;
     }
     w.bottom = stack.end as f32;
     properties(mut w, 0i32);
-    w.bodies[0usize].y = radius as f64 + (w.bodies[0usize].cy - stack.end);
+    var core: mut Body = mut w.bodies[0usize];
+    core.pose = identity();
+    core.pos = vec(0f64, radius as f64 + core.center.y - stack.end, 0f64);
+    var contact: Contact = ground(read w, 0i32);
+    if contact.gap < -0.001f32 && stack.hasMotor {
+        w.fit = err!(bool, Label)(caption("BELOW ENGINE BASE"));
+    }
     scan(mut w);
+    if !w.fit.ok {
+        return err!(bool, Label)(w.fit.data.error);
+    }
     if !stack.launch.ok {
         return err!(bool, Label)(stack.launch.data.error);
     }
