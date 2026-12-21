@@ -1,0 +1,199 @@
+extern fn strcmp(a: *u8, b: *u8) -> i32 = "strcmp";
+fn reset(game: *Game) -> unit {
+    clear(game as *u8, sizeof(Game));
+    game -> notice = "";
+    game -> guide = true;
+    game -> yaw = 0.31f32;
+    preset(&game -> plan);
+    assemble(&game -> w, &game -> plan);
+}
+fn input(game: *Game, h: *Host, key: i32) -> unit {
+    if game -> mode == 0i32 {
+        edit(game, key, h);
+        return;
+    }
+    if key == -2i32 {
+        if inside(h, 641f32, 15f32, 43f32, 39f32) {
+            key = 44i32;
+        }
+        if inside(h, 780f32, 15f32, 43f32, 39f32) {
+            key = 46i32;
+        }
+        if inside(h, 855f32, 15f32, 164f32, 39f32) {
+            key = 109i32;
+        }
+        if inside(h, 1030f32, 15f32, 109f32, 39f32) {
+            key = 112i32;
+        }
+        if inside(h, 1150f32, 15f32, 111f32, 39f32) {
+            key = 98i32;
+        }
+        if inside(h, 1052f32, 265f32, 192f32, 44f32) {
+            key = 103i32;
+        }
+        if inside(h, 1052f32, 400f32, 192f32, 47f32) {
+            key = 32i32;
+        }
+    }
+    var w: *World = &game -> w;
+    if key == 98i32 || key == 114i32 {
+        game -> mode = 0i32;
+        assemble(w, &game -> plan);
+        if key == 114i32 {
+            edit(game, 13i32, h);
+        }
+        return;
+    }
+    if key == 109i32 {
+        game -> mode = 3i32 - game -> mode;
+    }
+    if w -> landed || w -> crashed {
+        return;
+    }
+    if key == 112i32 {
+        game -> paused = !game -> paused;
+    }
+    if key == 44i32 && game -> warp > 0i32 {
+        game -> warp = game -> warp - 1i32;
+    }
+    if key == 46i32 && game -> warp < 5i32 {
+        game -> warp = game -> warp + 1i32;
+    }
+    if game -> paused {
+        return;
+    }
+    if key == 103i32 && !w -> deployed && w -> engine >= 0i32 {
+        w -> pilot = !w -> pilot;
+        w -> hold = 0i32;
+        w -> event = "MANUAL";
+        if w -> pilot {
+            w -> event = "ASCENT GUIDANCE";
+        }
+    }
+    if (key == 113i32 || key == 101i32) && !w -> deployed {
+        var target: i32 = 1i32;
+        if key == 113i32 {
+            target = -1i32;
+        }
+        if target == w -> hold {
+            target = 0i32;
+        }
+        w -> pilot = false;
+        w -> hold = target;
+    }
+    if key == 120i32 || key == 122i32 || key == 32i32 {
+        w -> pilot = false;
+        if key == 120i32 {
+            w -> throttle = 0f32;
+            w -> event = "CUTOFF";
+        }
+        if key == 122i32 && !w -> deployed {
+            w -> throttle = 1f32;
+            w -> event = "FULL POWER";
+        }
+        if key == 32i32 {
+            stageVehicle(w);
+        }
+    }
+}
+fn update(game: *Game, us: u64) -> unit {
+    var w: *World = &game -> w;
+    if game -> mode == 0i32 || game -> paused || w -> landed || w -> crashed {
+        game -> actual = 0f32;
+        return;
+    }
+    w -> steer = (held(100i32) as i32 - held(97i32) as i32) as f32;
+    var change: f32 = (held(119i32) as i32 - held(115i32) as i32) as f32;
+    if w -> steer != 0f32 {
+        w -> hold = 0i32;
+    }
+    if w -> steer != 0f32 || change != 0f32 {
+        if w -> pilot {
+            w -> pilot = false;
+            w -> event = "MANUAL";
+        }
+        if !w -> deployed {
+            w -> throttle = clamp(
+                w -> throttle + change * us as f32 * 0.00000065f32,
+                0f32,
+                1f32
+            );
+        }
+    }
+    var rate: i32 = rates[game -> warp as usize];
+    game -> backlog = game -> backlog + us * 60u64 * rate as u64;
+    var due: u64 = game -> backlog / 1000000u64;
+    game -> actual = rate as f32;
+    if due > 600u64 {
+        due = 600u64;
+        game -> actual = 10000000f32 / max(1f32, us as f32);
+        if game -> warp > 0i32 {
+            game -> warp = game -> warp - 1i32;
+        }
+    }
+    game -> backlog = game -> backlog - due * 1000000u64;
+    simulate(w, due as i32);
+}
+fn display(g: *Canvas, game: *Game) -> unit {
+    var h: *Host = g -> h;
+    game -> yaw = game -> yaw + h -> drag as f32 * 0.01f32;
+    h -> drag = 0i32;
+    if game -> mode == 0i32 {
+        hangar(g, game);
+    } else {
+        if game -> mode == 1i32 {
+            game -> zoom = clamp(game -> zoom + h -> wheel as f32 * 0.12f32, 0.2f32, 2.4f32);
+            flightView(g, game);
+        } else {
+            game -> mapZoom = clamp(game -> mapZoom + h -> wheel as f32 * 0.1f32, 0.25f32, 2f32);
+            chart(g, game);
+        }
+        hud(g, game);
+    }
+    h -> wheel = 0i32;
+    present(h, g -> n as u32);
+}
+fn main(argc: i32, argv: **u8) -> i32 {
+    if argc == 2i32 && strcmp(argv[1usize], "--test") == 0i32 {
+        return tests();
+    }
+    var game: Game = uninit;
+    reset(&game);
+    var h: Host = uninit;
+    var g: Canvas = make Canvas {
+        data: openWindow(&h) as *Vertex,
+        n: 0usize,
+        layer: 0f32,
+        h: &h
+    };
+    if argc == 2i32 && strcmp(argv[1usize], "--smoke") == 0i32 {
+        display(&g, &game);
+        input(&game, &h, 13i32);
+        simulate(&game.w, 90i32);
+        display(&g, &game);
+        simulate(&game.w, 3600i32);
+        display(&g, &game);
+        input(&game, &h, 109i32);
+        simulate(&game.w, 4000i32);
+        display(&g, &game);
+        closeWindow(&h);
+        return 0i32;
+    }
+    var last: u64 = clockUs();
+    while true {
+        var now: u64 = clockUs();
+        update(&game, now - last);
+        last = now;
+        var key: i32 = poll(&h);
+        while key != 0i32 {
+            if key == -1i32 || key == 27i32 {
+                closeWindow(&h);
+                return 0i32;
+            }
+            input(&game, &h, key);
+            key = poll(&h);
+        }
+        display(&g, &game);
+    }
+    return 0i32;
+}

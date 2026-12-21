@@ -1,0 +1,317 @@
+fn expect(ok: bool, msg: *u8) -> unit {
+    if !ok {
+        puts("FAILED");
+        fail(msg);
+    }
+}
+fn report(title: *u8, value: f32, places: i32) -> unit {
+    var buf: [u8; 32] = uninit;
+    puts(title);
+    puts(fmt(&buf[0usize], value, places));
+}
+fn near(value: u64, reference: u64, tolerance: f32) -> bool {
+    return ab(show(sub(value, reference))) <= tolerance;
+}
+fn checkRelease(kick: bool) -> unit {
+    var game: Game = uninit;
+    reset(&game);
+    var w: *World = &game.w;
+    var mainBody: *Body = &w -> bodies[0usize];
+    mainBody -> angle = ratio(7i32, 10i32);
+    mainBody -> spin = ratio(1i32, 5i32);
+    mainBody -> vx = d(24i32);
+    mainBody -> vy = d(41i32);
+    var old: Body = *mainBody;
+    var i: i32 = 0i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        i = i + 1i32;
+        p -> fail = p -> kind == solid;
+    }
+    release(w, kick);
+    expect(w -> nb == 3i32 && w -> boosters == 0i32, "Both radial edges must open together");
+    var px: u64 = 0u64;
+    var py: u64 = 0u64;
+    var angular: u64 = 0u64;
+    i = 0i32;
+    while i < w -> nb {
+        var b: *Body = &w -> bodies[i as usize];
+        i = i + 1i32;
+        var dx: u64 = sub(b -> x, old.x);
+        var dy: u64 = sub(b -> y, old.y);
+        if !kick {
+            expect(
+                near(b -> vx, add(old.vx, mul(old.spin, dy)), 0.00000000001f32),
+                "Tangential release velocity X"
+            );
+            expect(
+                near(b -> vy, sub(old.vy, mul(old.spin, dx)), 0.00000000001f32),
+                "Tangential release velocity Y"
+            );
+        }
+        px = add(px, mul(b -> mass, b -> vx));
+        py = add(py, mul(b -> mass, b -> vy));
+        angular = add(
+            angular,
+            add(
+                mul(b -> inertia, b -> spin),
+                mul(b -> mass, cross(dx, dy, b -> vx, b -> vy))
+            )
+        );
+    }
+    var relP: u64 = div(
+        norm(
+            sub(px, mul(old.mass, old.vx)),
+            sub(py, mul(old.mass, old.vy))
+        ),
+        mul(old.mass, norm(old.vx, old.vy))
+    );
+    var relL: u64 = sub(div(angular, mul(old.inertia, old.spin)), d(1i32));
+    expect(
+        show(relP) < 0.0000000001f32 && ab(show(relL)) < 0.0000000001f32,
+        "Release momentum tolerance"
+    );
+    report(
+        "Relative angular momentum error x 1e12",
+        ab(show(relL)) * 1000000000000f32,
+        4i32
+    );
+}
+fn checkLoads() -> unit {
+    var game: Game = uninit;
+    reset(&game);
+    var w: *World = &game.w;
+    var b: *Body = &w -> bodies[0usize];
+    var hit: Contact = uninit;
+    ground(w, 0i32, &hit);
+    expect(
+        ab(hit.gap) < 0.0000001f32 && hit.part == w -> engine,
+        "Pad clearance and contact identifier"
+    );
+    b -> y = d(210000i32);
+    w -> throttle = 0f32;
+    forces(w, 0i32);
+    expect(w -> peak < 0.00000001f32, "Free fall must unload the mounts");
+    var p: *Part = &w -> parts[0usize];
+    var q: *Part = &w -> parts[2usize];
+    p -> fy = add(p -> fy, d(600000i32));
+    q -> fy = sub(q -> fy, d(600000i32));
+    expect(
+        recover(w, 0i32, 0u64, div(b -> fy, b -> mass), 0u64, false),
+        "Opposed loads must trip the mount"
+    );
+    expect(
+        q -> fail && ab(q -> load - 600000f32) < 0.1f32 && ab(show(p -> by)) < 0.00001f32,
+        "Parent load residual"
+    );
+    release(w, false);
+    expect(w -> nb == 2i32, "Structural separation");
+    reset(&game);
+    w -> steer = 1f32;
+    tick(w, ratio(1i32, 60i32));
+    expect(
+        lt(0u64, b -> spin) && ab(show(p -> moment)) < 0.00001f32,
+        "Gimbal step and root moment residual"
+    );
+}
+fn checkFuel() -> unit {
+    var game: Game = uninit;
+    reset(&game);
+    var w: *World = &game.w;
+    var b: *Body = &w -> bodies[0usize];
+    b -> angle = ratio(1i32, 2i32);
+    b -> spin = ratio(1i32, 4i32);
+    var old: Body = *b;
+    var t: u64 = interval(w, d(100i32));
+    expect(near(t, ratio(1350i32, 23i32), 0.000000001f32), "Split at booster depletion");
+    drain(w, 0i32, t);
+    expect(
+        w -> parts[7usize].fuel == 0u64 && w -> parts[8usize].fuel == 0u64,
+        "Both boosters empty"
+    );
+    offsets(&w -> parts[0usize], b, cs(b -> angle), sn(b -> angle));
+    var dx: u64 = w -> parts[0usize].rx;
+    var dy: u64 = w -> parts[0usize].ry;
+    offsets(&w -> parts[0usize], &old, cs(old.angle), sn(old.angle));
+    expect(
+        near(add(b -> x, dx), add(old.x, w -> parts[0usize].rx), 0.000000001f32) && near(
+            add(b -> y, dy),
+            add(old.y, w -> parts[0usize].ry),
+            0.000000001f32
+        ),
+        "Material position continuity"
+    );
+    expect(
+        near(
+            add(b -> vx, mul(b -> spin, dy)),
+            mul(old.spin, w -> parts[0usize].ry),
+            0.000000001f32
+        ) && near(
+            sub(b -> vy, mul(b -> spin, dx)),
+            neg(mul(old.spin, w -> parts[0usize].rx)),
+            0.000000001f32
+        ),
+        "Material velocity continuity"
+    );
+}
+fn checkReplay() -> unit {
+    var game: Game = uninit;
+    reset(&game);
+    var w: *World = &game.w;
+    var b: *Body = &w -> bodies[0usize];
+    var h: Host = uninit;
+    clear(&h as *u8, sizeof(Host));
+    input(&game, &h, 13i32);
+    var t: u64 = clockUs();
+    simulate(w, 3600i32);
+    expect(w -> nb == 3i32 && w -> boosters == 0i32, "Booster separation during flight");
+    simulate(w, 3900i32);
+    report("Time for 7500 flight ticks in ms", (clockUs() - t) as f32 / 1000f32, 2i32);
+    var o: Orbit = uninit;
+    elements(b, &o);
+    expect(
+        !w -> pilot && w -> throttle == 0f32 && w -> nb == 4i32 && w -> split < 0i32 && w -> failed < 0i32,
+        "Upper stage cutoff"
+    );
+    expect(o.peri > 24000f32 && o.apo < 46000f32, "Preset must reach orbit");
+    report("Periapsis in m", o.peri, 1i32);
+    report("Apoapsis in m", o.apo, 1i32);
+    report("Peak mount load in kN", w -> peak / 1000f32, 2i32);
+    var other: Game = uninit;
+    reset(&other);
+    input(&other, &h, 13i32);
+    var i: i32 = 0i32;
+    while i < 1500i32 {
+        simulate(&other.w, 5i32);
+        i = i + 1i32;
+    }
+    expect(
+        near(b -> x, other.w.bodies[0usize].x, 0.00001f32) && near(
+            b -> y,
+            other.w.bodies[0usize].y,
+            0.00001f32
+        ),
+        "Frame batching changed trajectory"
+    );
+    simulate(w, 108000i32);
+    var after: Orbit = uninit;
+    elements(b, &after);
+    expect(
+        ab(o.peri - after.peri) < 0.05f32 && ab(o.apo - after.apo) < 0.05f32,
+        "Warp orbit drift"
+    );
+    expect(
+        w -> bodies[1usize].grounded && w -> bodies[2usize].grounded,
+        "Detached boosters must reach ground under warp"
+    );
+    input(&game, &h, 113i32);
+    simulate(w, 1200i32);
+    input(&game, &h, 122i32);
+    simulate(w, 660i32);
+    input(&game, &h, 120i32);
+    elements(b, &after);
+    expect(after.peri < airTop, "Retrograde deorbit burn");
+    input(&game, &h, 113i32);
+    simulate(w, 108000i32);
+    expect(w -> crashed && w -> impact >= 0i32, "Warp across atmosphere must register impact");
+}
+fn checkLanding() -> unit {
+    var game: Game = uninit;
+    reset(&game);
+    var h: Host = uninit;
+    clear(&h as *u8, sizeof(Host));
+    input(&game, &h, 99i32);
+    input(&game, &h, 13i32);
+    expect(game.mode == 0i32 && game.w.error[0usize] != 0u8, "Reject empty stack");
+    input(&game, &h, 56i32);
+    input(&game, &h, 49i32);
+    input(&game, &h, 51i32);
+    input(&game, &h, 103i32);
+    input(&game, &h, 13i32);
+    expect(game.mode == 1i32 && !game.w.pilot, "Launch custom design in manual mode");
+    simulate(&game.w, 300i32);
+    input(&game, &h, 120i32);
+    simulate(&game.w, 900i32);
+    input(&game, &h, 32i32);
+    expect(game.w.deployed, "Safe chute deployment");
+    simulate(&game.w, 18000i32);
+    expect(
+        game.w.landed && game.w.impact == game.w.engine,
+        "Parachute recovery on the engine"
+    );
+}
+fn tests() -> i32 {
+    expect(sizeof(Vertex) == 20usize && sizeof(Event) == 128usize, "Platform ABI size");
+    expect(
+        near(
+            sub(add(d(180000i32), ratio(1i32, 1000000i32)), d(180000i32)),
+            ratio(1i32, 1000000i32),
+            0.00000000002f32
+        ),
+        "Binary64 precision"
+    );
+    checkCraft();
+    checkConics();
+    checkRelease(false);
+    checkRelease(true);
+    checkLoads();
+    checkFuel();
+    checkReplay();
+    checkLanding();
+    puts("All flight checks passed");
+    return 0i32;
+}
+
+fn checkCraft() -> unit {
+    var plan: Design = uninit;
+    preset(&plan);
+    expect(!decode(&plan, "02X", 3usize) && plan.n == 9i32, "Reject unknown parts");
+    expect(!decode(&plan, "000", 3usize), "Reject duplicate pods");
+    expect(!decode(&plan, "01111111111111111", 17usize), "Reject excessive length");
+    expect(decode(&plan, "0591837246", 10usize), "Decode heavy payload");
+    var w: World = uninit;
+    assemble(&w, &plan);
+    expect(
+        w.error[0usize] == 0u8 && near(
+            w.bodies[0usize].mass,
+            d(23380i32),
+            0.000001f32
+        ),
+        "Heavy launch configuration"
+    );
+    w.pilot = true;
+    simulate(&w, 9000i32);
+    var orbit: Orbit = uninit;
+    elements(&w.bodies[0usize], &orbit);
+    expect(orbit.peri > airTop && w.nb == 4i32 && w.failed < 0i32, "Heavy payload orbit");
+}
+fn checkConics() -> unit {
+    var game: Game = uninit;
+    reset(&game);
+    var b: *Body = &game.w.bodies[0usize];
+    b -> y = d(210000i32);
+    b -> vx = root(div(mu(), b -> y));
+    var other: Body = *b;
+    coast(b, d(10i32));
+    var i: i32 = 0i32;
+    while i < 600i32 {
+        coast(&other, ratio(1i32, 60i32));
+        i = i + 1i32;
+    }
+    expect(
+        near(norm(b -> x, b -> y), d(210000i32), 0.0000001f32),
+        "Circular orbit radius"
+    );
+    expect(
+        near(b -> x, other.x, 0.000001f32) && near(b -> y, other.y, 0.000001f32),
+        "Coast batching"
+    );
+    b -> vx = d(1800i32);
+    var o: Orbit = uninit;
+    elements(b, &o);
+    expect(o.apo < 0f32 && o.ecc > 1f32, "Escape path classification");
+    var before: f32 = o.peri;
+    coast(b, d(10i32));
+    elements(b, &o);
+    expect(ab(o.peri - before) < 0.01f32, "Hyperbolic coast preserves periapsis");
+}

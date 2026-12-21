@@ -1,0 +1,692 @@
+fn impulse(b: *Body, x: u64, y: u64, px: u64, py: u64) -> unit {
+    b -> vx = add(b -> vx, div(px, b -> mass));
+    b -> vy = add(b -> vy, div(py, b -> mass));
+    b -> spin = add(
+        b -> spin,
+        div(cross(sub(x, b -> x), sub(y, b -> y), px, py), b -> inertia)
+    );
+}
+// Open marked parent edges in one event. The part index remains the edge identifier.
+fn release(w: *World, kick: bool) -> unit {
+    var old: Body = w -> bodies[0usize];
+    var start: i32 = w -> nb;
+    var i: i32 = 1i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        if p -> body == 0i32 {
+            if p -> fail {
+                p -> body = w -> nb;
+                w -> bodies[w -> nb as usize] = old;
+                w -> nb = w -> nb + 1i32;
+            } else {
+                p -> body = w -> parts[p -> parent as usize].body;
+            }
+        }
+        i = i + 1i32;
+    }
+    i = 0i32;
+    while i < w -> nb {
+        if i == 0i32 || i >= start {
+            properties(w, i);
+            recenter(&w -> bodies[i as usize], old.cx, old.cy);
+        }
+        i = i + 1i32;
+    }
+    i = 1i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        if p -> fail {
+            p -> fail = false;
+            var dx: u64 = sub(p -> jointX, old.cx);
+            var dy: u64 = sub(p -> jointY, old.cy);
+            var c: u64 = cs(old.angle);
+            var s: u64 = sn(old.angle);
+            var x: u64 = add(old.x, dot(dx, dy, c, s));
+            var y: u64 = add(old.y, cross(dx, dy, c, s));
+            if kick {
+                var jx: u64 = 0u64;
+                var jy: u64 = d(-4000i32);
+                if p -> kind == solid {
+                    jx = mul(p -> jointX, d(2200i32));
+                    jy = d(-220i32);
+                }
+                var px: u64 = dot(jx, jy, c, s);
+                var py: u64 = cross(jx, jy, c, s);
+                impulse(&w -> bodies[p -> body as usize], x, y, px, py);
+                impulse(
+                    &w -> bodies[w -> parts[p -> parent as usize].body as usize],
+                    x,
+                    y,
+                    neg(px),
+                    neg(py)
+                );
+            }
+            p -> parent = -1i32;
+        }
+        i = i + 1i32;
+    }
+    scan(w);
+}
+fn stageVehicle(w: *World) -> unit {
+    if w -> boosters > 0i32 {
+        var i: i32 = 0i32;
+        while i < w -> n {
+            var p: *Part = &w -> parts[i as usize];
+            if p -> body == 0i32 && p -> kind == solid {
+                p -> fail = true;
+            }
+            i = i + 1i32;
+        }
+        release(w, true);
+        w -> event = "BOOSTERS CLEAR";
+    } else if w -> split >= 0i32 {
+        w -> parts[w -> split as usize].fail = true;
+        release(w, true);
+        w -> event = "STAGE CLEAR";
+    } else if w -> canopy >= 0i32 && !w -> deployed {
+        var b: *Body = &w -> bodies[0usize];
+        if altitude(b) > 6000f32 || speed(b) > 290f32 {
+            w -> event = "CHUTE UNSAFE";
+            return;
+        }
+        w -> hold = 0i32;
+        w -> deployed = true;
+        w -> throttle = 0f32;
+        w -> event = "CHUTE OPEN";
+    } else {
+        w -> event = "NO MORE STAGES";
+    }
+}
+fn feed(w: *World) -> i32 {
+    var i: i32 = w -> engine - 1i32;
+    while i > w -> split {
+        var p: *Part = &w -> parts[i as usize];
+        if p -> body == 0i32 && (p -> kind == tank || p -> kind == longTank) && lt(
+            0u64,
+            p -> fuel
+        ) {
+            return i;
+        }
+        i = i - 1i32;
+    }
+    return -1i32;
+}
+fn fuelLeft(w: *World) -> f32 {
+    var sum: f32 = 0f32;
+    var i: i32 = 0i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        if p -> body == 0i32 {
+            sum = sum + show(p -> fuel);
+        }
+        i = i + 1i32;
+    }
+    return sum;
+}
+fn consume(w: *World, source: i32, engine: i32, power: f32, t: u64) -> u64 {
+    var p: *Part = &w -> parts[source as usize];
+    var e: *Part = &w -> parts[engine as usize];
+    e -> power = power;
+    p -> burn = mul(
+        wide(power),
+        ratio(thrust[e -> kind as usize], exhaust[e -> kind as usize])
+    );
+    var limit: u64 = div(p -> fuel, p -> burn);
+    if lt(limit, t) {
+        return limit;
+    }
+    return t;
+}
+fn interval(w: *World, dt: u64) -> u64 {
+    var t: u64 = dt;
+    var i: i32 = 0i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        p -> burn = 0u64;
+        p -> power = 0f32;
+        if p -> kind == solid && lt(0u64, p -> fuel) && !w -> bodies[p -> body as usize].grounded {
+            t = consume(w, i, i, 1f32, t);
+        }
+        i = i + 1i32;
+    }
+    var source: i32 = feed(w);
+    if source >= 0i32 && w -> throttle > 0f32 {
+        t = consume(w, source, w -> engine, w -> throttle, t);
+    }
+    return t;
+}
+fn recover(w: *World, id: i32, ax: u64, ay: u64, alpha: u64, impact: bool) -> bool {
+    var b: *Body = &w -> bodies[id as usize];
+    var spin2: u64 = sq(b -> spin);
+    if impact {
+        spin2 = 0u64;
+    }
+    var i: i32 = 0i32;
+    var failed: bool = false;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        if p -> body == id {
+            p -> bx = sub(
+                mul(
+                    p -> mass,
+                    sub(add(ax, mul(alpha, p -> ry)), mul(spin2, p -> rx))
+                ),
+                p -> fx
+            );
+            p -> by = sub(
+                mul(
+                    p -> mass,
+                    sub(sub(ay, mul(alpha, p -> rx)), mul(spin2, p -> ry))
+                ),
+                p -> fy
+            );
+            p -> moment = add(
+                sub(mul(p -> inertia, alpha), p -> torque),
+                cross(p -> rx, p -> ry, p -> bx, p -> by)
+            );
+        }
+        i = i + 1i32;
+    }
+    var c: u64 = cs(b -> angle);
+    var s: u64 = sn(b -> angle);
+    while i > 0i32 {
+        i = i - 1i32;
+        var p: *Part = &w -> parts[i as usize];
+        if p -> body == id && p -> parent >= 0i32 {
+            var dx: u64 = sub(p -> jointX, b -> cx);
+            var dy: u64 = sub(p -> jointY, b -> cy);
+            var bend: u64 = sub(
+                p -> moment,
+                cross(dot(dx, dy, c, s), cross(dx, dy, c, s), p -> bx, p -> by)
+            );
+            var axialLoad: f32 = ab(show(dot(p -> bx, p -> by, s, c)));
+            var shear: f32 = ab(show(cross(p -> bx, p -> by, s, c)));
+            if p -> kind == solid {
+                var old: f32 = shear;
+                shear = axialLoad;
+                axialLoad = old;
+            }
+            p -> load = max(axialLoad, shear);
+            p -> bend = ab(show(bend));
+            if id == 0i32 && !impact {
+                w -> peak = max(w -> peak, p -> load);
+                if axialLoad > 500000f32 || shear > 220000f32 || p -> bend > 650000f32 {
+                    p -> fail = true;
+                    failed = true;
+                    w -> failed = i;
+                    w -> failureTime = w -> elapsed;
+                    w -> failureLoad = axialLoad;
+                    w -> failureLimit = 500000f32;
+                    if shear > 220000f32 {
+                        w -> failureLoad = shear;
+                        w -> failureLimit = 220000f32;
+                    }
+                    if p -> bend > 650000f32 {
+                        w -> failureLoad = p -> bend;
+                        w -> failureLimit = 650000f32;
+                    }
+                }
+            }
+            var parent: *Part = &w -> parts[p -> parent as usize];
+            parent -> bx = add(parent -> bx, p -> bx);
+            parent -> by = add(parent -> by, p -> by);
+            parent -> moment = add(parent -> moment, p -> moment);
+        }
+    }
+    return failed;
+}
+fn offsets(p: *Part, b: *Body, c: u64, s: u64) -> unit {
+    var x: u64 = sub(p -> x, b -> cx);
+    var y: u64 = sub(p -> y, b -> cy);
+    p -> rx = dot(x, y, c, s);
+    p -> ry = cross(x, y, c, s);
+}
+fn forces(w: *World, id: i32) -> bool {
+    var b: *Body = &w -> bodies[id as usize];
+    var r: u64 = norm(b -> x, b -> y);
+    var gravity: u64 = neg(div(mu(), mul(sq(r), r)));
+    var gx: u64 = mul(b -> x, gravity);
+    var gy: u64 = mul(b -> y, gravity);
+    var c: u64 = cs(b -> angle);
+    var s: u64 = sn(b -> angle);
+    var rho: u64 = 0u64;
+    if altitude(b) < airTop {
+        rho = mul(
+            ratio(6i32, 5i32),
+            expd(div(sub(d(180000i32), r), d(3000i32)))
+        );
+    }
+    var steer: f32 = 0f32;
+    if id == 0i32 {
+        steer = w -> steer;
+        if ab(show(b -> spin)) > 0.00005f32 {
+            steer = clamp(steer - show(b -> spin) * 3f32, -1f32, 1f32);
+        }
+    }
+    b -> fx = 0u64;
+    b -> fy = 0u64;
+    b -> torque = 0u64;
+    var i: i32 = 0i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        i = i + 1i32;
+        if p -> body != id {
+            continue;
+        }
+        offsets(p, b, c, s);
+        p -> fx = mul(p -> mass, gx);
+        p -> fy = mul(p -> mass, gy);
+        p -> torque = 0u64;
+        if p -> kind == pod {
+            p -> torque = wide(steer * 18000f32);
+        }
+        if p -> power > 0f32 {
+            var gimbal: u64 = 0u64;
+            if p -> kind != solid {
+                gimbal = wide(-0.085f32 * steer);
+            }
+            var force: u64 = mul(d(thrust[p -> kind as usize]), wide(p -> power));
+            p -> fx = add(p -> fx, mul(force, sn(add(b -> angle, gimbal))));
+            p -> fy = add(p -> fy, mul(force, cs(add(b -> angle, gimbal))));
+            p -> torque = sub(p -> torque, mul(mul(p -> half, force), sn(gimbal)));
+        }
+        if rho != 0u64 {
+            var vx: u64 = add(b -> vx, mul(b -> spin, p -> ry));
+            var vy: u64 = sub(b -> vy, mul(b -> spin, p -> rx));
+            var v: u64 = norm(vx, vy);
+            var area: u64 = ratio(4i32, 100i32);
+            if p -> kind == pod {
+                area = ratio(65i32, 100i32);
+            }
+            if p -> kind == solid {
+                area = ratio(27i32, 100i32);
+            }
+            if p -> kind == chute && w -> deployed {
+                area = div(d(1100i32), add(d(1i32), sq(div(v, d(14i32)))));
+            }
+            var drag: u64 = mul(ratio(-1i32, 2i32), mul(rho, mul(v, area)));
+            p -> fx = add(p -> fx, mul(drag, vx));
+            p -> fy = add(p -> fy, mul(drag, vy));
+            if p -> kind == fins {
+                var side: u64 = mul(
+                    mul(rho, v),
+                    mul(ratio(3i32, 5i32), cross(vy, vx, c, s))
+                );
+                // Lateral force opposes the local transverse velocity.
+                p -> fx = sub(p -> fx, mul(side, c));
+                p -> fy = add(p -> fy, mul(side, s));
+            }
+        }
+        b -> fx = add(b -> fx, p -> fx);
+        b -> fy = add(b -> fy, p -> fy);
+        b -> torque = add(
+            b -> torque,
+            add(p -> torque, cross(p -> rx, p -> ry, p -> fx, p -> fy))
+        );
+    }
+    return recover(
+        w,
+        id,
+        div(b -> fx, b -> mass),
+        div(b -> fy, b -> mass),
+        div(b -> torque, b -> inertia),
+        false
+    );
+}
+fn drain(w: *World, id: i32, t: u64) -> unit {
+    var i: i32 = 0i32;
+    var changed: bool = false;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        i = i + 1i32;
+        if p -> body == id && p -> burn != 0u64 {
+            var prior: u64 = p -> fuel;
+            p -> fuel = sub(prior, mul(t, p -> burn));
+            if lt(p -> fuel, ratio(1i32, 1000000000i32)) {
+                p -> fuel = 0u64;
+            }
+            massDelta(&w -> bodies[id as usize], p, sub(p -> fuel, prior));
+            p -> mass = add(d(dry[p -> kind as usize]), p -> fuel);
+            p -> inertia = mul(p -> mass, p -> unitI);
+            changed = true;
+        }
+    }
+    if changed {
+        var b: *Body = &w -> bodies[id as usize];
+        var x: u64 = b -> cx;
+        var y: u64 = b -> cy;
+        principal(b);
+        recenter(b, x, y);
+    }
+}
+fn advance(b: *Body, t: u64) -> unit {
+    b -> vx = add(b -> vx, mul(t, div(b -> fx, b -> mass)));
+    b -> vy = add(b -> vy, mul(t, div(b -> fy, b -> mass)));
+    b -> x = add(b -> x, mul(t, b -> vx));
+    b -> y = add(b -> y, mul(t, b -> vy));
+    b -> spin = add(b -> spin, mul(t, div(b -> torque, b -> inertia)));
+    b -> angle = add(b -> angle, mul(t, b -> spin));
+}
+record Contact {
+    gap: f32;
+    part: i32;
+    x: u64;
+    y: u64;
+    nx: u64;
+    ny: u64;
+}
+fn ground(w: *World, id: i32, hit: *Contact) -> unit {
+    var b: *Body = &w -> bodies[id as usize];
+    var r: u64 = norm(b -> x, b -> y);
+    hit -> nx = div(b -> x, r);
+    hit -> ny = div(b -> y, r);
+    var c: u64 = cs(b -> angle);
+    var s: u64 = sn(b -> angle);
+    var nx: u64 = cross(hit -> ny, hit -> nx, c, s);
+    var ny: u64 = dot(hit -> nx, hit -> ny, s, c);
+    var low: u64 = d(10000i32);
+    var i: i32 = 0i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        if p -> body == id {
+            var side: u64 = p -> width;
+            if lt(0u64, nx) {
+                side = neg(side);
+            }
+            if ab(show(nx)) < 0.000001f32 {
+                side = 0u64;
+            }
+            var h: u64 = p -> half;
+            if lt(0u64, ny) {
+                h = neg(h);
+            }
+            var dx: u64 = add(sub(p -> x, b -> cx), side);
+            var dy: u64 = add(sub(p -> y, b -> cy), h);
+            var depth: u64 = dot(dx, dy, nx, ny);
+            if lt(depth, low) {
+                low = depth;
+                hit -> part = i;
+                hit -> x = dot(dx, dy, c, s);
+                hit -> y = cross(dx, dy, c, s);
+            }
+        }
+        i = i + 1i32;
+    }
+    hit -> gap = show(add(sub(r, d(180000i32)), low));
+}
+fn touchdown(w: *World, id: i32, hit: *Contact) -> unit {
+    var b: *Body = &w -> bodies[id as usize];
+    var lever: u64 = cross(hit -> x, hit -> y, hit -> nx, hit -> ny);
+    var vn: u64 = add(
+        dot(b -> vx, b -> vy, hit -> nx, hit -> ny),
+        mul(b -> spin, lever)
+    );
+    var j: u64 = neg(
+        div(vn, add(div(d(1i32), b -> mass), div(sq(lever), b -> inertia)))
+    );
+    var i: i32 = 0i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        i = i + 1i32;
+        if p -> body == id {
+            offsets(p, b, cs(b -> angle), sn(b -> angle));
+            p -> fx = 0u64;
+            p -> fy = 0u64;
+            p -> torque = 0u64;
+            p -> power = 0f32;
+        }
+    }
+    var struck: *Part = &w -> parts[hit -> part as usize];
+    struck -> fx = mul(j, hit -> nx);
+    struck -> fy = mul(j, hit -> ny);
+    struck -> torque = cross(
+        sub(hit -> x, struck -> rx),
+        sub(hit -> y, struck -> ry),
+        struck -> fx,
+        struck -> fy
+    );
+    recover(
+        w,
+        id,
+        div(struck -> fx, b -> mass),
+        div(struck -> fy, b -> mass),
+        div(mul(j, lever), b -> inertia),
+        true
+    );
+    if id == 0i32 {
+        w -> impact = hit -> part;
+        w -> landed = speed(b) < 11f32 && ab(show(vn)) < 11f32;
+        w -> crashed = !w -> landed;
+        w -> event = "HARD IMPACT";
+        if w -> landed {
+            w -> event = "RECOVERED";
+        }
+    }
+    impulse(
+        b,
+        add(b -> x, hit -> x),
+        add(b -> y, hit -> y),
+        struck -> fx,
+        struck -> fy
+    );
+    b -> grounded = true;
+}
+fn guidance(w: *World) -> unit {
+    var b: *Body = &w -> bodies[0usize];
+    if w -> boosters > 0i32 {
+        var fueled: bool = false;
+        var i: i32 = 0i32;
+        while i < w -> n {
+            var p: *Part = &w -> parts[i as usize];
+            i = i + 1i32;
+            if p -> body == 0i32 && p -> kind == solid && lt(0u64, p -> fuel) {
+                fueled = true;
+            }
+        }
+        if !fueled {
+            stageVehicle(w);
+        }
+    }
+    if w -> engine < 0i32 {
+        w -> pilot = false;
+        w -> steer = 0f32;
+        return;
+    }
+    if feed(w) < 0i32 && w -> boosters == 0i32 {
+        if w -> split >= 0i32 {
+            stageVehicle(w);
+        } else {
+            w -> pilot = false;
+            w -> steer = 0f32;
+            w -> event = "OUT OF FUEL";
+            w -> throttle = 0f32;
+            return;
+        }
+    }
+    var h: f32 = altitude(b);
+    var up: f32 = vertical(b);
+    var horizontal: f32 = east(b);
+    var radial: f32 = show(atan(b -> x, b -> y));
+    var tilt: f32 = clamp((h - 3200f32) / 14500f32, 0f32, 1f32) * 1.44f32;
+    w -> throttle = 1f32;
+    if h > 14500f32 {
+        var circular: f32 = sqrt(show(mu()) / (radius + h));
+        var target: f32 = clamp((34000f32 - h) / 36f32, -30f32, 320f32);
+        var lift: f32 = (target - up) * 0.065f32 + (circular * circular - horizontal * horizontal) / (
+            radius + h
+        );
+        var acc: f32 = show(d(thrust[w -> parts[w -> engine as usize].kind as usize])) / show(
+            b -> mass
+        );
+        var right: f32 = clamp((circular - horizontal) * 0.24f32, -acc, acc);
+        tilt = atan2(right, lift);
+        w -> throttle = min(1f32, sqrt(lift * lift + right * right) / acc);
+        var orbit: Orbit = uninit;
+        elements(b, &orbit);
+        if orbit.peri > 24500f32 && orbit.apo > 0f32 {
+            w -> throttle = 0f32;
+            w -> pilot = false;
+            w -> event = "ORBIT ACHIEVED";
+            w -> steer = 0f32;
+            return;
+        }
+    }
+    var error: f32 = wrap(radial + tilt - show(b -> angle));
+    w -> steer = clamp(error * 1.7f32, -1f32, 1f32);
+    if h > 14500f32 && ab(error) > 0.5f32 {
+        w -> throttle = 0.1f32;
+    }
+}
+fn tick(w: *World, dt: u64) -> unit {
+    if w -> pilot {
+        guidance(w);
+    }
+    if w -> hold != 0i32 {
+        var mainBody: *Body = &w -> bodies[0usize];
+        var target: f32 = show(atan(mainBody -> vx, mainBody -> vy));
+        if w -> hold < 0i32 {
+            target = target + pi;
+        }
+        w -> steer = clamp(wrap(target - show(mainBody -> angle)) * 2f32, -1f32, 1f32);
+    }
+    var left: u64 = dt;
+    while lt(0u64, left) && !w -> crashed && !w -> landed {
+        var t: u64 = interval(w, left);
+        var id: i32 = 0i32;
+        var broken: bool = false;
+        while id < w -> nb {
+            var b: *Body = &w -> bodies[id as usize];
+            if !b -> grounded {
+                if freeArc(w, id, show(t)) {
+                    id = id + 1i32;
+                    continue;
+                }
+                if forces(w, id) {
+                    broken = true;
+                }
+                if altitude(b) < 120f32 + speed(b) * show(t) {
+                    var old: Body = *b;
+                    var hit: Contact = uninit;
+                    advance(b, t);
+                    ground(w, id, &hit);
+                    if hit.gap <= 0f32 {
+                        var lo: u64 = 0u64;
+                        var hi: u64 = t;
+                        var j: i32 = 0i32;
+                        while j < 26i32 {
+                            var mid: u64 = div(add(lo, hi), d(2i32));
+                            *b = old;
+                            advance(b, mid);
+                            ground(w, id, &hit);
+                            if hit.gap > 0f32 {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                            j = j + 1i32;
+                        }
+                        t = hi;
+                    }
+                    * b = old;
+                }
+            }
+            id = id + 1i32;
+        }
+        id = 0i32;
+        while id < w -> nb {
+            var b: *Body = &w -> bodies[id as usize];
+            if !b -> grounded {
+                if freeArc(w, id, show(t)) {
+                    coast(b, t);
+                } else {
+                    advance(b, t);
+                    drain(w, id, t);
+                }
+                if altitude(b) < 120f32 + speed(b) * show(t) {
+                    var hit: Contact = uninit;
+                    ground(w, id, &hit);
+                    if hit.gap <= 0.0000001f32 {
+                        touchdown(w, id, &hit);
+                    }
+                }
+            }
+            id = id + 1i32;
+        }
+        w -> elapsed = add(w -> elapsed, t);
+        left = sub(left, t);
+        if broken {
+            release(w, false);
+            w -> event = "MOUNT FAILED";
+            w -> pilot = false;
+        }
+    }
+}
+fn freeArc(w: *World, id: i32, seconds: f32) -> bool {
+    var b: *Body = &w -> bodies[id as usize];
+    if b -> grounded {
+        return true;
+    }
+    if altitude(b) < airTop {
+        return false;
+    }
+    if id == 0i32 && (
+        w -> pilot || w -> hold != 0i32 || w -> steer != 0f32 || ab(show(b -> spin)) > 0.00005f32 || (
+            w -> throttle > 0f32 && feed(w) >= 0i32
+        )
+    ) {
+        return false;
+    }
+    var i: i32 = 0i32;
+    while i < w -> n {
+        var p: *Part = &w -> parts[i as usize];
+        i = i + 1i32;
+        if p -> body == id && p -> kind == solid && lt(0u64, p -> fuel) {
+            return false;
+        }
+    }
+    // Above the surface, acceleration cannot exceed 8 metres per second squared.
+    var travel: f32 = seconds * (speed(b) + 4f32 * seconds);
+    return altitude(b) - travel > airTop + 0.1f32 && travel < 0.2f32 * (radius + altitude(b));
+}
+fn canCoast(w: *World, seconds: f32) -> bool {
+    var id: i32 = 0i32;
+    while id < w -> nb {
+        if !freeArc(w, id, seconds) {
+            return false;
+        }
+        id = id + 1i32;
+    }
+    return true;
+}
+fn simulate(w: *World, ticks: i32) -> unit {
+    var n: i32 = ticks;
+    while n > 0i32 && !w -> landed && !w -> crashed {
+        var batch: i32 = n;
+        if batch > 600i32 {
+            batch = 600i32;
+        }
+        while batch > 1i32 && !canCoast(w, batch as f32 / 60f32) {
+            batch = batch / 2i32;
+        }
+        var t: u64 = ratio(batch, 60i32);
+        if canCoast(w, batch as f32 / 60f32) {
+            var partIndex: i32 = 0i32;
+            while partIndex < w -> n {
+                w -> parts[partIndex as usize].power = 0f32;
+                partIndex = partIndex + 1i32;
+            }
+            var i: i32 = 0i32;
+            while i < w -> nb {
+                var b: *Body = &w -> bodies[i as usize];
+                if !b -> grounded {
+                    coast(b, t);
+                }
+                i = i + 1i32;
+            }
+            w -> elapsed = add(w -> elapsed, t);
+        } else {
+            tick(w, t);
+        }
+        n = n - batch;
+    }
+}
