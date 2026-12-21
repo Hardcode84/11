@@ -9,18 +9,19 @@ fn report(title: *u8, value: f32, places: i32) -> unit {
     puts(title);
     puts(fmt(&buf[0usize], value, places));
 }
-fn near(value: u64, reference: u64, tolerance: f32) -> bool {
-    return ab(show(sub(value, reference))) <= tolerance;
+fn near(value: f64, reference: f64, tolerance: f64) -> bool {
+    var delta: f64 = value - reference;
+    return delta >= -tolerance && delta <= tolerance;
 }
 fn checkRelease(kick: bool) -> unit {
     var game: Game = uninit;
     reset(&game);
     var w: *World = &game.w;
     var mainBody: *Body = &w -> bodies[0usize];
-    mainBody -> angle = ratio(7i32, 10i32);
-    mainBody -> spin = ratio(1i32, 5i32);
-    mainBody -> vx = d(24i32);
-    mainBody -> vy = d(41i32);
+    mainBody -> angle = 0.7f64;
+    mainBody -> spin = 0.2f64;
+    mainBody -> vx = 24f64;
+    mainBody -> vy = 41f64;
     var old: Body = *mainBody;
     var i: i32 = 0i32;
     while i < w -> n {
@@ -30,50 +31,39 @@ fn checkRelease(kick: bool) -> unit {
     }
     release(w, kick);
     expect(w -> nb == 3i32 && w -> boosters == 0i32, "Both radial edges must open together");
-    var px: u64 = 0u64;
-    var py: u64 = 0u64;
-    var angular: u64 = 0u64;
+    var px: f64 = 0f64;
+    var py: f64 = 0f64;
+    var angular: f64 = 0f64;
     i = 0i32;
     while i < w -> nb {
         var b: *Body = &w -> bodies[i as usize];
         i = i + 1i32;
-        var dx: u64 = sub(b -> x, old.x);
-        var dy: u64 = sub(b -> y, old.y);
+        var dx: f64 = b -> x - old.x;
+        var dy: f64 = b -> y - old.y;
         if !kick {
             expect(
-                near(b -> vx, add(old.vx, mul(old.spin, dy)), 0.00000000001f32),
+                near(b -> vx, old.vx + old.spin * dy, 1e-11f64),
                 "Tangential release velocity X"
             );
             expect(
-                near(b -> vy, sub(old.vy, mul(old.spin, dx)), 0.00000000001f32),
+                near(b -> vy, old.vy - old.spin * dx, 1e-11f64),
                 "Tangential release velocity Y"
             );
         }
-        px = add(px, mul(b -> mass, b -> vx));
-        py = add(py, mul(b -> mass, b -> vy));
-        angular = add(
-            angular,
-            add(
-                mul(b -> inertia, b -> spin),
-                mul(b -> mass, cross(dx, dy, b -> vx, b -> vy))
-            )
+        px = px + b -> mass * b -> vx;
+        py = py + b -> mass * b -> vy;
+        angular = angular + (
+            b -> inertia * b -> spin + b -> mass * cross(dx, dy, b -> vx, b -> vy)
         );
     }
-    var relP: u64 = div(
-        norm(
-            sub(px, mul(old.mass, old.vx)),
-            sub(py, mul(old.mass, old.vy))
-        ),
-        mul(old.mass, norm(old.vx, old.vy))
+    var relP: f64 = norm(px - old.mass * old.vx, py - old.mass * old.vy) / (
+        old.mass * norm(old.vx, old.vy)
     );
-    var relL: u64 = sub(div(angular, mul(old.inertia, old.spin)), d(1i32));
-    expect(
-        show(relP) < 0.0000000001f32 && ab(show(relL)) < 0.0000000001f32,
-        "Release momentum tolerance"
-    );
+    var relL: f64 = angular / (old.inertia * old.spin) - 1f64;
+    expect(relP < 1e-10f64 && near(relL, 0f64, 1e-10f64), "Release momentum tolerance");
     report(
         "Relative angular momentum error x 1e12",
-        ab(show(relL)) * 1000000000000f32,
+        ab(relL as f32) * 1000000000000f32,
         4i32
     );
 }
@@ -85,32 +75,34 @@ fn checkLoads() -> unit {
     var hit: Contact = uninit;
     ground(w, 0i32, &hit);
     expect(
-        ab(hit.gap) < 0.0000001f32 && hit.part == w -> engine,
+        ab(hit.gap) < 1e-7f32 && hit.part == w -> engine,
         "Pad clearance and contact identifier"
     );
-    b -> y = d(210000i32);
+    b -> y = 210000f64;
     w -> throttle = 0f32;
     forces(w, 0i32);
     expect(w -> peak < 0.00000001f32, "Free fall must unload the mounts");
     var p: *Part = &w -> parts[0usize];
     var q: *Part = &w -> parts[2usize];
-    p -> fy = add(p -> fy, d(600000i32));
-    q -> fy = sub(q -> fy, d(600000i32));
+    p -> fy = p -> fy + 600000f64;
+    q -> fy = q -> fy - 600000f64;
+    var rot: Rotation = uninit;
+    sincos64(b -> angle, &rot.s, &rot.c);
     expect(
-        recover(w, 0i32, 0u64, div(b -> fy, b -> mass), 0u64, false),
+        recover(w, 0i32, &rot, 0f64, b -> fy / b -> mass, 0f64, false),
         "Opposed loads must trip the mount"
     );
     expect(
-        q -> fail && ab(q -> load - 600000f32) < 0.1f32 && ab(show(p -> by)) < 0.00001f32,
+        q -> fail && ab(q -> load - 600000f32) < 0.1f32 && near(p -> by, 0f64, 1e-5f64),
         "Parent load residual"
     );
     release(w, false);
     expect(w -> nb == 2i32, "Structural separation");
     reset(&game);
     w -> steer = 1f32;
-    tick(w, ratio(1i32, 60i32));
+    tick(w, 1f64 / 60f64);
     expect(
-        lt(0u64, b -> spin) && ab(show(p -> moment)) < 0.00001f32,
+        b -> spin > 0f64 && near(p -> moment, 0f64, 1e-5f64),
         "Gimbal step and root moment residual"
     );
 }
@@ -119,37 +111,36 @@ fn checkFuel() -> unit {
     reset(&game);
     var w: *World = &game.w;
     var b: *Body = &w -> bodies[0usize];
-    b -> angle = ratio(1i32, 2i32);
-    b -> spin = ratio(1i32, 4i32);
+    b -> angle = 0.5f64;
+    b -> spin = 0.25f64;
     var old: Body = *b;
-    var t: u64 = interval(w, d(100i32));
-    expect(near(t, ratio(1350i32, 23i32), 0.000000001f32), "Split at booster depletion");
+    var t: f64 = interval(w, 100f64);
+    expect(near(t, 1350f64 / 23f64, 1e-9f64), "Split at booster depletion");
     drain(w, 0i32, t);
     expect(
-        w -> parts[7usize].fuel == 0u64 && w -> parts[8usize].fuel == 0u64,
+        w -> parts[7usize].fuel == 0f64 && w -> parts[8usize].fuel == 0f64,
         "Both boosters empty"
     );
-    offsets(&w -> parts[0usize], b, cs(b -> angle), sn(b -> angle));
-    var dx: u64 = w -> parts[0usize].rx;
-    var dy: u64 = w -> parts[0usize].ry;
-    offsets(&w -> parts[0usize], &old, cs(old.angle), sn(old.angle));
+    var rot: Rotation = uninit;
+    sincos64(b -> angle, &rot.s, &rot.c);
+    offsets(&w -> parts[0usize], b, &rot);
+    var dx: f64 = w -> parts[0usize].rx;
+    var dy: f64 = w -> parts[0usize].ry;
+    sincos64(old.angle, &rot.s, &rot.c);
+    offsets(&w -> parts[0usize], &old, &rot);
     expect(
-        near(add(b -> x, dx), add(old.x, w -> parts[0usize].rx), 0.000000001f32) && near(
-            add(b -> y, dy),
-            add(old.y, w -> parts[0usize].ry),
-            0.000000001f32
+        near(b -> x + dx, old.x + w -> parts[0usize].rx, 1e-9f64) && near(
+            b -> y + dy,
+            old.y + w -> parts[0usize].ry,
+            1e-9f64
         ),
         "Material position continuity"
     );
     expect(
-        near(
-            add(b -> vx, mul(b -> spin, dy)),
-            mul(old.spin, w -> parts[0usize].ry),
-            0.000000001f32
-        ) && near(
-            sub(b -> vy, mul(b -> spin, dx)),
-            neg(mul(old.spin, w -> parts[0usize].rx)),
-            0.000000001f32
+        near(b -> vx + b -> spin * dy, old.spin * w -> parts[0usize].ry, 1e-9f64) && near(
+            b -> vy - b -> spin * dx,
+            -(old.spin * w -> parts[0usize].rx),
+            1e-9f64
         ),
         "Material velocity continuity"
     );
@@ -186,10 +177,10 @@ fn checkReplay() -> unit {
         i = i + 1i32;
     }
     expect(
-        near(b -> x, other.w.bodies[0usize].x, 0.00001f32) && near(
+        near(b -> x, other.w.bodies[0usize].x, 1e-5f64) && near(
             b -> y,
             other.w.bodies[0usize].y,
-            0.00001f32
+            1e-5f64
         ),
         "Frame batching changed trajectory"
     );
@@ -242,14 +233,7 @@ fn checkLanding() -> unit {
 }
 fn tests() -> i32 {
     expect(sizeof(Vertex) == 20usize && sizeof(Event) == 128usize, "Platform ABI size");
-    expect(
-        near(
-            sub(add(d(180000i32), ratio(1i32, 1000000i32)), d(180000i32)),
-            ratio(1i32, 1000000i32),
-            0.00000000002f32
-        ),
-        "Binary64 precision"
-    );
+    expect(near(180000f64 + 1e-6f64 - 180000f64, 1e-6f64, 2e-11f64), "Binary64 precision");
     checkCraft();
     checkConics();
     var coarse: f32 = burnError(60i32);
@@ -280,11 +264,7 @@ fn checkCraft() -> unit {
     var w: World = uninit;
     assemble(&w, &plan);
     expect(
-        w.error[0usize] == 0u8 && near(
-            w.bodies[0usize].mass,
-            d(23380i32),
-            0.000001f32
-        ),
+        w.error[0usize] == 0u8 && near(w.bodies[0usize].mass, 23380f64, 1e-6f64),
         "Heavy launch configuration"
     );
     w.pilot = true;
@@ -297,29 +277,26 @@ fn checkConics() -> unit {
     var game: Game = uninit;
     reset(&game);
     var b: *Body = &game.w.bodies[0usize];
-    b -> y = d(210000i32);
-    b -> vx = root(div(mu(), b -> y));
+    b -> y = 210000f64;
+    b -> vx = sqrt64(mu() / b -> y);
     var other: Body = *b;
-    coast(b, d(10i32));
+    coast(b, 10f64);
     var i: i32 = 0i32;
     while i < 600i32 {
-        coast(&other, ratio(1i32, 60i32));
+        coast(&other, 1f64 / 60f64);
         i = i + 1i32;
     }
+    expect(near(norm(b -> x, b -> y), 210000f64, 1e-7f64), "Circular orbit radius");
     expect(
-        near(norm(b -> x, b -> y), d(210000i32), 0.0000001f32),
-        "Circular orbit radius"
-    );
-    expect(
-        near(b -> x, other.x, 0.000001f32) && near(b -> y, other.y, 0.000001f32),
+        near(b -> x, other.x, 1e-6f64) && near(b -> y, other.y, 1e-6f64),
         "Coast batching"
     );
-    b -> vx = d(1800i32);
+    b -> vx = 1800f64;
     var o: Orbit = uninit;
     elements(b, &o);
     expect(o.apo < 0f32 && o.ecc > 1f32, "Escape path classification");
     var before: f32 = o.peri;
-    coast(b, d(10i32));
+    coast(b, 10f64);
     elements(b, &o);
     expect(ab(o.peri - before) < 0.01f32, "Hyperbolic coast preserves periapsis");
 }
@@ -331,20 +308,20 @@ fn burnError(hz: i32) -> f32 {
     var w: World = uninit;
     assemble(&w, &plan);
     var b: *Body = &w.bodies[0usize];
-    b -> y = d(300000i32);
-    var gravityLoss: u64 = 0u64;
-    var dt: u64 = ratio(1i32, hz);
+    b -> y = 300000f64;
+    var gravityLoss: f64 = 0f64;
+    var dt: f64 = 1f64 / hz as f64;
     var i: i32 = 0i32;
     while i < 50i32 * hz {
-        gravityLoss = add(gravityLoss, mul(dt, div(mu(), sq(b -> y))));
+        gravityLoss = gravityLoss + dt * (mu() / sq(b -> y));
         tick(&w, dt);
         i = i + 1i32;
     }
     expect(
-        near(b -> mass, sub(d(6350i32), ratio(9500000i32, 2600i32)), 0.0000001f32),
+        near(b -> mass, 6350f64 - 9500000f64 / 2600f64, 1e-7f64),
         "Mass flow during liquid burn"
     );
-    expect(b -> vx == 0u64 && b -> spin == 0u64, "Axial burn remains straight");
-    var ideal: u64 = add(d(2227i32), ratio(234247902i32, 1000000000i32));
-    return show(sub(ideal, add(b -> vy, gravityLoss)));
+    expect(b -> vx == 0f64 && b -> spin == 0f64, "Axial burn remains straight");
+    var ideal: f64 = 2227.234247902f64;
+    return (ideal - (b -> vy + gravityLoss)) as f32;
 }

@@ -6,7 +6,7 @@ all: build/apsides build/shaders/vert.spv build/shaders/frag.spv
 SDK := build/sdk/usr
 SHADER_LLVM ?= $(abspath build/spirv-llvm)
 SPIRV_VAL ?= $(or $(abspath $(wildcard $(SDK)/bin/spirv-val)),$(shell command -v spirv-val))
-CRUST := crust/build/crust compile.crs
+CRUST := crust/build/crust crust/stages/build/run.crs stages/c/tool.crs
 SOURCES := $(wildcard src/*.crs)
 LIBS := --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
@@ -30,7 +30,7 @@ build/shaders/%.spv: shaders/%.spv | build
 	mkdir -p build/shaders
 	cp $< $@
 
-build/apsides: $(SOURCES) compile.crs binary64.crs Makefile .gitmodules | bootstrap build
+build/apsides: $(SOURCES) Makefile .gitmodules | bootstrap build
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all

@@ -16,6 +16,8 @@ make run
 
 The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. Set `JOBS` to change the number of SDL build jobs. The default is eight.
 
+After you pull changes, run `git submodule update --init` before you build. This command selects the compiler and SDL3 versions for this revision.
+
 On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Version 1.22.0 generates the code but reports the `deprecated-since` and `frozen` attributes as unknown.
 
 ## First flight
@@ -71,7 +73,7 @@ The active step is 1/60 s. Fuel depletion and ground contact can divide a step. 
 
 Lyra has a radius of 180 km and a surface acceleration of 8 m/s². The atmosphere is stationary. Free flight above the atmosphere uses a two-body solution with universal variables. The solver limits each coast interval before atmospheric entry.
 
-Crust0 has a single native floating-point type, `f32`. The Crust build program in `compile.crs` adds binary64 operations to the C backend. The declarations in `binary64.crs` use `u64` for the bit patterns. The flight state and the orbital solver use binary64. Controls, display values and shaders use binary32.
+The flight state and the orbital solver use the native Crust `f64` type. Controls, display values and shaders use `f32`. The build uses the standard Crust C backend.
 
 ## Verification
 
