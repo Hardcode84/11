@@ -16,6 +16,8 @@ make run
 
 The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. Set `JOBS` to change the number of SDL build jobs. The default is eight.
 
+On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Version 1.22.0 generates the code but reports the `deprecated-since` and `frozen` attributes as unknown.
+
 ## First flight
 
 1. Keep the preset vehicle and guidance on. Press **Enter**.
@@ -54,6 +56,7 @@ Start at the crew pod. Add a tank and an engine for each stage. Put a separator 
 | , or . | Decrease or increase time acceleration from 1× to 200× |
 | P | Pause or resume |
 | R or B | Launch again or return to the bay |
+| F11 | Switch between full screen and a window |
 | Esc | Exit |
 
 Manual flight commands cancel ascent guidance. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. The next liquid engine uses the current throttle setting.
