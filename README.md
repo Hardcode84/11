@@ -170,9 +170,9 @@ Run `make check-layers` to check the source dependencies. The compiler checks th
 
 ## Task execution
 
-The application starts one Crust task pool. It uses one worker per logical CPU, up to eight workers. Use `--single-worker` as the first argument to run the same tasks on one worker.
+The application starts one Crust task pool. The pool width is the number of logical CPUs, up to eight. This count includes the host. At width eight, seven worker threads can take tasks from the host queue. Use `--single-worker` as the first argument to run all tasks on the host.
 
-The host reads files, processes SDL events and controls the order of simulation steps. It waits for each group of tasks before it uses the results. Keep the input and output buffers until all tasks in the group finish. This rule also applies if the pool rejects a task.
+The host reads files, processes SDL events and controls the order of simulation steps. When the host joins a group, it can run ready tasks from the pool. It uses the results after all tasks in the group finish. Keep the input and output buffers until all tasks in the group finish. This rule also applies if the pool rejects a task.
 
 - Each active script with scheduled work gets one task. The host checks all commands before it changes the vehicle.
 - Tasks calculate the forces on groups of parts. The simulation adds the forces in part order. Separate bodies can move in parallel. Near the surface, the simulation finds the first contact time before it moves the bodies.
@@ -193,9 +193,9 @@ Crust generates resource cleanup for the trusted adapters. The adapters must kee
 
 Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](docs/task-scheduling.md) for the test conditions and results.
 
-Run `make test` without a display. It runs the flight checks with the default pool and with one worker. Use the supplied ascent program. The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+Run `make test` without a display. It runs the flight checks with the default pool and with the host alone. Use the supplied ascent program. The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
-Run `make smoke` with a display. To repeat the test with one worker, run `./build/apsides --single-worker --smoke`. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
+Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 
 The repository contains the SPIR-V files from the two Crust shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
 

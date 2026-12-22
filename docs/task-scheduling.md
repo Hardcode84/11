@@ -1,6 +1,6 @@
 # Flight task measurements
 
-Use `make bench-scheduling` on Linux x86-64. Use the supplied ascent controller. The command builds a separate executable. It runs the same test with the default pool and with one worker.
+Use `make bench-scheduling` on Linux x86-64. Use the supplied ascent controller. The command builds a separate executable. It runs the same test with the default pool and with the host alone.
 
 Each flight uses the preset vehicle and 7,500 ticks. The first test uses one script. The second test adds seven scripts. Each additional script increments a private counter at each tick. The last test replaces the seven counters with longer callbacks. Each callback does 1,500 iterations of `v = (v + 2 / v) / 2` in double precision per tick.
 
@@ -14,7 +14,46 @@ At 200× and 60 frames per second, each frame requires 200 ticks. The warp test 
 
 The test reports the mean and longest update times. It counts updates that took more than 1/60 s. Each case has 185 full updates. The test supplies a fixed number of ticks. It excludes frame pacing and changes to the time backlog.
 
-## Effect of the Crust update
+## Host participation in Crust d0e1090
+
+The pool width now includes the host. The host puts ready tasks on its own queue. Workers can take tasks from that queue. During `event_join`, the host can run ready tasks from the pool. At width one, the host runs all tasks. The game signals the external event for a GPU submission before it joins the upload group. Thus the host can run the uploads even at width one.
+
+The tests used the benchmark from game revision `55e4201` on a Ryzen Threadripper PRO 7995WX. A diagnostic build assigned the host to CPU 8 and seven worker threads to CPUs 9 through 15. These CPUs share one L3 cache. The old width was seven. The new width was eight. Each cell gives the median flight time in milliseconds for each of two runs.
+
+| Flight | Crust 934992e | Crust d0e1090 |
+| --- | ---: | ---: |
+| Ascent only | 255, 258 | 124, 122 |
+| Ascent and seven counters | 279, 279 | 224, 222 |
+| Ascent and seven longer callbacks | 427, 429 | 346, 346 |
+
+A separate test added an eighth worker on CPU 16. The following table gives one median per case. The first two revisions used width eight. The last revision used width nine. Revision `163320d` changed the storage for dependencies and the return of memory to other threads. Revision `d0e1090` added host participation.
+
+| Flight | 934992e | 163320d | d0e1090 |
+| --- | ---: | ---: | ---: |
+| Ascent only | 282 | 264 | 152 |
+| Ascent and seven counters | 364 | 363 | 307 |
+| Ascent and seven longer callbacks | 439 | 437 | 384 |
+
+The next test used `d0e1090` with the host on CPU 8. Each additional worker used the next CPU in sequence. The table gives median flight times in milliseconds.
+
+| Width | Ascent only | With counters | With longer callbacks |
+| ---: | ---: | ---: | ---: |
+| 1 | 41 | 56 | 817 |
+| 2 | 65 | 78 | 525 |
+| 4 | 93 | 111 | 415 |
+| 8 | 124 | 224 | 346 |
+
+At 200× with seven counters, the mean update time fell from 9.37 to 6.98 ms on CPUs 8 through 15. Both revisions finished all 185 updates within 1/60 s. A second test used CPUs 8, 16, 24, 32, 40, 48, 56 and 64. Each CPU had a different L3 cache. In two runs, the old revision exceeded the interval 90 and 87 times. The new revision finished all updates within the interval. Its longest update took 16.17 ms.
+
+### Remaining costs at width eight
+
+A separate trace on CPUs 8 through 15 recorded each task callback. With one script, the host ran 23,660 of 41,839 tasks. The median time for a group with one script was 1.76 µs. With seven longer callbacks, script callbacks overlapped in all 7,500 groups. The mean peak number of concurrent callbacks per script group was 6.98.
+
+With seven counters, the host ran 41,496 of 96,170 tasks. The flight took 234 ms. The host spent 144 ms in submission and 52 ms in the join. Within the groups, 86 ms elapsed between callbacks with no callback in progress. Of this time, 81 ms coincided with submission.
+
+A second diagnostic build measured the calls inside `launchLanes`. In a flight of 243 ms with seven counters, the host spent 164 ms in submission. Queue insertion took 6 ms. Worker notification took 145 ms. This included 33 ms to check the idle list and acquire the lock, and 69 ms in 87,581 wake calls. Each task can still cause a wake request before the host starts the join. Check both callback loads when you change the notification policy.
+
+## Earlier tests with Crust 2ae54cf and 934992e
 
 The test used game revision `e269166`, the Crust C backend, GCC and a Ryzen Threadripper PRO 7995WX. Both Crust revisions used eight workers. The table gives the median time per flight in milliseconds. Each cell for unrestricted placement gives the median of three process medians. Each CPU set test used one process per configuration.
 
