@@ -1,0 +1,138 @@
+record MotionBatch {
+    source: *World;
+    primary: *World;
+    detached: *World;
+    ids: [usize; 48];
+    results: [Result!(bool, Label); 48];
+    seconds: f64;
+    action: fn(mut World, i32, f64) -> Result!(bool, Label);
+}
+opaque;
+fn moveBody(data: *u8, index: usize) -> unit {
+    var batch: *MotionBatch = data as *MotionBatch;
+    var id: usize = batch -> ids[index];
+    if id == 0usize {
+        batch -> results[index] = batch -> action(
+            mut batch -> primary[0usize],
+            0i32,
+            batch -> seconds
+        );
+        return;
+    }
+    var bodyWorld: World = batch -> source[0usize];
+    batch -> results[index] = batch -> action(mut bodyWorld, id as i32, batch -> seconds);
+    batch -> detached -> bodies[id] = bodyWorld.bodies[id];
+    var i: usize = 0usize;
+    while i < bodyWorld.n as usize {
+        if bodyWorld.parts[i].body == id as i32 {
+            batch -> detached -> parts[i] = bodyWorld.parts[i];
+        }
+        i = i + 1usize;
+    }
+}
+fn motionPass(
+    jobs: read Executor,
+    w: mut World,
+    first: i32,
+    t: f64,
+    action: fn(mut World, i32, f64) -> Result!(bool, Label)
+) -> Result!(bool, Label) {
+    var batch: MotionBatch = uninit;
+    var count: usize = 0usize;
+    var i: usize = first as usize;
+    while i < w.nb as usize {
+        if !w.bodies[i].grounded {
+            batch.ids[count] = i;
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    if count == 0usize {
+        return ok!(bool, Label)(false);
+    }
+    if count == 1usize {
+        return action(mut w, batch.ids[0usize] as i32, t);
+    }
+    var snapshot: World = w;
+    var detached: World = uninit;
+    batch.source = &snapshot;
+    batch.primary = &w;
+    batch.detached = &detached;
+    batch.seconds = t;
+    batch.action = action;
+    var status: usize = runBatch(read jobs, count, &batch as *u8, moveBody);
+    if status != TASK_OK {
+        return err!(bool, Label)(caption("BODY TASK FAILED"));
+    }
+    i = 0usize;
+    var broken: bool = false;
+    while i < count {
+        var answer: Result!(bool, Label) = batch.results[i];
+        if !answer.ok {
+            return move answer;
+        }
+        var id: usize = batch.ids[i];
+        if id == 0usize {
+            broken = answer.data.value;
+        } else {
+            w.bodies[id] = detached.bodies[id];
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < w.n as usize {
+        var id: usize = w.parts[i].body as usize;
+        if id > 0usize && !snapshot.bodies[id].grounded {
+            w.parts[i] = detached.parts[i];
+        }
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(broken);
+}
+
+const forceBlock: usize = 4usize;
+record ForceBatch {
+    fields: [ForceField; 48];
+    parts: *Part;
+    indices: [usize; 48];
+    count: usize;
+}
+opaque;
+fn forceRange(data: *u8, index: usize) -> unit {
+    var batch: *ForceBatch = data as *ForceBatch;
+    var i: usize = index * forceBlock;
+    var end: usize = i + forceBlock;
+    while i < end && i < batch -> count {
+        var p: mut Part = mut batch -> parts[batch -> indices[i]];
+        partForce(mut p, read batch -> fields[p.body as usize]);
+        i = i + 1usize;
+    }
+}
+fn applyForces(jobs: read Executor, w: mut World, first: i32, t: f64) -> Result!(bool, Label) {
+    var batch: ForceBatch = uninit;
+    var active: [bool; 48] = uninit;
+    var id: i32 = 0i32;
+    while id < w.nb {
+        active[id as usize] = id >= first && !freeArc(read w, id, t as f32);
+        if active[id as usize] {
+            batch.fields[id as usize] = forceField(read w, id);
+        }
+        id = id + 1i32;
+    }
+    batch.count = 0usize;
+    batch.parts = &w.parts[0usize];
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        if active[w.parts[i].body as usize] {
+            batch.indices[batch.count] = i;
+            batch.count = batch.count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    var count: usize = (batch.count + forceBlock - 1usize) / forceBlock;
+    var status: usize = runBatch(read jobs, count, &batch as *u8, forceRange);
+    if status != TASK_OK {
+        return err!(bool, Label)(caption("PART FORCE TASK FAILED"));
+    }
+    return ok!(bool, Label)(true);
+}

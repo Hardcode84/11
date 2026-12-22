@@ -1,0 +1,64 @@
+record Executor {
+    host: TaskHost;
+    pool: Pool;
+}
+opaque;
+resource Lane {
+    data: *u8;
+    index: usize;
+    run: fn(*u8, usize) -> unit;
+}
+opaque send drop dropLane;
+fn dropLane(lane: mut Lane) -> unit {}
+fn runLane(lane: mut Lane, ctx: read Context) -> Step {
+    lane.run(lane.data, lane.index);
+    return done();
+}
+fn launchLanes(
+    ctx: read Context,
+    count: usize,
+    data: *u8,
+    run: fn(*u8, usize) -> unit
+) -> usize {
+    var i: usize = 0usize;
+    while i < count {
+        var lane: Lane = make Lane {
+            data: data,
+            index: i,
+            run: run
+        };
+        let value(handle) = spawn!(Lane)(read ctx, move lane, runLane, deps_new()) else error(
+            rejected
+        ) {
+            return rejected.error;
+        }
+        drop handle;
+        i = i + 1usize;
+    }
+    return TASK_OK;
+}
+// Each index has exclusive access to its output until all jobs return.
+fn runBatch(
+    jobs: read Executor,
+    count: usize,
+    data: *u8,
+    run: fn(*u8, usize) -> unit
+) -> usize {
+    if count == 0usize {
+        return TASK_OK;
+    }
+    let value(scope) = scope_open(read jobs.pool) else error(code) {
+        return code;
+    }
+    var status: usize = TASK_OK;
+    {
+        var ctx: Context = scope_context(read scope);
+        status = launchLanes(read ctx, count, data, run);
+    }
+    var finish: Event = scope_finish(mut scope);
+    var outcome: usize = event_join(read jobs.host, read finish);
+    if status != TASK_OK {
+        return status;
+    }
+    return outcome;
+}

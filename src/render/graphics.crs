@@ -4,11 +4,15 @@ fn vertexBytes() -> u64 {
 }
 
 record Canvas {
+    storage: VertexStore;
+    n: usize;
+    layer: f32;
+}
+record Upload {
     memory: Memory;
     buffer: Buffer;
     mapping: Mapping;
     n: usize;
-    layer: f32;
 }
 record Graphics {
     video: Platform;
@@ -16,11 +20,7 @@ record Graphics {
     instance: Instance;
     surface: Surface;
     dev: Device;
-    layout: Layout;
-    canvas: Canvas;
-    commands: Commands;
-    available: Semaphore;
-    fence: Fence;
+    resources: DeviceResources;
 }
 record Target {
     rendered: Semaphore;
@@ -60,34 +60,29 @@ record Frame {
 }
 record Presentation {
     chain: Chain;
-    depthMem: Memory;
-    depth: Image;
-    depthView: ImageView;
-    pass: Pass;
-    pipeline: Pipeline;
-    targets: Targets;
+    resources: FrameResources;
+    draws: DrawResources;
 }
-fn newCanvas(dev: read Device) -> Result!(Canvas, Failure) {
+fn newUpload(dev: read Device) -> Result!(Upload, Failure) {
     let value(buf) = newBuffer(read dev) else error(e) {
-        return err!(Canvas, Failure)(move e);
+        return err!(Upload, Failure)(move e);
     }
     let value(mem) = vertexMemory(read dev, read buf) else error(e) {
-        return err!(Canvas, Failure)(move e);
+        return err!(Upload, Failure)(move e);
     }
     let value(mapping) = mapBuffer(read dev, read buf, read mem) else error(e) {
-        return err!(Canvas, Failure)(move e);
+        return err!(Upload, Failure)(move e);
     }
-    return ok!(Canvas, Failure)(
-        make Canvas {
+    return ok!(Upload, Failure)(
+        make Upload {
             memory: move mem,
             buffer: move buf,
             mapping: move mapping,
-            n: 0usize,
-            layer: 0f32
+            n: 0usize
         }
     );
 }
-fn openGraphics() -> Result!(Graphics, Failure) {
+fn openGraphics(jobs: read Executor) -> Result!(Graphics, Failure) {
     let value(video) = startVideo() else error(e) {
         return err!(Graphics, Failure)(move e);
     }
@@ -103,19 +98,7 @@ fn openGraphics() -> Result!(Graphics, Failure) {
     let value(dev) = newDevice(read inst, read surface) else error(e) {
         return err!(Graphics, Failure)(move e);
     }
-    let value(layout) = newLayout(read dev) else error(e) {
-        return err!(Graphics, Failure)(move e);
-    }
-    let value(canvas) = newCanvas(read dev) else error(e) {
-        return err!(Graphics, Failure)(move e);
-    }
-    let value(commands) = newCommands(read dev) else error(e) {
-        return err!(Graphics, Failure)(move e);
-    }
-    let value(available) = semaphore(read dev) else error(e) {
-        return err!(Graphics, Failure)(move e);
-    }
-    let value(fence) = newFence(read dev) else error(e) {
+    let value(resources) = deviceResources(read jobs, read dev) else error(e) {
         return err!(Graphics, Failure)(move e);
     }
     return ok!(Graphics, Failure)(
@@ -125,57 +108,64 @@ fn openGraphics() -> Result!(Graphics, Failure) {
             instance: move inst,
             surface: move surface,
             dev: move dev,
-            layout: move layout,
-            canvas: move canvas,
-            commands: move commands,
-            available: move available,
-            fence: move fence
+            resources: move resources
         }
     );
 }
-fn newPipeline(dev: read Device, layout: read Layout, pass: read Pass) -> Result!(
-    Pipeline,
+record DepthBuffer {
+    memory: Memory;
+    image: Image;
+    view: ImageView;
+}
+fn newDepth(dev: read Device, size: read Dimensions) -> Result!(DepthBuffer, Failure) {
+    let value(depth) = depthImage(read dev, read size) else error(e) {
+        return err!(DepthBuffer, Failure)(move e);
+    }
+    let value(mem) = depthMemory(read dev, read depth) else error(e) {
+        return err!(DepthBuffer, Failure)(move e);
+    }
+    let value(view) = depthView(read dev, read depth, read mem) else error(e) {
+        return err!(DepthBuffer, Failure)(move e);
+    }
+    return ok!(DepthBuffer, Failure)(
+        make DepthBuffer {
+            memory: move mem,
+            image: move depth,
+            view: move view
+        }
+    );
+}
+fn configure(jobs: read Executor, gfx: read Graphics, size: read Dimensions) -> Result!(
+    Presentation,
     Failure
 ) {
-    let value(vs) = shader(read dev, "shaders/vert.spv") else error(e) {
-        return err!(Pipeline, Failure)(move e);
-    }
-    let value(fs) = shader(read dev, "shaders/frag.spv") else error(e) {
-        return err!(Pipeline, Failure)(move e);
-    }
-    return createPipeline(read dev, read layout, read pass, read vs, read fs);
-}
-fn configure(gfx: read Graphics, size: read Dimensions) -> Result!(Presentation, Failure) {
     let value(chain) = newChain(read gfx.dev, read gfx.surface, read size) else error(e) {
         return err!(Presentation, Failure)(move e);
     }
-    let value(pass) = newPass(read gfx.dev, chainFormat(read chain)) else error(e) {
+    let value(vertexCode) = assetBytes(caption("shaders/vert.spv")) else error(e) {
         return err!(Presentation, Failure)(move e);
     }
-    let value(pipeline) = newPipeline(read gfx.dev, read gfx.layout, read pass) else error(e) {
+    let value(fragmentCode) = assetBytes(caption("shaders/frag.spv")) else error(e) {
         return err!(Presentation, Failure)(move e);
     }
-    let value(depth) = depthImage(read gfx.dev, read size) else error(e) {
+    let value(resources) = frameResources(
+        read jobs,
+        read gfx.dev,
+        read size,
+        chainFormat(read chain),
+        read vertexCode,
+        read fragmentCode
+    ) else error(e) {
         return err!(Presentation, Failure)(move e);
     }
-    let value(mem) = depthMemory(read gfx.dev, read depth) else error(e) {
-        return err!(Presentation, Failure)(move e);
-    }
-    let value(zView) = depthView(read gfx.dev, read depth, read mem) else error(e) {
-        return err!(Presentation, Failure)(move e);
-    }
-    let value(targets) = newTargets(read gfx.dev, read chain, read pass, read zView) else error(e) {
+    let value(draws) = newTargets(read jobs, read gfx, read chain, read resources) else error(e) {
         return err!(Presentation, Failure)(move e);
     }
     return ok!(Presentation, Failure)(
         make Presentation {
             chain: move chain,
-            depthMem: move mem,
-            depth: move depth,
-            depthView: move zView,
-            pass: move pass,
-            pipeline: move pipeline,
-            targets: move targets
+            resources: move resources,
+            draws: move draws
         }
     );
 }

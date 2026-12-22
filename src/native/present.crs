@@ -1,14 +1,16 @@
-fn present(gfx: mut Graphics, frames: mut Presentation) -> Result!(Frame, Failure) {
-    if gfx.canvas.n > vertexCount {
-        return err!(Frame, Failure)(failure("Vertex capacity exceeded", 0i32));
-    }
-    var vertices: u32 = gfx.canvas.n as u32;
+fn present(
+    jobs: read Executor,
+    gfx: mut Graphics,
+    frames: mut Presentation,
+    submitted: mut bool
+) -> Result!(Frame, Failure) {
+    var vertices: u32 = gfx.resources.canvas.n as u32;
     var idx: u32 = uninit;
     var r: i32 = vkAcquireNextImageKHR(
         gfx.dev.ptr,
         frames.chain.ptr,
         ~0u64,
-        gfx.available.ptr,
+        gfx.resources.available.ptr,
         null(*u8),
         &idx
     );
@@ -24,18 +26,85 @@ fn present(gfx: mut Graphics, frames: mut Presentation) -> Result!(Frame, Failur
     if !resize && r != 0i32 {
         return err!(Frame, Failure)(failure("vkAcquireNextImageKHR", r));
     }
-    r = vkResetCommandBuffer(gfx.commands.cmd, 0u32);
+    var batch: Submission = make Submission {
+        gfx: &gfx,
+        frames: &frames,
+        index: idx,
+        vertices: vertices,
+        result: ok!(bool, Failure)(false)
+    };
+    var status: usize = runBatch(read jobs, 1usize, &batch as *u8, submitTask);
+    if status != TASK_OK {
+        return err!(Frame, Failure)(failure("Command submission task", status as i32));
+    }
+    if !batch.result.ok {
+        return err!(Frame, Failure)(batch.result.data.error);
+    }
+    submitted = true;
+    var presentation: VkPresentInfoKHR = uninit;
+    clear(&presentation as *u8, sizeof(VkPresentInfoKHR));
+    presentation.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    presentation.waitSemaphoreCount = 1u32;
+    presentation.pWaitSemaphores = &frames.draws.targets.ptr[idx as usize].data.value.rendered.ptr;
+    presentation.swapchainCount = 1u32;
+    presentation.pSwapchains = &frames.chain.ptr;
+    presentation.pImageIndices = &idx;
+
+    r = vkQueuePresentKHR(gfx.dev.queue, &presentation);
+    var shown: bool = r != VK_ERROR_OUT_OF_DATE_KHR;
+    if !shown || r == VK_SUBOPTIMAL_KHR {
+        resize = true;
+    } else if r != 0i32 {
+        return err!(Frame, Failure)(failure("vkQueuePresentKHR", r));
+    }
+    return ok!(Frame, Failure)(
+        make Frame {
+            shown: shown,
+            resize: resize
+        }
+    );
+}
+fn waitIdle(dev: read Device) -> Result!(bool, Failure) {
+    var status: i32 = vkDeviceWaitIdle(dev.ptr);
+    if status != 0i32 {
+        return err!(bool, Failure)(failure("vkDeviceWaitIdle", status));
+    }
+    return ok!(bool, Failure)(true);
+}
+
+record Submission {
+    gfx: *Graphics;
+    frames: *Presentation;
+    index: u32;
+    vertices: u32;
+    result: Result!(bool, Failure);
+}
+opaque;
+fn submitTask(data: *u8, i: usize) -> unit {
+    var batch: *Submission = data as *Submission;
+    batch -> result = recordAndSubmit(
+        read batch -> gfx[0usize],
+        read batch -> frames[0usize],
+        batch -> index,
+        batch -> vertices
+    );
+}
+fn recordAndSubmit(gfx: read Graphics, frames: read Presentation, idx: u32, vertices: u32) -> Result!(
+    bool,
+    Failure
+) {
+    var r: i32 = vkResetCommandBuffer(gfx.resources.commands.cmd, 0u32);
     if r != 0i32 {
-        return err!(Frame, Failure)(failure("vkResetCommandBuffer", r));
+        return err!(bool, Failure)(failure("vkResetCommandBuffer", r));
     }
     var begin: VkCommandBufferBeginInfo = uninit;
     clear(&begin as *u8, sizeof(VkCommandBufferBeginInfo));
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-    r = vkBeginCommandBuffer(gfx.commands.cmd, &begin);
+    r = vkBeginCommandBuffer(gfx.resources.commands.cmd, &begin);
     if r != 0i32 {
-        return err!(Frame, Failure)(failure("vkBeginCommandBuffer", r));
+        return err!(bool, Failure)(failure("vkBeginCommandBuffer", r));
     }
     var clears: [VkClearValue; 2] = uninit;
     clear(&clears as *u8, sizeof([VkClearValue; 2]));
@@ -51,85 +120,75 @@ fn present(gfx: mut Graphics, frames: mut Presentation) -> Result!(Frame, Failur
     var ri: VkRenderPassBeginInfo = uninit;
     clear(&ri as *u8, sizeof(VkRenderPassBeginInfo));
     ri.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    ri.renderPass = frames.pass.ptr;
-    ri.framebuffer = frames.targets.ptr[idx as usize].targetFrame.ptr;
+    ri.renderPass = frames.resources.pass.ptr;
+    ri.framebuffer = frames.draws.targets.ptr[idx as usize].data.value.targetFrame.ptr;
     ri.renderArea = rect;
     ri.clearValueCount = 2u32;
     ri.pClearValues = &clears[0usize];
 
-    vkCmdBeginRenderPass(gfx.commands.cmd, &ri, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBeginRenderPass(gfx.resources.commands.cmd, &ri, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(
-        gfx.commands.cmd,
+        gfx.resources.commands.cmd,
         VK_PIPELINE_BIND_POINT_GRAPHICS,
-        frames.pipeline.ptr
+        frames.draws.pipeline.ptr
     );
-    vkCmdSetViewport(gfx.commands.cmd, 0u32, 1u32, &frames.chain.size.viewport);
-    vkCmdSetScissor(gfx.commands.cmd, 0u32, 1u32, &rect);
-    var offset: u64 = 0u64;
-    vkCmdBindVertexBuffers(
-        gfx.commands.cmd,
+    vkCmdSetViewport(
+        gfx.resources.commands.cmd,
         0u32,
         1u32,
-        &gfx.canvas.buffer.ptr,
+        &frames.chain.size.viewport
+    );
+    vkCmdSetScissor(gfx.resources.commands.cmd, 0u32, 1u32, &rect);
+    var offset: u64 = 0u64;
+    vkCmdBindVertexBuffers(
+        gfx.resources.commands.cmd,
+        0u32,
+        1u32,
+        &gfx.resources.canvas.buffer.ptr,
         &offset
     );
-    vkCmdDraw(gfx.commands.cmd, vertices, 1u32, 0u32, 0u32);
-    vkCmdEndRenderPass(gfx.commands.cmd);
-    r = vkEndCommandBuffer(gfx.commands.cmd);
+    vkCmdDraw(gfx.resources.commands.cmd, vertices, 1u32, 0u32, 0u32);
+    vkCmdEndRenderPass(gfx.resources.commands.cmd);
+    r = vkEndCommandBuffer(gfx.resources.commands.cmd);
     if r != 0i32 {
-        return err!(Frame, Failure)(failure("vkEndCommandBuffer", r));
+        return err!(bool, Failure)(failure("vkEndCommandBuffer", r));
     }
     var stage: u32 = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     var si: VkSubmitInfo = uninit;
     clear(&si as *u8, sizeof(VkSubmitInfo));
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.waitSemaphoreCount = 1u32;
-    si.pWaitSemaphores = &gfx.available.ptr;
+    si.pWaitSemaphores = &gfx.resources.available.ptr;
     si.pWaitDstStageMask = &stage;
     si.commandBufferCount = 1u32;
-    si.pCommandBuffers = &gfx.commands.cmd;
+    si.pCommandBuffers = &gfx.resources.commands.cmd;
     si.signalSemaphoreCount = 1u32;
-    si.pSignalSemaphores = &frames.targets.ptr[idx as usize].rendered.ptr;
+    si.pSignalSemaphores = &frames.draws.targets.ptr[idx as usize].data.value.rendered.ptr;
 
-    r = vkQueueSubmit(gfx.dev.queue, 1u32, &si, gfx.fence.ptr);
+    r = vkQueueSubmit(gfx.dev.queue, 1u32, &si, gfx.resources.fence.ptr);
     if r != 0i32 {
-        return err!(Frame, Failure)(failure("vkQueueSubmit", r));
+        return err!(bool, Failure)(failure("vkQueueSubmit", r));
     }
-    var presentation: VkPresentInfoKHR = uninit;
-    clear(&presentation as *u8, sizeof(VkPresentInfoKHR));
-    presentation.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-    presentation.waitSemaphoreCount = 1u32;
-    presentation.pWaitSemaphores = &frames.targets.ptr[idx as usize].rendered.ptr;
-    presentation.swapchainCount = 1u32;
-    presentation.pSwapchains = &frames.chain.ptr;
-    presentation.pImageIndices = &idx;
-
-    r = vkQueuePresentKHR(gfx.dev.queue, &presentation);
-    var shown: bool = r != VK_ERROR_OUT_OF_DATE_KHR;
-    if !shown || r == VK_SUBOPTIMAL_KHR {
-        resize = true;
-    } else if r != 0i32 {
-        return err!(Frame, Failure)(failure("vkQueuePresentKHR", r));
-    }
-    r = vkWaitForFences(gfx.dev.ptr, 1u32, &gfx.fence.ptr, 1u32, ~0u64);
-    if r != 0i32 {
-        return err!(Frame, Failure)(failure("vkWaitForFences", r));
-    }
-    r = vkResetFences(gfx.dev.ptr, 1u32, &gfx.fence.ptr);
-    if r != 0i32 {
-        return err!(Frame, Failure)(failure("vkResetFences", r));
-    }
-    return ok!(Frame, Failure)(
-        make Frame {
-            shown: shown,
-            resize: resize
-        }
-    );
+    return ok!(bool, Failure)(true);
 }
-fn waitIdle(dev: read Device) -> Result!(bool, Failure) {
-    var status: i32 = vkDeviceWaitIdle(dev.ptr);
-    if status != 0i32 {
-        return err!(bool, Failure)(failure("vkDeviceWaitIdle", status));
+fn retireGPU(gfx: read Graphics) -> Result!(bool, Failure) {
+    var r: i32 = vkWaitForFences(
+        gfx.dev.ptr,
+        1u32,
+        &gfx.resources.fence.ptr,
+        1u32,
+        ~0u64
+    );
+    if r != 0i32 {
+        let value(idle) = waitIdle(read gfx.dev) else error(e) {
+            diagnose(read e);
+            return err!(bool, Failure)(failure("vkWaitForFences", r));
+        }
+        return err!(bool, Failure)(failure("vkWaitForFences", r));
+    }
+    r = vkResetFences(gfx.dev.ptr, 1u32, &gfx.resources.fence.ptr);
+    if r != 0i32 {
+        return err!(bool, Failure)(failure("vkResetFences", r));
     }
     return ok!(bool, Failure)(true);
 }

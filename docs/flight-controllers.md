@@ -127,13 +127,15 @@ The instance has a 64 KiB arena and 64 call frames. Initialization has an allowa
 
 ## Host contract and verification
 
-The game owns the controllers. The simulation thread runs the first script with scheduled work. Other scripts with scheduled work use SDL worker threads. The simulation thread waits for all results before it checks commands. The game stops and joins each worker before it releases the associated instance. The physics state and saved vehicle contain no JIT handles. The host retains the compiled module, source and callback data for the required lifetimes. It destroys the instance before it releases the module. Each script arena has an additional 4,096 bytes of private padding. Host transfers stay within the logical size.
+The game owns the controllers. The host reads the selected files. The Crust task pool compiles changed scripts in parallel. At pad entry, each script has a separate initialization task. At each step, one task runs all callbacks for one script in sequence. Another worker can run that script at the next step. Keep persistent data in the script instance.
+
+The host waits for all script tasks before it checks commands or releases an instance. The physics state and saved vehicle contain no JIT handles. The host retains the compiled module, source and callback data for the required lifetimes. It destroys the instance before it releases the module. Each script arena has an additional 4,096 bytes of private padding. Host transfers stay within the logical size.
 
 The build embeds the interface, telemetry records and stage constants. The host and script use the same record declarations. The adapter checks input sizes and alignments. It writes the named inputs again before each handler. A script can change its input bytes through an alias. The host checks requests against its own measurements.
 
 The adapter compiles separately with the pinned Crust API. Keep the typed dispatchers at the start of the interface. The JIT searches by name and argument count on each start. The dispatcher calls the opaque function value with a checked signature. A function value belongs to its module. Rebuild the adapter with the library when the API changes.
 
-Run `make test` in the source tree with the supplied ascent program. Run `make smoke` with a display. For the JIT tests, run `make -C crust check-script`. For the proofs and emitter checks, run `make -C crust check-script-proof` with Lean.
+Run `make test` in the source tree with the supplied ascent program. The test runs eight copies of the event order program. Each copy must process both empty fuel sources in order. All eight copies must request the same stage and throttle. The vehicle must advance by one stage. Run `make smoke` with a display. For the JIT tests, run `make -C crust check-script`. For the proofs and emitter checks, run `make -C crust check-script-proof` with Lean.
 
 The following comparison used the preset vehicle and full initial throttle. The script and native reference produced identical throttle values, attitude commands and body counts for each of 7,500 steps.
 
@@ -144,7 +146,7 @@ The following comparison used the preset vehicle and full initial throttle. The 
 
 At step 6,166 on the 0° course, the script set the new engine throttle to 0.81939. The regression test requires both apsides to agree within 1 m.
 
-On Linux x86-64, a comparison used 101 preset flights after two warm-up flights. Each flight supplied eleven consecutive batches of 600 ticks with exhaust simulation. Compilation and initialization were outside the timed interval.
+Before the change to the Crust task pool, a test on Linux x86-64 used 101 preset flights after two warm-up flights. Each flight supplied eleven consecutive batches of 600 ticks with exhaust simulation. Compilation and initialization were outside the timed interval.
 
 | Controller | Median per batch | 95th percentile |
 | --- | ---: | ---: |

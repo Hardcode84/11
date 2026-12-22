@@ -15,7 +15,7 @@ SOURCES := $(RENDER) $(filter-out src/input/events.crs,$(wildcard src/app/*.crs 
 SCRIPT_LIBS := crust/build/libcrust_script.a crust/build/libcrust0.a
 CONTROLLER := $(wildcard src/controller/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
 EXPORTS := ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall
-LIBS := $(addprefix --ldflag=,build/controller.o $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
+LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/controller.o $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
 bootstrap: | build
 	@test -f crust/Makefile || git submodule update --init crust
@@ -61,7 +61,7 @@ build/controller.o: $(CONTROLLER) build/script-interface.crs Makefile crust/stag
 crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | bootstrap
 	$(MAKE) -C crust script
 
-build/apsides: build/controller.o $(SCRIPT_LIBS) compile.crs $(wildcard tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
+build/apsides: build/controller.o $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all
@@ -81,6 +81,8 @@ check-ownership: build/apsides
 	check_rejection inactive-result 'conditional field requires proof of its active tag'; \
 	check_rejection manual-destroy 'destructor calls require drop of an owned value'; \
 	check_rejection raw-handle 'opaque fields are private to the trusted implementation'; \
+	check_rejection task-host 'opaque fields are private to the trusted implementation'; \
+	check_rejection double-completion 'value is uninitialized or has been moved'; \
 	check_rejection use-after-move 'value is uninitialized or has been moved'
 
 # Compile the inner layers without any declarations from their callers.
@@ -92,6 +94,7 @@ check-layers: | bootstrap
 
 test: all check-ownership check-layers
 	./build/apsides --test
+	./build/apsides --single-worker --test
 
 .PHONY: smoke
 smoke: all

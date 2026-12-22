@@ -1,120 +1,130 @@
-extern fn startThread(
-    entry: fn(*u8) -> i32,
-    name: *u8,
-    data: *u8,
-    begin: *u8,
-    end: *u8
-) -> *u8 = "SDL_CreateThreadRuntime";
-extern fn joinThread(thread: *u8, status: *i32) -> unit = "SDL_WaitThread";
-extern fn createSignal(initial: u32) -> *u8 = "SDL_CreateSemaphore";
-extern fn destroySignal(signal: *u8) -> unit = "SDL_DestroySemaphore";
-extern fn postSignal(signal: *u8) -> unit = "SDL_SignalSemaphore";
-extern fn waitSignal(signal: *u8) -> unit = "SDL_WaitSemaphore";
-record ScriptWorker {
-    thread: *u8;
-    ready: *u8;
-    done: *u8;
-    controller: *Controller;
-    slot: *ScriptState;
+record ScriptBatch {
+    auto: *Autopilot;
     world: *World;
     sample: *Flight;
+    indices: [usize; 8];
 }
 opaque;
-fn workerMain(data: *u8) -> i32 {
-    var job: *ScriptWorker = data as *ScriptWorker;
-    while true {
-        waitSignal(job -> ready);
-        if job -> slot == null(*ScriptState) {
-            return 0i32;
-        }
-        collectScript(
-            mut job -> controller[0usize],
-            mut job -> slot[0usize],
-            read job -> world[0usize],
-            read job -> sample[0usize]
-        );
-        postSignal(job -> done);
-    }
-}
-fn destroyWorker(job: *ScriptWorker) -> unit {
-    if job == null(*ScriptWorker) {
-        return;
-    }
-    if job -> thread != null(*u8) {
-        job -> slot = null(*ScriptState);
-        postSignal(job -> ready);
-        joinThread(job -> thread, null(*i32));
-    }
-    if job -> ready != null(*u8) {
-        destroySignal(job -> ready);
-    }
-    if job -> done != null(*u8) {
-        destroySignal(job -> done);
-    }
-    free(job as *u8);
-}
-fn createWorker(c: mut Controller) -> Result!(bool, Failure) {
-    var job: *ScriptWorker = alloc(1usize, sizeof(ScriptWorker)) as *ScriptWorker;
-    if job == null(*ScriptWorker) {
-        return err!(bool, Failure)(sdlFailure("SDL_calloc"));
-    }
-    job -> ready = createSignal(0u32);
-    if job -> ready != null(*u8) {
-        job -> done = createSignal(0u32);
-    }
-    if job -> done == null(*u8) {
-        var e: Failure = sdlFailure("SDL_CreateSemaphore");
-        destroyWorker(job);
-        return err!(bool, Failure)(move e);
-    }
-    job -> thread = startThread(
-        workerMain,
-        "controller",
-        job as *u8,
-        null(*u8),
-        null(*u8)
+fn runScriptSlot(data: *u8, index: usize) -> unit {
+    var batch: *ScriptBatch = data as *ScriptBatch;
+    var i: usize = batch -> indices[index];
+    collectScript(
+        mut batch -> auto -> controllers.slots[i],
+        mut batch -> auto -> slots[i],
+        read batch -> world[0usize],
+        read batch -> sample[0usize]
     );
-    if job -> thread == null(*u8) {
-        var e: Failure = sdlFailure("SDL_CreateThreadRuntime");
-        destroyWorker(job);
-        return err!(bool, Failure)(move e);
-    }
-    c.worker = job;
-    return ok!(bool, Failure)(true);
 }
-fn collectScripts(auto: mut Autopilot, w: read World, sample: read Flight) -> unit {
-    var localIndex: usize = auto.count;
+fn collectScripts(
+    jobs: read Executor,
+    auto: mut Autopilot,
+    w: read World,
+    sample: read Flight
+) -> Result!(bool, Label) {
+    var batch: ScriptBatch = uninit;
+    batch.auto = &auto;
+    batch.world = &w;
+    batch.sample = &sample;
+    var count: usize = 0usize;
     var i: usize = 0usize;
     while i < auto.count {
         if dueThisStep(mut auto.slots[i], read w, sample.step) {
-            if localIndex == auto.count {
-                localIndex = i;
-            } else {
-                var job: *ScriptWorker = auto.controllers.slots[i].worker;
-                job -> controller = &auto.controllers.slots[i];
-                job -> slot = &auto.slots[i];
-                job -> world = &w;
-                job -> sample = &sample;
-                postSignal(job -> ready);
-            }
+            batch.indices[count] = i;
+            count = count + 1usize;
         }
         i = i + 1usize;
     }
-    if localIndex < auto.count {
-        collectScript(
-            mut auto.controllers.slots[localIndex],
-            mut auto.slots[localIndex],
-            read w,
-            read sample
-        );
+    var status: usize = runBatch(read jobs, count, &batch as *u8, runScriptSlot);
+    if status != TASK_OK {
+        return err!(bool, Label)(caption("SCRIPT TASK FAILED"));
     }
-    i = localIndex + 1usize;
+    return ok!(bool, Label)(true);
+}
+
+record ProgramBatch {
+    auto: *Autopilot;
+    indices: [usize; 8];
+    results: [Result!(bool, Label); 8];
+}
+opaque;
+fn compileSlot(data: *u8, index: usize) -> unit {
+    var batch: *ProgramBatch = data as *ProgramBatch;
+    var i: usize = batch -> indices[index];
+    batch -> results[index] = compileController(mut batch -> auto -> controllers.slots[i]);
+}
+fn compilePrograms(jobs: read Executor, auto: mut Autopilot) -> unit {
+    var batch: ProgramBatch = uninit;
+    batch.auto = &auto;
+    var count: usize = 0usize;
+    var i: usize = 0usize;
     while i < auto.count {
-        var job: *ScriptWorker = auto.controllers.slots[i].worker;
-        if job != null(*ScriptWorker) && job -> slot != null(*ScriptState) {
-            waitSignal(job -> done);
-            job -> slot = null(*ScriptState);
+        if auto.slots[i].status == scriptPending {
+            batch.indices[count] = i;
+            count = count + 1usize;
         }
         i = i + 1usize;
+    }
+    var status: usize = runBatch(read jobs, count, &batch as *u8, compileSlot);
+    i = 0usize;
+    while i < count {
+        var slot: mut ScriptState = mut auto.slots[batch.indices[i]];
+        if status != TASK_OK {
+            releaseSlot(mut auto.controllers, batch.indices[i]);
+            setProgram(
+                mut slot,
+                err!(bool, Label)(caption("COMPILATION TASK FAILED"))
+            );
+        } else {
+            setProgram(mut slot, batch.results[i]);
+        }
+        i = i + 1usize;
+    }
+}
+fn startSlot(data: *u8, index: usize) -> unit {
+    var batch: *ScriptBatch = data as *ScriptBatch;
+    var i: usize = batch -> indices[index];
+    var slot: mut ScriptState = mut batch -> auto -> slots[i];
+    slot.skipEvents = false;
+    setProblem(mut slot, caption(""));
+    let value(started) = startController(
+        mut batch -> auto -> controllers.slots[i],
+        read batch -> world[0usize],
+        read batch -> sample[0usize],
+        mut slot.subscriptions
+    ) else error(e) {
+        slot.status = scriptTrapped;
+        setProblem(mut slot, e);
+        return;
+    }
+    slot.status = scriptOn;
+}
+fn initializeScripts(
+    jobs: read Executor,
+    auto: mut Autopilot,
+    w: read World,
+    sample: read Flight
+) -> unit {
+    var batch: ScriptBatch = uninit;
+    batch.auto = &auto;
+    batch.world = &w;
+    batch.sample = &sample;
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    while i < auto.count {
+        if auto.slots[i].status != scriptLoadError {
+            batch.indices[count] = i;
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    var status: usize = runBatch(read jobs, count, &batch as *u8, startSlot);
+    if status != TASK_OK {
+        i = 0usize;
+        while i < count {
+            var slot: mut ScriptState = mut auto.slots[batch.indices[i]];
+            slot.status = scriptTrapped;
+            setProblem(mut slot, caption("INITIALIZATION TASK FAILED"));
+            i = i + 1usize;
+        }
     }
 }

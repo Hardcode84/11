@@ -25,7 +25,6 @@ record Controller {
     source: *u8;
     size: usize;
     name: ScriptName;
-    worker: *ScriptWorker;
 }
 opaque;
 resource Controllers {
@@ -41,7 +40,6 @@ fn dropControllers(bank: mut Controllers) -> unit {
 }
 fn releaseSlot(bank: mut Controllers, index: usize) -> unit {
     var c: mut Controller = mut bank.slots[index];
-    destroyWorker(c.worker);
     if c.state != null(*u8) {
         if !ctlRelease(c.state) {
             puts("Cannot release flight controller");
@@ -86,9 +84,9 @@ fn loadController(bank: mut Controllers, index: usize, name: read ScriptName) ->
         diagnose(read e);
         return err!(bool, Label)(caption("CANNOT LOAD SELECTED SCRIPT"));
     }
-    return compileController(mut bank, index, move file, read name);
+    return prepareController(mut bank, index, move file, read name);
 }
-fn compileController(
+fn prepareController(
     bank: mut Controllers,
     index: usize,
     file: Bytes,
@@ -114,8 +112,16 @@ fn compileController(
         c.size = file.size;
         file.ptr = null(*u8);
         c.name = name;
-        c.compileError = ctlCompile(c.state, c.source, c.size, &c.name);
+        c.compileError = null(*u8);
+        return ok!(bool, Label)(true);
     }
+    if c.compileError != null(*u8) {
+        return err!(bool, Label)(caption(c.compileError));
+    }
+    return ok!(bool, Label)(false);
+}
+fn compileController(c: mut Controller) -> Result!(bool, Label) {
+    c.compileError = ctlCompile(c.state, c.source, c.size, &c.name);
     if c.compileError != null(*u8) {
         return err!(bool, Label)(caption(c.compileError));
     }
@@ -128,22 +134,14 @@ fn queryAngle(context: *u8, tilt: f32) -> f32 {
     return atan2_64(norm(target.x, target.z), target.y) as f32;
 }
 fn startController(
-    bank: mut Controllers,
-    index: usize,
+    c: mut Controller,
     w: read World,
     sample: read Flight,
     table: mut Subscriptions
 ) -> Result!(bool, Label) {
-    var c: mut Controller = mut bank.slots[index];
     var problem: *u8 = ctlStart(c.state, &sample, &table, queryAngle, &w as *u8);
     if problem != null(*u8) {
         return err!(bool, Label)(caption(problem));
-    }
-    if index != 0usize {
-        let value(worker) = createWorker(mut c) else error(e) {
-            diagnose(read e);
-            return err!(bool, Label)(caption("CONTROLLER THREAD ERROR"));
-        }
     }
     return ok!(bool, Label)(true);
 }
@@ -163,8 +161,6 @@ fn invokeController(
 }
 fn stopController(bank: mut Controllers, index: usize) -> Result!(bool, Label) {
     var c: mut Controller = mut bank.slots[index];
-    destroyWorker(c.worker);
-    c.worker = null(*ScriptWorker);
     if c.state != null(*u8) && !ctlStop(c.state) {
         return err!(bool, Label)(caption("CONTROLLER RELEASE FAILED"));
     }

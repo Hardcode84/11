@@ -7,80 +7,134 @@ record Session {
     step: i32;
     last: u64;
 }
-fn play(gfx: mut Graphics, frames: mut Presentation, state: mut Session) -> Result!(
-    bool,
-    Failure
-) {
-    while true {
-        if !state.smoke {
-            var now: u64 = clockUs();
-            let value(updated) = update(
-                mut state.game,
-                mut state.exhaust,
-                readPilot(),
-                now - state.last
-            ) else error(e) {
-                return err!(bool, Failure)(flightFailure(read e));
-            }
-            state.last = now;
-            let value(running) = pump(
-                read gfx.window,
-                mut state.host,
-                mut state.view,
-                mut state.game
-            ) else error(e) {
-                return err!(bool, Failure)(move e);
-            }
-            if !running {
-                return ok!(bool, Failure)(false);
-            }
-            if state.host.resize {
-                return ok!(bool, Failure)(true);
-            }
+const frameReady: u32 = 0u32;
+const frameResize: u32 = 1u32;
+const frameQuit: u32 = 2u32;
+fn prepareFrame(
+    jobs: read Executor,
+    win: read Window,
+    state: mut Session,
+    lists: mut DrawLists
+) -> Result!(u32, Failure) {
+    if !state.smoke {
+        var now: u64 = clockUs();
+        let value(updated) = update(
+            read jobs,
+            mut state.game,
+            mut state.exhaust,
+            readPilot(),
+            now - state.last
+        ) else error(e) {
+            return err!(u32, Failure)(flightFailure(read e));
         }
-        moveCameras(mut state.view, read state.game, mut state.host);
-        display(
-            mut gfx.canvas,
-            read state.game,
-            read state.view,
-            read state.host,
-            read state.exhaust
-        );
-        let value(displayed) = present(mut gfx, mut frames) else error(e) {
+        state.last = now;
+        let value(running) = pump(
+            read jobs,
+            read win,
+            mut state.host,
+            mut state.view,
+            mut state.game
+        ) else error(e) {
+            return err!(u32, Failure)(move e);
+        }
+        if !running {
+            return ok!(u32, Failure)(frameQuit);
+        }
+        if state.host.resize {
+            return ok!(u32, Failure)(frameResize);
+        }
+    }
+    moveCameras(mut state.view, read state.game, mut state.host);
+    let value(drawn) = display(
+        read jobs,
+        mut lists,
+        read state.game,
+        read state.view,
+        read state.host,
+        read state.exhaust
+    ) else error(e) {
+        return err!(u32, Failure)(move e);
+    }
+    return ok!(u32, Failure)(frameReady);
+}
+fn nextFrame(
+    jobs: read Executor,
+    gfx: mut Graphics,
+    frames: mut Presentation,
+    state: mut Session,
+    lists: mut DrawLists,
+    submitted: mut bool
+) -> Result!(u32, Failure) {
+    let value(displayed) = present(read jobs, mut gfx, mut frames, mut submitted) else error(e) {
+        return err!(u32, Failure)(move e);
+    }
+    if state.smoke && displayed.shown {
+        state.step = state.step + 1i32;
+        if state.step == 8i32 {
+            return ok!(u32, Failure)(frameQuit);
+        }
+        let value(advanced) = smokeStep(
+            read jobs,
+            mut state.game,
+            mut state.exhaust,
+            mut state.view,
+            mut state.host,
+            state.step
+        ) else error(e) {
+            return err!(u32, Failure)(flightFailure(read e));
+        }
+        if state.step == 5i32 {
+            return ok!(u32, Failure)(frameResize);
+        }
+    }
+    if displayed.resize {
+        return ok!(u32, Failure)(frameResize);
+    }
+
+    return prepareFrame(read jobs, read gfx.window, mut state, mut lists);
+}
+fn play(
+    jobs: read Executor,
+    gfx: mut Graphics,
+    frames: mut Presentation,
+    state: mut Session
+) -> Result!(bool, Failure) {
+    var lists: DrawLists = newDrawLists();
+    let value(first) = prepareFrame(read jobs, read gfx.window, mut state, mut lists) else error(
+        e
+    ) {
+        return err!(bool, Failure)(move e);
+    }
+    if first != frameReady {
+        return ok!(bool, Failure)(first == frameResize);
+    }
+    let value(uploaded) = uploadFirst(read jobs, mut gfx.resources.canvas, read lists) else error(
+        e
+    ) {
+        return err!(bool, Failure)(move e);
+    }
+    while true {
+        let value(next) = frameCycle(read jobs, mut gfx, mut frames, mut state, mut lists) else error(
+            e
+        ) {
             return err!(bool, Failure)(move e);
         }
-        if state.smoke && displayed.shown {
-            state.step = state.step + 1i32;
-            if state.step == 8i32 {
-                return ok!(bool, Failure)(false);
-            }
-            let value(advanced) = smokeStep(
-                mut state.game,
-                mut state.exhaust,
-                mut state.view,
-                mut state.host,
-                state.step
-            ) else error(e) {
-                return err!(bool, Failure)(flightFailure(read e));
-            }
-            if state.step == 5i32 {
-                return ok!(bool, Failure)(true);
-            }
-        }
-        if displayed.resize {
-            return ok!(bool, Failure)(true);
+        if next != frameReady {
+            return ok!(bool, Failure)(next == frameResize);
         }
     }
 }
-fn playChain(gfx: mut Graphics, state: mut Session, size: read Dimensions) -> Result!(
-    bool,
-    Failure
-) {
-    let value(frames) = configure(read gfx, read size) else error(e) {
+fn playChain(
+    jobs: read Executor,
+    gfx: mut Graphics,
+    state: mut Session,
+    size: read Dimensions
+) -> Result!(bool, Failure) {
+    let value(frames) = configure(read jobs, read gfx, read size) else error(e) {
         return err!(bool, Failure)(move e);
     }
     state.host.resize = false;
-    var outcome: Result!(bool, Failure) = play(mut gfx, mut frames, mut state);
+    var outcome: Result!(bool, Failure) = play(read jobs, mut gfx, mut frames, mut state);
     let value(idle) = waitIdle(read gfx.dev) else error(e) {
         if !outcome.ok {
             diagnose(read outcome.data.error);
@@ -89,14 +143,14 @@ fn playChain(gfx: mut Graphics, state: mut Session, size: read Dimensions) -> Re
     }
     return move outcome;
 }
-fn runGame(smoke: bool) -> Result!(i32, Failure) {
-    let value(gfx) = openGraphics() else error(e) {
+fn runGame(jobs: read Executor, smoke: bool) -> Result!(i32, Failure) {
+    let value(gfx) = openGraphics(read jobs) else error(e) {
         return err!(i32, Failure)(move e);
     }
     var state: Session = make Session {
         host: newInput(),
         view: startViews(),
-        game: newGame(),
+        game: newGame(read jobs),
         exhaust: emptyExhaust(),
         smoke: smoke,
         step: 0i32,
@@ -108,6 +162,7 @@ fn runGame(smoke: bool) -> Result!(i32, Failure) {
         }
         if !drawable(read size) {
             let value(active) = pump(
+                read jobs,
                 read gfx.window,
                 mut state.host,
                 mut state.view,
@@ -121,7 +176,7 @@ fn runGame(smoke: bool) -> Result!(i32, Failure) {
             pauseDisplay();
             continue;
         }
-        let value(resize) = playChain(mut gfx, mut state, read size) else error(e) {
+        let value(resize) = playChain(read jobs, mut gfx, mut state, read size) else error(e) {
             return err!(i32, Failure)(move e);
         }
         if !resize {
@@ -130,8 +185,8 @@ fn runGame(smoke: bool) -> Result!(i32, Failure) {
     }
     return ok!(i32, Failure)(0i32);
 }
-fn startGame(smoke: bool) -> i32 {
-    let value(status) = runGame(smoke) else error(problem) {
+fn startGame(jobs: read Executor, smoke: bool) -> i32 {
+    let value(status) = runGame(read jobs, smoke) else error(problem) {
         diagnose(read problem);
         return 1i32;
     }

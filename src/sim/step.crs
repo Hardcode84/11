@@ -6,6 +6,15 @@ fn advance(b: mut Body, t: f64) -> unit {
     var torque: Vec = b.torque;
     spinStep(mut b, t, torque);
 }
+fn calculateForces(w: mut World, id: i32, t: f64) -> Result!(bool, Label) {
+    if freeArc(read w, id, t as f32) {
+        return ok!(bool, Label)(false);
+    }
+    return ok!(bool, Label)(forces(mut w, id));
+}
+fn coastBody(w: mut World, id: i32, t: f64) -> Result!(bool, Label) {
+    return coast(mut w.bodies[id as usize], t);
+}
 fn advanceBody(w: mut World, id: i32, t: f64) -> Result!(bool, Label) {
     if w.bodies[id as usize].grounded {
         return ok!(bool, Label)(true);
@@ -13,25 +22,68 @@ fn advanceBody(w: mut World, id: i32, t: f64) -> Result!(bool, Label) {
     if freeArc(read w, id, t as f32) {
         return coast(mut w.bodies[id as usize], t);
     }
+    advancePowered(mut w, id, t);
+    return ok!(bool, Label)(true);
+}
+fn advancePowered(w: mut World, id: i32, t: f64) -> unit {
     advance(mut w.bodies[id as usize], t);
     drain(mut w, id, t);
     var b: read Body = read w.bodies[id as usize];
-    if altitude(read b) < 120f32 + speed(read b) * t as f32 {
+    if nearSurface(read b, t) {
         var hit: Contact = ground(read w, id);
         if hit.gap <= 0.0000001f32 {
             touchdown(mut w, id, read hit);
         }
     }
-    return ok!(bool, Label)(true);
 }
-fn tick(w: mut World, dt: f64) -> Result!(bool, Label) {
+fn tick(jobs: read Executor, w: mut World, dt: f64) -> Result!(bool, Label) {
     if w.phase == padReady {
         return ok!(bool, Label)(true);
     }
     attitudeCommand(mut w);
-    return integrateTick(mut w, dt);
+    return integrateTick(read jobs, mut w, dt);
 }
-fn integrateTick(w: mut World, dt: f64) -> Result!(bool, Label) {
+fn freeStep(w: mut World, id: i32, t: f64) -> Result!(bool, Label) {
+    if freeArc(read w, id, t as f32) {
+        let value(coasted) = coastBody(mut w, id, t) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        return ok!(bool, Label)(false);
+    }
+    var broken: bool = forces(mut w, id);
+    advancePowered(mut w, id, t);
+    return ok!(bool, Label)(broken);
+}
+fn stepBodies(jobs: read Executor, w: mut World, first: i32, t: mut f64) -> Result!(bool, Label) {
+    let value(prepared) = applyForces(read jobs, mut w, first, t) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var id: i32 = first;
+    while id < w.nb {
+        var b: read Body = read w.bodies[id as usize];
+        if !b.grounded && nearSurface(read b, t) {
+            break;
+        }
+        id = id + 1i32;
+    }
+    if id == w.nb {
+        return motionPass(read jobs, mut w, first, t, freeStep);
+    }
+    let value(broken) = motionPass(read jobs, mut w, first, t, calculateForces) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    while id < w.nb {
+        if !w.bodies[id as usize].grounded {
+            t = contactTime(mut w, id, t);
+        }
+        id = id + 1i32;
+    }
+    let value(advanced) = motionPass(read jobs, mut w, first, t, advanceBody) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    return ok!(bool, Label)(broken);
+}
+fn integrateTick(jobs: read Executor, w: mut World, dt: f64) -> Result!(bool, Label) {
     var left: f64 = dt;
     while left > 0f64 && !w.crashed && !w.landed {
         var t: f64 = interval(mut w, left);
@@ -39,32 +91,13 @@ fn integrateTick(w: mut World, dt: f64) -> Result!(bool, Label) {
         if w.phase == padIgnited && !liftOff(mut w) {
             first = 1i32;
         }
-        var id: i32 = first;
-        var broken: bool = false;
-        while id < w.nb {
-            if !w.bodies[id as usize].grounded {
-                if freeArc(read w, id, t as f32) {
-                    id = id + 1i32;
-                    continue;
-                }
-                if forces(mut w, id) {
-                    broken = true;
-                }
-                t = contactTime(mut w, id, t);
-            }
-            id = id + 1i32;
+        let value(broken) = stepBodies(read jobs, mut w, first, mut t) else error(e) {
+            return err!(bool, Label)(move e);
         }
         if first == 1i32 {
             drain(mut w, 0i32, t);
         } else {
             w.elapsed = w.elapsed + t;
-        }
-        id = first;
-        while id < w.nb {
-            let value(advanced) = advanceBody(mut w, id, t) else error(e) {
-                return err!(bool, Label)(move e);
-            }
-            id = id + 1i32;
         }
         left = left - t;
         if broken {
@@ -117,9 +150,9 @@ fn canCoast(w: read World, seconds: f32) -> bool {
     }
     return true;
 }
-fn advanceBatch(w: mut World, n: i32) -> Result!(i32, Label) {
+fn advanceBatch(jobs: read Executor, w: mut World, n: i32) -> Result!(i32, Label) {
     if !canCoast(read w, 1f32 / tickRate as f32) {
-        let value(advanced) = tick(mut w, 1f64 / tickRate as f64) else error(e) {
+        let value(advanced) = tick(read jobs, mut w, 1f64 / tickRate as f64) else error(e) {
             return err!(i32, Label)(move e);
         }
         w.ticks = w.ticks + 1u64;
@@ -138,15 +171,8 @@ fn advanceBatch(w: mut World, n: i32) -> Result!(i32, Label) {
         w.parts[partIndex as usize].power = 0f32;
         partIndex = partIndex + 1i32;
     }
-    var i: i32 = 0i32;
-    while i < w.nb {
-        var b: mut Body = mut w.bodies[i as usize];
-        if !b.grounded {
-            let value(advanced) = coast(mut b, t) else error(e) {
-                return err!(i32, Label)(move e);
-            }
-        }
-        i = i + 1i32;
+    let value(advanced) = motionPass(read jobs, mut w, 0i32, t, coastBody) else error(e) {
+        return err!(i32, Label)(move e);
     }
     w.elapsed = w.elapsed + t;
     w.ticks = w.ticks + batch as u64;

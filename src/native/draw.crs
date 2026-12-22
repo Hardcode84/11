@@ -1,0 +1,177 @@
+record DrawBatch {
+    lists: *DrawLists;
+    game: *Game;
+    view: *ViewState;
+    h: *InputState;
+    exhaust: *Exhaust;
+}
+opaque;
+fn buildLayer(data: *u8, i: usize) -> unit {
+    var batch: *DrawBatch = data as *DrawBatch;
+    var g: mut Canvas = mut batch -> lists -> layers[i];
+    g.n = 0usize;
+    g.layer = 0.9f32;
+    drawLayer(
+        mut g,
+        i,
+        read batch -> game[0usize],
+        read batch -> view[0usize],
+        read batch -> h[0usize],
+        read batch -> exhaust[0usize]
+    );
+}
+fn display(
+    jobs: read Executor,
+    lists: mut DrawLists,
+    game: read Game,
+    view: read ViewState,
+    h: read InputState,
+    exhaust: read Exhaust
+) -> Result!(bool, Failure) {
+    var batch: DrawBatch = make DrawBatch {
+        lists: &lists,
+        game: &game,
+        view: &view,
+        h: &h,
+        exhaust: &exhaust
+    };
+    lists.count = layerCount(read game);
+    var status: usize = runBatch(read jobs, lists.count, &batch as *u8, buildLayer);
+    if status != TASK_OK {
+        return err!(bool, Failure)(failure("Draw tasks", status as i32));
+    }
+    var i: usize = 0usize;
+    lists.vertices = 0usize;
+    while i < lists.count {
+        var layer: mut Canvas = mut lists.layers[i];
+        if layer.storage.failed {
+            return err!(bool, Failure)(failure("Vertex allocation failed", 0i32));
+        }
+        layer.storage.offset = lists.vertices;
+        lists.vertices = lists.vertices + layer.n;
+        i = i + 1usize;
+    }
+    if lists.vertices > vertexCount {
+        return err!(bool, Failure)(failure("Vertex capacity exceeded", 0i32));
+    }
+    return ok!(bool, Failure)(true);
+}
+record Transfers {
+    lists: *DrawLists;
+    output: *Vertex;
+}
+opaque;
+fn copyLayer(data: *u8, i: usize) -> unit {
+    var batch: *Transfers = data as *Transfers;
+    var layer: read Canvas = read batch -> lists -> layers[i];
+    if layer.n != 0usize {
+        copy(
+            &batch -> output[layer.storage.offset] as *u8,
+            layer.storage.data as *u8,
+            layer.n * sizeof(Vertex)
+        );
+    }
+}
+fn uploadFirst(jobs: read Executor, canvas: mut Upload, lists: read DrawLists) -> Result!(
+    bool,
+    Failure
+) {
+    var batch: Transfers = make Transfers {
+        lists: &lists,
+        output: canvas.mapping.data
+    };
+    var status: usize = runBatch(read jobs, lists.count, &batch as *u8, copyLayer);
+    if status != TASK_OK {
+        return err!(bool, Failure)(failure("Vertex upload tasks", status as i32));
+    }
+    canvas.n = lists.vertices;
+    return ok!(bool, Failure)(true);
+}
+fn enqueueUploads(ctx: read Context, pair: read ExternalPair, batch: mut Transfers) -> usize {
+    var i: usize = 0usize;
+    while i < batch.lists -> count {
+        var deps: Dependencies = deps_new();
+        var status: usize = deps_add(mut deps, external_event(read pair));
+        if status != TASK_OK {
+            return status;
+        }
+        var lane: Lane = make Lane {
+            index: i,
+            data: &batch as *u8,
+            run: copyLayer
+        };
+        let value(handle) = spawn!(Lane)(read ctx, move lane, runLane, move deps) else error(
+            rejected
+        ) {
+            return rejected.error;
+        }
+        drop handle;
+        i = i + 1usize;
+    }
+    return TASK_OK;
+}
+fn gpuAdmission(scope: read Scope) -> Result!(ExternalPair, usize) {
+    var ctx: Context = scope_context(read scope);
+    return external_begin(read ctx);
+}
+fn frameCycle(
+    jobs: read Executor,
+    gfx: mut Graphics,
+    frames: mut Presentation,
+    state: mut Session,
+    lists: mut DrawLists
+) -> Result!(u32, Failure) {
+    let value(scope) = scope_open(read jobs.pool) else error(code) {
+        return err!(u32, Failure)(failure("GPU scope", code as i32));
+    }
+    let value(pair) = gpuAdmission(read scope) else error(code) {
+        scope_cancel(read scope);
+        return err!(u32, Failure)(failure("GPU admission", code as i32));
+    }
+    var submitted: bool = false;
+    var next: Result!(u32, Failure) = nextFrame(
+        read jobs,
+        mut gfx,
+        mut frames,
+        mut state,
+        mut lists,
+        mut submitted
+    );
+    var batch: Transfers = make Transfers {
+        lists: &lists,
+        output: gfx.resources.canvas.mapping.data
+    };
+    var status: usize = TASK_OK;
+    if next.ok && next.data.value == frameReady {
+        var ctx: Context = scope_context(read scope);
+        status = enqueueUploads(read ctx, read pair, mut batch);
+        gfx.resources.canvas.n = lists.vertices;
+    }
+    var finish: Event = scope_finish(mut scope);
+    var gpu: Result!(bool, Failure) = ok!(bool, Failure)(false);
+    if submitted {
+        gpu = retireGPU(read gfx);
+    }
+    var completion: usize = TASK_OK;
+    if !gpu.ok || !next.ok {
+        completion = TASK_PLATFORM;
+    }
+    complete(external_completion(move pair), completion);
+    var outcome: usize = event_join(read jobs.host, read finish);
+    if !gpu.ok {
+        if !next.ok {
+            diagnose(read next.data.error);
+        }
+        return err!(u32, Failure)(gpu.data.error);
+    }
+    if !next.ok {
+        return move next;
+    }
+    if status != TASK_OK {
+        return err!(u32, Failure)(failure("Schedule upload", status as i32));
+    }
+    if outcome != TASK_OK {
+        return err!(u32, Failure)(failure("GPU completion", outcome as i32));
+    }
+    return move next;
+}

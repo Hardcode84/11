@@ -19,7 +19,7 @@ record Autopilot {
     steering: bool;
     tilt: f32;
 }
-fn newAutopilot(names: read ScriptSet) -> Autopilot {
+fn newAutopilot(jobs: read Executor, names: read ScriptSet) -> Autopilot {
     var auto: Autopilot = make Autopilot {
         controllers: newControllers(),
         slots: blankSlots(),
@@ -27,8 +27,16 @@ fn newAutopilot(names: read ScriptSet) -> Autopilot {
         steering: false,
         tilt: 0f32
     };
-    reloadPrograms(mut auto, read names);
+    reloadPrograms(read jobs, mut auto, read names);
     return move auto;
+}
+const scriptPending: u32 = 6u32;
+fn prepareProgram(slot: mut ScriptState, program: Result!(bool, Label)) -> unit {
+    if program.ok && program.data.value {
+        slot.status = scriptPending;
+        return;
+    }
+    setProgram(mut slot, move program);
 }
 fn setProgram(slot: mut ScriptState, program: Result!(bool, Label)) -> unit {
     slot.status = scriptReady;
@@ -39,7 +47,7 @@ fn setProgram(slot: mut ScriptState, program: Result!(bool, Label)) -> unit {
         logController(read program.data.error);
     }
 }
-fn reloadPrograms(auto: mut Autopilot, names: read ScriptSet) -> unit {
+fn reloadPrograms(jobs: read Executor, auto: mut Autopilot, names: read ScriptSet) -> unit {
     var i: usize = names.count;
     while i < auto.count {
         releaseSlot(mut auto.controllers, i);
@@ -49,12 +57,13 @@ fn reloadPrograms(auto: mut Autopilot, names: read ScriptSet) -> unit {
     auto.slots = blankSlots();
     i = 0usize;
     while i < auto.count {
-        setProgram(
+        prepareProgram(
             mut auto.slots[i],
             loadController(mut auto.controllers, i, read names.names[i])
         );
         i = i + 1usize;
     }
+    compilePrograms(read jobs, mut auto);
 }
 fn stopScript(auto: mut Autopilot, i: usize) -> unit {
     auto.slots[i].subscriptions.count = 0usize;
@@ -74,34 +83,20 @@ fn retireScripts(game: mut Game) -> unit {
         i = i + 1usize;
     }
 }
-fn startScripts(game: mut Game) -> unit {
+fn startScripts(jobs: read Executor, game: mut Game) -> unit {
     game.w.pilot = false;
     var sample: Flight = measurements(read game.w, 0u64);
+    initializeScripts(read jobs, mut game.auto, read game.w, read sample);
     var i: usize = 0usize;
     while i < game.auto.count {
-        var slot: mut ScriptState = mut game.auto.slots[i];
-        if slot.status != scriptLoadError {
-            setProblem(mut slot, caption(""));
-            slot.skipEvents = false;
-            let value(started) = startController(
-                mut game.auto.controllers,
-                i,
-                read game.w,
-                read sample,
-                mut slot.subscriptions
-            ) else error(e) {
-                slot.status = scriptTrapped;
-                setProblem(mut slot, e);
-                logController(read e);
-                stopScript(mut game.auto, i);
-                i = i + 1usize;
-                continue;
-            }
-            slot.status = scriptOn;
-            game.w.pilot = true;
+        if game.auto.slots[i].status == scriptTrapped {
+            var message: Label = scriptProblem(read game.auto.slots[i]);
+            logController(read message);
+            stopScript(mut game.auto, i);
         }
         i = i + 1usize;
     }
+    updatePilot(mut game);
 }
 fn clearGuidance(game: mut Game) -> unit {
     game.w.pilot = false;

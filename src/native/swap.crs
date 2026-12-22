@@ -183,14 +183,14 @@ fn destroyFramebuffer(obj: mut Framebuffer) -> unit {
 }
 resource Targets {
     storage: Bytes;
-    ptr: *Target;
+    ptr: *Result!(Target, Failure);
     count: u32;
 }
 opaque drop destroyTargets;
 fn destroyTargets(obj: mut Targets) -> unit {
     while obj.count > 0u32 {
         obj.count = obj.count - 1u32;
-        var item: Target = move obj.ptr[obj.count as usize];
+        var item: Result!(Target, Failure) = move obj.ptr[obj.count as usize];
         drop item;
     }
 }
@@ -227,52 +227,128 @@ fn createFramebuffer(
         }
     );
 }
-fn newTargets(dev: read Device, chain: read Chain, pass: read Pass, depth: read ImageView) -> Result!(
-    Targets,
-    Failure
-) {
+record DrawResources {
+    pipeline: Pipeline;
+    targets: Targets;
+}
+record TargetBatch {
+    gfx: *Graphics;
+    chain: *Chain;
+    resources: *FrameResources;
+    handles: **u8;
+    targets: *Result!(Target, Failure);
+    pipeline: *Result!(Pipeline, Failure);
+}
+opaque;
+fn buildTarget(
+    dev: read Device,
+    chain: read Chain,
+    resources: read FrameResources,
+    image: *u8
+) -> Result!(Target, Failure) {
+    let value(color) = createImageView(
+        read dev,
+        image,
+        chain.format,
+        VK_IMAGE_ASPECT_COLOR_BIT
+    ) else error(e) {
+        return err!(Target, Failure)(move e);
+    }
+    return newTarget(
+        read dev,
+        read chain,
+        read resources.pass,
+        read resources.depth.view,
+        move color
+    );
+}
+fn setupTarget(data: *u8, index: usize) -> unit {
+    var batch: *TargetBatch = data as *TargetBatch;
+    var gfx: read Graphics = read batch -> gfx[0usize];
+    var resources: read FrameResources = read batch -> resources[0usize];
+    if index == 0usize {
+        batch -> pipeline[0usize] = createPipeline(
+            read gfx.dev,
+            read gfx.resources.layout,
+            read resources.pass,
+            read resources.vs,
+            read resources.fs
+        );
+        return;
+    }
+    var i: usize = index - 1usize;
+    batch -> targets[i] = buildTarget(
+        read gfx.dev,
+        read batch -> chain[0usize],
+        read resources,
+        batch -> handles[i]
+    );
+}
+fn newTargets(
+    jobs: read Executor,
+    gfx: read Graphics,
+    chain: read Chain,
+    resources: read FrameResources
+) -> Result!(DrawResources, Failure) {
+    var dev: read Device = read gfx.dev;
     var count: u32 = 0u32;
     var status: i32 = vkGetSwapchainImagesKHR(dev.ptr, chain.ptr, &count, null(**u8));
     if status != 0i32 {
-        return err!(Targets, Failure)(failure("vkGetSwapchainImagesKHR", status));
+        return err!(DrawResources, Failure)(failure("vkGetSwapchainImagesKHR", status));
     }
     let value(images) = array(count, sizeof(*u8)) else error(e) {
-        return err!(Targets, Failure)(move e);
+        return err!(DrawResources, Failure)(move e);
     }
     var handles: **u8 = images.ptr as **u8;
     status = vkGetSwapchainImagesKHR(dev.ptr, chain.ptr, &count, handles);
     if status != 0i32 {
-        return err!(Targets, Failure)(failure("vkGetSwapchainImagesKHR", status));
+        return err!(DrawResources, Failure)(failure("vkGetSwapchainImagesKHR", status));
     }
-    let value(storage) = array(count, sizeof(Target)) else error(e) {
-        return err!(Targets, Failure)(move e);
+    let value(storage) = array(count, sizeof(Result!(Target, Failure))) else error(e) {
+        return err!(DrawResources, Failure)(move e);
     }
-    var ptr: *Target = storage.ptr as *Target;
+    var ptr: *Result!(Target, Failure) = storage.ptr as *Result!(Target, Failure);
     var targets: Targets = make Targets {
         storage: move storage,
         ptr: ptr,
-        count: 0u32
+        count: count
     };
-    while targets.count < count {
-        var i: usize = targets.count as usize;
-        let value(color) = createImageView(
-            read dev,
-            handles[i],
-            chain.format,
-            VK_IMAGE_ASPECT_COLOR_BIT
-        ) else error(e) {
-            return err!(Targets, Failure)(move e);
-        }
-        let value(item) = newTarget(read dev, read chain, read pass, read depth, move color) else error(
-            e
-        ) {
-            return err!(Targets, Failure)(move e);
-        }
-        var slot: *Target = &targets.ptr[i];
-        *slot = move item;
-        targets.count = targets.count + 1u32;
+    var pipelineResult: Result!(Pipeline, Failure) = pendingResource!(Pipeline)();
+    var batch: TargetBatch = make TargetBatch {
+        gfx: &gfx,
+        chain: &chain,
+        resources: &resources,
+        handles: handles,
+        targets: ptr,
+        pipeline: &pipelineResult
+    };
+    var taskStatus: usize = runBatch(
+        read jobs,
+        count as usize + 1usize,
+        &batch as *u8,
+        setupTarget
+    );
+    if taskStatus != TASK_OK {
+        return err!(DrawResources, Failure)(
+            failure("Swapchain target tasks", taskStatus as i32)
+        );
     }
-    return ok!(Targets, Failure)(move targets);
+    let value(pipeline) = takeResource!(Pipeline)(move pipelineResult) else error(e) {
+        return err!(DrawResources, Failure)(move e);
+    }
+    var i: usize = 0usize;
+    while i < count as usize {
+        if !ptr[i].ok {
+            return err!(DrawResources, Failure)(ptr[i].data.error);
+        }
+        i = i + 1usize;
+    }
+    return ok!(DrawResources, Failure)(
+        make DrawResources {
+            pipeline: move pipeline,
+            targets: move targets
+        }
+    );
 }
 fn chainFormat(chain: read Chain) -> u32 {
     return chain.format;
