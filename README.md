@@ -67,6 +67,8 @@ To install four boosters, do these steps.
 
 You can attach a side decoupler to any cylindrical part. Fit one cylinder to its outer face. You can then install another side decoupler on that cylinder. To try two side tanks with two outer boosters, press **C**, **2**, **3**, **9**, **1**, **9**, **6** on the first page.
 
+To cover a side tank, press **Page Down**. Select **Nose Cone** for a centered tip or **Flush Cone** for a straight inner edge. Click the tank. The base fits the tank diameter, and each matching tank gets a cone. Select the flush cone and press **Q** or **E** to turn it around the tank. Hold **Shift** for 15° steps. The bottom of the tank stays free for an engine.
+
 Each row represents one group. The number in the vehicle list gives the total number of copies. On a side branch, **X** changes the number of copies on each parent. For example, two decouplers on each of three tanks give six decouplers. Turn or move the parent to move all attached parts. The editor rejects an overlap on any copy.
 
 Side tanks supply the liquid engine in their section. The engine first takes equal quantities from the attached copies of the outer tank group. To give each tank its own engine, select the engine and click the side tank. Use **Esc** to clear the selection before you add a part to the center stack with a number key.
