@@ -2,88 +2,121 @@
 
 **Status** — Proposal for Apsides with Crust `434a437`. The game still uses the built-in controller.
 
-## What the pilot does
+## Program model
 
-Ship the standard ascent program as editable Crust source in `controllers/ascent.crs`. Select a program in the assembly bay. Compile it there with the Crust script JIT. Show the selected name and any error with a file name, line and column. Let the pilot reload the source in the bay. Keep the same program for the entire flight and for a retry.
+Run the top-level statements once for each flight instance. They initialize the program's data and register functions with the game. After initialization returns, the game calls those functions when their events occur or their ticks are due. All calls use the same instance and the same global data.
 
-Keep **G** for automatic guidance and **Space** for ignition. The vehicle waits for the pilot even if the program is active. Manual steering, a throttle change, SAS selection or a manual stage command in flight gives control back to the pilot. Use the current input rules in `src/game/flight.crs`. The orbit map and the flight view use the same controller.
+This excerpt shows the proposed syntax for the standard ascent program. The game supplies `flight`, the event codes and the registration and command functions. The full program also defines `steer_for_ascent`.
 
-## First program
+```crust
+var target_periapsis: f32 = 24500f32;
+var guidance_steps: u64 = 0u64;
 
-Move the decisions in [guidance](../src/sim/guidance.crs) into the standard program. These include the turn schedule, speed targets, throttle, the throttle reduction for a large pointing error, booster release, stage separation and orbital cutoff. Keep the current thresholds and the order of the calculations for the first comparison.
+fn release_boosters() -> unit {
+    dropBoosters();
+}
 
-Keep the following operations in the game.
+fn handle_empty_stage() -> unit {
+    if flight.next == SEPARATOR {
+        separate();
+    } else {
+        cutoff();
+    }
+}
+
+fn guide() -> unit {
+    guidance_steps = guidance_steps + 1u64;
+    if flight.altitude > 14500f32 && flight.periapsis > target_periapsis && flight.apoapsis > 0f32 {
+        cutoff();
+        return;
+    }
+    steer_for_ascent();
+}
+
+onEvent(BOOSTERS_EMPTY, release_boosters);
+onEvent(FEED_EMPTY, handle_empty_stage);
+eachNthTick(1u32, guide);
+```
+
+A program can allocate a table as a global array, fill it in a loop and select handlers at run time. It can register only event handlers, only periodic handlers or both. The author can choose the layout of the global data. The game supplies the initialization entry.
+
+## Flight lifecycle
+
+1. Ship `controllers/ascent.crs` as editable source. Compile the selected program in the assembly bay. Compile once per source revision. Show the file name, line and column of a compilation error. Keep manual launch available.
+2. On entry to the pad, create a private instance from the compiled module. Supply the initial vehicle measurements. Run the top-level statements in source order. Allow registration during this call only. Reject flight commands during initialization.
+3. Publish the subscriptions together after successful initialization. If initialization fails, discard the instance and all pending registrations. Report the error. Keep the vehicle on the pad.
+4. Keep **Space** for ignition and **G** for automatic control. Run no periodic handlers before ignition, during pause or after flight ends. Use the same instance in flight and on the orbit map.
+5. Apply [manual overrides](../src/game/flight.crs) first. Steering, throttle changes, SAS selection and manual staging in flight cancel automatic control. Clear pending commands and suspend dispatch. On re-engagement, keep the globals, refresh the current stage conditions and resume the original tick schedule. Skip missed calls.
+6. On retry, create a fresh instance and run the top-level statements again. On return to the bay, discard the instance. Reload source in the bay. Keep the compiled revision fixed during flight.
+
+## Registration and timing
+
+Use `eachNthTick(period: u32, handler: fn() -> unit)` and `onEvent(kind: u32, handler: fn() -> unit)`. Use the function name directly. Reject a null handler, a zero period, an unknown event, a duplicate subscription or a full registration table. Report the source location. Reserve the table during initialization.
+
+| Subscription | Dispatch rule |
+| --- | --- |
+| `eachNthTick(n, handler)` | Run on steps `n`, `2n`, `3n` and so on. Step 1 is the first physics tick after ignition. |
+| `onEvent(kind, handler)` | Run once for each occurrence of that event. Make the current event payload available to the handler. |
+
+Use the 60 Hz physics clock. A period of 60 means one simulated second. The step number advances while an ignited engine produces insufficient thrust for liftoff. The mission clock stays at zero in this condition.
+
+Run the scheduler inside [the flight loop](../src/app/flight.crs), outside the exhaust history limit. A 600-tick warp update must deliver all due calls. Use single physics ticks while automatic control is active. Keep `advanceBatch` for manual flight and coast. Select the controlled tick before dispatch so that a cutoff still completes that tick. Use the same coordinator for play, replay and smoke tests.
+
+## Events and command order
+
+Use the actual flight transitions as event sources. The HUD field `World.event` retains only the latest message. It can repeat for many steps and can lose two transitions in one step.
+
+Check these two conditions during flight. Deliver `BOOSTERS_EMPTY` when attached boosters have all stopped burning. Deliver `FEED_EMPTY` when the active liquid engine has no fuel supply and no boosters remain attached. Track these conditions for the current stage. Deliver each event once on entry to the condition. Start a new check on engagement and after each release. An engine that runs out of fuel while boosters still burn becomes eligible for `FEED_EMPTY` as soon as the boosters detach.
+
+1. Before force integration, deliver the events from the preceding physics step. Check booster depletion before liquid feed. Run handlers for each event in registration order. Never call a handler recursively from an import.
+2. After each successful handler, validate its request against the live vehicle. Accept `dropBoosters()` or `separate()` only during flight and only for the matching [next stage](../src/sim/staging.crs). Allow one booster release and one separator release per tick, in that order if both occur. Keep ignition and parachute deployment under pilot control.
+3. Apply an accepted release with `stageVehicle`. Refresh the measurements before the next callback. Queue any resulting events after the current event. Finish this queue before periodic callbacks. A release takes effect immediately and survives a fault in a later handler.
+4. Run each due periodic subscription once in registration order. In the first version, only event handlers can release a stage. Periodic handlers can request steering and throttle. Retain the last accepted target and throttle between updates and recompute the actuator command each tick. Clear the old target on separation or loss of control. Reject conflicting writes to the same control in one tick. A cutoff or disengagement ends dispatch immediately.
+5. Advance physics once. Keep the actuator command through all fuel and contact substeps. Sample the resulting exhaust as usual.
+
+For example, at step 6,166 of the preset flight, the empty feed handler requests separation. The game updates the active engine, mass, center of mass and velocity. Then `guide` runs once and sets the throttle to 0.81939 for the new engine. The separation causes no second update of `guidance_steps`.
+
+## Flight data and responsibilities
+
+Refresh the script global `flight` before each handler. Include step number and duration, mission time, altitude, vertical speed, speed along the selected course, circular speed, mass, active engine thrust, periapsis, apoapsis, engine and fuel availability, attached booster count, booster burn status and next stage action. Set the script global `event` to the event kind and affected stage for event calls. Clear it for periodic calls.
+
+Use SI units. Use `u64` for the step number, `f64` for mission time and the original position and velocity calculations, and `f32` at the same conversion points as [guidance](../src/sim/guidance.crs). Provide pure `sqrt`, `atan2` and `pointing_error(tilt)` operations. Measure signed tilt in radians from local vertical toward the selected course. Use the same attitude and course basis for pointing error and `pointNose`.
 
 | Owner | Responsibility |
 | --- | --- |
-| `src/sim/` | Calculate telemetry, convert the target into an attitude command, apply thrust and execute stage changes. Keep manual SAS and the orbit solver here. |
-| `src/game/` | Apply pilot input, manage automatic control and report flight events. |
-| `src/app/` | Own the selected program and flight instance. Request a decision before each controlled physics step. |
-| `src/native/` | Call the Crust script API. Manage handles, arena transfers, math bindings, polling and diagnostics. |
+| `controllers/ascent.crs` | Turn schedule, speed targets, throttle, reduction for pointing error, booster release, separation and orbital cutoff. Preserve the current calculations and thresholds for the first comparison. |
+| `src/sim/` | Calculate telemetry and attitude commands. Apply thrust and stage changes. Keep manual SAS and the orbit solver here. |
+| `src/game/` | Apply pilot input, manage automatic control, record transitions and validate requests. |
+| `src/app/` | Own the selected program and flight instance. Schedule initialization, events and periodic calls. |
+| `src/native/` | Manage Crust JIT handles, arena transfers, host bindings, polling and diagnostics. |
 
-The script gets measurements and returns a request. Only the game can change the vehicle. Keep JIT handles out of `World`, vehicle files and the physics library.
+Extract the automatic call from `attitudeCommand`. Keep JIT handles out of `World`, vehicle files and the physics library. Keep the simulation and game layer checks independent of the JIT. On loss of the active engine, disengage and retain the throttle. On cutoff, set the throttle to zero and disengage. Use measured flight conditions for the empty tank and orbit indications.
 
-## Script interface
+## Required Crust support
 
-Use the seed Crust subset accepted by the [pinned JIT](../crust/docs/script-jit-design.md). Supply the types, action constants and a typed entry wrapper with the game. The author defines a small `Memory` record and one function.
+The pinned [script compiler](../crust/stages/script/compile.crs) accepts declaration units. Direct probes with a top-level `var` and a top-level registration call both failed with `expected a declaration`. The [source runner](../crust/docs/source-runner.md) accepts root statements, but its functions cannot capture root locals. Keep player code inside the [script JIT](../crust/docs/script-jit-design.md).
 
-```crust
-fn control(f: *Flight, cmd: *Command, mem: *Memory) -> u32
-```
+Add program support to the Crust script frontend. Use the root action reader `crust_read_one` to distinguish declarations and executable statements. Bind top-level variables to aligned, writable offsets in each instance arena. Include these offsets in the reserved layout before the host transfer area. Resolve global references in functions to those same offsets. Keep ordinary block locals in call frames. Zero the global storage on creation. Lower initializers and root statements in source order to one internal JIT entry. Preserve source offsets for diagnostics. Run that entry once per instance, after host bindings are ready. Keep scheduling and game event names in Apsides.
 
-| Argument | Contents |
-| --- | --- |
-| `Flight` | Step number, pass within the step, mission time, step duration, altitude, vertical speed, speed along the selected course, circular speed, mass, active engine thrust, periapsis, apoapsis, engine and fuel availability, attached booster count, booster burn status and next stage action. |
-| `Command` | Throttle from 0 to 1 and tilt in radians from local vertical toward the selected course. Allow signed tilt for steering in the opposite direction. |
-| `Memory` | Private state for this flight. Set all fields to zero at the start of the flight. Preserve the state across steps and manual overrides. Use a fresh instance on retry. |
+The pinned JIT already supports typed function values. A Crust host probe used an explicit initialization function, registered two `fn() -> unit` values through imports and invoked them later through a typed guest dispatcher. The same arena value changed from 4 to 5 to 50 to 51. The probe used an explicit arena slot for state. It verified dispatch and persistence only.
 
-Use SI units. Use `u64` for the step number, `f64` for mission time and the original position and velocity calculations, and `f32` at the same conversion points as the current guidance code. Use explicit integer tags for actions and flags. Supply pure `sqrt`, `atan2` and `pointing_error(tilt)` operations. Calculate the last value from a copy of the current attitude and course basis. Apply the chosen tilt with the same basis in `pointNose`.
+An earlier host test also verified the transfer of three arena offsets, conversion from `f64` to `f32` and persistence of a counter after a change of stage. Both probes used sample data.
 
-The following example shows the staging part of the standard program. The game supplies the names for the stage types and return codes.
-
-```crust
-fn stage_request(f: *Flight) -> u32 {
-    if f -> next == BOOSTERS && f -> boosters_burning == 0u32 {
-        return DROP_BOOSTERS;
-    }
-    if f -> next == SEPARATOR && f -> has_engine != 0u32 && f -> can_feed == 0u32 {
-        return SEPARATE;
-    }
-    return KEEP_STAGE;
-}
-```
-
-Call this helper first. Return each release request immediately. For `KEEP_STAGE`, disengage if the engine is absent. Cut thrust if the last tank is empty and no boosters remain. Otherwise, calculate the steering command. Return `STEER` with both command fields set, or return `DISENGAGE` or `CUTOFF`. On disengagement keep the throttle. On cutoff set it to zero. Both actions end automatic control. Keep the empty tank and orbit indications tied to the measured flight conditions.
-
-## Order of operations
-
-Run the controller on the physics clock at 60 Hz. Keep the controller outside the exhaust history limit in [the flight loop](../src/app/flight.crs). Run it during time acceleration, including steps that have no visible particles. Skip it in the bay, on the unlit pad, during pause and after flight ends. Use the step number for timing. The mission clock stays at zero while an ignited engine has insufficient thrust for liftoff.
-
-1. Apply pilot overrides. If automatic control is active at the start of the step, select one physics tick before calling the script. Keep this tick even if the script cuts thrust and the next step can use orbital coast.
-2. Copy the current measurements into the arena. Clear the output to invalid values. Call `control` with pass zero.
-3. For a release, check the request against [nextStage](../src/sim/staging.crs) and the actual flight phase. Permit one booster release and one separator release, in that order if both occur. Exclude ignition and parachute deployment from script authority.
-4. Apply an accepted release with `stageVehicle`. Refresh all measurements and call the program again with the same step number and the next pass. Update timers and accumulated errors only once per step. A release takes effect immediately and survives a fault in a later pass.
-5. Apply the final steering or exit request. Advance physics once. Keep the command through all fuel and contact substeps. Sample the resulting exhaust as usual.
-
-This order matters. Separation changes the center of mass, velocity, active engine and available thrust. A command based on the previous stage gives a different acceleration. A generic repeated stage command can also deploy the parachute. Use the explicit release actions above.
-
-Extract the automatic call from `attitudeCommand`. Use the same step coordinator for play, replay and smoke tests. Keep `advanceBatch` available for manual flight and coast. Keep the simulation and game layer checks independent of the JIT.
+Use the typed dispatcher for the game. Store the period or event code, registration order and opaque guest function value with the instance. Start a fixed, typed guest dispatcher by name with `crust_script_start`. It calls the registered function through the JIT's checked indirect call. Never interpret a guest function value as a native address or reuse it with a different module.
 
 ## Host contract and faults
 
-Build with `make -C crust script`. Link `libcrust_script.a` and `libcrust0.a` as in the [Crust host example](../crust/examples/script/main.crs). Include the controller sources in the game package. Use owned module and instance handles with checked `Result!` operations. Release the instance before its callback data. Retain the handle and report a failed release.
+Build with `make -C crust script`. Link `libcrust_script.a` and `libcrust0.a` as in the [Crust host example](../crust/examples/script/main.crs). Include controller sources in the package. Use owned handles and checked `Result!` operations. Stop dispatch before destruction. Release the instance before its callback data. Retain the handle and report a failed release.
 
-Compile once per source revision. Compile the trusted type definitions and entry wrapper together with the guest. The wrapper calls the author's function with the declared types. The JIT checks the entry name and argument count at invocation. The host must supply the correct types. Reserve aligned, bounded regions from `crust_script_data_start` for the two records and script memory. Use a wrapper function that returns `sizeof(Memory)` to check the required storage against the reserved space. Check the shared record sizes and field offsets in an ABI test. Pass arena offsets as scalar arguments. Copy only the input and output records each step. Give the script no host addresses, file access or callbacks that change flight state.
+Reserve aligned, bounded transfer areas from `crust_script_data_start`. Check shared record sizes and field offsets in an ABI test. Pass arena offsets and scalar values. Keep the input copy, event data and pending commands separate from persistent globals. Give the script no host addresses or file access.
 
-Treat every arena byte as script data. A script can overwrite its input copy. Validate actions against the live vehicle and check finite values and ranges before applying a command. Accept output only on `CRUST_SCRIPT_DONE`. Share one host poll allowance across all passes of a tick. The JIT polls at function entries, backward branches and after imports. The allowance bounds poll visits. It gives no wall-clock deadline.
+Treat every arena byte as script data. Accept commands only on `CRUST_SCRIPT_DONE`. Check finite values, throttle in the range 0 to 1, tilt in the range −π to π and stage eligibility. Give initialization its own poll allowance. Share one allowance across all handlers and events of a tick. The JIT polls at function entries, backward branches and after imports. The allowance bounds poll visits. It gives no wall-clock deadline.
 
-On a compilation error, show the error and keep manual launch available. On a trap, invalid command, rejected API call or budget yield, discard the pending output and retire the instance. Clear the steering command, cut liquid thrust, return to normal time and pause with a diagnostic. Solid boosters continue to burn when flight resumes. Let the pilot continue manually or retry. Never resume a suspended command against a later vehicle state. Treat player scripts as local code. The JIT design excludes resource exhaustion and guaranteed progress.
+On a trap, invalid command, rejected API call or budget yield, discard the pending output and retire the instance. Report the file, source location and handler or initialization phase. During flight, clear steering, cut liquid thrust, return to normal time and pause. Solid boosters continue to burn when flight resumes. Let the pilot continue manually or retry. Never resume a suspended command against a later vehicle state. Treat player scripts as local code. The JIT design excludes resource exhaustion and guaranteed progress.
 
 ## First experiment and acceptance
 
-A separate Crust host test with the pinned JIT passed three arena offsets to a typed wrapper. The guest requested a stage change. After the host refreshed the input, the guest converted an `f64` altitude to an `f32` command and kept a counter across calls. This test used sample data. The flight comparison below is the acceptance test for the integration.
-
-Start with the preset and a single program. Use the real JIT and the normal flight loop. First move booster release into the script and verify the split bodies and their exhaust in the flight view. Then move the rest of the ascent decisions. Keep the current controller as a test reference during the comparison. Remove it from the shipping path after the comparison passes.
+First prove the complete path with one global counter and a registered booster release handler. Require a real top-level initialization, a visible split and independent booster exhaust in the flight view. Check that two instances of one module have independent counters. Then move the rest of the ascent decisions. Keep the current controller as a test reference during the comparison. Remove it from the shipping path after the comparison passes.
 
 The following reference run used the default preset, zero inclination, full initial throttle and automatic guidance. It advanced the current solver one tick at a time. Step numbers count completed ticks from ignition.
 
@@ -95,4 +128,6 @@ The following reference run used the default preset, zero inclination, full init
 
 At step 7,500 the periapsis was 24,509.0 m and the apoapsis was 44,815.4 m. Require the same event steps, compare throttle and attitude commands each tick, and require both apsides to agree within 1 m. Repeat with the inclined preset, manual takeover, a low-thrust pad hold, a retry, an empty stage and a warp batch across burnout. Check that edits to the script change the flight without a game rebuild.
 
-Test a missing entry, a wrong parameter type, a loop, a trap after a partial write, an invalid throttle and a repeated release. Check that each fault has a visible diagnostic and that the pilot can recover. Measure compile time separately from the warm cost per controlled tick. Compare identical replay batches with and without the JIT, including a 600-tick batch. Use an initial target of zero allocations per step and less than 1 ms of additional time per 600 controlled ticks on the reference machine. Report the median and 95th percentile over repeated runs. Stop before adding a program browser or in-flight editing if the flight comparison fails or the preset cannot sustain the current time acceleration.
+Test initialization failure after registration, a wrong handler type, a zero period, a loop, a trap after a partial write, an invalid throttle and a repeated release. Check subscription order, simultaneous depletion, re-engagement, pause and retry. Compare one 600-tick update with 600 single ticks. Check that each fault has a visible diagnostic and that the pilot can recover.
+
+Measure compile time separately from the warm cost per controlled tick. Compare identical replay batches with and without the JIT, including a 600-tick batch. Use an initial target of zero allocations per step and less than 1 ms of additional time per 600 controlled ticks on the reference machine. Report the median and 95th percentile over repeated runs. Stop before adding a program browser or in-flight editing if the flight comparison fails or the preset cannot sustain the current time acceleration.
