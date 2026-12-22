@@ -22,7 +22,7 @@ On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Versi
 
 ## First flight
 
-1. Keep the preset vehicle and its **ASCENT.CRS** program. Press **]** twice to set a 30° inclination.
+1. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
 2. Press **Enter** to move the vehicle to the pad. Drag with the right mouse button to look around the rocket.
 3. Press **Space** or click **Ignite**. Check that the mission clock starts and the altitude increases.
 4. Press **M** to see the map. Press **.** three times for 10× time acceleration.
@@ -35,7 +35,9 @@ The cyan line shows the predicted path with gravity alone. Thrust and drag chang
 
 ## Program the flight controller
 
-The preset uses [controllers/ascent.crs](controllers/ascent.crs) for guidance and staging. Select [controllers/staging.crs](controllers/staging.crs) for automatic separation alone. To use your own program, put a Crust file with the extension `.crs` in `controllers/`. In the bay, press **G** or click **Script** to cycle through the files and **Manual**. Press **Shift+G** to select **Manual** immediately.
+The preset uses [controllers/ascent.crs](controllers/ascent.crs) for guidance and staging. Select [controllers/staging.crs](controllers/staging.crs) for automatic separation alone. The [soft start example](controllers/custom/soft-start.crs) increases the throttle from half to full in two seconds. It then gives you control.
+
+Put your own `.crs` file in `controllers/` or one of its subdirectories. In the bay, press **G** or click **Script**. Click a folder to open it. Click a file and then **Select**. Press **Esc** to cancel. Press **Shift+G** to select **Manual** immediately.
 
 Edit the selected file in the source tree or the extracted package. Return to the bay and press **Enter** to load the changes. Retry starts a fresh instance of the same script revision.
 
@@ -78,9 +80,9 @@ Use the side of a tank on the bottom stage for boosters and fins. Move the point
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
 | [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
 | C or R | Start a new vehicle or restore the preset |
-| S or L | Save or load the vehicle, mounts, stage assignments, program name and launch direction in the SDL preferences directory |
+| S or L | Save or load the vehicle, mounts, stage assignments, program path and launch direction in the SDL preferences directory |
 | V | Switch between the vehicle list and the stage list |
-| G or Shift+G | Select the next program or select manual control |
+| G or Shift+G | Open the script picker or select manual control |
 | Enter or Space | Move the vehicle to the launch pad |
 
 ## Set the stages

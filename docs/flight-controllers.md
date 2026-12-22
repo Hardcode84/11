@@ -2,11 +2,19 @@
 
 ## Select a program
 
-The preset selects `controllers/ascent.crs`. A new vehicle starts in **Manual** mode. In the assembly bay, press **G** or click **Script** to select the next file in name order. Press **Shift+G** for manual control. The vehicle file stores the name of the program and the stage assignments. Keep the program in the `controllers` directory.
+The preset selects `controllers/ascent.crs`. A new vehicle starts in **Manual** mode. The vehicle file stores the relative path of the program and the stage assignments.
 
-1. Copy `controllers/ascent.crs` to `controllers/test.crs`. Use a file name of 5 to 63 printable ASCII characters with the extension `.crs`. Exclude path separators and colons.
+In the assembly bay, press **G** or click **Script**. The **Current** mark shows the program on the vehicle. Click a folder to open or close it. Click a file to see its path. Click **Select** or press **Enter** to use the file. Press **Esc** to cancel. Select **Manual** or press **Shift+G** for manual control.
+
+Use the mouse wheel to scroll. Use **Up**, **Down**, **Page Up** and **Page Down** to move the selection. Press **Right** to open a folder or go to its first item. Press **Left** to close a folder or go to its parent. Press **R** to read the directory again.
+
+Keep the program in `controllers/` or a subdirectory, for example `controllers/custom/soft-start.crs`. Use a relative path of at most 223 printable ASCII characters after `controllers/`. Use `/` between names. Exclude colons, backslashes, empty names, `.` and `..`. Give the file a name and the lowercase extension `.crs`.
+
+## Test a custom program
+
+1. Copy `controllers/ascent.crs` to `controllers/test.crs`.
 2. In the copy, set `target_periapsis` to `26000f32`.
-3. Select the preset. Press **G** until the display shows **TEST.CRS**.
+3. Select the preset. Press **G**. Click `test.crs`. Press **Enter** to confirm.
 4. Press **Enter** to go to the pad. Press **Space** for the first stage.
 5. Press **M** to see the orbit. Check the periapsis at cutoff.
 

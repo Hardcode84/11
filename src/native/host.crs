@@ -115,34 +115,177 @@ fn scriptDirectory() -> Result!(Bytes, Failure) {
     }
     return join(dir, "controllers/");
 }
-fn nextScript(current: read ScriptName, chosen: mut ScriptName) -> Result!(bool, Failure) {
-    let value(dir) = scriptDirectory() else error(e) {
+record PathInfo {
+    kind: i32;
+    size: u64;
+    created: i64;
+    modified: i64;
+    accessed: i64;
+}
+extern fn pathInfo(path: *u8, info: *PathInfo) -> bool = "SDL_GetPathInfo";
+extern fn sortRows(data: *u8, n: usize, size: usize, compare: fn(*u8, *u8) -> i32) -> unit = "SDL_qsort";
+extern fn shiftBytes(dst: *u8, src: *u8, n: usize) -> *u8 = "SDL_memmove";
+
+fn emptyTree() -> ScriptTree {
+    return make ScriptTree {
+        rows: make Bytes {
+            ptr: null(*u8),
+            size: 0usize
+        },
+        count: 0i32,
+        skipped: false
+    };
+}
+fn scriptEntry(tree: read ScriptTree, index: i32) -> ScriptEntry {
+    if index == 0i32 {
+        return make ScriptEntry {
+            name: scriptName(""),
+            folder: false,
+            expanded: false,
+            depth: -1i32
+        };
+    }
+    var rows: *ScriptEntry = tree.rows.ptr as *ScriptEntry;
+    return rows[(index - 1i32) as usize];
+}
+fn compareEntries(a: *u8, b: *u8) -> i32 {
+    var left: *ScriptEntry = a as *ScriptEntry;
+    var right: *ScriptEntry = b as *ScriptEntry;
+    if left -> folder != right -> folder {
+        if left -> folder {
+            return -1i32;
+        }
+        return 1i32;
+    }
+    return compareNames(&left -> name.bytes[0usize], &right -> name.bytes[0usize]);
+}
+fn readChild(
+    base: *u8,
+    child: *u8,
+    parent: read ScriptEntry,
+    entry: *ScriptEntry,
+    skipped: mut bool
+) -> Result!(bool, Failure) {
+    var path: ScriptName = parent.name;
+    var n: usize = strSize(&path.bytes[0usize]);
+    if n > 0usize {
+        path.bytes[n] = 47u8;
+        n = n + 1usize;
+    }
+    if n + strSize(child) >= scriptCapacity {
+        skipped = true;
+        puts("Controller path too long");
+        puts(child);
+        return ok!(bool, Failure)(false);
+    }
+    copy(&path.bytes[n], child, strSize(child) + 1usize);
+    let value(full) = join(base, &path.bytes[0usize]) else error(e) {
         return err!(bool, Failure)(move e);
     }
-    var n: i32 = 0i32;
-    var list: **u8 = globDirectory(dir.ptr, "*.crs", 0u32, &n);
-    if list == null(**u8) {
+    var info: PathInfo = uninit;
+    if !pathInfo(full.ptr, &info) {
+        var problem: Failure = sdlFailure("SDL_GetPathInfo");
+        puts(&path.bytes[0usize]);
+        diagnose(read problem);
+        skipped = true;
+        return ok!(bool, Failure)(false);
+    }
+    var folder: bool = info.kind == 2i32;
+    if !folder && info.kind != 1i32 {
+        return ok!(bool, Failure)(false);
+    }
+    if !validScriptPath(read path, folder) {
+        if folder || scriptExtension(read path, n, n + strSize(child)) {
+            skipped = true;
+            puts("Unsupported controller path");
+            puts(&path.bytes[0usize]);
+        }
+        return ok!(bool, Failure)(false);
+    }
+    * entry = make ScriptEntry {
+        name: path,
+        folder: folder,
+        expanded: false,
+        depth: parent.depth + 1i32
+    };
+    return ok!(bool, Failure)(true);
+}
+fn expandFolder(tree: mut ScriptTree, index: i32) -> Result!(bool, Failure) {
+    var parent: ScriptEntry = scriptEntry(read tree, index);
+    let value(base) = scriptDirectory() else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    let value(dir) = join(base.ptr, &parent.name.bytes[0usize]) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    var count: i32 = 0i32;
+    var names: **u8 = globDirectory(dir.ptr, "*", 0u32, &count);
+    if names == null(**u8) {
         return err!(bool, Failure)(sdlFailure("SDL_GlobDirectory"));
     }
-    var storage: Bytes = make Bytes {
-        ptr: list as *u8,
-        size: (n as usize + 1usize) * sizeof(*u8)
+    var listing: Bytes = make Bytes {
+        ptr: names as *u8,
+        size: (count as usize + 1usize) * sizeof(*u8)
     };
+    if count > 2147483647i32 - tree.count {
+        return err!(bool, Failure)(failure("Controller directory too large", 0i32));
+    }
+    let value(storage) = array((tree.count + count) as u32 + 1u32, sizeof(ScriptEntry)) else error(
+        e
+    ) {
+        return err!(bool, Failure)(move e);
+    }
+    var rows: *ScriptEntry = storage.ptr as *ScriptEntry;
+    var first: usize = index as usize;
+    if index > 0i32 {
+        copy(storage.ptr, tree.rows.ptr, first * sizeof(ScriptEntry));
+        rows[first - 1usize].expanded = true;
+    }
+    var end: usize = first;
     var i: usize = 0usize;
-    while i < n as usize {
-        var name: *u8 = list[i];
-        if strSize(name) >= 64usize || !validScriptName(scriptName(name)) {
-            puts("Invalid controller name");
-            puts(name);
-        } else if compareNames(name, &current.bytes[0usize]) > 0i32 && (
-            chosen.bytes[0usize] == 0u8 || compareNames(name, &chosen.bytes[0usize]) < 0i32
-        ) {
-            chosen = scriptName(name);
+    while i < count as usize {
+        let value(added) = readChild(
+            base.ptr,
+            names[i],
+            read parent,
+            &rows[end],
+            mut tree.skipped
+        ) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+        if added {
+            end = end + 1usize;
         }
         i = i + 1usize;
     }
-    if chosen.bytes[0usize] == 0u8 && current.bytes[0usize] == 0u8 {
-        return err!(bool, Failure)(failure("No valid controllers", 0i32));
+    sortRows(&rows[first] as *u8, end - first, sizeof(ScriptEntry), compareEntries);
+    if index < tree.count {
+        var old: *ScriptEntry = tree.rows.ptr as *ScriptEntry;
+        copy(
+            &rows[end] as *u8,
+            &old[first] as *u8,
+            (tree.count - index) as usize * sizeof(ScriptEntry)
+        );
     }
-    return ok!(bool, Failure)(true);
+    tree.rows = move storage;
+    tree.count = tree.count + (end - first) as i32;
+    return ok!(bool, Failure)(end != first);
+}
+fn collapseFolder(tree: mut ScriptTree, index: i32) -> unit {
+    var rows: *ScriptEntry = tree.rows.ptr as *ScriptEntry;
+    var first: usize = index as usize;
+    rows[first - 1usize].expanded = false;
+    var end: usize = first;
+    while end < tree.count as usize && rows[end].depth > rows[first - 1usize].depth {
+        end = end + 1usize;
+    }
+    shiftBytes(
+        &rows[first] as *u8,
+        &rows[end] as *u8,
+        (tree.count as usize - end) * sizeof(ScriptEntry)
+    );
+    tree.count = tree.count - (end - first) as i32;
+}
+fn closePicker(picker: mut ScriptPicker) -> unit {
+    picker = closedPicker();
 }

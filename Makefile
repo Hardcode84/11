@@ -13,7 +13,7 @@ GAME := $(SIMULATION) $(wildcard src/game/*.crs)
 RENDER := $(GAME) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs
 SOURCES := $(RENDER) $(filter-out src/input/events.crs,$(wildcard src/app/*.crs src/input/*.crs src/ui/*.crs tests/game/*.crs))
 SCRIPT_LIBS := crust/build/libcrust_script.a crust/build/libcrust0.a
-CONTROLLER := $(wildcard src/controller/*.crs) src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
+CONTROLLER := $(wildcard src/controller/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
 EXPORTS := ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall
 LIBS := $(addprefix --ldflag=,build/controller.o $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
@@ -106,7 +106,7 @@ bundle: all
 	mkdir -p build/apsides-linux-x86_64/shaders build/apsides-linux-x86_64/sdl build/apsides-linux-x86_64/docs
 	mkdir -p build/apsides-linux-x86_64/controllers build/apsides-linux-x86_64/tests/controllers
 	cp $(FIXTURES) build/apsides-linux-x86_64/tests/controllers/
-	cp controllers/*.crs build/apsides-linux-x86_64/controllers/
+	cp -R controllers/. build/apsides-linux-x86_64/controllers/
 	cp build/apsides README.md build/apsides-linux-x86_64/
 	cp docs/vehicle-physics.md docs/flight-controllers.md build/apsides-linux-x86_64/docs/
 	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/

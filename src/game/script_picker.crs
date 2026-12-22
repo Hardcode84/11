@@ -1,0 +1,174 @@
+const pickerLines: i32 = 10i32;
+record ScriptEntry {
+    name: ScriptName;
+    depth: i32;
+    folder: bool;
+    expanded: bool;
+}
+record ScriptTree {
+    rows: Bytes;
+    count: i32;
+    skipped: bool;
+}
+record ScriptPicker {
+    tree: ScriptTree;
+    open: bool;
+    cursor: i32;
+    first: i32;
+}
+fn closedPicker() -> ScriptPicker {
+    return make ScriptPicker {
+        tree: emptyTree(),
+        open: false,
+        cursor: 0i32,
+        first: 0i32
+    };
+}
+fn positionPicker(picker: mut ScriptPicker, index: i32) -> unit {
+    if index < 0i32 {
+        index = 0i32;
+    }
+    if index > picker.tree.count {
+        index = picker.tree.count;
+    }
+    picker.cursor = index;
+    if index >= picker.first + pickerLines {
+        picker.first = index - pickerLines + 1i32;
+    }
+    if picker.first + pickerLines > picker.tree.count + 1i32 {
+        picker.first = picker.tree.count + 1i32 - pickerLines;
+    }
+    if picker.first < 0i32 {
+        picker.first = 0i32;
+    }
+    if index < picker.first {
+        picker.first = index;
+    }
+}
+fn openBranch(game: mut Game, index: i32) -> bool {
+    let value(found) = expandFolder(mut game.picker.tree, index) else error(e) {
+        diagnose(read e);
+        game.notice = caption("CANNOT READ FOLDER");
+        return false;
+    }
+    if !found {
+        game.notice = caption("NO SCRIPTS IN FOLDER");
+    }
+    return found;
+}
+fn containsScript(folder: read ScriptName, path: read ScriptName) -> bool {
+    var i: usize = 0usize;
+    while folder.bytes[i] != 0u8 {
+        if path.bytes[i] != folder.bytes[i] {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return path.bytes[i] == 47u8;
+}
+fn openPicker(game: mut Game) -> unit {
+    var target: ScriptName = game.plan.script;
+    var expanded: bool = false;
+    if game.picker.open {
+        var current: ScriptEntry = scriptEntry(read game.picker.tree, game.picker.cursor);
+        target = current.name;
+        expanded = current.expanded;
+    }
+    closePicker(mut game.picker);
+    game.picker.open = true;
+    if !openBranch(mut game, 0i32) || target.bytes[0usize] == 0u8 {
+        return;
+    }
+    var i: i32 = 1i32;
+    while i <= game.picker.tree.count {
+        var entry: ScriptEntry = scriptEntry(read game.picker.tree, i);
+        if sameName(read entry.name, read target) {
+            positionPicker(mut game.picker, i);
+            if entry.folder && expanded {
+                chooseEntry(mut game);
+            }
+            return;
+        }
+        if entry.folder && containsScript(read entry.name, read target) {
+            if !openBranch(mut game, i) {
+                return;
+            }
+        }
+        i = i + 1i32;
+    }
+    game.notice = caption("PATH NOT FOUND");
+}
+fn chooseEntry(game: mut Game) -> unit {
+    var index: i32 = game.picker.cursor;
+    var entry: ScriptEntry = scriptEntry(read game.picker.tree, index);
+    if !entry.folder {
+        closePicker(mut game.picker);
+        selectScript(mut game, entry.name);
+    } else if entry.expanded {
+        collapseFolder(mut game.picker.tree, index);
+        positionPicker(mut game.picker, index);
+    } else {
+        if openBranch(mut game, index) && index == game.picker.first + pickerLines - 1i32 {
+            game.picker.first = game.picker.first + 1i32;
+        }
+    }
+}
+fn pickerParent(picker: read ScriptPicker) -> i32 {
+    var i: i32 = picker.cursor;
+    var current: ScriptEntry = scriptEntry(read picker.tree, i);
+    if current.depth > 0i32 {
+        while i > 1i32 {
+            i = i - 1i32;
+            var prev: ScriptEntry = scriptEntry(read picker.tree, i);
+            if prev.depth < current.depth {
+                return i;
+            }
+        }
+    }
+    return picker.cursor;
+}
+fn pickerCommand(game: mut Game, cmd: Command) -> unit {
+    if cmd.kind == cmdScriptRow {
+        positionPicker(mut game.picker, cmd.scriptRow);
+        var entry: ScriptEntry = scriptEntry(read game.picker.tree, cmd.scriptRow);
+        if entry.folder {
+            chooseEntry(mut game);
+        }
+    } else if cmd.kind == cmdFocusScript {
+        positionPicker(mut game.picker, cmd.focus);
+    } else if cmd.kind == cmdAction {
+        pickerAction(mut game, cmd.action);
+    }
+}
+fn pickerAction(game: mut Game, action: u32) -> unit {
+    if action == actCancel {
+        closePicker(mut game.picker);
+    } else if action == actManual {
+        closePicker(mut game.picker);
+        selectScript(mut game, scriptName(""));
+    } else if action == actConfirmScript {
+        chooseEntry(mut game);
+    } else if action == actRefreshScripts {
+        openPicker(mut game);
+    } else if action == actFolderLeft || action == actFolderRight {
+        var index: i32 = game.picker.cursor;
+        var entry: ScriptEntry = scriptEntry(read game.picker.tree, index);
+        if entry.folder && entry.expanded == (action == actFolderLeft) {
+            chooseEntry(mut game);
+        } else if action == actFolderLeft {
+            var parent: i32 = pickerParent(read game.picker);
+            positionPicker(mut game.picker, parent);
+        } else if entry.expanded && index < game.picker.tree.count {
+            var next: ScriptEntry = scriptEntry(read game.picker.tree, index + 1i32);
+            if next.depth > entry.depth {
+                positionPicker(mut game.picker, index + 1i32);
+            }
+        }
+    }
+}
+fn scrollScripts(picker: mut ScriptPicker, wheel: i32) -> unit {
+    var last: i32 = picker.tree.count + 1i32 - pickerLines;
+    if last > 0i32 {
+        picker.first = clamp(picker.first as f32 - wheel as f32 * 3f32, 0f32, last as f32) as i32;
+    }
+}
