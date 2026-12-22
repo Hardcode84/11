@@ -14,7 +14,70 @@ At 200× and 60 frames per second, each frame requires 200 ticks. The warp test 
 
 The test reports the mean and longest update times. It counts updates that took more than 1/60 s. Each case has 185 full updates. The test supplies a fixed number of ticks. It excludes frame pacing and changes to the time backlog.
 
+## Cost of worker notification
+
+The tests used game revision `7a0a2dc`, Crust `d0e1090` and a Ryzen Threadripper PRO 7995WX. The host ran on CPU 8. The seven workers ran on CPUs 9 through 15. All eight CPUs share one L3 cache. The probes used a separate executable for each measurement.
+
+### Effect of the profiler
+
+Use the elapsed time from the benchmark before you enable performance counters. The following test ran the same executable with seven counter scripts. It ran the four cases in order, then in reverse order. Each cell gives a median flight time in milliseconds.
+
+| Events in `perf stat` | First run | Second run |
+| --- | ---: | ---: |
+| Run directly | 190 | 188 |
+| Task clock, context switches, CPU migrations | 205 | 204 |
+| Cycles, instructions, cache misses | 224 | 222 |
+| Both sets | 221 | 223 |
+
+In a separate test, `perf stat --null` gave 189 and 188 ms. With both event sets, the median delay from a wake request to a worker response increased from 3.02 to 5.37 µs. The fraction of notifications followed by no work increased from 54% to 61%. Use separate runs for timing and event counts. A fixed correction cannot account for the change in task distribution.
+
+The following tests ran without `perf`. The first two columns use the same eight CPUs. The old pool width was seven. The new width was eight. The last column uses only CPU 8. Times are medians in milliseconds.
+
+| Flight | 934992e | d0e1090 | d0e1090, host alone |
+| --- | ---: | ---: | ---: |
+| Ascent only | 167 | 90 | 41 |
+| Seven counters | 210 | 189 | 57 |
+| Seven longer callbacks | 339 | 285 | 815 |
+
+### Work after each notification
+
+The host recorded the worker and group for each notification. Each worker recorded its first task before it became idle again. Match the records in sequence for each worker. The table shows the last measured flight. A notification can reach a worker before the worker enters the kernel wait. The counts include these notifications.
+
+| Flight | Notifications | First task in same group | First task in later group | No task |
+| --- | ---: | ---: | ---: | ---: |
+| Ascent only | 41,834 | 5,997 | 6,945 | 28,892 |
+| Seven counters | 94,027 | 36,442 | 6,565 | 51,020 |
+| Seven longer callbacks | 88,870 | 53,156 | 1,614 | 34,100 |
+
+With seven counters, the kernel woke a waiting thread 82,488 times. In 45,891 of these cases the worker became idle again without a task. The first notification in each script group led to work in that group 7,372 times out of 7,500. For the fourth notification, the result was 1,588 out of 7,490. With longer callbacks, the fourth notification led to work in that group 7,444 times out of 7,500.
+
+The median flight with seven counters took 189 ms without internal probes, 195 ms with counts and 205 ms with timestamps. In one timed flight, the host spent 28 ms acquiring `park_lock`, 62 ms changing the worker state and requesting a wake, and 27 ms releasing the lock. Of this total, 63 ms corresponded to notifications followed by no task. Changing the notification policy can change which worker gets the next task.
+
+### Contention during submission
+
+In `crust/lib/tasks/queues.crs`, the host holds `park_lock` during the wake call. Each worker needs the same lock for its final queue search before sleep. A contended unlock can cause a second wake call for the lock itself.
+
+A separate probe counted operations per thread. The means include startup, one warm-up flight, five measured flights and shutdown. With seven counters, the pool made 92,370 worker wake calls per flight. It made another 82,461 wake calls for `park_lock`, of which 38,598 woke a waiter. It took 2.02 million inbox locks. Only 112 inbox lock wakes reached a waiter.
+
+In this replay, only the host submitted work. A test build checked this condition and stopped if a task could not enter the host queue. Checking only that queue during the last search under `park_lock` reduced the median from 195 to 163 ms. The full scheduler must also find tasks from other workers and external completions.
+
+### Effect of suppressing notifications
+
+The test still submitted every task. The host ran ready tasks during the join. Active workers could still take tasks. The middle column kept all script notifications and omitted notifications for part forces and body motion. The last column also omitted script notifications. Times are medians in milliseconds.
+
+| Flight | Standard | Omit physics notifications | Omit all three types |
+| --- | ---: | ---: | ---: |
+| Ascent only | 91 | 48 | 41 |
+| Seven counters | 189 | 134 | 56 |
+| Seven longer callbacks | 285 | 249 | 807 |
+
+With seven counters, omitting only force notifications gave 151 ms. Omitting only motion notifications gave 173 ms. A separate run used one tick per call to include exhaust. Of 24,335 exhaust notifications, 12,941 led to no task. Keeping script and exhaust notifications and omitting the two physics notifications reduced the median from 253 to 202 ms.
+
+The command, throttle and body count matched the reference at every tick for courses of 0° and 30°. The stage times and reported apsides also matched. These tests used the preset vehicle. Before changing the game, check large vehicles and groups with more detached bodies. A worker that gets no notification can stay asleep while the host executes the group.
+
 ## Host participation in Crust d0e1090
+
+The following host participation tests used both sets of performance counters. For flight times without the counters, see [Effect of the profiler](#effect-of-the-profiler).
 
 The pool width now includes the host. The host puts ready tasks on its own queue. Workers can take tasks from that queue. During `event_join`, the host can run ready tasks from the pool. At width one, the host runs all tasks. The game signals the external event for a GPU submission before it joins the upload group. Thus the host can run the uploads even at width one.
 
