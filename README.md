@@ -33,6 +33,14 @@ On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Versi
 
 The cyan line shows the predicted path with gravity alone. Thrust and drag change this path. The blue dashed lines show the paths of released parts. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
+## Program the flight controller
+
+The default guidance and automatic staging run from [controllers/ascent.crs](controllers/ascent.crs). Edit the file in the source tree or the extracted package. Return to the bay and press **Enter** to load the changes. Retry starts a fresh instance of the same script revision.
+
+The game runs the top-level code once on the pad. Register handlers with `eachNthTick` and `onEvent`. The [flight controller guide](docs/flight-controllers.md) gives an example, the measurements and the commands.
+
+If the script fails to load, you can launch manually. A script error during flight pauses the game and cuts liquid thrust. Press **Esc** to continue manually.
+
 ## Assemble a vehicle
 
 Start at the crew pod. Add a tank and an engine for each stage. Put a separator between stages. Attach a parachute to the pod for recovery. The bay accepts 16 rows and 48 physical parts.
@@ -121,7 +129,9 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | --- | --- |
 | `src/app/` | Start a session. Route events, file operations and frame requests. |
 | `src/input/` | Map keys and modifiers to commands. Read the pilot axes and throttle. |
-| `src/game/` | Apply commands. Manage the design, undo history, flight modes and mission clock. |
+| `controllers/` | Supply the editable ascent script and the interface declarations. |
+| `src/controller/` | Bind script operations, manage the JIT and report diagnostics. |
+| `src/game/` | Schedule flight callbacks. Apply commands. Manage the design, undo history, flight modes and mission clock. |
 | `src/sim/` | Define the parts. Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
@@ -138,15 +148,15 @@ Run `make check-layers` to check the source dependencies. The compiler checks th
 
 ## Resource ownership
 
-The Crust compiler checks ownership in the game sources and tests. The trusted adapters are listed in `compile.crs`. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
+The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
-The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
+The game owns the controller and its source. Each pad entry creates a new script instance. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
 
 Crust generates resource cleanup for the trusted adapters. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
 
 ## Verification
 
-Run `make test` without a display. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+Run `make test` without a display. Use the supplied ascent program. The controller checks include registration errors, event order, poll limits, manual recovery, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
 Run `make smoke` with a display. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 
@@ -169,4 +179,4 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `platform.crs`, `files.crs`, `device.crs` and `swap.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.
+The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs` and `swap.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.

@@ -1,6 +1,7 @@
 JOBS ?= 8
 .PHONY: all bootstrap run test clean
-all: build/apsides build/shaders/vert.spv build/shaders/frag.spv
+FIXTURES := $(wildcard tests/controllers/*.crs)
+all: build/apsides build/controllers/ascent.crs $(addprefix build/,$(FIXTURES)) build/shaders/vert.spv build/shaders/frag.spv
 	sha256sum --quiet -c shaders/manifest
 
 SDK := build/sdk/usr
@@ -11,11 +12,14 @@ SIMULATION := crust/lib/result.crs $(wildcard src/math/*.crs src/sim/*.crs)
 GAME := $(SIMULATION) $(wildcard src/game/*.crs)
 RENDER := $(GAME) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs
 SOURCES := $(RENDER) $(filter-out src/input/events.crs,$(wildcard src/app/*.crs src/input/*.crs src/ui/*.crs tests/game/*.crs))
-LIBS := --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
+SCRIPT_LIBS := crust/build/libcrust_script.a crust/build/libcrust0.a
+CONTROLLER := $(wildcard src/controller/*.crs) src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
+EXPORTS := ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall
+LIBS := $(addprefix --ldflag=,build/controller.o $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
 bootstrap: | build
 	@test -f crust/Makefile || git submodule update --init crust
-	$(MAKE) -C crust all
+	$(MAKE) -C crust all build/libcrust0.a
 	@test -f SDL/CMakeLists.txt || git submodule update --init SDL
 	cmake -S SDL -B build/sdl -GNinja -DCMAKE_BUILD_TYPE=Release -DSDL_TEST_LIBRARY=OFF -DSDL_X11_XTEST=OFF -DSDL_WAYLAND_LIBDECOR=OFF > build/sdl-config.log || { cat build/sdl-config.log; exit 1; }
 	cmake --build build/sdl --parallel $(JOBS)
@@ -33,10 +37,28 @@ build/shaders/%.spv: shaders/%.spv | build
 	mkdir -p build/shaders
 	cp $< $@
 
-crust/lib/result.crs: | bootstrap
+crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/build/libcrust0.a: | bootstrap
 	test -f $@
 
-build/apsides: compile.crs $(wildcard tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
+build/controllers/ascent.crs: controllers/ascent.crs | build
+	mkdir -p $(@D)
+	ln -sfn ../../$< $@
+
+build/tests/controllers/%.crs: tests/controllers/%.crs | build
+	mkdir -p $(@D)
+	cp $< $@
+
+build/script-interface.crs: tools/interface.crs src/sim/actions.crs src/game/telemetry.crs controllers/interface.crs | bootstrap
+	crust/build/crust $< > $@.tmp
+	mv $@.tmp $@
+
+build/controller.o: $(CONTROLLER) build/script-interface.crs Makefile crust/stages/script/api.crs | bootstrap
+	crust/build/crust crust/stages/build/run.crs stages/c/tool.crs --library --object $(addprefix --export ,$(EXPORTS)) -o $@ crust/stages/script/api.crs $(CONTROLLER) build/script-interface.crs
+
+crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | bootstrap
+	$(MAKE) -C crust script
+
+build/apsides: build/controller.o $(SCRIPT_LIBS) compile.crs $(wildcard tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all
@@ -73,13 +95,16 @@ smoke: all
 	./build/apsides --smoke
 
 clean:
-	rm -f build/apsides build/shaders/vert.spv build/shaders/frag.spv
+	rm -f build/apsides build/shaders/vert.spv build/shaders/frag.spv build/controller.o build/script-interface.crs build/controllers/ascent.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all
 	mkdir -p build/apsides-linux-x86_64/shaders build/apsides-linux-x86_64/sdl build/apsides-linux-x86_64/docs
+	mkdir -p build/apsides-linux-x86_64/controllers build/apsides-linux-x86_64/tests/controllers
+	cp $(FIXTURES) build/apsides-linux-x86_64/tests/controllers/
+	cp controllers/ascent.crs build/apsides-linux-x86_64/controllers/
 	cp build/apsides README.md build/apsides-linux-x86_64/
-	cp docs/vehicle-physics.md build/apsides-linux-x86_64/docs/
+	cp docs/vehicle-physics.md docs/flight-controllers.md build/apsides-linux-x86_64/docs/
 	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/
 	cp shaders/vert.spv shaders/frag.spv build/apsides-linux-x86_64/shaders/
 	tar -czf build/apsides-linux-x86_64.tar.gz -C build apsides-linux-x86_64

@@ -1,0 +1,350 @@
+fn scriptedFlight(source: Label) -> Game {
+    var game: Game = newGame();
+    startTestScript(mut game, source);
+    return move game;
+}
+fn startTestScript(game: mut Game, source: Label) -> unit {
+    installTestProgram(mut game, testSource(read source));
+}
+fn scriptFixture(path: Label) -> Game {
+    var game: Game = newGame();
+    let value(file) = assetBytes(path) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    installTestProgram(mut game, move file);
+    return move game;
+}
+fn installTestProgram(game: mut Game, file: Bytes) -> unit {
+    game.auto.program = compileController(mut game.auto.controller, move file);
+    showProgramStatus(mut game.auto);
+    startOnPad(mut game);
+}
+fn checkRejectedProgram(source: Label, reason: Label) -> unit {
+    var game: Game = scriptedFlight(source);
+    expect(
+        game.mode == inFlight && game.w.phase == padReady && !game.w.pilot && game.auto.subscriptions.count == 0usize,
+        "Reject the complete registration table"
+    );
+    expect(
+        character(read game.auto.scriptError, 0usize) != 0u8,
+        "Report the controller failure"
+    );
+    expect(
+        hasReason(read game.auto.scriptError, read reason),
+        "Report the failing phase and reason"
+    );
+    dispatch(mut game, press(actGuidance));
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 2i32));
+    expect(
+        !game.w.pilot && game.w.phase == flying,
+        "A failed script permits manual launch"
+    );
+}
+fn checkInitialization() -> unit {
+    checkRejectedProgram(
+        caption("fn a()->unit {} var i:u32=1u32; while i<=33u32 {eachNthTick(i,a); i=i+1u32;};"),
+        caption("TABLE FULL")
+    );
+    checkRejectedProgram(
+        caption("eachNthTick(1u32,null(fn()->unit));"),
+        caption("NULL HANDLER")
+    );
+    checkRejectedProgram(
+        caption("fn bad(x:u32)->unit {}\neachNthTick(1u32,bad);"),
+        caption("ASCENT.CRS 2:")
+    );
+    checkRejectedProgram(
+        caption("fn f()->unit {} eachNthTick(0u32,f);"),
+        caption("ZERO TICK PERIOD")
+    );
+    checkRejectedProgram(
+        caption("fn f()->unit {} onEvent(12u32,f);"),
+        caption("UNKNOWN EVENT")
+    );
+    checkRejectedProgram(
+        caption("fn f()->unit {} onEvent(FEED_EMPTY,f);\nonEvent(FEED_EMPTY,f);"),
+        caption("DUPLICATE SUBSCRIPTION")
+    );
+    checkRejectedProgram(
+        caption("fn f()->unit {} eachNthTick(1u32,f);\ntrap;"),
+        caption("ASCENT.CRS 2:1  INIT")
+    );
+    checkRejectedProgram(
+        caption("throttle(0.5f32);"),
+        caption("COMMAND DURING INITIALIZATION")
+    );
+    checkRejectedProgram(caption("while true {};"), caption("POLL LIMIT"));
+    checkRejectedProgram(caption("fn f()->unit {}"), caption("NO CONTROLLER INITIALIZER"));
+    checkRejectedProgram(caption("var n:u32=1u32;"), caption("NO CONTROLLER HANDLERS"));
+}
+fn checkTickSchedule() -> unit {
+    var game: Game = scriptedFlight(
+        caption(
+            "var count:u32=0u32; fn guide()->unit {count=count+1u32; throttle(count as f32 * 0.25f32);} if flight.boosters==2i32 {eachNthTick(3u32,guide);};"
+        )
+    );
+    requireSuccess(simulate(mut game, 10i32));
+    expect(game.w.ticks == 0u64 && game.w.pilot, "Initialize on the pad");
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 2i32));
+    expect(game.w.throttle == 1f32, "Wait for step three");
+    requireSuccess(simulate(mut game, 1i32));
+    expect(game.w.throttle == 0.25f32, "First callback at period");
+    dispatch(mut game, press(actMap));
+    dispatch(mut game, press(actPause));
+    requireSuccess(simulate(mut game, 10i32));
+    expect(game.w.ticks == 3u64, "Pause stops callbacks");
+    dispatch(mut game, press(actPause));
+    dispatch(mut game, press(actFull));
+    requireSuccess(simulate(mut game, 4i32));
+    dispatch(mut game, press(actGuidance));
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.w.throttle == 1f32 && game.w.ticks == 8u64,
+        "Skip missed calls after manual override"
+    );
+    requireSuccess(simulate(mut game, 1i32));
+    expect(game.w.throttle == 0.5f32, "Keep globals and absolute tick phase on the map");
+    dispatch(mut game, press(actRetry));
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 3i32));
+    expect(
+        game.w.throttle == 0.25f32,
+        "Retry initializes the same program in a fresh instance"
+    );
+    dispatch(mut game, press(actReturnToBay));
+    dispatch(mut game, press(actGoToPad));
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 3i32));
+    expect(game.w.throttle == 1f32, "Bay reloads the selected source");
+}
+fn checkScriptFault(source: Label, reason: Label) -> unit {
+    var game: Game = scriptedFlight(source);
+    dispatch(mut game, press(actStage));
+    game.warp = 3i32;
+    requireSuccess(simulate(mut game, 600i32));
+    expect(
+        game.paused && game.w.ticks == 0u64 && game.warp == 0i32 && !game.w.pilot,
+        "Fault stops the batch before integration"
+    );
+    expect(
+        game.w.throttle == 0f32 && !game.auto.steering && game.auto.subscriptions.count == 0usize,
+        "Discard pending controls and retire the script"
+    );
+    expect(
+        hasReason(read game.auto.scriptError, read reason),
+        "Keep the handler failure location"
+    );
+    dispatch(mut game, press(actPause));
+    dispatch(mut game, press(actFull));
+    requireSuccess(simulate(mut game, 1i32));
+    expect(game.w.ticks == 1u64 && !game.w.pilot, "Manual recovery after a trap");
+}
+fn checkScriptFaults() -> unit {
+    checkScriptFault(
+        caption("fn f()->unit {steer(0.4f32);\ntrap;} eachNthTick(1u32,f);"),
+        caption("ASCENT.CRS 2:1  TICK")
+    );
+    checkScriptFault(
+        caption("fn f()->unit {throttle(1.1f32);} eachNthTick(1u32,f);"),
+        caption("INVALID THROTTLE")
+    );
+    checkScriptFault(
+        caption("fn f()->unit {steer(sqrt(-1f32));} eachNthTick(1u32,f);"),
+        caption("INVALID STEERING")
+    );
+    checkScriptFault(
+        caption("fn f()->unit {while true {}} eachNthTick(1u32,f);"),
+        caption("POLL LIMIT")
+    );
+    checkScriptFault(
+        caption("fn f()->unit {dropBoosters();} eachNthTick(1u32,f);"),
+        caption("INVALID STAGE")
+    );
+    checkScriptFault(
+        caption("fn f()->unit {eachNthTick(2u32,f);} eachNthTick(1u32,f);"),
+        caption("REGISTRATION AFTER")
+    );
+    checkScriptFault(
+        caption(
+            "fn f()->unit {throttle(0.5f32);} fn g()->unit {throttle(0.8f32);} eachNthTick(1u32,f); eachNthTick(1u32,g);"
+        ),
+        caption("CONFLICTING COMMANDS")
+    );
+}
+fn drainStage(w: mut World) -> unit {
+    var i: i32 = 0i32;
+    while i < w.n {
+        if w.parts[i as usize].kind == solid || i > w.split {
+            w.parts[i as usize].fuel = 0f64;
+        }
+        i = i + 1i32;
+    }
+    properties(mut w, 0i32);
+}
+fn checkEventOrder() -> unit {
+    var game: Game = scriptFixture(caption("tests/controllers/order.crs"));
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 90i32));
+    drainStage(mut game.w);
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.w.nb == 4i32 && game.w.throttle == 0.75f32 && game.w.pilot,
+        "Deliver release, refreshed stage, feed event and periodic update in order"
+    );
+}
+fn checkDepletion() -> unit {
+    var game: Game = scriptedFlight(
+        caption(
+            "var n:u32=0u32; fn a()->unit {n=n+1u32; if n>1u32 {trap;}} onEvent(BOOSTERS_EMPTY,a);"
+        )
+    );
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 3500i32));
+    requireSuccess(simulate(mut game, 600i32));
+    expect(
+        game.w.ticks == 4100u64 && game.w.pilot && game.w.boosters == 2i32 && !boostersBurning(
+            read game.w
+        ),
+        "Deliver one event for a persistent empty stage"
+    );
+    dispatch(mut game, press(actGuidance));
+    dispatch(mut game, press(actGuidance));
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.paused && game.w.ticks == 4100u64,
+        "Recheck stage conditions on re-engagement"
+    );
+    var other: Game = scriptedFlight(
+        caption(
+            "fn a()->unit {dropBoosters();} fn b()->unit {dropBoosters();} onEvent(BOOSTERS_EMPTY,a);onEvent(BOOSTERS_EMPTY,b);"
+        )
+    );
+    dispatch(mut other, press(actStage));
+    requireSuccess(simulate(mut other, 3600i32));
+    expect(
+        other.paused && other.w.nb == 3i32 && other.w.boosters == 0i32 && other.w.ticks == 3522u64,
+        "Keep the first release after a second handler fails"
+    );
+}
+fn checkWarpController() -> unit {
+    var source: Label = caption(
+        "var n:u32=0u32; fn a()->unit {n=n+1u32;} fn b()->unit {if n!=flight.step as u32 {trap;} if flight.step==600u64 {throttle(0.55f32);}} eachNthTick(1u32,a);eachNthTick(10u32,b);"
+    );
+    var one: Game = scriptedFlight(source);
+    var batch: Game = scriptedFlight(source);
+    dispatch(mut one, press(actStage));
+    dispatch(mut batch, press(actStage));
+    var cloud: Exhaust = emptyExhaust();
+    var batched: Exhaust = emptyExhaust();
+    var i: i32 = 0i32;
+    while i < 600i32 {
+        requireSuccess(simulateFlight(mut one, mut cloud, 1i32));
+        i = i + 1i32;
+    }
+    requireSuccess(simulateFlight(mut batch, mut batched, 600i32));
+    expect(
+        one.w.throttle == 0.55f32 && batch.w.throttle == one.w.throttle && batch.w.ticks == 600u64,
+        "Dispatch every due call outside the exhaust history"
+    );
+    expect(
+        mag(sub(one.w.bodies[0usize].pos, batch.w.bodies[0usize].pos)) == 0f64,
+        "Script timing is independent of warp batches"
+    );
+}
+fn checkControllerPad() -> unit {
+    var game: Game = newGame();
+    dispatch(mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    game.guide = true;
+    startTestScript(
+        mut game,
+        caption(
+            "fn a()->unit {if flight.elapsed!=0f64 {trap;} if flight.step==1u64 {throttle(0.01f32);} if flight.step==601u64 {throttle(1f32);}} eachNthTick(1u32,a);"
+        )
+    );
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 600i32));
+    expect(
+        game.w.phase == padIgnited && game.w.ticks == 600u64 && game.w.elapsed == 0f64 && game.w.throttle == 0.01f32,
+        "Count ignited steps while the vehicle stays on the pad"
+    );
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.w.phase == flying && game.w.pilot && game.w.elapsed > 0f64,
+        "Script can raise thrust after the pad hold"
+    );
+}
+fn checkSharedBudget() -> unit {
+    checkScriptFault(
+        caption(
+            "fn a()->unit {var i:u32=0u32; while i<1100u32 {i=i+1u32;}} fn b()->unit {a();} eachNthTick(1u32,a);eachNthTick(1u32,b);"
+        ),
+        caption("POLL LIMIT")
+    );
+}
+fn checkPresetSteps() -> unit {
+    var game: Game = newGame();
+    dispatch(mut game, press(actGoToPad));
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 3522i32));
+    expect(game.w.nb == 1i32, "No early booster release");
+    requireSuccess(simulate(mut game, 1i32));
+    expect(game.w.nb == 3i32, "Preset booster release step");
+    requireSuccess(simulate(mut game, 2642i32));
+    expect(game.w.nb == 3i32, "No early core separation");
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.w.nb == 4i32 && ab(game.w.throttle - 0.81939f32) < 0.00001f32,
+        "Steer the new engine on the separation tick"
+    );
+    requireSuccess(simulate(mut game, 872i32));
+    expect(game.w.pilot, "No early cutoff");
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        !game.w.pilot && game.w.throttle == 0f32 && game.w.ticks == 7039u64 && game.w.event == evOrbit,
+        "Complete the cutoff tick"
+    );
+    requireSuccess(simulate(mut game, 461i32));
+    var orbit: Orbit = elements(read game.w.bodies[0usize]);
+    expect(
+        ab(orbit.peri - 24509f32) < 1f32 && ab(orbit.apo - 44815.4f32) < 1f32,
+        "Match the native ascent apsides within one metre"
+    );
+}
+fn checkTelemetryLayout() -> unit {
+    var game: Game = scriptFixture(caption("tests/controllers/layout.crs"));
+    var offsets: [usize; 19] = make [usize; 19] {
+        offsetof(Flight, step),
+        offsetof(Flight, elapsed),
+        offsetof(Flight, duration),
+        offsetof(Flight, altitude),
+        offsetof(Flight, vertical),
+        offsetof(Flight, horizontal),
+        offsetof(Flight, circular),
+        offsetof(Flight, radius),
+        offsetof(Flight, mass),
+        offsetof(Flight, thrust),
+        offsetof(Flight, periapsis),
+        offsetof(Flight, apoapsis),
+        offsetof(Flight, engine),
+        offsetof(Flight, boosters),
+        offsetof(Flight, next),
+        offsetof(Flight, hasFuel),
+        offsetof(Flight, burning),
+        offsetof(FlightEvent, kind),
+        offsetof(FlightEvent, stage)
+    };
+    expect(game.auto.subscriptions.count == 19usize, "Register each input field offset");
+    var i: usize = 0usize;
+    while i < game.auto.subscriptions.count {
+        expect(
+            game.auto.subscriptions.entries[i].period == offsets[i] as u32 + 1u32,
+            "Host and script input field offsets agree"
+        );
+        i = i + 1usize;
+    }
+}

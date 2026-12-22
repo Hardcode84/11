@@ -1,0 +1,124 @@
+extern fn ctlSize() -> usize = "ctlSize";
+extern fn ctlStop(rt: *u8) -> bool = "ctlStop";
+extern fn ctlRelease(rt: *u8) -> bool = "ctlRelease";
+extern fn ctlCompile(rt: *u8, source: *u8, n: usize) -> *u8 = "ctlCompile";
+extern fn ctlStart(
+    rt: *u8,
+    sample: *Flight,
+    table: *Subscriptions,
+    angle: fn(*u8, f32) -> f32,
+    context: *u8
+) -> *u8 = "ctlStart";
+extern fn ctlCall(
+    rt: *u8,
+    sample: *Flight,
+    event: *FlightEvent,
+    handler: u64,
+    out: *Request,
+    context: *u8
+) -> *u8 = "ctlCall";
+
+extern fn compareBytes(a: *u8, b: *u8, n: usize) -> i32 = "memcmp";
+resource Controller {
+    compileError: *u8;
+    state: *u8;
+    source: Bytes;
+}
+opaque drop dropController;
+fn dropController(c: mut Controller) -> unit {
+    if c.state != null(*u8) {
+        if !ctlRelease(c.state) {
+            puts("Cannot release flight controller");
+            trap;
+        }
+        free(c.state);
+    }
+}
+fn newController() -> Controller {
+    return make Controller {
+        compileError: null(*u8),
+        state: alloc(1usize, ctlSize()),
+        source: make Bytes {
+            ptr: null(*u8),
+            size: 0usize
+        }
+    };
+}
+fn loadController(c: mut Controller) -> Result!(bool, Label) {
+    let value(file) = assetBytes(caption("controllers/ascent.crs")) else error(e) {
+        diagnose(read e);
+        return err!(bool, Label)(caption("CANNOT LOAD ASCENT.CRS"));
+    }
+    return compileController(mut c, move file);
+}
+fn compileController(c: mut Controller, file: Bytes) -> Result!(bool, Label) {
+    if c.state == null(*u8) {
+        return err!(bool, Label)(caption("CONTROLLER ALLOCATION FAILED"));
+    }
+    let value(stopped) = stopController(mut c) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if c.source.ptr == null(*u8) || c.source.size != file.size || compareBytes(
+        c.source.ptr,
+        file.ptr,
+        file.size
+    ) != 0i32 {
+        if !ctlRelease(c.state) {
+            return err!(bool, Label)(caption("CONTROLLER RELEASE FAILED"));
+        }
+        c.source = move file;
+        c.compileError = ctlCompile(c.state, c.source.ptr, c.source.size);
+    } else {
+        drop file;
+    }
+    if c.compileError != null(*u8) {
+        return err!(bool, Label)(caption(c.compileError));
+    }
+    return ok!(bool, Label)(true);
+}
+fn queryAngle(context: *u8, tilt: f32) -> f32 {
+    var w: *World = context as *World;
+    var direction: Vec = courseTarget(read w[0usize], tilt);
+    var target: Vec = local(read w[0usize].bodies[0usize].pose, direction);
+    return atan2_64(norm(target.x, target.z), target.y) as f32;
+}
+fn startController(
+    c: mut Controller,
+    w: read World,
+    sample: Flight,
+    table: mut Subscriptions
+) -> Result!(bool, Label) {
+    var problem: *u8 = ctlStart(c.state, &sample, &table, queryAngle, &w as *u8);
+    if problem != null(*u8) {
+        return err!(bool, Label)(caption(problem));
+    }
+    return ok!(bool, Label)(true);
+}
+fn invokeController(
+    c: mut Controller,
+    w: read World,
+    sample: Flight,
+    event: FlightEvent,
+    handler: u64
+) -> Result!(Request, Label) {
+    var request: Request = uninit;
+    var problem: *u8 = ctlCall(c.state, &sample, &event, handler, &request, &w as *u8);
+    if problem != null(*u8) {
+        return err!(Request, Label)(caption(problem));
+    }
+    return ok!(Request, Label)(request);
+}
+fn emptyTable() -> Subscriptions {
+    var table: Subscriptions = uninit;
+    clear(&table as *u8, sizeof(Subscriptions));
+    return table;
+}
+fn stopController(c: mut Controller) -> Result!(bool, Label) {
+    if c.state != null(*u8) && !ctlStop(c.state) {
+        return err!(bool, Label)(caption("CONTROLLER RELEASE FAILED"));
+    }
+    return ok!(bool, Label)(true);
+}
+fn logController(reason: read Label) -> unit {
+    puts(reason.text);
+}
