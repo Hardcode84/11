@@ -1,23 +1,16 @@
 record Runtime {
-    diagnostic: Diagnostic;
-    source: *u8;
-    name: ScriptName;
-    program: *u8;
-    instance: *u8;
+    code: ScriptModule;
     flight: CrustScriptInput;
     event: CrustScriptInput;
     table: Subscriptions;
     request: Request;
     registering: bool;
-    budget: u32;
     step: u64;
     next: u32;
     writes: u32;
     inEvent: bool;
     angle: fn(*u8, f32) -> f32;
     context: *u8;
-    problem: *u8;
-    error: CrustScriptError;
 }
 
 fn ctlSize() -> usize {
@@ -25,48 +18,21 @@ fn ctlSize() -> usize {
 }
 
 fn ctlStop(rt: *Runtime) -> bool {
-    if !crust_script_destroy(rt -> instance) {
-        return false;
-    }
-    rt -> instance = null(*u8);
-    return true;
+    return stopModule(&rt -> code);
 }
-
 fn ctlRelease(rt: *Runtime) -> bool {
-    if !ctlStop(rt) {
-        return false;
-    }
-    if rt -> program != null(*u8) && !crust_script_release(rt -> program) {
-        return false;
-    }
-    rt -> program = null(*u8);
-    return true;
+    return releaseModule(&rt -> code);
 }
-
 fn ctlCompile(rt: *Runtime, source: *u8, n: usize, name: *ScriptName) -> *u8 {
-    rt -> name = *name;
-    rt -> source = source;
-    rt -> program = crust_script_compile(
-        source,
-        n,
-        65536usize,
-        scriptInterface,
-        &rt -> error
-    );
-    if rt -> program == null(*u8) {
-        return diagnostic(
-            rt,
-            "COMPILE",
-            rt -> error.offset,
-            rt -> error.in_interface,
-            &rt -> error.message[0usize]
-        );
+    var problem: *u8 = compileModule(&rt -> code, source, n, name, scriptInterface);
+    if problem != null(*u8) {
+        return problem;
     }
-    if !crust_script_has_initializer(rt -> program) {
-        return diagnostic(rt, "COMPILE", 0usize, false, "NO CONTROLLER INITIALIZER");
+    if !crust_script_has_initializer(rt -> code.program) {
+        return diagnostic(&rt -> code, "COMPILE", 0usize, false, "NO CONTROLLER INITIALIZER");
     }
-    if !crust_script_input(rt -> program, "flight", &rt -> flight) || !crust_script_input(
-        rt -> program,
+    if !crust_script_input(rt -> code.program, "flight", &rt -> flight) || !crust_script_input(
+        rt -> code.program,
         "incoming",
         &rt -> event
     ) || rt -> flight.size != sizeof(Flight) || rt -> event.size != sizeof(FlightEvent) || rt -> flight.alignment != alignof(
@@ -79,37 +45,18 @@ fn ctlCompile(rt: *Runtime, source: *u8, n: usize, name: *ScriptName) -> *u8 {
 
 fn supply(rt: *Runtime, sample: *Flight, event: *FlightEvent) -> unit {
     if !crust_script_write(
-        rt -> instance,
+        rt -> code.instance,
         rt -> flight.offset,
         sample as *u8,
         sizeof(Flight)
     ) || !crust_script_write(
-        rt -> instance,
+        rt -> code.instance,
         rt -> event.offset,
         event as *u8,
         sizeof(FlightEvent)
     ) {
         trap;
     }
-}
-
-fn poll(user: *u8) -> bool {
-    var rt: *Runtime = user as *Runtime;
-    if rt -> budget == 0u32 {
-        return true;
-    }
-    rt -> budget = rt -> budget - 1u32;
-    return false;
-}
-
-fn outcome(rt: *Runtime, status: u32, result: *CrustScriptResult, phase: *u8) -> *u8 {
-    var message: *u8 = result -> reason;
-    if status == CRUST_SCRIPT_YIELDED {
-        message = "POLL LIMIT";
-    } else if rt -> problem != null(*u8) {
-        message = rt -> problem;
-    }
-    return diagnostic(rt, phase, result -> offset, result -> in_interface, message);
 }
 
 fn bind(
@@ -132,7 +79,7 @@ fn ctlStart(
     angle: fn(*u8, f32) -> f32,
     context: *u8
 ) -> *u8 {
-    if rt -> instance != null(*u8) {
+    if rt -> code.instance != null(*u8) {
         trap;
     }
     var bindings: [CrustScriptBinding; 10] = uninit;
@@ -146,16 +93,22 @@ fn ctlStart(
     bind(rt, &bindings[7usize], "sqrt", scriptRoot);
     bind(rt, &bindings[8usize], "atan2", scriptArc);
     bind(rt, &bindings[9usize], "pointing_error", scriptErrorAngle);
-    rt -> instance = crust_script_create(
-        rt -> program,
-        crust_script_data_start(rt -> program),
+    rt -> code.instance = crust_script_create(
+        rt -> code.program,
+        crust_script_data_start(rt -> code.program),
         64usize,
         &bindings[0usize],
         10usize,
-        &rt -> error
+        &rt -> code.error
     );
-    if rt -> instance == null(*u8) {
-        return diagnostic(rt, "CREATE", 0usize, false, &rt -> error.message[0usize]);
+    if rt -> code.instance == null(*u8) {
+        return diagnostic(
+            &rt -> code,
+            "CREATE",
+            0usize,
+            false,
+            &rt -> code.error.message[0usize]
+        );
     }
     rt -> table.count = 0usize;
     rt -> step = 0u64;
@@ -164,8 +117,8 @@ fn ctlStart(
     rt -> inEvent = false;
     resetRequest(rt);
     rt -> registering = true;
-    rt -> problem = null(*u8);
-    rt -> budget = 8192u32;
+    rt -> code.problem = null(*u8);
+    rt -> code.budget = 8192u32;
     var event: FlightEvent = make FlightEvent {
         kind: 0u32,
         stage: 0u32,
@@ -173,18 +126,18 @@ fn ctlStart(
         engine: -1i32
     };
     supply(rt, sample, &event);
-    if !crust_script_set_poll(rt -> instance, poll, rt as *u8) {
+    if !crust_script_set_poll(rt -> code.instance, poll, &rt -> code as *u8) {
         trap;
     }
     var result: CrustScriptResult = uninit;
-    var status: u32 = crust_script_initialize(rt -> instance, &result);
+    var status: u32 = crust_script_initialize(rt -> code.instance, &result);
     rt -> context = null(*u8);
     rt -> registering = false;
     if status != CRUST_SCRIPT_DONE {
-        return outcome(rt, status, &result, "INIT");
+        return outcome(&rt -> code, status, &result, "INIT");
     }
     if rt -> table.count == 0usize {
-        return diagnostic(rt, "INIT", 0usize, false, "NO CONTROLLER HANDLERS");
+        return diagnostic(&rt -> code, "INIT", 0usize, false, "NO CONTROLLER HANDLERS");
     }
     * table = rt -> table;
     return null(*u8);
@@ -213,7 +166,7 @@ fn ctlCall(
     supply(rt, sample, event);
     if rt -> step != sample -> step {
         rt -> step = sample -> step;
-        rt -> budget = 2048u32;
+        rt -> code.budget = 2048u32;
         rt -> writes = 0u32;
         resetRequest(rt);
     }
@@ -228,7 +181,13 @@ fn ctlCall(
     if rt -> inEvent {
         target = "dispatchEvent";
     }
-    var status: u32 = crust_script_start(rt -> instance, target, &handler, 1usize, &result);
+    var status: u32 = crust_script_start(
+        rt -> code.instance,
+        target,
+        &handler,
+        1usize,
+        &result
+    );
     rt -> context = null(*u8);
     if status == CRUST_SCRIPT_DONE {
         *out = rt -> request;
@@ -238,5 +197,5 @@ fn ctlCall(
     if event -> kind == FUEL_EMPTY {
         phase = "FUEL EMPTY";
     }
-    return outcome(rt, status, &result, phase);
+    return outcome(&rt -> code, status, &result, phase);
 }

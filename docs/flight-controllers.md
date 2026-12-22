@@ -89,7 +89,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `e -> kind`, `e -> stage` | `u32` | Event type and last stage activated when the source became empty. |
 | `e -> part`, `e -> engine` | `i32` | Source and engine indices. A solid motor supplies its own fuel. |
 
-Read `flight.parts[e -> part as usize]` to identify a source. The `kind` field uses the part constants, for example `tank`, `longTank` and `solid`. The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
+Read `flight.parts[e -> part as usize]` to identify a source. The `kind` field gives the catalog index. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
 
 The `activation` field gives the ignition stage for a fuel source or engine. For a parachute it gives the deployment stage. The `release` field gives the separation stage. Zero means no assignment. The release number identifies the motor mount for a solid motor and the separator above a liquid section. The `lit` flag records engine ignition. The `attached` flag identifies parts of the controlled vehicle.
 

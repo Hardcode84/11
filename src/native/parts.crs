@@ -1,0 +1,193 @@
+extern fn loadDefinitions(file: *PartFile, source: *u8, n: usize, name: *ScriptName) -> bool = "loadDefinitions";
+extern fn catalogMemory(count: usize, size: usize) -> *u8 = "calloc";
+record PartLoad {
+    name: ScriptName;
+    output: PartFile;
+    dir: *u8;
+    result: Result!(bool, Failure);
+}
+opaque;
+fn lookup(book: read Catalog, id: *u8) -> i32 {
+    var entries: *PartSpec = book.entries;
+    var i: i32 = 0i32;
+    while i < book.count {
+        if compareNames(&entries[i as usize].id[0usize], id) == 0i32 {
+            return i;
+        }
+        i = i + 1i32;
+    }
+    return -1i32;
+}
+fn partFailure(operation: *u8, textValue: *u8) -> Failure {
+    var problem: Failure = failure(operation, 0i32);
+    errorText(&problem.detail[0usize], textValue, 256usize);
+    return problem;
+}
+fn readParts(slot: *PartLoad) -> Result!(bool, Failure) {
+    let value(path) = join(slot -> dir, &slot -> name.bytes[0usize]) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    let value(source) = loadBytes(read path) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    if !loadDefinitions(&slot -> output, source.ptr, source.size, &slot -> name) {
+        return err!(bool, Failure)(
+            partFailure("Cannot release part script", &slot -> name.bytes[0usize])
+        );
+    }
+    if slot -> output.problem[0usize] != 0u8 {
+        return err!(bool, Failure)(
+            partFailure("Part script error", &slot -> output.problem[0usize])
+        );
+    }
+    return ok!(bool, Failure)(true);
+}
+fn partTask(data: *u8, index: usize) -> unit {
+    var slots: *PartLoad = data as *PartLoad;
+    slots[index].result = readParts(&slots[index]);
+}
+fn partFiles(dir: read Bytes) -> Result!(ScriptTree, Failure) {
+    var tree: ScriptTree = emptyTree();
+    var i: i32 = 0i32;
+    while i <= tree.count {
+        var entry: ScriptEntry = scriptEntry(read tree, i);
+        if i == 0i32 || entry.folder {
+            let value(found) = expandAt(mut tree, i, read dir) else error(e) {
+                return err!(ScriptTree, Failure)(move e);
+            }
+            if tree.skipped {
+                return err!(ScriptTree, Failure)(
+                    failure("Cannot enumerate all part scripts", 0i32)
+                );
+            }
+        }
+        i = i + 1i32;
+    }
+    return ok!(ScriptTree, Failure)(move tree);
+}
+fn stockID(index: usize) -> *u8 {
+    var ids: [*u8; 10] = make [*u8; 10] {
+        "stock.pod",
+        "stock.tank",
+        "stock.vector",
+        "stock.separator",
+        "stock.booster",
+        "stock.parachute",
+        "stock.fin",
+        "stock.long-tank",
+        "stock.apogee",
+        "stock.payload"
+    };
+    return ids[index];
+}
+fn stockIndex(id: *u8) -> i32 {
+    var i: i32 = 0i32;
+    while i < stockSlots {
+        if compareNames(stockID(i as usize), id) == 0i32 {
+            return i;
+        }
+        i = i + 1i32;
+    }
+    return -1i32;
+}
+fn addDefinition(book: mut Catalog, entry: *PartSpec) -> Result!(bool, Failure) {
+    var id: *u8 = &entry -> id[0usize];
+    if lookup(read book, id) >= 0i32 {
+        return err!(bool, Failure)(partFailure("Duplicate part ID", id));
+    }
+    var index: i32 = stockIndex(id);
+    if index < 0i32 {
+        index = book.count;
+        book.count = book.count + 1i32;
+    }
+    var entries: *PartSpec = book.entries;
+    entry -> index = index;
+    entries[index as usize] = *entry;
+    return ok!(bool, Failure)(true);
+}
+fn mergeParts(slots: *PartLoad, count: usize) -> Result!(Catalog, Failure) {
+    var n: usize = 0usize;
+    var i: usize = 0usize;
+    while i < count {
+        if !slots[i].result.ok {
+            return err!(Catalog, Failure)(slots[i].result.data.error);
+        }
+        n = n + slots[i].output.count;
+        i = i + 1usize;
+    }
+    if n > 2147483647usize - stockSlots as usize {
+        return err!(Catalog, Failure)(failure("Too many parts", 0i32));
+    }
+    var storage: *u8 = catalogMemory(n + stockSlots as usize, sizeof(PartSpec));
+    if storage == null(*u8) {
+        return err!(Catalog, Failure)(failure("Part catalog allocation failed", 0i32));
+    }
+    var book: Catalog = make Catalog {
+        entries: storage as *PartSpec,
+        count: stockSlots
+    };
+    i = 0usize;
+    while i < count {
+        var j: usize = 0usize;
+        while j < slots[i].output.count {
+            let value(added) = addDefinition(mut book, &slots[i].output.entries[j]) else error(e) {
+                return err!(Catalog, Failure)(move e);
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < stockSlots as usize {
+        var entry: PartSpec = definition(read book, i as i32);
+        if entry.id[0usize] == 0u8 {
+            return err!(Catalog, Failure)(partFailure("Missing stock part", stockID(i)));
+        }
+        if (entry.spec.features == commandModule) != (entry.index == pod) || radial(
+            entry.spec.features
+        ) != (entry.index == solid || entry.index == fins) {
+            return err!(Catalog, Failure)(
+                partFailure("Incompatible stock mount", stockID(i))
+            );
+        }
+        i = i + 1usize;
+    }
+    return ok!(Catalog, Failure)(move book);
+}
+fn loadCatalog(jobs: read Executor) -> Result!(Catalog, Failure) {
+    return loadPartDirectory(read jobs, caption("parts/"));
+}
+fn loadPartDirectory(jobs: read Executor, folder: Label) -> Result!(Catalog, Failure) {
+    let value(dir) = assetPath(folder) else error(e) {
+        return err!(Catalog, Failure)(move e);
+    }
+    let value(tree) = partFiles(read dir) else error(e) {
+        return err!(Catalog, Failure)(move e);
+    }
+    let value(storage) = array(tree.count as u32 + 1u32, sizeof(PartLoad)) else error(e) {
+        return err!(Catalog, Failure)(move e);
+    }
+    var slots: *PartLoad = storage.ptr as *PartLoad;
+    var i: i32 = 1i32;
+    var n: usize = 0usize;
+    while i <= tree.count {
+        var entry: ScriptEntry = scriptEntry(read tree, i);
+        if !entry.folder {
+            slots[n].name = entry.name;
+            slots[n].dir = dir.ptr;
+            n = n + 1usize;
+        }
+        i = i + 1i32;
+    }
+    var status: usize = runBatch(read jobs, n, storage.ptr, partTask);
+    if status != TASK_OK {
+        return err!(Catalog, Failure)(failure("Part loading task failed", status as i32));
+    }
+    return mergeParts(slots, n);
+}
+fn findPart(book: read Catalog, id: read ScriptName) -> i32 {
+    return lookup(read book, &id.bytes[0usize]);
+}
+fn missingPart(id: read ScriptName) -> Failure {
+    return partFailure("Missing vehicle part", &id.bytes[0usize]);
+}

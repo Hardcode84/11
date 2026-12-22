@@ -48,6 +48,10 @@ If scripts request different values for one control in the same step, the game r
 
 Edit the files in the source tree or the extracted package. Return to the bay to load changes. Retry starts fresh instances of the same revisions. See the [flight controller guide](docs/flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
 
+## Add parts
+
+Put Crust files in `parts/custom/` and start the game again. See the [part guide](docs/parts.md) for the registration functions and model names. Press **Page Down** in the bay to see the [example tank and kick stage](parts/custom/expedition.crs).
+
 ## Assemble a vehicle
 
 Start at the crew pod. Add a tank and an engine for each liquid section. Put a separator between sections. Attach a parachute to the pod for recovery. The bay accepts 16 rows and 48 physical parts.
@@ -70,7 +74,8 @@ Use the side of a tank on the bottom stage for boosters and fins. Move the point
 | Click a part in the list on the left | Start a placement preview |
 | Click a part on the rocket during placement | Insert below that part or attach to the side of a tank |
 | Click empty space in the bay during placement | Add an axial part to the bottom |
-| 1 through 9 | Add a part immediately. Radial parts use the last tank and the current symmetry setting. |
+| Page Up or Page Down, arrows above the list, or wheel over the list | Change the page of parts. |
+| 1 through 9 | Add the specified part on the current page. Radial parts use the last tank and the current symmetry setting. |
 | Click the rocket or a row in the vehicle list | Select a part or group |
 | X or Shift+X | Cycle forward or backward through 1, 2, 3, 4, 6 and 8 copies. For an installed group, the editor skips counts that do not fit. |
 | Q or E | Turn a radial group by 90°. Hold Shift for 15° steps. |
@@ -152,9 +157,12 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/app/` | Start a session. Route events, file operations and frame requests. |
 | `src/input/` | Map keys and modifiers to commands. Read the pilot axes and throttle. |
 | `controllers/` | Supply the selectable Crust programs. |
-| `src/controller/` | Bind script operations, manage the JIT and report diagnostics. |
+| `parts/` | Supply the stock and custom part definitions. |
+| `src/parts/` | Validate part data and register definitions. |
+| `src/controller/` | Bind flight controller operations. |
+| `src/script/` | Manage JIT modules and report script errors. |
 | `src/game/` | Schedule flight callbacks. Apply commands. Manage the design, undo history, flight modes and mission clock. |
-| `src/sim/` | Define the parts. Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
+| `src/sim/` | Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
 | `src/render/` | Project geometry, draw meshes and text, update exhaust particles and manage graphics resources. |
@@ -164,7 +172,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 
 For a new control, define its command in `src/game/actions.crs`. Map the key in `src/input/`. Use the same command in the button list for the applicable view. The display and pointer tests use the same rectangles. Keep key codes and screen coordinates out of the game rules.
 
-Use `src/sim/parts.crs` to change part properties. The assembly bay and the physics model read the same values. To change the order of the parts in the bay, edit `src/game/catalog.crs`.
+The assembly bay and the physics model use the same part catalog. Vehicle files identify each part by its ID.
 
 Run `make check-layers` to check the source dependencies. The compiler checks the simulation first. It then checks the game with the simulation. These two checks exclude the window system, graphics and user interface. The third check builds the graphics and storage code without the views, key bindings or application loop.
 

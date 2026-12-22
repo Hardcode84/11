@@ -1,7 +1,7 @@
 JOBS ?= 8
 .PHONY: all bootstrap run test clean
 FIXTURES := $(wildcard tests/controllers/*.crs)
-all: build/apsides build/controllers $(addprefix build/,$(FIXTURES)) build/shaders/vert.spv build/shaders/frag.spv
+all: build/tests/parts build/parts build/apsides build/controllers $(addprefix build/,$(FIXTURES)) build/shaders/vert.spv build/shaders/frag.spv
 	sha256sum --quiet -c shaders/manifest
 
 SDK := build/sdk/usr
@@ -13,9 +13,9 @@ GAME := $(SIMULATION) $(wildcard src/game/*.crs)
 RENDER := $(GAME) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs
 SOURCES := $(RENDER) $(filter-out src/input/events.crs,$(wildcard src/app/*.crs src/input/*.crs src/ui/*.crs tests/game/*.crs))
 SCRIPT_LIBS := crust/build/libcrust_script.a crust/build/libcrust0.a
-CONTROLLER := $(wildcard src/controller/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
-EXPORTS := ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall
-LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/controller.o $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
+SCRIPT_SOURCES := src/sim/features.crs src/sim/blueprint.crs src/sim/definition.crs $(wildcard src/controller/*.crs src/script/*.crs src/parts/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
+EXPORTS := loadDefinitions ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall
+LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/scripts.o $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
 bootstrap: | build
 	@test -f crust/Makefile || git submodule update --init crust
@@ -40,6 +40,16 @@ build/shaders/%.spv: shaders/%.spv | build
 crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/build/libcrust0.a: | bootstrap
 	test -f $@
 
+.PHONY: build/tests/parts
+build/tests/parts: | build
+	mkdir -p $@/custom
+	ln -sfnT ../../tests/rejected-parts build/tests/rejected-parts
+	ln -sfnT ../../../parts/stock $@/stock
+	cp tests/parts/*.crs $@/custom/
+
+build/parts: | build
+	ln -sfnT ../parts $@
+
 build/controllers: Makefile | build
 	@if test ! -L "$@" && test -d "$@"; then \
 		if test "$$(readlink "$@/ascent.crs")" = "../../controllers/ascent.crs"; then unlink "$@/ascent.crs"; fi; \
@@ -51,17 +61,17 @@ build/tests/controllers/%.crs: tests/controllers/%.crs | build
 	mkdir -p $(@D)
 	cp $< $@
 
-build/script-interface.crs: tools/interface.crs src/sim/actions.crs src/game/telemetry.crs tools/flight-api.crs | bootstrap
+build/script-interface.crs: tools/interface.crs tools/parts-api.crs src/sim/features.crs src/sim/blueprint.crs src/sim/actions.crs src/game/telemetry.crs tools/flight-api.crs | bootstrap
 	crust/build/crust $< > $@.tmp
 	mv $@.tmp $@
 
-build/controller.o: $(CONTROLLER) build/script-interface.crs Makefile crust/stages/script/api.crs | bootstrap
-	crust/build/crust crust/stages/build/run.crs stages/c/tool.crs --library --object $(addprefix --export ,$(EXPORTS)) -o $@ crust/stages/script/api.crs $(CONTROLLER) build/script-interface.crs
+build/scripts.o: $(SCRIPT_SOURCES) build/script-interface.crs Makefile crust/stages/script/api.crs | bootstrap
+	crust/build/crust crust/stages/build/run.crs stages/c/tool.crs --library --object $(addprefix --export ,$(EXPORTS)) -o $@ crust/stages/script/api.crs $(SCRIPT_SOURCES) build/script-interface.crs
 
 crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | bootstrap
 	$(MAKE) -C crust script
 
-build/apsides: build/controller.o $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
+build/apsides: build/scripts.o $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all
@@ -96,7 +106,7 @@ test: all check-ownership check-layers
 	./build/apsides --test
 	./build/apsides --single-worker --test
 
-build/scheduling-bench: build/apsides benchmarks/scheduling.crs | build/controllers
+build/scheduling-bench: build/apsides benchmarks/scheduling.crs tests/game/smoke.crs | build/controllers build/parts
 	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs benchmarks/scheduling.crs
 
 .PHONY: bench-scheduling
@@ -110,16 +120,20 @@ smoke: all
 
 clean:
 	if test -L build/controllers; then unlink build/controllers; fi
-	rm -f build/apsides build/scheduling-bench build/shaders/vert.spv build/shaders/frag.spv build/controller.o build/script-interface.crs $(addprefix build/,$(FIXTURES))
+	rm -f build/apsides build/scheduling-bench build/shaders/vert.spv build/shaders/frag.spv build/scripts.o build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all
 	mkdir -p build/apsides-linux-x86_64/shaders build/apsides-linux-x86_64/sdl build/apsides-linux-x86_64/docs
 	mkdir -p build/apsides-linux-x86_64/controllers build/apsides-linux-x86_64/tests/controllers
 	cp $(FIXTURES) build/apsides-linux-x86_64/tests/controllers/
+	rm -rf build/apsides-linux-x86_64/parts
+	cp -R parts build/apsides-linux-x86_64/
+	rm -rf build/apsides-linux-x86_64/tests/parts
+	cp -RL build/tests/parts tests/rejected-parts build/apsides-linux-x86_64/tests/
 	cp -R controllers/. build/apsides-linux-x86_64/controllers/
 	cp build/apsides README.md build/apsides-linux-x86_64/
-	cp docs/vehicle-physics.md docs/flight-controllers.md docs/task-scheduling.md build/apsides-linux-x86_64/docs/
+	cp docs/parts.md docs/vehicle-physics.md docs/flight-controllers.md docs/task-scheduling.md build/apsides-linux-x86_64/docs/
 	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/
 	cp shaders/vert.spv shaders/frag.spv build/apsides-linux-x86_64/shaders/
 	tar -czf build/apsides-linux-x86_64.tar.gz -C build apsides-linux-x86_64

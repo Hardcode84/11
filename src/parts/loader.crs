@@ -1,0 +1,164 @@
+record Registration {
+    file: *PartFile;
+    problem: *u8;
+}
+fn partText(view: *u8, at: u64, dst: *u8, capacity: usize, id: bool) -> bool {
+    if at == 0u64 || at >= 65536u64 {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < capacity {
+        if !crust_script_view_read(view, at as usize + i, &dst[i], 1usize) {
+            return false;
+        }
+        var c: u8 = dst[i];
+        if c == 0u8 {
+            return i > 0usize && dst[i - 1usize] != 32u8;
+        }
+        if !validPartChar(c, id, i) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn validPartChar(c: u8, id: bool, pos: usize) -> bool {
+    if (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 46u8 {
+        return true;
+    }
+    if id {
+        return (c >= 97u8 && c <= 122u8) || c == 95u8;
+    }
+    return (c >= 65u8 && c <= 90u8) || (pos > 0usize && c == 32u8);
+}
+fn featuresValid(f: i32) -> bool {
+    if f == commandModule || f == recovery || f == (sideMount | stabilizer) || f == (
+        sideMount | solidDrive | separates
+    ) {
+        return true;
+    }
+    return (f & ~(storesFuel | liquidDrive | separates)) == 0i32;
+}
+fn checkBlueprint(p: *Blueprint) -> *u8 {
+    if!(
+        p -> dryKg >= 0.01f64 && p -> dryKg <= 1e7f64 && p -> heightM >= 0.1f64 && p -> heightM <= 100f64 && p -> radiusM >= 0.05f64 && p -> radiusM <= 20f64
+    ) {
+        return "INVALID MASS OR DIMENSIONS";
+    }
+    if !featuresValid(p -> features) || p -> mesh < barrelMesh || p -> mesh > finMesh || p -> paint > 0xffffffu32 {
+        return "INVALID FEATURES OR MODEL";
+    }
+    return checkPropulsion(p);
+}
+fn checkPropulsion(p: *Blueprint) -> *u8 {
+    var kg: f64 = p -> propellantKg;
+    if (p -> features & (storesFuel | solidDrive)) != 0i32 {
+        if!(kg > 0f64 && kg <= 1e8f64) {
+            return "INVALID FUEL CAPACITY";
+        }
+    } else if kg != 0f64 {
+        return "FUEL WITHOUT STORAGE";
+    }
+    return checkEngine(p);
+}
+fn checkEngine(p: *Blueprint) -> *u8 {
+    var e: EngineSpec = p -> engine;
+    if (p -> features & (liquidDrive | solidDrive)) == 0i32 {
+        if e.thrust != 0f64 || e.exhaust != 0f64 || e.gimbal != 0f64 {
+            return "ENGINE DATA WITHOUT ENGINE";
+        }
+    } else if!(
+        e.thrust > 0f64 && e.thrust <= 1e10f64 && e.exhaust >= 1f64 && e.exhaust <= 1e7f64
+    ) {
+        return "INVALID ENGINE";
+    }
+    if!(e.gimbal >= 0f64 && e.gimbal <= 1.57f64) || (
+        (p -> features & solidDrive) != 0i32 && e.gimbal != 0f64
+    ) {
+        return "INVALID GIMBAL";
+    }
+    return null(*u8);
+}
+fn registerDefinition(user: *u8, view: *u8, args: *u64, n: usize, out: *u64) -> bool {
+    var state: *Registration = user as *Registration;
+    var file: *PartFile = state -> file;
+    if file -> count == 64usize {
+        state -> problem = "64 PARTS PER FILE";
+        return false;
+    }
+    var slot: *PartSpec = &file -> entries[file -> count];
+    if !partText(view, args[0usize], &slot -> id[0usize], 48usize, true) {
+        state -> problem = "INVALID PART ID";
+        return false;
+    }
+    if !partText(view, args[1usize], &slot -> title[0usize], 13usize, false) {
+        state -> problem = "INVALID PART TITLE";
+        return false;
+    }
+    if args[2usize] == 0u64 || !crust_script_view_read(
+        view,
+        args[2usize] as usize,
+        &slot -> spec as *u8,
+        sizeof(Blueprint)
+    ) {
+        state -> problem = "INVALID BLUEPRINT";
+        return false;
+    }
+    state -> problem = checkBlueprint(&slot -> spec);
+    if state -> problem != null(*u8) {
+        return false;
+    }
+    file -> count = file -> count + 1usize;
+    return true;
+}
+fn runDefinitions(rt: *ScriptModule, file: *PartFile) -> *u8 {
+    var state: Registration = make Registration {
+        file: file,
+        problem: null(*u8)
+    };
+    var binding: CrustScriptBinding = make CrustScriptBinding {
+        name: "registerPart",
+        call: registerDefinition,
+        user: &state as *u8
+    };
+    rt -> instance = crust_script_create(
+        rt -> program,
+        crust_script_data_start(rt -> program),
+        64usize,
+        &binding,
+        1usize,
+        &rt -> error
+    );
+    if rt -> instance == null(*u8) {
+        return diagnostic(rt, "CREATE", 0usize, false, &rt -> error.message[0usize]);
+    }
+    if !crust_script_has_initializer(rt -> program) {
+        return diagnostic(rt, "INIT", 0usize, false, "NO PART INITIALIZER");
+    }
+    rt -> budget = 8192u32;
+    if !crust_script_set_poll(rt -> instance, poll, rt as *u8) {
+        trap;
+    }
+    var result: CrustScriptResult = uninit;
+    var status: u32 = crust_script_initialize(rt -> instance, &result);
+    if status != CRUST_SCRIPT_DONE {
+        rt -> problem = state.problem;
+        return outcome(rt, status, &result, "INIT");
+    }
+    if file -> count == 0usize {
+        return diagnostic(rt, "INIT", 0usize, false, "NO PARTS REGISTERED");
+    }
+    return null(*u8);
+}
+fn loadDefinitions(file: *PartFile, source: *u8, n: usize, name: *ScriptName) -> bool {
+    var rt: ScriptModule = uninit;
+    var problem: *u8 = compileModule(&rt, source, n, name, partsInterface);
+    if problem == null(*u8) {
+        problem = runDefinitions(&rt, file);
+    }
+    if problem != null(*u8) {
+        file -> count = 0usize;
+        file -> problem = rt.diagnostic.text;
+    }
+    return releaseModule(&rt);
+}

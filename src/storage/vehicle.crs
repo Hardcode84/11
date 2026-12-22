@@ -1,18 +1,25 @@
-const maxDesignBytes: usize = 2112usize;
+const maxDesignBytes: usize = 3072usize;
 record DesignData {
-    bytes: [u8; 2112];
+    bytes: [u8; 3072];
     size: usize;
 }
-fn encode(plan: read Design) -> DesignData {
+fn encode(plan: read Design, book: read Catalog) -> DesignData {
     var data: DesignData = emptyData();
     data.size = 2usize + plan.n as usize * 5usize;
-    data.bytes[0usize] = 67u8;
+    data.bytes[0usize] = 68u8;
     data.bytes[1usize] = (71i32 + plan.course / courseStep) as u8;
     var i: usize = 0usize;
     while i < plan.n as usize {
         var j: usize = 2usize + i * 5usize;
         var m: Mount = plan.mounts[i];
-        data.bytes[j] = (48i32 + plan.items[i]) as u8;
+        var entry: PartSpec = definition(read book, plan.items[i].index);
+        var n: usize = 0usize;
+        while entry.id[n] != 0u8 {
+            data.bytes[data.size] = entry.id[n];
+            data.size = data.size + 1usize;
+            n = n + 1usize;
+        }
+        data.bytes[j] = 32u8 + n as u8;
         data.bytes[j + 1usize] = (65i32 + m.parent) as u8;
         data.bytes[j + 2usize] = (48i32 + m.count) as u8;
         data.bytes[j + 3usize] = (65i32 + m.slot) as u8;
@@ -70,13 +77,13 @@ fn readMount(data: read DesignData, j: usize) -> Mount {
         level: data.bytes[j + 4usize] as i32 - 48i32
     };
 }
-fn decodeGroup(plan: mut Design, data: read DesignData, i: usize) -> bool {
+fn decodeGroup(plan: mut Design, data: read DesignData, i: usize, entry: PartKey) -> bool {
     var j: usize = 2usize + i * 5usize;
-    var k: i32 = data.bytes[j] as i32 - 48i32;
-    if k < 0i32 || k > cargo || (k == pod) != (i == 0usize) {
+    var k: i32 = entry.features;
+    if (k == commandModule) != (i == 0usize) {
         return false;
     }
-    plan.items[i] = k;
+    plan.items[i] = entry;
     var m: Mount = readMount(read data, j);
     if !radial(k) {
         return m.count == 0i32 && m.parent == 0i32 && m.slot == 0i32 && m.level == 0i32;
@@ -84,14 +91,13 @@ fn decodeGroup(plan: mut Design, data: read DesignData, i: usize) -> bool {
     if !validMount(m) || m.parent < 1i32 || m.parent >= i as i32 {
         return false;
     }
-    var parent: i32 = plan.items[m.parent as usize];
-    if parent != tank && parent != longTank {
+    if !reservoir(plan.items[m.parent as usize].features) {
         return false;
     }
     plan.mounts[i] = m;
     return true;
 }
-fn readDesign(plan: mut Design, data: read DesignData, size: usize) -> bool {
+fn readDesign(plan: mut Design, data: read DesignData, size: usize, book: read Catalog) -> bool {
     if size < 7usize || size > 82usize || (size - 2usize) % 5usize != 0usize {
         return false;
     }
@@ -102,28 +108,35 @@ fn readDesign(plan: mut Design, data: read DesignData, size: usize) -> bool {
     plan.n = ((size - 2usize) / 5usize) as i32;
     var i: usize = 0usize;
     while i < plan.n as usize {
-        if !decodeGroup(mut plan, read data, i) {
+        var index: i32 = data.bytes[2usize + i * 5usize] as i32 - 48i32;
+        if index < 0i32 || index >= stockSlots || !decodeGroup(
+            mut plan,
+            read data,
+            i,
+            partKey(read book, index)
+        ) {
             return false;
         }
         i = i + 1usize;
     }
     return true;
 }
-fn readStack(plan: mut Design, data: read DesignData) -> bool {
+fn readStack(plan: mut Design, data: read DesignData, book: read Catalog) -> bool {
     if data.size > maxRows as usize || data.bytes[0usize] != 48u8 {
         return false;
     }
     plan.n = data.size as i32;
+    plan.items[0usize] = partKey(read book, pod);
     var i: usize = 1usize;
     while i < data.size {
         var k: i32 = data.bytes[i] as i32 - 48i32;
-        if k < 1i32 || k > cargo {
+        if k < 1i32 || k >= stockSlots {
             return false;
         }
-        plan.items[i] = k;
-        if radial(k) {
+        plan.items[i] = partKey(read book, k);
+        if radial(plan.items[i].features) {
             var m: Mount = autoMount(read plan, i as i32);
-            if m.parent == 0i32 || plan.items[m.parent as usize] == ring {
+            if m.parent == 0i32 || !reservoir(plan.items[m.parent as usize].features) {
                 return false;
             }
             plan.mounts[i] = m;
@@ -132,18 +145,65 @@ fn readStack(plan: mut Design, data: read DesignData) -> bool {
     }
     return true;
 }
-fn decode(plan: mut Design, data: DesignData) -> Result!(bool, Failure) {
+fn decodeNamed(plan: mut Design, data: read DesignData, book: read Catalog) -> Result!(
+    usize,
+    Failure
+) {
+    var bad: Failure = failure("Invalid vehicle part list", 0i32);
+    if data.size < 11usize {
+        return err!(usize, Failure)(bad);
+    }
+    plan.n = data.bytes[data.size - 1usize] as i32 - 65i32;
+    plan.course = (data.bytes[1usize] as i32 - 71i32) * courseStep;
+    if plan.n < 1i32 || plan.n > maxRows || plan.course < -maxCourse || plan.course > maxCourse {
+        return err!(usize, Failure)(bad);
+    }
+    var cursor: usize = 2usize + plan.n as usize * 5usize;
+    var row: usize = 0usize;
+    while row < plan.n as usize {
+        var n: i32 = data.bytes[2usize + row * 5usize] as i32 - 32i32;
+        if n < 1i32 || n > 47i32 || cursor + n as usize + 3usize > data.size {
+            return err!(usize, Failure)(bad);
+        }
+        var id: ScriptName = scriptName("");
+        var j: usize = 0usize;
+        while j < n as usize {
+            var c: u8 = data.bytes[cursor + j];
+            if c == 0u8 {
+                return err!(usize, Failure)(bad);
+            }
+            id.bytes[j] = c;
+            j = j + 1usize;
+        }
+        var index: i32 = findPart(read book, read id);
+        if index < 0i32 {
+            return err!(usize, Failure)(missingPart(read id));
+        }
+        if !decodeGroup(mut plan, read data, row, partKey(read book, index)) {
+            return err!(usize, Failure)(bad);
+        }
+        cursor = cursor + j;
+        row = row + 1usize;
+    }
+    return ok!(usize, Failure)(cursor);
+}
+fn decode(plan: mut Design, book: read Catalog, data: DesignData) -> Result!(bool, Failure) {
     if data.size == 0usize || data.size > maxDesignBytes {
         return err!(bool, Failure)(failure("Invalid vehicle file length", 0i32));
     }
     var candidate: Design = blankDesign();
     var valid: bool = false;
     if data.bytes[0usize] == 65u8 {
-        valid = readDesign(mut candidate, read data, data.size);
+        valid = readDesign(mut candidate, read data, data.size, read book);
     } else if data.bytes[0usize] == 66u8 || data.bytes[0usize] == 67u8 {
-        valid = readVehicle(mut candidate, read data);
+        valid = readVehicle(mut candidate, read data, read book);
+    } else if data.bytes[0usize] == 68u8 {
+        let value(start) = decodeNamed(mut candidate, read data, read book) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+        valid = readTrailer(mut candidate, read data, start);
     } else {
-        valid = readStack(mut candidate, read data);
+        valid = readStack(mut candidate, read data, read book);
     }
     if !valid || !fitsVehicle(read candidate) {
         return err!(bool, Failure)(failure("Invalid vehicle file", 0i32));
@@ -152,13 +212,13 @@ fn decode(plan: mut Design, data: DesignData) -> Result!(bool, Failure) {
     plan = candidate;
     return ok!(bool, Failure)(true);
 }
-fn craftFile(plan: mut Design, save: bool) -> Result!(Label, Label) {
+fn craftFile(plan: mut Design, book: read Catalog, save: bool) -> Result!(Label, Label) {
     let value(path) = craftPath() else error(e) {
         diagnose(read e);
         return err!(Label, Label)(caption("PATH ERROR"));
     }
     if save {
-        var data: DesignData = encode(read plan);
+        var data: DesignData = encode(read plan, read book);
         let value(saved) = saveDesign(read path, read data) else error(e) {
             diagnose(read e);
             return err!(Label, Label)(caption("SAVE ERROR"));
@@ -169,13 +229,13 @@ fn craftFile(plan: mut Design, save: bool) -> Result!(Label, Label) {
         diagnose(read e);
         return err!(Label, Label)(caption("LOAD ERROR"));
     }
-    let value(valid) = decode(mut plan, vehicleData(read loaded)) else error(e) {
+    let value(valid) = decode(mut plan, read book, vehicleData(read loaded)) else error(e) {
         diagnose(read e);
         return err!(Label, Label)(caption("INVALID FILE"));
     }
     return ok!(Label, Label)(caption("LOADED"));
 }
-fn readVehicle(plan: mut Design, data: read DesignData) -> bool {
+fn readVehicle(plan: mut Design, data: read DesignData, book: read Catalog) -> bool {
     if data.size < 10usize {
         return false;
     }
@@ -184,9 +244,12 @@ fn readVehicle(plan: mut Design, data: read DesignData) -> bool {
         return false;
     }
     var start: usize = 2usize + n as usize * 5usize;
-    if start + 3usize > data.size || !readDesign(mut plan, read data, start) {
+    if start + 3usize > data.size || !readDesign(mut plan, read data, start, read book) {
         return false;
     }
+    return readTrailer(mut plan, read data, start);
+}
+fn readTrailer(plan: mut Design, data: read DesignData, start: usize) -> bool {
     var offset: usize = readScripts(mut plan.scripts, read data, start);
     if offset == 0usize {
         return false;
@@ -226,7 +289,7 @@ fn readSchedule(plan: mut Design, data: read DesignData, offset: usize) -> bool 
 
 fn readScripts(set: mut ScriptSet, data: read DesignData, offset: usize) -> usize {
     var count: usize = 1usize;
-    if data.bytes[0usize] == 67u8 {
+    if data.bytes[0usize] >= 67u8 {
         var n: i32 = data.bytes[offset] as i32 - 48i32;
         if n < 0i32 || n > maxScripts as i32 {
             return 0usize;
