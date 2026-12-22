@@ -27,24 +27,27 @@ If a file fails to compile or run, the game stops before it opens the bay. Read 
 
 Use 1 to 47 lower-case letters, digits, periods, underscores or hyphens for the ID. Use 1 to 12 upper-case letters, digits, spaces, periods or hyphens for the name. Keep spaces inside the name.
 
-Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. The preset, previous vehicle files and the flight script constants use the ten stock IDs. Keep the files in `parts/stock/`.
+Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. The preset, previous vehicle files and the flight script constants use the eleven stock IDs. Keep the files in `parts/stock/`.
 
 ## Properties
 
 | Operation | Effect |
 | --- | --- |
 | `cylinder(&p, dryKg, heightM, radiusM)` | Set the dry mass, height and radius. Set the model to `barrelMesh`. The part attaches to the stack. |
-| `fuelTank(&p, kg)` | Add liquid fuel storage. The tank can support fins and boosters on its side. |
+| `fuelTank(&p, kg)` | Add liquid fuel storage. |
 | `liquidEngine(&p, newtons, exhaustMps, gimbalRad)` | Add a throttle control and an ignition action. Set the model to `bellMesh`. |
 | `decoupler(&p)` | Add a release action at the upper joint of the part. |
-| `booster(&p, kg, newtons, exhaustMps)` | Add a solid motor with its own fuel and a side mount. Each copy has an ignition action and a release action. Set the model to `boosterMesh`. |
+| `booster(&p, kg, newtons, exhaustMps)` | Add a solid motor with its own fuel and an ignition action. Set the model to `boosterMesh`. |
+| `sideDecoupler(&p)` | Add a side mount with a release action. Set the model to `bracketMesh`. The radius is half the distance between the two mounting faces. |
 | `registerPart(id, name, &p)` | Check and copy the definition into the catalog. |
 
-You can combine liquid fuel storage, a liquid engine and a decoupler on one part. The engine first uses its own fuel. It can also use tanks above it in the same section. A decoupler stops fuel flow across its upper joint. Press **V** to change the ignition and release groups.
+You can combine liquid fuel storage, a liquid engine and a decoupler on one part. The engine can use its own fuel and fuel from tanks above it in the same section. A decoupler stops fuel flow across its upper joint. Press **V** to change the ignition and release groups.
+
+Use `sideDecoupler` on a separate part. The editor copies its attached cylinder and all subsequent parts to each matching mount. A side tank supplies the liquid engine on its own branch first. If the branch has no engine, fuel can flow through the side decoupler to the parent section. Separation stops this flow.
 
 For a command pod, set `p.features = commandModule`. Select the pod to replace the first row. For a parachute, use `recovery`. For fins, use `sideMount | stabilizer`. Use each of these configurations separately. See [the stock definitions](../parts/stock/vehicle.crs) and [the example parts](../parts/custom/expedition.crs).
 
-Set `p.mesh` after the other operations to select a model. The available models are `barrelMesh`, `stripedMesh`, `bellMesh`, `capsuleMesh`, `collarMesh`, `boosterMesh`, `canopyMesh` and `finMesh`. The game scales the model to the specified height and radius. Use `p.paint` to set the body color of a barrel or a striped tank. Use a 24-bit RGB value.
+Set `p.mesh` after the other operations to select a model. The available models are `barrelMesh`, `stripedMesh`, `bellMesh`, `capsuleMesh`, `collarMesh`, `boosterMesh`, `canopyMesh`, `finMesh` and `bracketMesh`. The game scales the model to the specified height and radius. Use `p.paint` to set the body color of a barrel or a striped tank. Use a 24-bit RGB value.
 
 | Quantity | Permitted range |
 | --- | --- |

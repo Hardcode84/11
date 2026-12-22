@@ -1,22 +1,21 @@
-fn actionCount(plan: read Design, row: usize) -> usize {
-    var k: i32 = plan.items[row].features;
-    if isBooster(k) {
-        return plan.mounts[row].count as usize * 2usize;
-    }
+fn actionStride(k: i32) -> usize {
     var n: usize = 0usize;
-    if liquid(k) || k == recovery {
+    if engineActions(k) || k == recovery {
         n = 1usize;
     }
-    if separator(k) {
+    if (k & separates) != 0i32 {
         n = n + 1usize;
     }
     return n;
+}
+fn actionCount(plan: read Design, row: usize) -> usize {
+    return actionStride(plan.items[row].features) * rowCopies(read plan, row) as usize;
 }
 fn actionKind(k: i32, slot: usize) -> u32 {
     if k == recovery {
         return actionDeploy;
     }
-    if engineActions(k) && slot % 2usize == 0usize {
+    if engineActions(k) && slot % actionStride(k) == 0usize {
         return actionIgnite;
     }
     return actionRelease;
@@ -26,35 +25,8 @@ fn stagePlan(plan: read Design) -> Schedule {
         return plan.schedule;
     }
     var s: Schedule = blankSchedule();
-    var group: u8 = 1u8;
+    var group: u8 = scheduleStack(read plan, mut s, 0i32, 1u8);
     var i: usize = 0usize;
-    while i < plan.n as usize {
-        if isBooster(plan.items[i].features) {
-            var j: usize = 0usize;
-            while j < actionCount(read plan, i) {
-                s.rows[i].groups[j] = 1u8;
-                s.rows[i].groups[j + 1usize] = 2u8;
-                j = j + 2usize;
-            }
-            group = 2u8;
-        }
-        i = i + 1usize;
-    }
-    var ignition: u8 = 1u8;
-    while i > 0usize {
-        i = i - 1usize;
-        var k: i32 = plan.items[i].features;
-        var slot: usize = 0usize;
-        if liquid(k) {
-            s.rows[i].groups[0usize] = ignition;
-            slot = 1usize;
-        }
-        if separator(k) {
-            group = group + 1u8;
-            s.rows[i].groups[slot] = group;
-            ignition = group;
-        }
-    }
     while i < plan.n as usize {
         if plan.items[i].features == recovery {
             s.rows[i].groups[0usize] = group + 1u8;
@@ -62,6 +34,65 @@ fn stagePlan(plan: read Design) -> Schedule {
         i = i + 1usize;
     }
     return s;
+}
+fn stackBottom(plan: read Design, root: i32) -> i32 {
+    if root == 0i32 {
+        return plan.n - 1i32;
+    }
+    var row: i32 = root;
+    var child: i32 = socketChild(read plan, row);
+    while child >= 0i32 {
+        row = child;
+        child = socketChild(read plan, row);
+    }
+    return row;
+}
+fn scheduleStack(plan: read Design, s: mut Schedule, root: i32, ignition: u8) -> u8 {
+    var last: u8 = ignition;
+    var row: i32 = stackBottom(read plan, root);
+    while row > root {
+        var i: usize = row as usize;
+        if root == 0i32 {
+            row = row - 1i32;
+            if onBranch(read plan, i as i32) {
+                continue;
+            }
+        } else {
+            row = plan.mounts[i].parent;
+        }
+        var child: usize = i + 1usize;
+        while child < plan.n as usize {
+            if plan.mounts[child].parent == i as i32 && sideJoint(
+                plan.items[child].features
+            ) {
+                var drop: u8 = scheduleStack(read plan, mut s, child as i32, ignition) + 1u8;
+                scheduleRow(read plan, mut s, child, ignition, drop);
+                if drop > last {
+                    last = drop;
+                }
+            }
+            child = child + 1usize;
+        }
+        var start: u8 = ignition;
+        if separator(plan.items[i].features) {
+            last = last + 1u8;
+            ignition = last;
+        }
+        scheduleRow(read plan, mut s, i, start, last);
+    }
+    return last;
+}
+fn scheduleRow(plan: read Design, s: mut Schedule, i: usize, ignition: u8, drop: u8) -> unit {
+    var j: usize = 0usize;
+    var n: usize = actionCount(read plan, i);
+    while j < n {
+        var group: u8 = ignition;
+        if actionKind(plan.items[i].features, j) == actionRelease {
+            group = drop;
+        }
+        s.rows[i].groups[j] = group;
+        j = j + 1usize;
+    }
 }
 fn assignStage(p: mut Part, row: read StageRow, slot: usize) -> unit {
     if engineActions(p.features) || p.features == recovery {
@@ -72,35 +103,51 @@ fn assignStage(p: mut Part, row: read StageRow, slot: usize) -> unit {
         p.detach = row.groups[slot] as u32;
     }
 }
-fn connectSources(w: mut World) -> unit {
+fn linkEngines(w: mut World) -> unit {
     var i: i32 = w.n;
-    var engine: i32 = -1i32;
     while i > 0i32 {
         i = i - 1i32;
         var p: mut Part = mut w.parts[i as usize];
-        p.consumer = -1i32;
         if liquid(p.features) {
-            engine = i;
-        }
-        if isBooster(p.features) {
             p.consumer = i;
-        } else if reservoir(p.features) || liquid(p.features) {
-            p.consumer = engine;
         }
-        if separator(p.features) {
-            engine = -1i32;
+        if p.parent >= 0i32 && !radial(p.features) && !separator(p.features) && !isBooster(
+            p.features
+        ) && p.consumer >= 0i32 {
+            var dst: usize = p.parent as usize;
+            var consumer: i32 = p.consumer;
+            w.parts[dst].consumer = consumer;
         }
     }
-    var group: u32 = 0u32;
+}
+fn connectSources(w: mut World) -> unit {
+    linkEngines(mut w);
+    var i: i32 = 0i32;
     while i < w.n {
-        var part: mut Part = mut w.parts[i as usize];
-        if separator(part.features) {
-            group = part.detach;
+        var parent: i32 = w.parts[i as usize].parent;
+        if parent >= 0i32 {
+            w.parts[i as usize].releaseStage = w.parts[parent as usize].releaseStage;
+            if w.parts[i as usize].consumer < 0i32 && !separator(
+                w.parts[i as usize].features
+            ) {
+                w.parts[i as usize].consumer = w.parts[parent as usize].consumer;
+            }
         }
-        part.releaseStage = group;
-        if isBooster(part.features) {
+        var part: mut Part = mut w.parts[i as usize];
+        if part.detach != 0u32 && (
+            part.releaseStage == 0u32 || part.detach < part.releaseStage
+        ) {
             part.releaseStage = part.detach;
         }
         i = i + 1i32;
+    }
+    while i > 0i32 {
+        i = i - 1i32;
+        var p: mut Part = mut w.parts[i as usize];
+        if isBooster(p.features) {
+            p.consumer = i;
+        } else if !reservoir(p.features) && !liquid(p.features) {
+            p.consumer = -1i32;
+        }
     }
 }

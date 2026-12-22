@@ -79,9 +79,9 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the surface and distance from the planet center in metres. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
-| `flight.mass`, `flight.thrust` | `f32` | Active vehicle mass in kg and maximum liquid engine thrust in N. |
+| `flight.mass`, `flight.thrust` | `f32` | Active vehicle mass in kg and total available thrust of the active liquid engines in N. |
 | `flight.periapsis`, `flight.apoapsis` | `f32` | Apsis heights in metres. An open trajectory has an apoapsis of −1. |
-| `flight.engine`, `flight.hasFuel` | `i32`, `bool` | Index of the lowest active liquid engine and availability of its fuel. The index is −1 if there is no such engine. Before the first command, the game uses the engines in the first group. |
+| `flight.engine`, `flight.hasFuel` | `i32`, `bool` | Index of the active liquid engine on the center stack, or the first active side engine if the center engine is off. The index is −1 if no liquid engine is active. The flag is true if any active liquid engine has fuel. Before the first command, the game uses the engines in the first group. |
 | `flight.stage`, `flight.next` | `u32` | Last stage activated and next stage with attached parts. Zero means no stage. |
 | `flight.actions` | `u32` | Bit mask for the next stage. Test the bits `actionIgnite`, `actionRelease` and `actionDeploy`. |
 | `flight.canStage` | `bool` | The next stage exists and meets the parachute deployment limits. |
@@ -91,7 +91,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 
 Read `flight.parts[e -> part as usize]` to identify a source. The `kind` field gives the catalog index. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
 
-The `activation` field gives the ignition stage for a fuel source or engine. For a parachute it gives the deployment stage. The `release` field gives the separation stage. Zero means no assignment. The release number identifies the motor mount for a solid motor and the separator above a liquid section. The `lit` flag records engine ignition. The `attached` flag identifies parts of the controlled vehicle.
+The `activation` field gives the ignition stage for a fuel source or engine. For a parachute it gives the deployment stage. The `release` field gives the separation stage. Zero means no assignment. The release number gives the first assigned stage that disconnects this part from the pod. It includes all decouplers on the path to the pod. Use `sideCoupler` to identify a stock side decoupler. The `lit` flag records engine ignition. The `attached` flag identifies parts of the controlled vehicle.
 
 Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. To wait for a complete group, check the fuel of each attached source with the same release number.
 
@@ -137,14 +137,14 @@ The adapter compiles separately with the pinned Crust API. Keep the typed dispat
 
 Run `make test` in the source tree with the supplied ascent program. The test runs eight copies of the event order program. Each copy must process both empty fuel sources in order. All eight copies must request the same stage and throttle. The vehicle must advance by one stage. Run `make smoke` with a display. For the JIT tests, run `make -C crust check-script`. For the proofs and emitter checks, run `make -C crust check-script-proof` with Lean.
 
-The following comparison used the preset vehicle and full initial throttle. The script and native reference produced identical throttle values, attitude commands and body counts for each of 7,500 steps.
+The following comparison used the preset vehicle with integral booster mounts and full initial throttle. The script and native reference produced identical throttle values, attitude commands and body counts for each of 7,500 steps.
 
 | Course | Booster release | Core separation | Cutoff | Periapsis at step 7,500 | Apoapsis at step 7,500 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 0° | 3,523 | 6,166 | 7,039 | 24,509.0 m | 44,815.4 m |
 | 30° | 3,523 | 6,165 | 7,039 | 24,502.1 m | 44,821.1 m |
 
-At step 6,166 on the 0° course, the script set the new engine throttle to 0.81939. The regression test requires both apsides to agree within 1 m.
+At step 6,166 on the 0° course, the script set the new engine throttle to 0.81939. With separate side decouplers, the throttle at this step is 0.81936. The regression test requires both apsides to agree with the reference within 1 m.
 
 Before the change to the Crust task pool, a test on Linux x86-64 used 101 preset flights after two warm-up flights. Each flight supplied eleven consecutive batches of 600 ticks with exhaust simulation. Compilation and initialization were outside the timed interval.
 

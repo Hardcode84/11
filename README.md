@@ -56,32 +56,36 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 
 Start at the crew pod. Add a tank and an engine for each liquid section. Put a separator between sections. Attach a parachute to the pod for recovery. The bay accepts 16 rows and 48 physical parts.
 
-For a vehicle with four boosters, do these steps.
+To install four boosters, do these steps.
 
-1. Press **R** to restore the preset. Press **Backspace** twice to remove the fins and boosters.
-2. Click **Boosters**. Move the pointer to the center of the large tank on the lower stage.
-3. Press **X** until the indicator shows **4X**. Use **T** to turn the group in 15° steps.
-4. Check the top view. Each circle shows one booster. A red preview shows an invalid position.
-5. Click the tank to attach the group. Check the mass and the thrust-to-weight ratio (TWR).
-6. Press **Esc** to clear the selection. Press **Enter** to go to the pad. Press **Space** to launch.
+1. Press **R** to restore the preset. Press **Backspace** three times to remove the fins, boosters and side decouplers.
+2. Select **Side Decoup.** on the first page. Point at the large tank on the lower stage.
+3. Press **X** until the indicator shows **4X**. Use **T** to turn the group in 15° steps. Move the pointer up or down to select one of five heights.
+4. Click the tank. Select **Booster** and click one of the four side decouplers. The editor installs a booster on each decoupler. You can also press **6** while the decoupler row is selected.
+5. Check the top view and the thrust-to-weight ratio (TWR). A red preview shows an invalid position. An empty side decoupler prevents launch.
+6. Press **Enter** to go to the pad. Press **Space** to launch.
 
-Use the side of a tank on the bottom stage for boosters and fins. Move the pointer up or down for five attachment heights. The group has one row. Each copy has its own mass, forces and mount. A single booster can move the thrust axis away from the mass center. This can cause the vehicle to turn.
+You can attach a side decoupler to any cylindrical part. Fit one cylinder to its outer face. You can then install another side decoupler on that cylinder. To try two side tanks with two outer boosters, press **C**, **2**, **3**, **9**, **1**, **9**, **6** on the first page.
+
+Each row represents one group. The number in the vehicle list gives the total number of copies. On a side branch, **X** changes the number of copies on each parent. For example, two decouplers on each of three tanks give six decouplers. Turn or move the parent to move all attached parts. The editor rejects an overlap on any copy.
+
+Side tanks supply the liquid engine in their section. The engine first takes equal quantities from the attached copies of the outer tank group. To give each tank its own engine, select the engine and click the side tank. Use **Esc** to clear the selection before you add a part to the center stack with a number key.
 
 | In the assembly bay | Action |
 | --- | --- |
 | Hold Tab | Show part data, height, mass center, top view, thrust, fuel and camera controls |
 | Move the pointer over a part in the list on the left | Show the data for that part |
 | Click a part in the list on the left | Start a placement preview |
-| Click a part on the rocket during placement | Insert below that part or attach to the side of a tank |
+| Click a part on the rocket during placement | Attach to a side decoupler, install a surface part or insert a cylinder below the selected part |
 | Click empty space in the bay during placement | Add an axial part to the bottom |
 | Page Up or Page Down, arrows above the list, or wheel over the list | Change the page of parts. |
-| 1 through 9 | Add the specified part on the current page. Radial parts use the last tank and the current symmetry setting. |
+| 1 through 9 | Add the specified part on the current page. For a side part, select its parent first. With no selection, a side decoupler goes on the last center tank. |
 | Click the rocket or a row in the vehicle list | Select a part or group |
 | X or Shift+X | Cycle forward or backward through 1, 2, 3, 4, 6 and 8 copies. For an installed group, the editor skips counts that do not fit. |
 | Q or E | Turn a radial group by 90°. Hold Shift for 15° steps. |
 | T | Turn the radial preview or selected group by 15° |
 | M | Move the selection. Click the new attachment point. |
-| Delete or the X that appears when you point at a row | Remove the part or group. Removal of a tank also removes its attached groups. |
+| Delete or the X that appears when you point at a row | Remove the part or group. The editor also removes all groups attached to that part. |
 | Backspace | Remove the last row |
 | Ctrl+Z or U | Undo an edit |
 | Esc | Cancel placement or clear the selection. With no selection, exit. |
@@ -102,9 +106,9 @@ Press **V**. The first column gives the activation order. One command activates 
 * **Off** removes the action from the sequence. **On** puts it in a new group at the end.
 * **< Stage** and **Stage >** exchange complete groups. **Reset** restores automatic assignments.
 
-For example, select **Fire Apogee** on the preset and click **Split**. The separator now operates one command before the upper engine starts. To try the sequence manually, press **Shift+G**, then **Enter**. Use **Space** for each group. Each booster has a separate ignition and release action.
+For example, select **Fire Apogee** on the preset and click **Split**. The separator now operates one command before the upper engine starts. To try the sequence manually, press **Shift+G**, then **Enter**. Use **Space** for each group. Each booster has an ignition action. Each side decoupler has a release action. The automatic sequence releases outer branches first. You can change the order for each copy. An inner decoupler releases all the parts that remain attached to it.
 
-After a manual stage edit, new rows start with their actions off. Additional copies of a booster use the settings of the first copy. The editor removes empty groups and keeps the remaining groups in order. **U** undoes an edit.
+After a manual stage edit, new rows start with their actions off. New copies use the stage settings of the first copy on that parent. The editor removes empty groups and keeps the remaining groups in order. **U** undoes an edit.
 
 ## Fly the vehicle
 

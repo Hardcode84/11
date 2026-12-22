@@ -6,6 +6,7 @@ fn createPart(w: mut World, entry: read PartSpec, parent: i32, pos: Vec, joint: 
     p.mesh = entry.spec.mesh;
     p.paint = entry.spec.paint;
     p.parent = parent;
+    p.consumer = -1i32;
     p.pos = pos;
     p.joint = joint;
     var spec: read Blueprint = read entry.spec;
@@ -22,136 +23,19 @@ fn createPart(w: mut World, entry: read PartSpec, parent: i32, pos: Vec, joint: 
 record Stack {
     launch: Result!(bool, Label);
     last: i32;
-    fuelPart: i32;
     end: f64;
     hasMotor: bool;
-    separator: i32;
-    hasRadials: bool;
-}
-fn radialDir(slot: i32, i: i32, count: i32) -> Vec {
-    var r: Rotation = rotation(
-        fullCircle * (slot as f64 / mountSlots as f64 + i as f64 / count as f64)
-    );
-    return vec(r.c, 0f64, r.s);
-}
-fn autoMount(plan: read Design, row: i32) -> Mount {
-    var parent: i32 = row - 1i32;
-    while parent > 0i32 {
-        var k: i32 = plan.items[parent as usize].features;
-        if reservoir(k) || separator(k) {
-            break;
-        }
-        parent = parent - 1i32;
-    }
-    if (plan.items[row as usize].features & stabilizer) != 0i32 {
-        return make Mount {
-            parent: parent,
-            count: 4i32,
-            slot: 3i32,
-            level: 0i32
-        };
-    }
-    return make Mount {
-        parent: parent,
-        count: 2i32,
-        slot: 0i32,
-        level: 2i32
-    };
-}
-fn radialHeight(p: read Part, k: i32, level: i32) -> f64 {
-    var margin: f64 = 0.7f64;
-    if isBooster(k) {
-        margin = 1.2f64;
-    }
-    if p.half <= margin {
-        return p.pos.y;
-    }
-    return p.pos.y + (p.half - margin) * (2f64 * level as f64 / topLevel as f64 - 1f64);
-}
-fn blocked(w: read World, spec: read Blueprint, pos: Vec) -> bool {
-    var k: i32 = spec.features;
-    var i: i32 = 0i32;
-    while i < w.n {
-        var p: read Part = read w.parts[i as usize];
-        i = i + 1i32;
-        if radial(p.features) && ab((p.pos.y - pos.y) as f32) < p.half as f32 + spec.heightM as f32 * 0.5f32 {
-            var d: f64 = 0.12f64;
-            if isBooster(k) {
-                d = spec.radiusM + 0.04f64;
-            }
-            var extra: f64 = 0.12f64;
-            if isBooster(p.features) {
-                extra = p.width + 0.04f64;
-            }
-            if sq(pos.x - p.pos.x) + sq(pos.z - p.pos.z) < sq(d + extra) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-fn addRadial(w: mut World, stack: mut Stack, entry: read PartSpec, mount: Mount) -> unit {
-    var k: i32 = entry.spec.features;
-    var parent: i32 = 0i32;
-    while parent < w.n && w.parts[parent as usize].row != mount.parent {
-        parent = parent + 1i32;
-    }
-    if parent == w.n || !reservoir(w.parts[parent as usize].features) {
-        w.fit = err!(bool, Label)(caption("PICK A TANK"));
-        return;
-    }
-    if parent < stack.separator {
-        w.fit = err!(bool, Label)(caption("MOUNT ON BASE STAGE"));
-        return;
-    }
-    var y: f64 = radialHeight(read w.parts[parent as usize], k, mount.level);
-    var base: f64 = w.parts[parent as usize].width;
-    var distance: f64 = base + entry.spec.radiusM;
-    if isBooster(k) {
-        distance = distance + 0.16f64;
-    }
-    var i: i32 = 0i32;
-    while i < mount.count {
-        var dir: Vec = radialDir(mount.slot, i, mount.count);
-        var pos: Vec = vec(dir.x * distance, y, dir.z * distance);
-        if blocked(read w, read entry.spec, pos) {
-            w.fit = err!(bool, Label)(caption("MOUNTS OVERLAP"));
-        }
-        createPart(
-            mut w,
-            read entry,
-            parent,
-            pos,
-            vec(dir.x * base, y, dir.z * base)
-        );
-        w.parts[(w.n - 1i32) as usize].radialDir = dir;
-        i = i + 1i32;
-    }
 }
 fn addAxial(w: mut World, stack: mut Stack, entry: read PartSpec) -> unit {
     var k: i32 = entry.spec.features;
-    if stack.hasMotor && !separator(k) {
-        stack.launch = err!(bool, Label)(caption("ADD SEPARATOR"));
-    }
     if separator(k) {
         if !stack.hasMotor && !liquid(k) {
             stack.launch = err!(bool, Label)(caption("NEED ENGINE ABOVE"));
         }
-        if stack.hasRadials {
-            stack.launch = err!(bool, Label)(caption("RADIALS ON BASE"));
-        }
-        stack.separator = w.n;
         stack.hasMotor = false;
-        stack.fuelPart = -1i32;
     }
-    if liquid(k) {
-        if stack.fuelPart < 0i32 && !reservoir(k) {
-            stack.launch = err!(bool, Label)(caption("ENGINE NEEDS TANK"));
-        }
+    if engineActions(k) {
         stack.hasMotor = true;
-    }
-    if reservoir(k) {
-        stack.fuelPart = w.n;
     }
     var len: f64 = entry.spec.heightM;
     createPart(
@@ -176,11 +60,8 @@ fn assemble(w: mut World, plan: read Design, book: read Catalog) -> Result!(bool
     var stack: Stack = make Stack {
         launch: ok!(bool, Label)(true),
         last: -1i32,
-        fuelPart: -1i32,
         end: root.spec.heightM / 2f64,
-        hasMotor: false,
-        separator: -1i32,
-        hasRadials: false
+        hasMotor: false
     };
     var schedule: Schedule = stagePlan(read plan);
     var hasChute: bool = false;
@@ -203,15 +84,11 @@ fn assemble(w: mut World, plan: read Design, book: read Catalog) -> Result!(bool
                 vec(0f64, top + entry.spec.heightM / 2f64, 0f64),
                 vec(0f64, top, 0f64)
             );
-            w.top = (top + entry.spec.heightM) as f32;
-        } else if radial(k) {
-            stack.hasRadials = true;
-            var mount: Mount = plan.mounts[i as usize];
-            if w.n + mount.count > maxParts - (plan.n - i - 1i32) {
-                w.fit = err!(bool, Label)(caption("48 PART LIMIT"));
-            } else {
-                addRadial(mut w, mut stack, read entry, mount);
+        } else if onBranch(read plan, i) {
+            if sideJoint(k) && socketChild(read plan, i) < 0i32 {
+                stack.launch = err!(bool, Label)(caption("EMPTY SIDE DECOUPLER"));
             }
+            addBranch(mut w, read entry, plan.mounts[i as usize]);
         } else {
             addAxial(mut w, mut stack, read entry);
         }
@@ -222,21 +99,30 @@ fn assemble(w: mut World, plan: read Design, book: read Catalog) -> Result!(bool
                 read schedule.rows[i as usize],
                 slot
             );
-            slot = slot + 2usize;
+            slot = slot + actionStride(k);
+            if overlaps(read w, first as usize) {
+                w.fit = err!(bool, Label)(caption("MOUNTS OVERLAP"));
+            }
             w.parts[first as usize].row = i;
             first = first + 1i32;
         }
         i = i + 1i32;
     }
-    w.bottom = stack.end as f32;
+    var base: f64 = stack.end;
+    i = 0i32;
+    while i < w.n {
+        var p: read Part = read w.parts[i as usize];
+        if p.pos.y - p.half < base {
+            base = p.pos.y - p.half;
+        }
+        w.top = max(w.top, (p.pos.y + p.half) as f32);
+        i = i + 1i32;
+    }
+    w.bottom = base as f32;
     properties(mut w, 0i32);
     var core: mut Body = mut w.bodies[0usize];
     core.pose = identity();
-    core.pos = vec(0f64, radius as f64 + core.center.y - stack.end, 0f64);
-    var contact: Contact = ground(read w, 0i32);
-    if contact.gap < -0.001f32 && stack.hasMotor {
-        w.fit = err!(bool, Label)(caption("BELOW ENGINE BASE"));
-    }
+    core.pos = vec(0f64, radius as f64 + core.center.y - base, 0f64);
     connectSources(mut w);
     scan(mut w);
     return launchCheck(read w, read stack);
@@ -248,24 +134,28 @@ fn launchCheck(w: read World, stack: read Stack) -> Result!(bool, Label) {
     if !stack.launch.ok {
         return err!(bool, Label)(stack.launch.data.error);
     }
-    if !stack.hasMotor {
+    var engines: bool = false;
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = read w.parts[i as usize];
+        if liquid(p.features) && fuelSource(read w, i) < 0i32 {
+            return err!(bool, Label)(caption("ENGINE NEEDS TANK"));
+        }
+        if engineActions(p.features) {
+            engines = true;
+        }
+        if p.parent >= 0i32 && !radial(p.features) && !separator(p.features) && engineActions(
+            w.parts[p.parent as usize].features
+        ) {
+            return err!(bool, Label)(caption("ADD SEPARATOR"));
+        }
+        i = i + 1i32;
+    }
+    if !engines {
         return err!(bool, Label)(caption("ADD TANK AND ENGINE"));
     }
     if !hasIgnition(read w) {
         return err!(bool, Label)(caption("ASSIGN IGNITION"));
     }
     return ok!(bool, Label)(true);
-}
-fn fitsVehicle(plan: read Design) -> bool {
-    var count: i32 = 0i32;
-    var row: usize = 0usize;
-    while row < plan.n as usize {
-        if radial(plan.items[row].features) {
-            count = count + plan.mounts[row].count;
-        } else {
-            count = count + 1i32;
-        }
-        row = row + 1usize;
-    }
-    return count <= maxParts;
 }

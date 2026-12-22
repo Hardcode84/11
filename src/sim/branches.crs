@@ -1,0 +1,159 @@
+fn autoMount(plan: read Design, row: i32) -> Mount {
+    var parent: i32 = row - 1i32;
+    while parent > 0i32 {
+        var k: i32 = plan.items[parent as usize].features;
+        if reservoir(k) && !onBranch(read plan, parent) {
+            break;
+        }
+        parent = parent - 1i32;
+    }
+    if (plan.items[row as usize].features & stabilizer) != 0i32 {
+        return make Mount {
+            parent: parent,
+            count: 4i32,
+            slot: 3i32,
+            level: 0i32
+        };
+    }
+    return make Mount {
+        parent: parent,
+        count: 2i32,
+        slot: 0i32,
+        level: 2i32
+    };
+}
+fn radialHeight(p: read Part, height: f64, level: i32) -> f64 {
+    var margin: f64 = height * 0.5f64;
+    if p.half <= margin {
+        return p.pos.y;
+    }
+    return p.pos.y + (p.half - margin) * (2f64 * level as f64 / topLevel as f64 - 1f64);
+}
+fn rowCopies(plan: read Design, row: usize) -> i32 {
+    var total: i32 = 1i32;
+    while row > 0usize {
+        var m: Mount = plan.mounts[row];
+        if m.count > 0i32 {
+            total = total * m.count;
+        }
+        row = m.parent as usize;
+    }
+    return total;
+}
+fn fitsVehicle(plan: read Design) -> bool {
+    var count: i32 = 0i32;
+    var row: usize = 0usize;
+    while row < plan.n as usize {
+        count = count + rowCopies(read plan, row);
+        if count > maxParts {
+            return false;
+        }
+        row = row + 1usize;
+    }
+    return true;
+}
+fn below(plan: read Design, row: i32, ancestor: i32) -> bool {
+    while row > ancestor {
+        row = plan.mounts[row as usize].parent;
+    }
+    return row == ancestor;
+}
+fn socketChild(plan: read Design, row: i32) -> i32 {
+    var i: i32 = row + 1i32;
+    while i < plan.n {
+        var m: Mount = plan.mounts[i as usize];
+        if m.parent == row && m.count == 0i32 {
+            return i;
+        }
+        i = i + 1i32;
+    }
+    return -1i32;
+}
+fn onBranch(plan: read Design, row: i32) -> bool {
+    return row > 0i32 && plan.mounts[row as usize].parent > 0i32;
+}
+fn offAxis(p: read Part) -> bool {
+    return p.radialDir.x != 0f64 || p.radialDir.z != 0f64;
+}
+fn sideEdge(w: read World, i: usize) -> bool {
+    var p: read Part = read w.parts[i];
+    return radial(p.features) || (
+        p.parent >= 0i32 && sideJoint(w.parts[p.parent as usize].features)
+    );
+}
+fn footprint(k: i32, width: f64) -> f64 {
+    if (k & stabilizer) != 0i32 {
+        return 0.12f64;
+    }
+    return width + 0.04f64;
+}
+fn overlaps(w: read World, index: usize) -> bool {
+    var child: read Part = read w.parts[index];
+    var i: usize = 0usize;
+    while i < index {
+        var p: read Part = read w.parts[i];
+        i = i + 1usize;
+        if child.parent == (i - 1usize) as i32 || ab((p.pos.y - child.pos.y) as f32) >= (
+            p.half + child.half
+        ) as f32 {
+            continue;
+        }
+        var gap: f64 = footprint(p.features, p.width) + footprint(
+            child.features,
+            child.width
+        );
+        if sq(child.pos.x - p.pos.x) + sq(child.pos.z - p.pos.z) < sq(gap) {
+            return true;
+        }
+    }
+    return false;
+}
+fn mountCopy(w: mut World, entry: read PartSpec, parent: i32, m: Mount, member: i32) -> unit {
+    var p: read Part = read w.parts[parent as usize];
+    var dir: Vec = p.radialDir;
+    var pos: Vec = p.pos;
+    var joint: Vec = pos;
+    if m.count > 0i32 {
+        var phase: f64 = member as f64;
+        if offAxis(read p) && m.count % 2i32 == 0i32 {
+            phase = phase + 0.5f64;
+        }
+        var r: Rotation = rotation(
+            fullCircle * (m.slot as f64 / mountSlots as f64 + phase / m.count as f64)
+        );
+        var localDir: Vec = vec(r.c, 0f64, r.s);
+        if !offAxis(read p) {
+            dir = localDir;
+        } else {
+            dir = vec(
+                dir.x * localDir.x - dir.z * localDir.z,
+                0f64,
+                dir.z * localDir.x + dir.x * localDir.z
+            );
+        }
+        pos.y = radialHeight(read p, entry.spec.heightM, m.level);
+    }
+    if m.count > 0i32 || sideJoint(p.features) {
+        joint = add(pos, mul(dir, p.width));
+        pos = add(joint, mul(dir, entry.spec.radiusM));
+    } else {
+        joint.y = joint.y - p.half;
+        pos.y = joint.y - entry.spec.heightM / 2f64;
+    }
+    createPart(mut w, read entry, parent, pos, joint);
+    w.parts[(w.n - 1i32) as usize].radialDir = dir;
+}
+fn addBranch(w: mut World, entry: read PartSpec, m: Mount) -> unit {
+    var end: i32 = w.n;
+    var index: i32 = 0i32;
+    while index < end {
+        if w.parts[index as usize].row == m.parent {
+            var member: i32 = 0i32;
+            while member == 0i32 || member < m.count {
+                mountCopy(mut w, read entry, index, m, member);
+                member = member + 1i32;
+            }
+        }
+        index = index + 1i32;
+    }
+}

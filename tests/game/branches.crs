@@ -1,0 +1,299 @@
+fn branchCraft(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    quickAdd(mut game, sideCoupler);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, sideCoupler);
+    quickAdd(mut game, solid);
+    expect(
+        game.launch.ok && game.w.n == 11i32 && game.w.boosters == 2i32,
+        "Mirror each nested attachment once per host"
+    );
+    return move game;
+}
+fn checkBranchFlight(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    var i: usize = 0usize;
+    while i < 2usize {
+        var p: read Part = read game.w.parts[9usize + i];
+        expect(
+            p.parent == 7i32 + i as i32 && game.w.parts[p.parent as usize].parent == 5i32 + i as i32,
+            "One side decoupler on each side tank"
+        );
+        expect(
+            near(p.pos.x, 3.94f64 * (1f64 - 2f64 * i as f64), 1e-8f64) && near(
+                p.pos.z,
+                0f64,
+                1e-8f64
+            ),
+            "Outward mount in each local frame"
+        );
+        expect(
+            p.activate == 1u32 && p.detach == 0u32 && p.releaseStage == 2u32 && game.w.parts[
+                5usize + i
+            ].releaseStage == 3u32,
+            "Separate ignition, outer release and inner release"
+        );
+        i = i + 1usize;
+    }
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    var fuel: f64 = game.w.parts[5usize].fuel;
+    expect(
+        near(fuel, 4000f64 - 95000f64 / 2600f64, 1e-7f64) && fuel == game.w.parts[6usize].fuel && game.w.parts[
+            1usize
+        ].fuel == 6800f64,
+        "Drain both drop tanks equally before core fuel"
+    );
+    expect(
+        mag(game.w.bodies[0usize].spin) < 1e-9f64,
+        "Symmetric thrust and fuel keep the craft balanced"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.nb == 3i32 && game.w.boosters == 0i32 && game.w.parts[7usize].body == game.w.parts[
+            9usize
+        ].body && game.w.parts[5usize].body == 0i32 && game.w.next == 3u32,
+        "Release only the outer branches first"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    expect(
+        game.w.nb == 5i32 && game.w.parts[1usize].fuel < 6800f64 && game.w.parts[5usize].fuel == fuel,
+        "Stop crossfeed across an open joint"
+    );
+}
+fn checkBranchStages(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    game.plan.schedule = stagePlan(read game.plan);
+    game.plan.schedule.custom = true;
+    game.plan.schedule.rows[3usize].groups[0usize] = 2u8;
+    game.plan.schedule.rows[5usize].groups[0usize] = 3u8;
+    rebuild(mut game);
+    var data: DesignData = encode(read game.plan, read game.catalog);
+    var plan: Design = blankDesign();
+    expect(
+        decoded(decode(mut plan, read game.catalog, data)) && plan.mounts[6usize].parent == 5i32,
+        "Load a nested vehicle"
+    );
+    data.bytes[33usize] = 71u8;
+    expect(
+        !decoded(decode(mut plan, read game.catalog, data)) && plan.mounts[6usize].parent == 5i32,
+        "Reject a self attachment and preserve the design"
+    );
+    game.plan = plan;
+    rebuild(mut game);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 20i32));
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.nb == 3i32 && game.w.parts[3usize].body == 1i32 && game.w.parts[5usize].body == 1i32 && game.w.parts[
+            7usize
+        ].body == 1i32 && game.w.parts[9usize].body == 1i32,
+        "An inner release takes the entire subtree"
+    );
+    expect(
+        game.w.parts[4usize].body == 0i32 && game.w.parts[6usize].body == 0i32 && game.w.parts[
+            8usize
+        ].body == 2i32 && game.w.parts[10usize].body == 2i32,
+        "Independent outer release on the opposite side"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.nb == 4i32 && game.w.parts[7usize].body == 1i32,
+        "Ignore pending actions on detached children"
+    );
+}
+fn checkBranchEditor(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    game.plan.schedule = stagePlan(read game.plan);
+    game.plan.schedule.custom = true;
+    game.plan.schedule.rows[6usize].groups[1usize] = 0u8;
+    rebuild(mut game);
+    dispatch(read jobs, mut game, press(actMoreCopies));
+    expect(
+        game.w.boosters == 4i32 && game.w.parts[11usize].activate == 1u32 && game.w.parts[12usize].activate == 1u32 && game.w.parts[
+            13usize
+        ].activate == 0u32 && game.w.parts[14usize].activate == 0u32,
+        "Local symmetry preserves each parent's stage assignments"
+    );
+    selectRow(mut game, 3i32);
+    dispatch(read jobs, mut game, press(actMoreCopies));
+    expect(
+        game.w.boosters == 6i32 && game.w.n == 21i32,
+        "Parent symmetry multiplies each local ring"
+    );
+    dispatch(read jobs, mut game, press(actNudgeRight));
+    var p: Part = game.w.parts[15usize];
+    var turn: Rotation = rotation(fullCircle / 24f64);
+    expect(
+        near(p.pos.x, 2.16f64 * turn.c - 1.78f64 * turn.s, 1e-8f64),
+        "Rotate all levels about the selected axis"
+    );
+    removeGroup(mut game, 4i32);
+    expect(
+        game.w.n == 6i32 && game.w.boosters == 0i32 && !game.launch.ok,
+        "Delete all descendants and retain the empty side decouplers"
+    );
+    undo(read jobs, mut game);
+    expect(game.w.n == 21i32 && game.w.boosters == 6i32, "Undo restores all descendants");
+    selectRow(mut game, 3i32);
+    quickAdd(mut game, cargo);
+    expect(game.w.n == 21i32, "Forbid two payloads on one socket");
+}
+fn checkBranchMotor(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    removeGroup(mut game, 5i32);
+    selectRow(mut game, 4i32);
+    quickAdd(mut game, motor);
+    expect(
+        game.launch.ok && game.w.parts[5usize].consumer == 7i32 && game.w.parts[6usize].consumer == 8i32 && game.w.parts[
+            1usize
+        ].consumer == 2i32,
+        "Each side engine takes fuel from its own tank"
+    );
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    expect(
+        near(game.w.parts[5usize].fuel, 4000f64 - 190000f64 / 2600f64, 1e-7f64) && game.w.parts[
+            6usize
+        ].fuel == game.w.parts[5usize].fuel && game.w.parts[1usize].fuel < 6800f64,
+        "Fire all three liquid engines independently"
+    );
+}
+fn checkBranchCapacity(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    dispatch(read jobs, mut game, press(actFewerCopies));
+    dispatch(read jobs, mut game, press(actFewerCopies));
+    var i: i32 = 0i32;
+    while i < 2i32 {
+        quickAdd(mut game, sideCoupler);
+        quickAdd(mut game, solid);
+        i = i + 1i32;
+    }
+    expect(
+        game.w.n == 35i32 && game.w.boosters == 16i32,
+        "Attach another ring to a ring of boosters"
+    );
+    quickAdd(mut game, sideCoupler);
+    var history: i32 = game.ed.used;
+    quickAdd(mut game, solid);
+    expect(
+        game.w.n == 43i32 && game.w.boosters == 16i32 && game.ed.used == history,
+        "Reject all eight copies if they exceed the part limit"
+    );
+    var data: DesignData = encode(read game.plan, read game.catalog);
+    data.bytes[39usize] = 50u8;
+    var plan: Design = blankDesign();
+    expect(
+        !decoded(decode(mut plan, read game.catalog, data)),
+        "Reject an oversized branch tree before schedule expansion"
+    );
+    dispatch(read jobs, mut game, press(actUndo));
+    expect(game.launch.ok && game.w.n == 35i32, "Remove only the open sockets on undo");
+}
+fn checkBranchMove(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    selectRow(mut game, 4i32);
+    dispatch(read jobs, mut game, press(actMove));
+    var pick: Pick = make Pick {
+        row: -1i32,
+        part: -1i32,
+        spot: zero()
+    };
+    placeGroup(mut game, pick);
+    expect(
+        game.plan.mounts[4usize].parent == 0i32 && game.plan.mounts[5usize].parent == 4i32 && game.w.boosters == 1i32 && game.w.n == 8i32,
+        "Move a mirrored tank to the core with its child socket and motor"
+    );
+    undo(read jobs, mut game);
+    selectRow(mut game, 3i32);
+    dispatch(read jobs, mut game, press(actMove));
+    pick.row = 6i32;
+    pick.part = 10i32;
+    pick.spot = game.w.parts[10usize].pos;
+    placeGroup(mut game, pick);
+    expect(
+        game.w.n == 11i32 && game.ed.used > 0i32 && game.ed.tool == sideCoupler,
+        "Reject a move onto a descendant"
+    );
+}
+fn checkLocalMount(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    removeGroup(mut game, 5i32);
+    var view: ViewState = startViews();
+    view.yaw = 0f32;
+    var lens: Camera = bayCamera(read game, read view);
+    var targetPoint: Vec = project(
+        read lens,
+        sub(game.w.parts[6usize].pos, bayCenter(read game, read view))
+    );
+    clickAt(read jobs, mut game, mut view, 150f32, 669f32);
+    clickAt(read jobs, mut game, mut view, targetPoint.x as f32, targetPoint.y as f32);
+    expect(
+        game.plan.mounts[5usize].parent == 4i32 && game.w.parts[8usize].pos.z > 1f64 && game.w.parts[
+            7usize
+        ].pos.z < -1f64,
+        "Pick the opposite copy in its local frame"
+    );
+    quickAdd(mut game, solid);
+    expect(
+        game.launch.ok && near(
+            game.w.parts[9usize].pos.z,
+            -game.w.parts[10usize].pos.z,
+            1e-8f64
+        ),
+        "Mirror an angled branch"
+    );
+}
+fn checkIntegralBooster(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var file: DesignData = designLiteral("CG0A0A07A0A02A0A04B2A200101030200CE");
+    expect(
+        decoded(decode(mut game.plan, read game.catalog, file)),
+        "Read integral booster mounts"
+    );
+    rebuild(mut game);
+    expect(
+        game.launch.ok && game.w.n == 7i32 && game.w.parts[3usize].detach == 3u32 && game.w.parts[
+            4usize
+        ].detach == 0u32 && game.w.parts[5usize].activate == 1u32 && game.w.parts[6usize].activate == 2u32,
+        "Keep each original ignition and separation assignment"
+    );
+}
+fn checkBranchGuidance(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    setScripts(read jobs, mut game, singleScript(scriptName("ascent.crs")));
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 3523i32));
+    expect(
+        game.w.nb == 3i32 && game.w.pilot && game.w.next == 3u32 && game.w.parts[5usize].fuel > 0f64,
+        "Use the outer release number on booster depletion"
+    );
+    requireSuccess(simulate(read jobs, mut game, 3161i32));
+    expect(
+        game.w.nb == 3i32 && game.w.parts[1usize].fuel == 6800f64 && game.w.parts[5usize].fuel > 0f64,
+        "Preserve the center fuel while side tanks supply the engine"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.emptyCount == 2usize && game.w.emptied[0usize] == 5i32 && game.w.emptied[1usize] == 6i32 && game.w.nb == 3i32,
+        "Queue both empty tank events in part order"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.nb == 5i32 && game.w.parts[5usize].fuel == 0f64 && game.w.parts[6usize].fuel == 0f64 && game.w.parts[
+            1usize
+        ].fuel < 6800f64,
+        "Stage both empty side tanks before the center tank"
+    );
+}
