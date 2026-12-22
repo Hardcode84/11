@@ -1,6 +1,6 @@
 # Crust flight controllers
 
-**Status** — Proposal for Apsides with Crust `434a437`. The game still uses the built-in controller.
+**Status** — Proposal for Apsides with Crust `6f7c722`. The game still uses the built-in controller.
 
 ## Program model
 
@@ -38,7 +38,7 @@ onEvent(FEED_EMPTY, handle_empty_stage);
 eachNthTick(1u32, guide);
 ```
 
-A program can allocate a table as a global array, fill it in a loop and select handlers at run time. It can register only event handlers, only periodic handlers or both. The author can choose the layout of the global data. The game supplies the initialization entry.
+A program can allocate a table as a global array, fill it in a loop and select handlers at run time. It can register only event handlers, only periodic handlers or both. The author can choose the layout of the global data. The JIT generates the initialization entry.
 
 ## Flight lifecycle
 
@@ -92,23 +92,52 @@ Use SI units. Use `u64` for the step number, `f64` for mission time and the orig
 
 Extract the automatic call from `attitudeCommand`. Keep JIT handles out of `World`, vehicle files and the physics library. Keep the simulation and game layer checks independent of the JIT. On loss of the active engine, disengage and retain the throttle. On cutoff, set the throttle to zero and disengage. Use measured flight conditions for the empty tank and orbit indications.
 
-## Required Crust support
+## Crust JIT audit
 
-The pinned [script compiler](../crust/stages/script/compile.crs) accepts declaration units. Direct probes with a top-level `var` and a top-level registration call both failed with `expected a declaration`. The [source runner](../crust/docs/source-runner.md) accepts root statements, but its functions cannot capture root locals. Keep player code inside the [script JIT](../crust/docs/script-jit-design.md).
+Crust `6f7c722` supports the program model. The [script compiler](../crust/stages/script/program.crs) puts top-level variables in the instance arena. The JIT clears this storage when it creates the instance. The initializer executes the top-level statements in source order. End each statement with a semicolon. Include the semicolon after a top-level block, `if` or `while`.
 
-Add program support to the Crust script frontend. Use the root action reader `crust_read_one` to distinguish declarations and executable statements. Bind top-level variables to aligned, writable offsets in each instance arena. Include these offsets in the reserved layout before the host transfer area. Resolve global references in functions to those same offsets. Keep ordinary block locals in call frames. Zero the global storage on creation. Lower initializers and root statements in source order to one internal JIT entry. Preserve source offsets for diagnostics. Run that entry once per instance, after host bindings are ready. Keep scheduling and game event names in Apsides.
+Declare the inputs, the registration functions and the dispatcher in the interface. Supply the record types and command functions there too. For example, use these declarations with the `Flight` and `Event` records.
 
-The pinned JIT already supports typed function values. A Crust host probe used an explicit initialization function, registered two `fn() -> unit` values through imports and invoked them later through a typed guest dispatcher. The same arena value changed from 4 to 5 to 50 to 51. The probe used an explicit arena slot for state. It verified dispatch and persistence only.
+```crust
+var flight: Flight = uninit;
+var event: Event = uninit;
+extern fn eachNthTick(period: u32, handler: fn() -> unit) -> unit = "eachNthTick";
+extern fn onEvent(kind: u32, handler: fn() -> unit) -> unit = "onEvent";
+fn dispatch(handler: fn() -> unit) -> unit {
+    handler();
+}
+```
 
-An earlier host test also verified the transfer of three arena offsets, conversion from `f64` to `f32` and persistence of a counter after a change of stage. Both probes used sample data.
+1. Call `crust_script_has_initializer` on the module. A program with declarations only cannot register a handler. Reject it as a flight controller.
+2. Get the input layouts with `crust_script_input`. Check the size, alignment and field offsets against the host records. Create an instance. Set the poll function and write the pad measurements with `crust_script_write`.
+3. Call `crust_script_initialize` once. Keep each period or event code and its function value in registration order. Copy the call location with `crust_script_view_location`. Publish the table only on `CRUST_SCRIPT_DONE`. An import can change host data before a later statement traps.
+4. Before each call, write the current inputs at their named offsets. Call `crust_script_start` with the name `dispatch` and one opaque function value from this instance. The host supplies the signature. The JIT checks the name and argument count at entry. The indirect call in `dispatch` checks the handler type. Never use a script function value as a native address.
 
-Use the typed dispatcher for the game. Store the period or event code, registration order and opaque guest function value with the instance. Start a fixed, typed guest dispatcher by name with `crust_script_start`. It calls the registered function through the JIT's checked indirect call. Never interpret a guest function value as a native address or reuse it with a different module.
+The [runtime](../crust/stages/script/run.crs) rejects calls before initialization completes and rejects a second initialization. Only `crust_script_resume` can continue a suspended initializer. Discard the instance on a budget yield. A trap requires a new instance.
+
+### Measurements on Linux x86-64
+
+A Crust test host ran the script and the built-in controller on the same preset flight. Only the built-in controller changed the vehicle. On each controlled step, the host supplied the measurements and any depletion events. It compared the script requests with the actual stage changes and cutoff over 7,500 steps. All three decisions matched the reference steps below. The active instance counted 7,039 periodic calls. A second instance of the same module counted zero. This test excluded steering, throttle calculations and the effect of script commands on the vehicle.
+
+Keep `dispatch` first in the interface function list. The [compiler](../crust/stages/script/compile.crs) puts interface functions before script functions. Each start searches by name and argument count in that order. The [dispatch test](../crust/tests/script/integration.c) measured 101 batches after warm-up. Each batch included 600 input writes and 600 calls. Each call made one host request and three poll checks.
+
+| Dispatcher position | Script helpers | Median per batch | 95th percentile |
+| --- | ---: | ---: | ---: |
+| First in the interface | 0 | 22.0 µs | 22.0 µs |
+| First in the interface | 1,000 | 21.6 µs | 21.6 µs |
+| Last in the script | 1,000 | 1,325.8 µs | 1,352.2 µs |
+
+Run `make -C crust check-script` for the [program tests](../crust/tests/script/program.c) and dispatch measurements. Run `make -C crust check-script-proof` with Lean for the proofs and emitter checks. Measure the complete flight loop separately.
 
 ## Host contract and faults
 
 Build with `make -C crust script`. Link `libcrust_script.a` and `libcrust0.a` as in the [Crust host example](../crust/examples/script/main.crs). Include controller sources in the package. Use owned handles and checked `Result!` operations. Stop dispatch before destruction. Release the instance before its callback data. Retain the handle and report a failed release.
 
-Reserve aligned, bounded transfer areas from `crust_script_data_start`. Check shared record sizes and field offsets in an ABI test. Pass arena offsets and scalar values. Keep the input copy, event data and pending commands separate from persistent globals. Give the script no host addresses or file access.
+Compile the adapter and the [Crust API](../crust/stages/script/api.crs) as a separate Crust object. Link this object with the game. Direct inclusion in the game fails for two reasons. The API parameter `length` conflicts with the [text measurement function](../src/native/values.crs). The ownership checker rejects the exposed pointers in `CrustScriptResult` and `CrustScriptBinding`. The separate object passed the flight comparison with the published API.
+
+Rebuild the adapter when you update the library. `CrustScriptError` and `CrustScriptResult` now include `in_interface`. Use this flag to select the interface or script source. Count bytes from zero in that source to find the diagnostic location.
+
+Reserve any additional transfer area from `crust_script_data_start`. Pass arena offsets and scalar values. Each instance has 4,096 bytes of private padding beyond the logical arena. Keep all host copies within the logical size. A script can change input bytes through a pointer. Keep the vehicle state, subscriptions and pending commands in host storage. Give the script no host addresses or file access.
 
 Treat every arena byte as script data. Accept commands only on `CRUST_SCRIPT_DONE`. Check finite values, throttle in the range 0 to 1, tilt in the range −π to π and stage eligibility. Give initialization its own poll allowance. Share one allowance across all handlers and events of a tick. The JIT polls at function entries, backward branches and after imports. The allowance bounds poll visits. It gives no wall-clock deadline.
 
