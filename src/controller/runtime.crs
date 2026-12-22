@@ -1,6 +1,7 @@
 record Runtime {
     diagnostic: Diagnostic;
     source: *u8;
+    name: [u8; 64];
     program: *u8;
     instance: *u8;
     flight: CrustScriptInput;
@@ -42,7 +43,8 @@ fn ctlRelease(rt: *Runtime) -> bool {
     return true;
 }
 
-fn ctlCompile(rt: *Runtime, source: *u8, n: usize) -> *u8 {
+fn ctlCompile(rt: *Runtime, source: *u8, n: usize, name: *u8) -> *u8 {
+    copyBits(&rt -> name[0usize], name, 64usize);
     rt -> source = source;
     rt -> program = crust_script_compile(
         source,
@@ -65,7 +67,7 @@ fn ctlCompile(rt: *Runtime, source: *u8, n: usize) -> *u8 {
     }
     if !crust_script_input(rt -> program, "flight", &rt -> flight) || !crust_script_input(
         rt -> program,
-        "event",
+        "incoming",
         &rt -> event
     ) || rt -> flight.size != sizeof(Flight) || rt -> event.size != sizeof(FlightEvent) || rt -> flight.alignment != alignof(
         Flight
@@ -133,24 +135,23 @@ fn ctlStart(
     if rt -> instance != null(*u8) {
         trap;
     }
-    var bindings: [CrustScriptBinding; 11] = uninit;
+    var bindings: [CrustScriptBinding; 10] = uninit;
     bind(rt, &bindings[0usize], "onEvent", subscribeEvent);
     bind(rt, &bindings[1usize], "eachNthTick", subscribeTick);
-    bind(rt, &bindings[2usize], "dropBoosters", dropRequest);
-    bind(rt, &bindings[3usize], "separate", separateRequest);
-    bind(rt, &bindings[4usize], "steer", steerRequest);
-    bind(rt, &bindings[5usize], "throttle", throttleRequest);
-    bind(rt, &bindings[6usize], "cutoff", cutoffRequest);
-    bind(rt, &bindings[7usize], "disengage", disengageRequest);
-    bind(rt, &bindings[8usize], "sqrt", scriptRoot);
-    bind(rt, &bindings[9usize], "atan2", scriptArc);
-    bind(rt, &bindings[10usize], "pointing_error", scriptErrorAngle);
+    bind(rt, &bindings[2usize], "stage", stageRequest);
+    bind(rt, &bindings[3usize], "steer", steerRequest);
+    bind(rt, &bindings[4usize], "throttle", throttleRequest);
+    bind(rt, &bindings[5usize], "cutoff", cutoffRequest);
+    bind(rt, &bindings[6usize], "disengage", disengageRequest);
+    bind(rt, &bindings[7usize], "sqrt", scriptRoot);
+    bind(rt, &bindings[8usize], "atan2", scriptArc);
+    bind(rt, &bindings[9usize], "pointing_error", scriptErrorAngle);
     rt -> instance = crust_script_create(
         rt -> program,
         crust_script_data_start(rt -> program),
         64usize,
         &bindings[0usize],
-        11usize,
+        10usize,
         &rt -> error
     );
     if rt -> instance == null(*u8) {
@@ -167,7 +168,9 @@ fn ctlStart(
     rt -> budget = 8192u32;
     var event: FlightEvent = make FlightEvent {
         kind: 0u32,
-        stage: -1i32
+        stage: 0u32,
+        part: -1i32,
+        engine: -1i32
     };
     supply(rt, sample, &event);
     if !crust_script_set_poll(rt -> instance, poll, rt as *u8) {
@@ -214,27 +217,26 @@ fn ctlCall(
         rt -> writes = 0u32;
     }
     resetRequest(rt);
-    rt -> next = sample -> next;
+    rt -> next = 0u32;
+    if sample -> canStage {
+        rt -> next = sample -> next;
+    }
     rt -> inEvent = event -> kind != 0u32;
     rt -> context = context;
     var result: CrustScriptResult = uninit;
-    var status: u32 = crust_script_start(
-        rt -> instance,
-        "dispatch",
-        &handler,
-        1usize,
-        &result
-    );
+    var target: *u8 = "dispatch";
+    if rt -> inEvent {
+        target = "dispatchEvent";
+    }
+    var status: u32 = crust_script_start(rt -> instance, target, &handler, 1usize, &result);
     rt -> context = null(*u8);
     if status == CRUST_SCRIPT_DONE {
         *out = rt -> request;
         return null(*u8);
     }
     var phase: *u8 = "TICK";
-    if event -> kind == BOOSTERS_EMPTY {
-        phase = "BOOSTERS EMPTY";
-    } else if event -> kind == FEED_EMPTY {
-        phase = "FEED EMPTY";
+    if event -> kind == FUEL_EMPTY {
+        phase = "FUEL EMPTY";
     }
     return outcome(rt, status, &result, phase);
 }

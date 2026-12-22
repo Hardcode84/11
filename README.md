@@ -22,9 +22,9 @@ On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Versi
 
 ## First flight
 
-1. Keep the preset vehicle and guidance on. Press **]** twice to set a 30° inclination.
+1. Keep the preset vehicle and its **ASCENT.CRS** program. Press **]** twice to set a 30° inclination.
 2. Press **Enter** to move the vehicle to the pad. Drag with the right mouse button to look around the rocket.
-3. Press **Space** or click **Launch**. Check that the mission clock starts and the altitude increases.
+3. Press **Space** or click **Ignite**. Check that the mission clock starts and the altitude increases.
 4. Press **M** to see the map. Press **.** three times for 10× time acceleration.
 5. Watch the booster release and the stage separation. Guidance cuts the engine when the periapsis exceeds 24.5 km.
 6. Check the lowest point (PE) and the highest point (AP). Keep PE above the atmosphere at 18 km.
@@ -35,15 +35,17 @@ The cyan line shows the predicted path with gravity alone. Thrust and drag chang
 
 ## Program the flight controller
 
-The default guidance and automatic staging run from [controllers/ascent.crs](controllers/ascent.crs). Edit the file in the source tree or the extracted package. Return to the bay and press **Enter** to load the changes. Retry starts a fresh instance of the same script revision.
+The preset uses [controllers/ascent.crs](controllers/ascent.crs) for guidance and staging. Select [controllers/staging.crs](controllers/staging.crs) for automatic separation alone. To use your own program, put a Crust file with the extension `.crs` in `controllers/`. In the bay, press **G** or click **Script** to cycle through the files and **Manual**. Press **Shift+G** to select **Manual** immediately.
 
-The game runs the top-level code once on the pad. Register handlers with `eachNthTick` and `onEvent`. The [flight controller guide](docs/flight-controllers.md) gives an example, the measurements and the commands.
+Edit the selected file in the source tree or the extracted package. Return to the bay and press **Enter** to load the changes. Retry starts a fresh instance of the same script revision.
+
+The game runs the selected program once at the top level on the pad. Register handlers with `eachNthTick` and `onEvent`. The [flight controller guide](docs/flight-controllers.md) gives an example, the measurements and the commands.
 
 If the script fails to load, you can launch manually. A script error during flight pauses the game and cuts liquid thrust. Press **Esc** to continue manually.
 
 ## Assemble a vehicle
 
-Start at the crew pod. Add a tank and an engine for each stage. Put a separator between stages. Attach a parachute to the pod for recovery. The bay accepts 16 rows and 48 physical parts.
+Start at the crew pod. Add a tank and an engine for each liquid section. Put a separator between sections. Attach a parachute to the pod for recovery. The bay accepts 16 rows and 48 physical parts.
 
 For a vehicle with four boosters, do these steps.
 
@@ -76,9 +78,23 @@ Use the side of a tank on the bottom stage for boosters and fins. Move the point
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
 | [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
 | C or R | Start a new vehicle or restore the preset |
-| S or L | Save or load the vehicle, mount settings and launch direction in the SDL preferences directory |
-| G | Switch ascent guidance on or off |
+| S or L | Save or load the vehicle, mounts, stage assignments, program name and launch direction in the SDL preferences directory |
+| V | Switch between the vehicle list and the stage list |
+| G or Shift+G | Select the next program or select manual control |
 | Enter or Space | Move the vehicle to the launch pad |
+
+## Set the stages
+
+Press **V**. The first column gives the activation order. One command activates all actions with the same number. **Row** refers to the vehicle list. Select an action to highlight its part. Use **<** and **>** above the list to change pages.
+
+* **Earlier** and **Later** move the selected action into the adjacent group.
+* **Split** puts the action in a new group after the current group.
+* **Off** removes the action from the sequence. **On** puts it in a new group at the end.
+* **< Stage** and **Stage >** exchange complete groups. **Reset** restores automatic assignments.
+
+For example, select **Fire Apogee** on the preset and click **Split**. The separator now operates one command before the upper engine starts. To try the sequence manually, press **Shift+G**, then **Enter**. Use **Space** for each group. Each booster has a separate ignition and release action.
+
+After a manual stage edit, new rows start with their actions off. Additional copies of a booster use the settings of the first copy. The editor removes empty groups and keeps the remaining groups in order. **U** undoes an edit.
 
 ## Fly the vehicle
 
@@ -91,11 +107,11 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Q or E | Roll left or right |
 | Left Shift or Left Ctrl | Increase or decrease liquid engine throttle |
 | X or Z | Cut liquid thrust or set full throttle |
-| Space or the stage button | Ignite the engines, release boosters, separate the next stage or deploy the parachute |
+| Space or the stage button | Activate the next numbered group |
 | T | Switch the stability assist system (SAS) on or off. SAS holds the attitude when you release the steering keys. |
 | Hold F | Temporarily reverse the SAS setting during manual flight |
 | Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
-| G | Switch automatic ascent guidance on or off |
+| G | Switch the selected program on or off |
 | M | Switch between the vehicle and the orbital map |
 | Hold Tab | Show flight data and key controls. On the map, also show the color key. |
 | Right drag or mouse wheel | Rotate the view or change the zoom |
@@ -105,13 +121,13 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | R or B while paused or after touchdown | Return to the pad with full tanks or return to the bay |
 | F11 | Switch between full screen and a window |
 
-The vehicle stays on the pad until you press **Space** or click **Launch**. You can set the throttle and select guidance before ignition. The engines use no fuel before ignition. If thrust is too low after ignition, increase the throttle. The mission clock starts at liftoff.
+The vehicle stays on the pad until you press **Space** or click the stage button. You can set the throttle and select guidance before ignition. The engines use no fuel before ignition. The bay shows the first group’s TWR in amber if it is 1 or less. If thrust is too low after ignition, increase the throttle or activate more engines. The mission clock starts at liftoff.
 
 Each engine has its own exhaust plume. The liquid engines have blue flames. The solid boosters have orange flames and emit sparks. Smoke spreads across the pad and becomes thinner as air density decreases. The engines produce no smoke above 18 km.
 
-The first stage command keeps your guidance selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic ascent guidance. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. The next liquid engine uses the current throttle setting.
+The first stage command keeps your program selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic control. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. Liquid engines use the current throttle setting. The game skips actions for released parts. An unsafe parachute blocks its entire group. Reduce speed and altitude before you try again.
 
-For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Switch guidance off. Press **Enter**, then **Space**. Press **X** after five seconds. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep touchdown speed below 11 m/s.
+For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Keep manual control. Press **Enter**, then **Space**. Press **X** after five seconds. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep touchdown speed below 11 m/s.
 
 ## Simulation
 
@@ -129,7 +145,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | --- | --- |
 | `src/app/` | Start a session. Route events, file operations and frame requests. |
 | `src/input/` | Map keys and modifiers to commands. Read the pilot axes and throttle. |
-| `controllers/` | Supply the editable ascent script and the interface declarations. |
+| `controllers/` | Supply the selectable Crust programs. |
 | `src/controller/` | Bind script operations, manage the JIT and report diagnostics. |
 | `src/game/` | Schedule flight callbacks. Apply commands. Manage the design, undo history, flight modes and mission clock. |
 | `src/sim/` | Define the parts. Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
@@ -150,13 +166,13 @@ Run `make check-layers` to check the source dependencies. The compiler checks th
 
 The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
-The game owns the controller and its source. Each pad entry creates a new script instance. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
+The game owns the controller and its source. Each pad entry with a selected program creates a new script instance. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
 
 Crust generates resource cleanup for the trusted adapters. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
 
 ## Verification
 
-Run `make test` without a display. Use the supplied ascent program. The controller checks include registration errors, event order, poll limits, manual recovery, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+Run `make test` without a display. Use the supplied ascent program. The controller checks include program selection, registration errors, fuel events for individual sources, poll limits, manual recovery, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
 Run `make smoke` with a display. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 

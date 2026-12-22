@@ -1,16 +1,16 @@
 # Crust flight controllers
 
-## Change the ascent program
+## Select a program
 
-Edit `controllers/ascent.crs` in the source tree or the extracted package. The game compiles the file with the Crust script JIT. You can change the program without a game build.
+The preset selects `controllers/ascent.crs`. A new vehicle starts in **Manual** mode. In the assembly bay, press **G** or click **Script** to select the next file in name order. Press **Shift+G** for manual control. The vehicle file stores the name of the program and the stage assignments. Keep the program in the `controllers` directory.
 
-1. Make a copy of the supplied file. Set `target_periapsis` to `26000f32` in the original file.
-2. Go to the assembly bay. Select the preset. Set guidance to **ON**.
-3. Press **Enter** to go to the pad. Press **Space** to ignite the engines.
-4. Press **M** to see the orbit. Check the periapsis at cutoff.
-5. To use the original program again, restore the file. Return to the bay and go to the pad.
+1. Copy `controllers/ascent.crs` to `controllers/test.crs`. Use a file name of 5 to 63 printable ASCII characters with the extension `.crs`. Exclude path separators and colons.
+2. In the copy, set `target_periapsis` to `26000f32`.
+3. Select the preset. Press **G** until the display shows **TEST.CRS**.
+4. Press **Enter** to go to the pad. Press **Space** for the first stage.
+5. Press **M** to see the orbit. Check the periapsis at cutoff.
 
-The game reads the file on entry to the bay and before transfer to the pad. It reuses the compiled module when the source bytes are the same. Flight and map views use the same instance. **R** on the pause screen starts a new instance of the same revision. Use the bay to load edits.
+The game reads the selected file on selection, on return to the bay and before transfer to the pad. It reuses the compiled module when the name and file contents are the same. Flight and map views use the same instance. **R** on the pause screen starts a new instance of the same revision. Return to the bay to load edits. Manual mode skips initialization.
 
 Use only local scripts that you trust. The JIT limits access to host data. It cannot guarantee progress or limit the time to compile a program.
 
@@ -18,46 +18,43 @@ Use only local scripts that you trust. The JIT limits access to host data. It ca
 
 The game writes the pad measurements before it runs the top-level statements. The statements run once in source order. Each instance has its own global variables. Their storage starts at zero. End each top-level statement with a semicolon. Include the semicolon after a block, `if` or `while`.
 
-This example releases empty boosters and counts the periodic calls. You must control the remaining stages and the flight path.
+This example counts empty fuel sources. It records the stage number at the time of each event. Use the stage button to control the vehicle. See `controllers/staging.crs` for automatic separation and `controllers/ascent.crs` for automatic flight.
 
 ```crust
-var calls: u64 = 0u64;
+var count: u32 = 0u32;
+var last_stage: u32 = 0u32;
 
-fn count() -> unit {
-    calls = calls + 1u64;
+fn empty(e: *FlightEvent) -> unit {
+    var source: PartInfo = flight.parts[e -> part as usize];
+    if source.attached && source.activation <= e -> stage {
+        count = count + 1u32;
+        last_stage = e -> stage;
+    }
 }
 
-fn release() -> unit {
-    dropBoosters();
-}
-
-if flight.boosters > 0i32 {
-    onEvent(BOOSTERS_EMPTY, release);
-};
-eachNthTick(60u32, count);
+onEvent(FUEL_EMPTY, empty);
 ```
 
-Register one to 32 subscriptions during initialization. Supply a function of type `fn() -> unit`. A subscription consists of the handler and the event kind or tick period. Each subscription must be unique. The game rejects null handlers, unknown events and zero periods. The game activates all subscriptions together after successful initialization. Commands during initialization cause an error.
+Register one to 32 subscriptions during initialization. Give `eachNthTick` a handler of type `fn() -> unit`. Give `onEvent` a handler of type `fn(*FlightEvent) -> unit`. A subscription consists of the handler and the event kind or tick period. Each subscription must be unique. The game rejects null handlers, unknown events and zero periods. The game activates all subscriptions together after successful initialization. Commands during initialization cause an error.
 
 | Registration | When the game calls the handler |
 | --- | --- |
 | `eachNthTick(n, handler)` | Steps `n`, `2n`, `3n` and so on. Use a `u32` period. |
-| `onEvent(BOOSTERS_EMPTY, handler)` | All attached boosters have stopped burning. |
-| `onEvent(FEED_EMPTY, handler)` | The active liquid engine has no fuel supply and no boosters remain attached. |
+| `onEvent(FUEL_EMPTY, handler)` | Once for each attached fuel source that goes from positive fuel mass to zero. |
 
 ## Timing and pilot control
 
-Step 1 starts after ignition. Each step takes 1/60 s of simulation time. The step number advances during a low-thrust pad hold. Mission time starts at liftoff. Pause stops the simulation. Time acceleration preserves every scheduled call.
+Step 1 starts after the first stage command. Each step takes 1/60 s of simulation time. The step number advances during a low-thrust pad hold. Mission time starts at liftoff. Pause stops the simulation. Time acceleration preserves every scheduled call.
 
-**G** switches automatic control on or off. Steering, throttle changes, SAS selection and manual staging in flight cancel automatic control. The game clears the steering target. On re-engagement, the program keeps its global data and its original tick schedule. The game skips missed calls and checks the current depletion conditions again.
+**G** switches automatic control on or off. Steering, throttle changes, SAS selection and manual staging in flight cancel automatic control. The game clears the steering target. On re-engagement, the program keeps its global data and its original tick schedule. The game skips missed calls and events. Use the current part data to check the vehicle when you engage the program again.
 
-The game delivers a depletion event once when the condition becomes true. It checks booster depletion first. It uses the vehicle state before force integration. Handlers for each event run in registration order. A successful release changes the vehicle immediately. The next handler gets the new measurements and the same event data.
+The game records each empty fuel source during the physics step. A tank can become empty while a second tank still supplies the same engine. Two motors that run out of fuel together cause two events. Released parts cannot cause new events.
 
-After the last handler for an event, the game checks the new stage. For example, an empty liquid engine becomes eligible for `FEED_EMPTY` when the boosters detach. After all events, the game runs the periodic handlers in registration order. The solver completes one physics step, including any fuel and contact substeps.
+At the start of the next step, the game sends the events in time order. For simultaneous events, it uses part index order. It calls the handlers for each event in registration order. Each handler gets the original event and the latest vehicle data. If a handler releases both motors, the next handler can still identify both sources. The game runs the periodic handlers last. It then calculates the motion for the step.
 
 ## Inputs
 
-The game supplies the `flight` and `event` records before each call. Use the following fields. All indices start at zero.
+Use the `flight` record in all handlers. Use the event pointer only during its callback. Copy the field values to keep them. Part and row indices start at zero. The display adds one to the row index. Stage numbers start at one.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -67,23 +64,31 @@ The game supplies the `flight` and `event` records before each call. Use the fol
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
 | `flight.mass`, `flight.thrust` | `f32` | Active vehicle mass in kg and maximum liquid engine thrust in N. |
 | `flight.periapsis`, `flight.apoapsis` | `f32` | Apsis heights in metres. An open trajectory has an apoapsis of −1. |
-| `flight.engine`, `flight.boosters` | `i32` | Liquid engine part index and attached booster count. An absent engine has index −1. |
-| `flight.hasFuel`, `flight.burning` | `bool` | The liquid engine has fuel. At least one attached booster has fuel. |
-| `flight.next` | `u32` | One of `stageIgnite`, `stageBurning`, `stageBoosters`, `stageSeparate`, `stageDeploy` or `stageNone`. |
-| `event.kind`, `event.stage` | `u32`, `i32` | Event code and active engine index at detection. Other calls receive 0 and −1. |
+| `flight.engine`, `flight.hasFuel` | `i32`, `bool` | Index of the lowest active liquid engine and availability of its fuel. The index is −1 if there is no such engine. Before the first command, the game uses the engines in the first group. |
+| `flight.stage`, `flight.next` | `u32` | Last stage activated and next stage with attached parts. Zero means no stage. |
+| `flight.actions` | `u32` | Bit mask for the next stage. Test the bits `actionIgnite`, `actionRelease` and `actionDeploy`. |
+| `flight.canStage` | `bool` | The next stage exists and meets the parachute deployment limits. |
+| `flight.partCount`, `flight.parts` | `i32`, `[PartInfo; 48]` | Number of parts at launch and their current data. Indices stay the same after separation. |
+| `e -> kind`, `e -> stage` | `u32` | Event type and last stage activated when the source became empty. |
+| `e -> part`, `e -> engine` | `i32` | Source and engine indices. A solid motor supplies its own fuel. |
+
+Read `flight.parts[e -> part as usize]` to identify a source. The `kind` field uses the part constants, for example `tank`, `longTank` and `solid`. The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
+
+The `activation` field gives the ignition stage for a fuel source or engine. For a parachute it gives the deployment stage. The `release` field gives the separation stage. Zero means no assignment. The release number identifies the motor mount for a solid motor and the separator above a liquid section. The `lit` flag records engine ignition. The `attached` flag identifies parts of the controlled vehicle.
+
+Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. To wait for a complete group, check the fuel of each attached source with the same release number.
 
 ## Commands
 
 | Call | Effect |
 | --- | --- |
-| `dropBoosters()` | Release the attached booster group. Requires an event and `stageBoosters`. |
-| `separate()` | Release the next separator. Requires an event and `stageSeparate`. |
+| `stage()` | Activate the next group from the assembly bay. Use this command in an event or periodic handler. An absent or unsafe group causes a script error. |
 | `steer(tilt)` | Set the tilt from local vertical toward the selected course. Use an `f32` in radians from −π to π. |
 | `throttle(power)` | Set liquid engine power. Use an `f32` from 0 to 1. |
 | `cutoff()` | Set liquid thrust to zero and return control to the pilot. |
 | `disengage()` | Return control to the pilot at the current throttle. |
 
-Use `steer` and `throttle` only in periodic handlers. The game keeps both settings between updates. It calculates the attitude command each step. A release clears the steering target. A step permits one booster release, one separator release, one throttle setting and one steering setting. A second write to the same control causes an error. Use a stop command alone. It ends dispatch for the step. The pilot controls ignition and parachute deployment.
+Use `steer` and `throttle` only in periodic handlers. The game keeps both settings between updates. It calculates the attitude command each step. A stage command clears the steering target. A step permits one stage command, one throttle setting and one steering setting. A second write to the same control causes an error. Use a stop command alone. It ends dispatch for the step. The pilot gives the first stage command. The supplied programs leave parachute deployment to the pilot.
 
 Use `sqrt(x)`, `atan2(y, x)` and `pointing_error(tilt)` with `f32` arguments. They return an `f32`. The angles are in radians. The pointing error is the angle between the nose and the requested direction.
 
@@ -101,7 +106,7 @@ The game owns the controller resource. The physics state and saved vehicle conta
 
 The build embeds the interface, telemetry records and stage constants. The host and script use the same record declarations. The adapter checks input sizes and alignments. It writes the named inputs again before each handler. A script can change its input bytes through an alias. The host checks requests against its own measurements.
 
-The adapter compiles separately with the pinned Crust API. Keep the typed dispatcher first in the interface. The JIT searches by name and argument count on each start. The dispatcher calls the opaque function value with a checked signature. A function value belongs to its module. Rebuild the adapter with the library when the API changes.
+The adapter compiles separately with the pinned Crust API. Keep the typed dispatchers at the start of the interface. The JIT searches by name and argument count on each start. The dispatcher calls the opaque function value with a checked signature. A function value belongs to its module. Rebuild the adapter with the library when the API changes.
 
 Run `make test` in the source tree with the supplied ascent program. Run `make smoke` with a display. For the JIT tests, run `make -C crust check-script`. For the proofs and emitter checks, run `make -C crust check-script-proof` with Lean.
 
@@ -127,8 +132,8 @@ Changing only `target_periapsis` to `26000f32` moved the 0° cutoff to step 7,15
 
 ### JIT integration notes
 
-Use `crust_script_input` for the offsets of `flight` and `event`. Reserve any additional transfer space from `crust_script_data_start`. Install the poll function and write the inputs before `crust_script_initialize`. Only `CRUST_SCRIPT_DONE` permits publication. The JIT rejects a second initialization. The flight controller retires a suspended instance. Resumption against a later vehicle state can apply stale commands.
+Use `crust_script_input` for the offsets of `flight` and `incoming`. Reserve any additional transfer space from `crust_script_data_start`. Install the poll function and write the inputs before `crust_script_initialize`. Only `CRUST_SCRIPT_DONE` permits publication. The JIT rejects a second initialization. The flight controller retires a suspended instance. Resumption against a later vehicle state can apply stale commands.
 
-Use `crust_script_start` with `dispatch` and one handler value. A rejected import traps at its call site. Use `in_interface` on the error or result to select the source for the byte offset. The host retains both sources for diagnostics. Keep the raw API records in the separate adapter. The game has a function named `length` that conflicts with an API parameter. The ownership checker also rejects the exposed pointers in the raw result and binding records.
+Use `crust_script_start` with `dispatch` for a periodic call or `dispatchEvent` for an event. Supply one handler value. The event dispatcher passes the address of the event copy in the script arena. A rejected import traps at its call site. Use `in_interface` on the error or result to select the source for the byte offset. The host retains both sources for diagnostics. Keep the raw API records in the separate adapter. The game has a function named `length` that conflicts with an API parameter. The ownership checker also rejects the exposed pointers in the raw result and binding records.
 
 The initial dispatch test used Crust `6f7c722` and 1,000 script helpers. The median for 600 calls was 21.6 µs with the dispatcher first in the interface. It was 1,325.8 µs with the dispatcher last in the script. Crust `a5c9421` added direct calls for named imports. The flight comparison above used that revision.

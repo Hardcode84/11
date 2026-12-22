@@ -1,0 +1,164 @@
+const stagePage: usize = 11usize;
+record StageItem {
+    row: usize;
+    slot: usize;
+    group: u8;
+}
+record StageList {
+    items: [StageItem; 96];
+    count: usize;
+    last: u8;
+}
+fn stageItems(plan: read Design) -> StageList {
+    var list: StageList = emptyStages();
+    var schedule: Schedule = stagePlan(read plan);
+    var row: usize = 0usize;
+    while row < plan.n as usize {
+        var slot: usize = 0usize;
+        while slot < actionCount(read plan, row) {
+            var group: u8 = schedule.rows[row].groups[slot];
+            var i: usize = list.count;
+            while i > 0usize && group != 0u8 {
+                var prev: StageItem = list.items[i - 1usize];
+                if prev.group > 0u8 && prev.group <= group {
+                    break;
+                }
+                list.items[i] = prev;
+                i = i - 1usize;
+            }
+            list.items[i] = make StageItem {
+                row: row,
+                slot: slot,
+                group: group
+            };
+            list.count = list.count + 1usize;
+            if group > list.last {
+                list.last = group;
+            }
+            slot = slot + 1usize;
+        }
+        row = row + 1usize;
+    }
+    return list;
+}
+fn compactStages(plan: mut Design) -> unit {
+    if !plan.schedule.custom {
+        return;
+    }
+    var list: StageList = stageItems(read plan);
+    var prior: u8 = 0u8;
+    var group: u8 = 0u8;
+    var i: usize = 0usize;
+    while i < list.count {
+        var item: StageItem = list.items[i];
+        if item.group == 0u8 {
+            break;
+        }
+        if item.group != prior {
+            prior = item.group;
+            group = group + 1u8;
+        }
+        plan.schedule.rows[item.row].groups[item.slot] = group;
+        i = i + 1usize;
+    }
+}
+fn stageDestination(action: u32, group: u8, last: u8) -> u8 {
+    if action == actToggleItem {
+        if group == 0u8 {
+            return last + 1u8;
+        }
+        return 0u8;
+    }
+    if group == 0u8 {
+        return group;
+    }
+    if (action == actEarlier || action == actGroupEarlier) && group > 1u8 {
+        return group - 1u8;
+    }
+    if action == actSplit || ((action == actLater || action == actGroupLater) && group < last) {
+        return group + 1u8;
+    }
+    return group;
+}
+fn moveStageItem(
+    plan: mut Design,
+    list: read StageList,
+    item: StageItem,
+    action: u32,
+    dst: u8
+) -> unit {
+    var i: usize = 0usize;
+    while i < list.count {
+        var other: StageItem = list.items[i];
+        var group: u8 = other.group;
+        if action == actSplit && group >= dst {
+            group = group + 1u8;
+        }
+        if action == actGroupEarlier || action == actGroupLater {
+            if group == dst {
+                group = item.group;
+            } else if group == item.group {
+                group = dst;
+            }
+        }
+        if item.row == other.row && item.slot == other.slot {
+            group = dst;
+        }
+        plan.schedule.rows[other.row].groups[other.slot] = group;
+        i = i + 1usize;
+    }
+    plan.schedule.custom = true;
+    compactStages(mut plan);
+}
+fn editStages(game: mut Game, action: u32) -> unit {
+    if action == actStages {
+        var show: bool = !game.ed.staging;
+        resetTool(mut game.ed);
+        game.ed.staging = show;
+        return;
+    }
+    if action == actStageDefault {
+        remember(mut game.ed, read game.plan);
+        game.plan.schedule = blankSchedule();
+        game.ed.item = 0usize;
+        rebuild(mut game);
+        return;
+    }
+    var list: StageList = stageItems(read game.plan);
+    if action == actNextPage || action == actPrevPage {
+        changePage(mut game.ed, action, list.count);
+        return;
+    }
+    if list.count == 0usize {
+        game.notice = caption("NO ACTIONS");
+        return;
+    }
+    var item: StageItem = list.items[game.ed.item];
+    var dst: u8 = stageDestination(action, item.group, list.last);
+    if dst == item.group {
+        game.notice = caption("NO CHANGE");
+        return;
+    }
+    remember(mut game.ed, read game.plan);
+    moveStageItem(mut game.plan, read list, item, action, dst);
+    rebuild(mut game);
+    list = stageItems(read game.plan);
+    var i: usize = 0usize;
+    while i < list.count {
+        if list.items[i].row == item.row && list.items[i].slot == item.slot {
+            game.ed.item = i;
+            return;
+        }
+        i = i + 1usize;
+    }
+    trap;
+}
+fn changePage(ed: mut Editor, action: u32, count: usize) -> unit {
+    var first: usize = ed.item / stagePage * stagePage;
+    if action == actNextPage && first + stagePage < count {
+        ed.item = first + stagePage;
+    }
+    if action == actPrevPage && first >= stagePage {
+        ed.item = first - stagePage;
+    }
+}

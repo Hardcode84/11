@@ -23,20 +23,23 @@ fn measurements(w: read World, step: u64) -> Flight {
         periapsis: orbit.peri,
         apoapsis: orbit.apo,
         engine: w.engine,
-        boosters: w.boosters,
-        next: nextStage(read w),
+        stage: w.completed,
+        next: w.next,
+        actions: w.actions,
+        canStage: canStage(read w),
         hasFuel: feed(read w) >= 0i32,
-        burning: boostersBurning(read w)
+        partCount: w.n,
+        parts: partReadings(read w)
     };
 }
 fn clearGuidance(game: mut Game) -> unit {
-    game.auto.depletion = 0u32;
+    game.w.emptyCount = 0usize;
     game.auto.steering = false;
 }
 fn applyRequest(game: mut Game, request: read Request, sample: read Flight) -> unit {
     if request.stage != 0u32 {
         stageVehicle(mut game.w);
-        clearGuidance(mut game);
+        game.auto.steering = false;
     }
     if request.steer {
         game.auto.tilt = request.tilt;
@@ -73,7 +76,7 @@ fn deliver(game: mut Game, event: FlightEvent) -> Result!(bool, Label) {
         let value(request) = invokeController(
             mut game.auto.controller,
             read game.w,
-            sample,
+            read sample,
             event,
             item.handler
         ) else error(e) {
@@ -83,37 +86,31 @@ fn deliver(game: mut Game, event: FlightEvent) -> Result!(bool, Label) {
     }
     return ok!(bool, Label)(true);
 }
-fn depletionEvent(w: read World) -> u32 {
-    if w.boosters > 0i32 {
-        if !boostersBurning(read w) {
-            return BOOSTERS_EMPTY;
-        }
-    } else if w.engine >= 0i32 && feed(read w) < 0i32 {
-        return FEED_EMPTY;
-    }
-    return 0u32;
-}
 fn runController(game: mut Game) -> Result!(bool, Label) {
-    while game.w.pilot {
-        var kind: u32 = depletionEvent(read game.w);
-        if kind == 0u32 || kind == game.auto.depletion {
-            game.auto.depletion = kind;
-            break;
-        }
-        game.auto.depletion = kind;
+    var stage: u32 = game.w.completed;
+    var count: usize = game.w.emptyCount;
+    game.w.emptyCount = 0usize;
+    var i: usize = 0usize;
+    while i < count && game.w.pilot {
+        var source: i32 = game.w.emptied[i];
         var event: FlightEvent = make FlightEvent {
-            kind: kind,
-            stage: game.w.engine
+            kind: FUEL_EMPTY,
+            stage: stage,
+            part: source,
+            engine: game.w.parts[source as usize].consumer
         };
         let value(sent) = deliver(mut game, event) else error(e) {
             return err!(bool, Label)(move e);
         }
+        i = i + 1usize;
     }
     return deliver(
         mut game,
         make FlightEvent {
             kind: 0u32,
-            stage: -1i32
+            stage: 0u32,
+            part: -1i32,
+            engine: -1i32
         }
     );
 }
@@ -143,4 +140,29 @@ fn flightBatch(game: mut Game, left: i32) -> Result!(i32, Label) {
     }
     game.w.ticks = game.w.ticks + 1u64;
     return ok!(i32, Label)(1i32);
+}
+fn partReadings(w: read World) -> [PartInfo; 48] {
+    var readings: [PartInfo; 48] = emptyReadings();
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = read w.parts[i];
+        var activation: u32 = p.activate;
+        var lit: bool = false;
+        if p.consumer >= 0i32 {
+            activation = w.parts[p.consumer as usize].activate;
+            lit = w.parts[p.consumer as usize].lit;
+        }
+        readings[i] = make PartInfo {
+            kind: p.kind,
+            row: p.row,
+            engine: p.consumer,
+            activation: activation,
+            release: p.releaseStage,
+            fuel: p.fuel,
+            lit: lit,
+            attached: p.body == 0i32
+        };
+        i = i + 1usize;
+    }
+    return readings;
 }

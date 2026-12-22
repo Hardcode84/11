@@ -1,7 +1,7 @@
 JOBS ?= 8
 .PHONY: all bootstrap run test clean
 FIXTURES := $(wildcard tests/controllers/*.crs)
-all: build/apsides build/controllers/ascent.crs $(addprefix build/,$(FIXTURES)) build/shaders/vert.spv build/shaders/frag.spv
+all: build/apsides build/controllers $(addprefix build/,$(FIXTURES)) build/shaders/vert.spv build/shaders/frag.spv
 	sha256sum --quiet -c shaders/manifest
 
 SDK := build/sdk/usr
@@ -40,15 +40,18 @@ build/shaders/%.spv: shaders/%.spv | build
 crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/build/libcrust0.a: | bootstrap
 	test -f $@
 
-build/controllers/ascent.crs: controllers/ascent.crs | build
-	mkdir -p $(@D)
-	ln -sfn ../../$< $@
+build/controllers: Makefile | build
+	@if test ! -L "$@" && test -d "$@"; then \
+		if test "$$(readlink "$@/ascent.crs")" = "../../controllers/ascent.crs"; then unlink "$@/ascent.crs"; fi; \
+		rmdir "$@" || exit 1; \
+	fi
+	ln -sfnT ../controllers $@
 
 build/tests/controllers/%.crs: tests/controllers/%.crs | build
 	mkdir -p $(@D)
 	cp $< $@
 
-build/script-interface.crs: tools/interface.crs src/sim/actions.crs src/game/telemetry.crs controllers/interface.crs | bootstrap
+build/script-interface.crs: tools/interface.crs src/sim/actions.crs src/game/telemetry.crs tools/flight-api.crs | bootstrap
 	crust/build/crust $< > $@.tmp
 	mv $@.tmp $@
 
@@ -95,14 +98,15 @@ smoke: all
 	./build/apsides --smoke
 
 clean:
-	rm -f build/apsides build/shaders/vert.spv build/shaders/frag.spv build/controller.o build/script-interface.crs build/controllers/ascent.crs $(addprefix build/,$(FIXTURES))
+	if test -L build/controllers; then unlink build/controllers; fi
+	rm -f build/apsides build/shaders/vert.spv build/shaders/frag.spv build/controller.o build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all
 	mkdir -p build/apsides-linux-x86_64/shaders build/apsides-linux-x86_64/sdl build/apsides-linux-x86_64/docs
 	mkdir -p build/apsides-linux-x86_64/controllers build/apsides-linux-x86_64/tests/controllers
 	cp $(FIXTURES) build/apsides-linux-x86_64/tests/controllers/
-	cp controllers/ascent.crs build/apsides-linux-x86_64/controllers/
+	cp controllers/*.crs build/apsides-linux-x86_64/controllers/
 	cp build/apsides README.md build/apsides-linux-x86_64/
 	cp docs/vehicle-physics.md docs/flight-controllers.md build/apsides-linux-x86_64/docs/
 	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/

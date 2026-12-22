@@ -1,11 +1,12 @@
+const maxDesignBytes: usize = 352usize;
 record DesignData {
-    bytes: [u8; 82];
+    bytes: [u8; 352];
     size: usize;
 }
 fn encode(plan: read Design) -> DesignData {
     var data: DesignData = emptyData();
     data.size = 2usize + plan.n as usize * 5usize;
-    data.bytes[0usize] = 65u8;
+    data.bytes[0usize] = 66u8;
     data.bytes[1usize] = (71i32 + plan.course / courseStep) as u8;
     var i: usize = 0usize;
     while i < plan.n as usize {
@@ -18,6 +19,35 @@ fn encode(plan: read Design) -> DesignData {
         data.bytes[j + 4usize] = (48i32 + m.level) as u8;
         i = i + 1usize;
     }
+    var start: usize = data.size;
+    data.size = data.size + 1usize;
+    i = 0usize;
+    while plan.script.bytes[i] != 0u8 {
+        data.bytes[data.size] = plan.script.bytes[i];
+        data.size = data.size + 1usize;
+        i = i + 1usize;
+    }
+    data.bytes[start] = 32u8 + i as u8;
+    if plan.schedule.custom {
+        i = 0usize;
+        while i < plan.n as usize {
+            var j: usize = 0usize;
+            while j < actionCount(read plan, i) {
+                var group: u8 = plan.schedule.rows[i].groups[j];
+                data.bytes[data.size] = 48u8 + group / 10u8;
+                data.bytes[data.size + 1usize] = 48u8 + group % 10u8;
+                data.size = data.size + 2usize;
+                j = j + 1usize;
+            }
+            i = i + 1usize;
+        }
+    }
+    data.bytes[data.size] = 65u8;
+    if plan.schedule.custom {
+        data.bytes[data.size] = 67u8;
+    }
+    data.bytes[data.size + 1usize] = 65u8 + plan.n as u8;
+    data.size = data.size + 2usize;
     return data;
 }
 fn validMount(m: Mount) -> bool {
@@ -55,15 +85,15 @@ fn decodeGroup(plan: mut Design, data: read DesignData, i: usize) -> bool {
     plan.mounts[i] = m;
     return true;
 }
-fn readDesign(plan: mut Design, data: read DesignData) -> bool {
-    if data.size < 7usize || (data.size - 2usize) % 5usize != 0usize {
+fn readDesign(plan: mut Design, data: read DesignData, size: usize) -> bool {
+    if size < 7usize || size > 82usize || (size - 2usize) % 5usize != 0usize {
         return false;
     }
     plan.course = (data.bytes[1usize] as i32 - 71i32) * courseStep;
     if plan.course < -maxCourse || plan.course > maxCourse {
         return false;
     }
-    plan.n = ((data.size - 2usize) / 5usize) as i32;
+    plan.n = ((size - 2usize) / 5usize) as i32;
     var i: usize = 0usize;
     while i < plan.n as usize {
         if !decodeGroup(mut plan, read data, i) {
@@ -97,19 +127,22 @@ fn readStack(plan: mut Design, data: read DesignData) -> bool {
     return true;
 }
 fn decode(plan: mut Design, data: DesignData) -> Result!(bool, Failure) {
-    if data.size == 0usize || data.size > 82usize {
+    if data.size == 0usize || data.size > maxDesignBytes {
         return err!(bool, Failure)(failure("Invalid vehicle file length", 0i32));
     }
     var candidate: Design = blankDesign();
     var valid: bool = false;
     if data.bytes[0usize] == 65u8 {
-        valid = readDesign(mut candidate, read data);
+        valid = readDesign(mut candidate, read data, data.size);
+    } else if data.bytes[0usize] == 66u8 {
+        valid = readVehicle(mut candidate, read data);
     } else {
         valid = readStack(mut candidate, read data);
     }
-    if !valid {
+    if !valid || !fitsVehicle(read candidate) {
         return err!(bool, Failure)(failure("Invalid vehicle file", 0i32));
     }
+    compactStages(mut candidate);
     plan = candidate;
     return ok!(bool, Failure)(true);
 }
@@ -135,4 +168,65 @@ fn craftFile(plan: mut Design, save: bool) -> Result!(Label, Label) {
         return err!(Label, Label)(caption("INVALID FILE"));
     }
     return ok!(Label, Label)(caption("LOADED"));
+}
+fn readVehicle(plan: mut Design, data: read DesignData) -> bool {
+    if data.size < 10usize {
+        return false;
+    }
+    var n: i32 = data.bytes[data.size - 1usize] as i32 - 65i32;
+    if n < 1i32 || n > maxRows {
+        return false;
+    }
+    var start: usize = 2usize + n as usize * 5usize;
+    if start + 3usize > data.size || !readDesign(mut plan, read data, start) {
+        return false;
+    }
+    var size: i32 = data.bytes[start] as i32 - 32i32;
+    if size < 0i32 || size >= 64i32 || start + size as usize + 3usize > data.size {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < size as usize {
+        var c: u8 = data.bytes[start + 1usize + i];
+        if c == 0u8 {
+            return false;
+        }
+        plan.script.bytes[i] = c;
+        i = i + 1usize;
+    }
+    if size > 0i32 && !validScriptName(plan.script) {
+        return false;
+    }
+    var mode: u8 = data.bytes[data.size - 2usize];
+    var offset: usize = start + 1usize + i;
+    if mode == 65u8 {
+        return offset == data.size - 2usize;
+    }
+    return mode == 67u8 && readSchedule(mut plan, read data, offset);
+}
+fn readSchedule(plan: mut Design, data: read DesignData, offset: usize) -> bool {
+    plan.schedule.custom = true;
+    var i: usize = 0usize;
+    while i < plan.n as usize {
+        var j: usize = 0usize;
+        while j < actionCount(read plan, i) {
+            if offset + 4usize > data.size {
+                return false;
+            }
+            var a: u8 = data.bytes[offset];
+            var b: u8 = data.bytes[offset + 1usize];
+            if a < 48u8 || a > 57u8 || b < 48u8 || b > 57u8 {
+                return false;
+            }
+            var group: u8 = (a - 48u8) * 10u8 + (b - 48u8);
+            if group > 96u8 {
+                return false;
+            }
+            plan.schedule.rows[i].groups[j] = group;
+            offset = offset + 2usize;
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return offset == data.size - 2usize;
 }

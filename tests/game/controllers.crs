@@ -16,7 +16,11 @@ fn scriptFixture(path: Label) -> Game {
     return move game;
 }
 fn installTestProgram(game: mut Game, file: Bytes) -> unit {
-    game.auto.program = compileController(mut game.auto.controller, move file);
+    game.auto.program = compileController(
+        mut game.auto.controller,
+        move file,
+        read game.plan.script
+    );
     showProgramStatus(mut game.auto);
     startOnPad(mut game);
 }
@@ -53,23 +57,23 @@ fn checkInitialization() -> unit {
     );
     checkRejectedProgram(
         caption("fn bad(x:u32)->unit {}\neachNthTick(1u32,bad);"),
-        caption("ASCENT.CRS 2:")
+        caption("ascent.crs 2:")
     );
     checkRejectedProgram(
         caption("fn f()->unit {} eachNthTick(0u32,f);"),
         caption("ZERO TICK PERIOD")
     );
     checkRejectedProgram(
-        caption("fn f()->unit {} onEvent(12u32,f);"),
+        caption("fn f(e:*FlightEvent)->unit {} onEvent(12u32,f);"),
         caption("UNKNOWN EVENT")
     );
     checkRejectedProgram(
-        caption("fn f()->unit {} onEvent(FEED_EMPTY,f);\nonEvent(FEED_EMPTY,f);"),
+        caption("fn f(e:*FlightEvent)->unit {} onEvent(FUEL_EMPTY,f);\nonEvent(FUEL_EMPTY,f);"),
         caption("DUPLICATE SUBSCRIPTION")
     );
     checkRejectedProgram(
         caption("fn f()->unit {} eachNthTick(1u32,f);\ntrap;"),
-        caption("ASCENT.CRS 2:1  INIT")
+        caption("ascent.crs 2:1  INIT")
     );
     checkRejectedProgram(
         caption("throttle(0.5f32);"),
@@ -82,7 +86,7 @@ fn checkInitialization() -> unit {
 fn checkTickSchedule() -> unit {
     var game: Game = scriptedFlight(
         caption(
-            "var count:u32=0u32; fn guide()->unit {count=count+1u32; throttle(count as f32 * 0.25f32);} if flight.boosters==2i32 {eachNthTick(3u32,guide);};"
+            "var count:u32=0u32; fn guide()->unit {count=count+1u32; throttle(count as f32 * 0.25f32);} if flight.partCount==13i32 {eachNthTick(3u32,guide);};"
         )
     );
     requireSuccess(simulate(mut game, 10i32));
@@ -145,7 +149,7 @@ fn checkScriptFault(source: Label, reason: Label) -> unit {
 fn checkScriptFaults() -> unit {
     checkScriptFault(
         caption("fn f()->unit {steer(0.4f32);\ntrap;} eachNthTick(1u32,f);"),
-        caption("ASCENT.CRS 2:1  TICK")
+        caption("ascent.crs 2:1  TICK")
     );
     checkScriptFault(
         caption("fn f()->unit {throttle(1.1f32);} eachNthTick(1u32,f);"),
@@ -160,8 +164,8 @@ fn checkScriptFaults() -> unit {
         caption("POLL LIMIT")
     );
     checkScriptFault(
-        caption("fn f()->unit {dropBoosters();} eachNthTick(1u32,f);"),
-        caption("INVALID STAGE")
+        caption("fn f()->unit {stage();stage();} eachNthTick(1u32,f);"),
+        caption("CONFLICTING COMMANDS")
     );
     checkScriptFault(
         caption("fn f()->unit {eachNthTick(2u32,f);} eachNthTick(1u32,f);"),
@@ -174,31 +178,43 @@ fn checkScriptFaults() -> unit {
         caption("CONFLICTING COMMANDS")
     );
 }
-fn drainStage(w: mut World) -> unit {
-    var i: i32 = 0i32;
-    while i < w.n {
-        if w.parts[i as usize].kind == solid || i > w.split {
-            w.parts[i as usize].fuel = 0f64;
-        }
-        i = i + 1i32;
-    }
-    properties(mut w, 0i32);
-}
 fn checkEventOrder() -> unit {
     var game: Game = scriptFixture(caption("tests/controllers/order.crs"));
     dispatch(mut game, press(actStage));
-    requireSuccess(simulate(mut game, 90i32));
-    drainStage(mut game.w);
-    requireSuccess(simulate(mut game, 1i32));
+    requireSuccess(simulate(mut game, 3523i32));
     expect(
-        game.w.nb == 4i32 && game.w.throttle == 0.75f32 && game.w.pilot,
-        "Deliver release, refreshed stage, feed event and periodic update in order"
+        game.w.nb == 3i32 && game.w.throttle == 0.75f32 && game.w.pilot,
+        "Deliver each source in order and refresh inputs after each callback"
+    );
+}
+fn checkTankEvents() -> unit {
+    var game: Game = newGame();
+    dispatch(mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    game.plan.script = scriptName("tanks.crs");
+    let value(file) = assetBytes(caption("tests/controllers/tanks.crs")) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    installTestProgram(mut game, move file);
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 3300i32));
+    expect(
+        game.w.pilot && game.w.throttle == 0.9f32 && game.w.parts[1usize].fuel > 0f64,
+        "Report the first empty tank while its engine still has fuel"
+    );
+    requireSuccess(simulate(mut game, 3800i32));
+    expect(
+        !game.paused && !game.w.pilot && game.w.throttle == 0f32 && game.w.event == evEmptyTank,
+        "The script detects final depletion on the same engine"
     );
 }
 fn checkDepletion() -> unit {
     var game: Game = scriptedFlight(
         caption(
-            "var n:u32=0u32; fn a()->unit {n=n+1u32; if n>1u32 {trap;}} onEvent(BOOSTERS_EMPTY,a);"
+            "var n:u32=0u32; fn a(e:*FlightEvent)->unit {n=n+1u32; if n>2u32 {trap;}} fn b()->unit {if n!=2u32 {trap;}} onEvent(FUEL_EMPTY,a);eachNthTick(4100u32,b);"
         )
     );
     dispatch(mut game, press(actStage));
@@ -208,18 +224,18 @@ fn checkDepletion() -> unit {
         game.w.ticks == 4100u64 && game.w.pilot && game.w.boosters == 2i32 && !boostersBurning(
             read game.w
         ),
-        "Deliver one event for a persistent empty stage"
+        "Deliver one event per source"
     );
     dispatch(mut game, press(actGuidance));
     dispatch(mut game, press(actGuidance));
     requireSuccess(simulate(mut game, 1i32));
     expect(
-        game.paused && game.w.ticks == 4100u64,
-        "Recheck stage conditions on re-engagement"
+        !game.paused && game.w.ticks == 4101u64 && game.w.pilot,
+        "Do not replay past fuel transitions on re-engagement"
     );
     var other: Game = scriptedFlight(
         caption(
-            "fn a()->unit {dropBoosters();} fn b()->unit {dropBoosters();} onEvent(BOOSTERS_EMPTY,a);onEvent(BOOSTERS_EMPTY,b);"
+            "fn a(e:*FlightEvent)->unit {stage();} fn b(e:*FlightEvent)->unit {stage();} onEvent(FUEL_EMPTY,a);onEvent(FUEL_EMPTY,b);"
         )
     );
     dispatch(mut other, press(actStage));
@@ -259,7 +275,7 @@ fn checkControllerPad() -> unit {
     dispatch(mut game, press(actNew));
     quickAdd(mut game, tank);
     quickAdd(mut game, motor);
-    game.guide = true;
+    game.plan.script = scriptName("test.crs");
     startTestScript(
         mut game,
         caption(
@@ -317,7 +333,7 @@ fn checkPresetSteps() -> unit {
 }
 fn checkTelemetryLayout() -> unit {
     var game: Game = scriptFixture(caption("tests/controllers/layout.crs"));
-    var offsets: [usize; 19] = make [usize; 19] {
+    var offsets: [usize; 32] = make [usize; 32] {
         offsetof(Flight, step),
         offsetof(Flight, elapsed),
         offsetof(Flight, duration),
@@ -331,14 +347,27 @@ fn checkTelemetryLayout() -> unit {
         offsetof(Flight, periapsis),
         offsetof(Flight, apoapsis),
         offsetof(Flight, engine),
-        offsetof(Flight, boosters),
+        offsetof(Flight, stage),
         offsetof(Flight, next),
+        offsetof(Flight, actions),
+        offsetof(Flight, canStage),
         offsetof(Flight, hasFuel),
-        offsetof(Flight, burning),
+        offsetof(Flight, partCount),
+        offsetof(Flight, parts),
         offsetof(FlightEvent, kind),
-        offsetof(FlightEvent, stage)
+        offsetof(FlightEvent, stage),
+        offsetof(FlightEvent, part),
+        offsetof(FlightEvent, engine),
+        offsetof(PartInfo, kind),
+        offsetof(PartInfo, row),
+        offsetof(PartInfo, engine),
+        offsetof(PartInfo, activation),
+        offsetof(PartInfo, release),
+        offsetof(PartInfo, fuel),
+        offsetof(PartInfo, lit),
+        offsetof(PartInfo, attached)
     };
-    expect(game.auto.subscriptions.count == 19usize, "Register each input field offset");
+    expect(game.auto.subscriptions.count == 32usize, "Register each input field offset");
     var i: usize = 0usize;
     while i < game.auto.subscriptions.count {
         expect(

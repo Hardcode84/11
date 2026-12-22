@@ -1,7 +1,7 @@
 extern fn ctlSize() -> usize = "ctlSize";
 extern fn ctlStop(rt: *u8) -> bool = "ctlStop";
 extern fn ctlRelease(rt: *u8) -> bool = "ctlRelease";
-extern fn ctlCompile(rt: *u8, source: *u8, n: usize) -> *u8 = "ctlCompile";
+extern fn ctlCompile(rt: *u8, source: *u8, n: usize, name: *u8) -> *u8 = "ctlCompile";
 extern fn ctlStart(
     rt: *u8,
     sample: *Flight,
@@ -23,6 +23,7 @@ resource Controller {
     compileError: *u8;
     state: *u8;
     source: Bytes;
+    name: ScriptName;
 }
 opaque drop dropController;
 fn dropController(c: mut Controller) -> unit {
@@ -37,6 +38,7 @@ fn dropController(c: mut Controller) -> unit {
 fn newController() -> Controller {
     return make Controller {
         compileError: null(*u8),
+        name: scriptName(""),
         state: alloc(1usize, ctlSize()),
         source: make Bytes {
             ptr: null(*u8),
@@ -44,21 +46,36 @@ fn newController() -> Controller {
         }
     };
 }
-fn loadController(c: mut Controller) -> Result!(bool, Label) {
-    let value(file) = assetBytes(caption("controllers/ascent.crs")) else error(e) {
-        diagnose(read e);
-        return err!(bool, Label)(caption("CANNOT LOAD ASCENT.CRS"));
+fn loadController(c: mut Controller, name: read ScriptName) -> Result!(bool, Label) {
+    if name.bytes[0usize] == 0u8 {
+        return ok!(bool, Label)(false);
     }
-    return compileController(mut c, move file);
+    let value(dir) = scriptDirectory() else error(e) {
+        diagnose(read e);
+        return err!(bool, Label)(caption("CONTROLLER DIRECTORY ERROR"));
+    }
+    let value(path) = join(dir.ptr, &name.bytes[0usize]) else error(e) {
+        diagnose(read e);
+        return err!(bool, Label)(caption("CONTROLLER PATH ERROR"));
+    }
+    let value(file) = loadBytes(read path) else error(e) {
+        puts(&name.bytes[0usize]);
+        diagnose(read e);
+        return err!(bool, Label)(caption("CANNOT LOAD SELECTED SCRIPT"));
+    }
+    return compileController(mut c, move file, read name);
 }
-fn compileController(c: mut Controller, file: Bytes) -> Result!(bool, Label) {
+fn compileController(c: mut Controller, file: Bytes, name: read ScriptName) -> Result!(
+    bool,
+    Label
+) {
     if c.state == null(*u8) {
         return err!(bool, Label)(caption("CONTROLLER ALLOCATION FAILED"));
     }
     let value(stopped) = stopController(mut c) else error(e) {
         return err!(bool, Label)(move e);
     }
-    if c.source.ptr == null(*u8) || c.source.size != file.size || compareBytes(
+    if !sameName(read c.name, read name) || c.source.ptr == null(*u8) || c.source.size != file.size || compareBytes(
         c.source.ptr,
         file.ptr,
         file.size
@@ -67,7 +84,13 @@ fn compileController(c: mut Controller, file: Bytes) -> Result!(bool, Label) {
             return err!(bool, Label)(caption("CONTROLLER RELEASE FAILED"));
         }
         c.source = move file;
-        c.compileError = ctlCompile(c.state, c.source.ptr, c.source.size);
+        c.name = name;
+        c.compileError = ctlCompile(
+            c.state,
+            c.source.ptr,
+            c.source.size,
+            &c.name.bytes[0usize]
+        );
     } else {
         drop file;
     }
@@ -85,7 +108,7 @@ fn queryAngle(context: *u8, tilt: f32) -> f32 {
 fn startController(
     c: mut Controller,
     w: read World,
-    sample: Flight,
+    sample: read Flight,
     table: mut Subscriptions
 ) -> Result!(bool, Label) {
     var problem: *u8 = ctlStart(c.state, &sample, &table, queryAngle, &w as *u8);
@@ -97,7 +120,7 @@ fn startController(
 fn invokeController(
     c: mut Controller,
     w: read World,
-    sample: Flight,
+    sample: read Flight,
     event: FlightEvent,
     handler: u64
 ) -> Result!(Request, Label) {
@@ -121,4 +144,20 @@ fn stopController(c: mut Controller) -> Result!(bool, Label) {
 }
 fn logController(reason: read Label) -> unit {
     puts(reason.text);
+}
+fn scriptName(name: *u8) -> ScriptName {
+    var result: ScriptName = uninit;
+    clear(&result as *u8, sizeof(ScriptName));
+    if errorText(&result.bytes[0usize], name, 64usize) >= 64usize {
+        trap;
+    }
+    return result;
+}
+fn sameName(a: read ScriptName, b: read ScriptName) -> bool {
+    return compareNames(&a.bytes[0usize], &b.bytes[0usize]) == 0i32;
+}
+fn emptyReadings() -> [PartInfo; 48] {
+    var readings: [PartInfo; 48] = uninit;
+    clear(&readings[0usize] as *u8, sizeof(PartInfo) * 48usize);
+    return readings;
 }

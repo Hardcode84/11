@@ -1,5 +1,7 @@
 const historySize: i32 = 16i32;
 record Editor {
+    staging: bool;
+    item: usize;
     tool: i32;
     selected: i32;
     count: i32;
@@ -19,6 +21,8 @@ fn startEditor() -> Editor {
     return ed;
 }
 fn resetTool(ed: mut Editor) -> unit {
+    ed.staging = false;
+    ed.item = 0usize;
     ed.tool = 0i32;
     ed.selected = -1i32;
     ed.twist = 0i32;
@@ -39,8 +43,11 @@ fn undo(game: mut Game) -> unit {
     }
     ed.used = ed.used - 1i32;
     game.plan = ed.history[((ed.start + ed.used) % historySize) as usize];
+    var staging: bool = ed.staging;
     resetTool(mut ed);
+    ed.staging = staging;
     rebuild(mut game);
+    reloadProgram(mut game.auto, read game.plan.script);
     game.notice = caption("UNDONE");
 }
 fn removeGroup(game: mut Game, row: i32) -> unit {
@@ -71,11 +78,13 @@ fn removeGroup(game: mut Game, row: i32) -> unit {
                 index = index + 1i32;
             }
         }
+        plan.schedule.rows[dst as usize] = original.schedule.rows[(i - 1i32) as usize];
         plan.items[dst as usize] = k;
         plan.mounts[dst as usize] = m;
         dst = dst + 1i32;
     }
     plan.n = dst;
+    compactStages(mut plan);
     rebuild(mut game);
     resetTool(mut game.ed);
 }
@@ -95,13 +104,18 @@ fn acceptGroup(game: mut Game, plan: read Design, row: i32) -> unit {
     }
 }
 fn tryGroup(game: mut Game, plan: read Design, row: i32) -> Result!(bool, Label) {
+    if !fitsVehicle(read plan) {
+        return err!(bool, Label)(caption("48 PART LIMIT"));
+    }
+    var candidate: Design = plan;
+    compactStages(mut candidate);
     var test: World = blankWorld();
-    var launch: Result!(bool, Label) = assemble(mut test, read plan);
+    var launch: Result!(bool, Label) = assemble(mut test, read candidate);
     if !test.fit.ok {
         return err!(bool, Label)(test.fit.data.error);
     }
     remember(mut game.ed, read game.plan);
-    game.plan = plan;
+    game.plan = candidate;
     game.w = test;
     game.launch = move launch;
     selectRow(mut game, row);
@@ -135,7 +149,10 @@ fn cycleGroup(game: mut Game, row: i32, action: u32) -> unit {
     var count: i32 = cycleCount(start, action);
     var first: i32 = count;
     while count != start {
-        plan.mounts[row as usize].count = count;
+        plan = game.plan;
+        var m: Mount = plan.mounts[row as usize];
+        m.count = count;
+        setMount(mut plan, row as usize, m);
         let value(accepted) = tryGroup(mut game, read plan, row) else error(problem) {
             game.notice = problem;
             count = cycleCount(count, action);

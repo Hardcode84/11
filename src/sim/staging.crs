@@ -1,29 +1,69 @@
+fn hasIgnition(w: read World) -> bool {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = read w.parts[i];
+        if p.activate != 0u32 && p.kind != chute {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn upcoming(w: mut World, group: u32, action: u32) -> unit {
+    if group <= w.completed {
+        return;
+    }
+    if w.next == 0u32 || group < w.next {
+        w.next = group;
+        w.actions = 0u32;
+    }
+    if group == w.next {
+        w.actions = w.actions | action;
+    }
+}
+fn activeEngine(w: read World, p: read Part) -> bool {
+    return p.lit || (
+        w.phase == padReady && p.activate == w.next && w.next != 0u32 && p.kind != chute
+    );
+}
 fn scan(w: mut World) -> unit {
     w.split = -1i32;
     w.engine = -1i32;
     w.boosters = 0i32;
     w.canopy = -1i32;
     w.thrustMax = 0f32;
+    w.next = 0u32;
+    w.actions = 0u32;
     var i: i32 = 0i32;
     while i < w.n {
         var p: read Part = read w.parts[i as usize];
         if p.body == 0i32 {
             if p.kind == ring {
                 w.split = i;
-                w.engine = -1i32;
-                w.thrustMax = 0f32;
-            }
-            if p.kind == motor || p.kind == vacuum {
-                w.engine = i;
             }
             if p.kind == solid {
                 w.boosters = w.boosters + 1i32;
             }
-            var spec: EngineSpec = engineSpec(p.kind);
-            w.thrustMax = w.thrustMax + spec.thrust as f32;
             if p.kind == chute {
                 w.canopy = i;
             }
+            var group: u32 = p.activate;
+            var kind: u32 = actionKind(p.kind, 0usize);
+            var detach: u32 = p.detach;
+            upcoming(mut w, group, kind);
+            upcoming(mut w, detach, actionRelease);
+        }
+        i = i + 1i32;
+    }
+    i = 0i32;
+    while i < w.n {
+        var part: read Part = read w.parts[i as usize];
+        if part.body == 0i32 && activeEngine(read w, read part) {
+            if liquid(part.kind) {
+                w.engine = i;
+            }
+            var spec: EngineSpec = engineSpec(part.kind);
+            w.thrustMax = w.thrustMax + spec.thrust as f32;
         }
         i = i + 1i32;
     }
@@ -85,68 +125,58 @@ fn release(w: mut World, kick: bool) -> unit {
         w.deployed = false;
     }
 }
-fn nextStage(w: read World) -> u32 {
-    if w.phase == padReady {
-        return stageIgnite;
+fn canStage(w: read World) -> bool {
+    if (w.actions & actionDeploy) != 0u32 {
+        var b: read Body = read w.bodies[0usize];
+        return altitude(read b) <= 6000f32 && speed(read b) <= 290f32;
     }
-    if w.phase == padIgnited {
-        return stageBurning;
-    }
-    if w.boosters > 0i32 {
-        return stageBoosters;
-    }
-    if w.split >= 0i32 {
-        return stageSeparate;
-    }
-    if w.canopy >= 0i32 && !w.deployed {
-        return stageDeploy;
-    }
-    return stageNone;
+    return w.next != 0u32;
 }
 fn stageVehicle(w: mut World) -> unit {
-    var next: u32 = nextStage(read w);
-    if next == stageBurning {
+    if w.next == 0u32 {
+        w.event = evNoStages;
         return;
     }
-    if next == stageIgnite {
+    if !canStage(read w) {
+        w.event = evChuteUnsafe;
+        return;
+    }
+    var actions: u32 = w.actions;
+    w.completed = w.next;
+    if w.phase == padReady {
         w.phase = padIgnited;
-        w.event = evIgnition;
-        return;
     }
-    if next == stageBoosters {
-        var i: i32 = 0i32;
-        while i < w.n {
-            var p: mut Part = mut w.parts[i as usize];
-            if p.body == 0i32 && p.kind == solid {
+    w.event = evIgnition;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: mut Part = mut w.parts[i];
+        if p.body == 0i32 {
+            if p.activate == w.completed && p.kind != chute {
+                p.lit = true;
+            }
+            if p.detach == w.completed {
                 p.fail = true;
             }
-            i = i + 1i32;
         }
-        release(mut w, true);
-        w.event = evBoostersClear;
-    } else if next == stageSeparate {
-        w.parts[w.split as usize].fail = true;
+        i = i + 1usize;
+    }
+    if (actions & actionRelease) != 0u32 {
         release(mut w, true);
         w.event = evSeparated;
-    } else if next == stageDeploy {
-        var b: read Body = read w.bodies[0usize];
-        if altitude(read b) > 6000f32 || speed(read b) > 290f32 {
-            w.event = evChuteUnsafe;
-            return;
-        }
+    } else {
+        scan(mut w);
+    }
+    if (actions & actionDeploy) != 0u32 {
         w.hold = 0i32;
         w.deployed = true;
-        w.throttle = 0f32;
         w.event = evDeployed;
-    } else {
-        w.event = evNoStages;
     }
 }
 fn boostersBurning(w: read World) -> bool {
     var i: i32 = 0i32;
     while i < w.n {
         var p: read Part = read w.parts[i as usize];
-        if p.body == 0i32 && p.kind == solid && p.fuel > 0f64 {
+        if p.body == 0i32 && p.kind == solid && p.lit && p.fuel > 0f64 {
             return true;
         }
         i = i + 1i32;
