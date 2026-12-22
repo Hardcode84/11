@@ -191,6 +191,8 @@ Crust generates resource cleanup for the trusted adapters. The adapters must kee
 
 ## Verification
 
+Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](docs/task-scheduling.md) for the test conditions and results.
+
 Run `make test` without a display. It runs the flight checks with the default pool and with one worker. Use the supplied ascent program. The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
 Run `make smoke` with a display. To repeat the test with one worker, run `./build/apsides --single-worker --smoke`. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.

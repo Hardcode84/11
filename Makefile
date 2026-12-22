@@ -96,13 +96,21 @@ test: all check-ownership check-layers
 	./build/apsides --test
 	./build/apsides --single-worker --test
 
+build/scheduling-bench: build/apsides benchmarks/scheduling.crs | build/controllers
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs benchmarks/scheduling.crs
+
+.PHONY: bench-scheduling
+bench-scheduling: build/scheduling-bench
+	./build/scheduling-bench --test
+	./build/scheduling-bench --single-worker --test
+
 .PHONY: smoke
 smoke: all
 	./build/apsides --smoke
 
 clean:
 	if test -L build/controllers; then unlink build/controllers; fi
-	rm -f build/apsides build/shaders/vert.spv build/shaders/frag.spv build/controller.o build/script-interface.crs $(addprefix build/,$(FIXTURES))
+	rm -f build/apsides build/scheduling-bench build/shaders/vert.spv build/shaders/frag.spv build/controller.o build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all
@@ -111,7 +119,7 @@ bundle: all
 	cp $(FIXTURES) build/apsides-linux-x86_64/tests/controllers/
 	cp -R controllers/. build/apsides-linux-x86_64/controllers/
 	cp build/apsides README.md build/apsides-linux-x86_64/
-	cp docs/vehicle-physics.md docs/flight-controllers.md build/apsides-linux-x86_64/docs/
+	cp docs/vehicle-physics.md docs/flight-controllers.md docs/task-scheduling.md build/apsides-linux-x86_64/docs/
 	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/
 	cp shaders/vert.spv shaders/frag.spv build/apsides-linux-x86_64/shaders/
 	tar -czf build/apsides-linux-x86_64.tar.gz -C build apsides-linux-x86_64
