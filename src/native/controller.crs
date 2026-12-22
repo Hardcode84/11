@@ -19,14 +19,29 @@ extern fn ctlCall(
 ) -> *u8 = "ctlCall";
 
 extern fn compareBytes(a: *u8, b: *u8, n: usize) -> i32 = "memcmp";
-resource Controller {
+record Controller {
     compileError: *u8;
     state: *u8;
-    source: Bytes;
+    source: *u8;
+    size: usize;
     name: ScriptName;
+    worker: *ScriptWorker;
 }
-opaque drop dropController;
-fn dropController(c: mut Controller) -> unit {
+opaque;
+resource Controllers {
+    slots: [Controller; 8];
+}
+opaque drop dropControllers;
+fn dropControllers(bank: mut Controllers) -> unit {
+    var i: usize = 0usize;
+    while i < maxScripts {
+        releaseSlot(mut bank, i);
+        i = i + 1usize;
+    }
+}
+fn releaseSlot(bank: mut Controllers, index: usize) -> unit {
+    var c: mut Controller = mut bank.slots[index];
+    destroyWorker(c.worker);
     if c.state != null(*u8) {
         if !ctlRelease(c.state) {
             puts("Cannot release flight controller");
@@ -34,22 +49,30 @@ fn dropController(c: mut Controller) -> unit {
         }
         free(c.state);
     }
+    free(c.source);
+    clear(&c as *u8, sizeof(Controller));
 }
-fn newController() -> Controller {
-    return make Controller {
-        compileError: null(*u8),
-        name: scriptName(""),
-        state: alloc(1usize, ctlSize()),
-        source: make Bytes {
-            ptr: null(*u8),
-            size: 0usize
-        }
+fn newControllers() -> Controllers {
+    var slots: [Controller; 8] = uninit;
+    clear(&slots[0usize] as *u8, sizeof(Controller) * maxScripts);
+    return make Controllers {
+        slots: slots
     };
 }
-fn loadController(c: mut Controller, name: read ScriptName) -> Result!(bool, Label) {
-    if name.bytes[0usize] == 0u8 {
-        return ok!(bool, Label)(false);
-    }
+fn blankSlots() -> [ScriptState; 8] {
+    var slots: [ScriptState; 8] = uninit;
+    clear(&slots[0usize] as *u8, sizeof(ScriptState) * maxScripts);
+    return slots;
+}
+fn emptyRequest() -> Request {
+    var request: Request = uninit;
+    clear(&request as *u8, sizeof(Request));
+    return request;
+}
+fn loadController(bank: mut Controllers, index: usize, name: read ScriptName) -> Result!(
+    bool,
+    Label
+) {
     let value(dir) = scriptDirectory() else error(e) {
         diagnose(read e);
         return err!(bool, Label)(caption("CONTROLLER DIRECTORY ERROR"));
@@ -63,31 +86,35 @@ fn loadController(c: mut Controller, name: read ScriptName) -> Result!(bool, Lab
         diagnose(read e);
         return err!(bool, Label)(caption("CANNOT LOAD SELECTED SCRIPT"));
     }
-    return compileController(mut c, move file, read name);
+    return compileController(mut bank, index, move file, read name);
 }
-fn compileController(c: mut Controller, file: Bytes, name: read ScriptName) -> Result!(
-    bool,
-    Label
-) {
+fn compileController(
+    bank: mut Controllers,
+    index: usize,
+    file: Bytes,
+    name: read ScriptName
+) -> Result!(bool, Label) {
+    var c: mut Controller = mut bank.slots[index];
+    if c.state == null(*u8) {
+        c.state = alloc(1usize, ctlSize());
+    }
     if c.state == null(*u8) {
         return err!(bool, Label)(caption("CONTROLLER ALLOCATION FAILED"));
     }
-    let value(stopped) = stopController(mut c) else error(e) {
-        return err!(bool, Label)(move e);
-    }
-    if !sameName(read c.name, read name) || c.source.ptr == null(*u8) || c.source.size != file.size || compareBytes(
-        c.source.ptr,
+    if !sameName(read c.name, read name) || c.source == null(*u8) || c.size != file.size || compareBytes(
+        c.source,
         file.ptr,
         file.size
     ) != 0i32 {
         if !ctlRelease(c.state) {
             return err!(bool, Label)(caption("CONTROLLER RELEASE FAILED"));
         }
-        c.source = move file;
+        free(c.source);
+        c.source = file.ptr;
+        c.size = file.size;
+        file.ptr = null(*u8);
         c.name = name;
-        c.compileError = ctlCompile(c.state, c.source.ptr, c.source.size, &c.name);
-    } else {
-        drop file;
+        c.compileError = ctlCompile(c.state, c.source, c.size, &c.name);
     }
     if c.compileError != null(*u8) {
         return err!(bool, Label)(caption(c.compileError));
@@ -101,14 +128,22 @@ fn queryAngle(context: *u8, tilt: f32) -> f32 {
     return atan2_64(norm(target.x, target.z), target.y) as f32;
 }
 fn startController(
-    c: mut Controller,
+    bank: mut Controllers,
+    index: usize,
     w: read World,
     sample: read Flight,
     table: mut Subscriptions
 ) -> Result!(bool, Label) {
+    var c: mut Controller = mut bank.slots[index];
     var problem: *u8 = ctlStart(c.state, &sample, &table, queryAngle, &w as *u8);
     if problem != null(*u8) {
         return err!(bool, Label)(caption(problem));
+    }
+    if index != 0usize {
+        let value(worker) = createWorker(mut c) else error(e) {
+            diagnose(read e);
+            return err!(bool, Label)(caption("CONTROLLER THREAD ERROR"));
+        }
     }
     return ok!(bool, Label)(true);
 }
@@ -126,12 +161,10 @@ fn invokeController(
     }
     return ok!(Request, Label)(request);
 }
-fn emptyTable() -> Subscriptions {
-    var table: Subscriptions = uninit;
-    clear(&table as *u8, sizeof(Subscriptions));
-    return table;
-}
-fn stopController(c: mut Controller) -> Result!(bool, Label) {
+fn stopController(bank: mut Controllers, index: usize) -> Result!(bool, Label) {
+    var c: mut Controller = mut bank.slots[index];
+    destroyWorker(c.worker);
+    c.worker = null(*ScriptWorker);
     if c.state != null(*u8) && !ctlStop(c.state) {
         return err!(bool, Label)(caption("CONTROLLER RELEASE FAILED"));
     }
@@ -155,4 +188,10 @@ fn emptyReadings() -> [PartInfo; 48] {
     var readings: [PartInfo; 48] = uninit;
     clear(&readings[0usize] as *u8, sizeof(PartInfo) * 48usize);
     return readings;
+}
+fn setProblem(slot: mut ScriptState, problem: Label) -> unit {
+    errorText(&slot.problem[0usize], problem.text, 640usize);
+}
+fn scriptProblem(slot: read ScriptState) -> Label {
+    return caption(&slot.problem[0usize]);
 }

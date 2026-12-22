@@ -32,102 +32,120 @@ fn measurements(w: read World, step: u64) -> Flight {
         parts: partReadings(read w)
     };
 }
-fn clearGuidance(game: mut Game) -> unit {
-    game.w.emptyCount = 0usize;
-    game.auto.steering = false;
+fn conflict(a: read Request, b: read Request) -> bool {
+    return (a.steer && b.steer && a.tilt != b.tilt) || (
+        a.throttle && b.throttle && a.power != b.power
+    );
+}
+fn rejectConflicts(auto: mut Autopilot) -> unit {
+    var rejected: u32 = 0u32;
+    var i: usize = 0usize;
+    while i < auto.count {
+        if auto.slots[i].status == scriptOn {
+            var j: usize = i + 1usize;
+            while j < auto.count {
+                if auto.slots[j].status == scriptOn && conflict(
+                    read auto.slots[i].pending,
+                    read auto.slots[j].pending
+                ) {
+                    rejected = rejected | (1u32 << i as u32) | (1u32 << j as u32);
+                }
+                j = j + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < auto.count {
+        if (rejected & (1u32 << i as u32)) != 0u32 {
+            auto.slots[i].status = scriptConflict;
+            auto.slots[i].steering = false;
+        }
+        i = i + 1usize;
+    }
+}
+fn acceptedCommands(auto: mut Autopilot) -> Request {
+    var result: Request = emptyRequest();
+    var i: usize = 0usize;
+    while i < auto.count {
+        var slot: mut ScriptState = mut auto.slots[i];
+        i = i + 1usize;
+        if slot.status != scriptOn {
+            continue;
+        }
+        var r: Request = slot.pending;
+        if r.stage != 0u32 {
+            result.stage = r.stage;
+        }
+        if r.steer {
+            result.steer = true;
+            result.tilt = r.tilt;
+        }
+        if r.throttle {
+            result.throttle = true;
+            result.power = r.power;
+        }
+        if r.disengage {
+            slot.status = scriptOff;
+            slot.steering = false;
+            result.disengage = true;
+            result.cutoff = result.cutoff || r.cutoff;
+        }
+    }
+    if result.steer || result.stage != 0u32 {
+        i = 0usize;
+        while i < auto.count {
+            auto.slots[i].steering = auto.slots[i].status == scriptOn && auto.slots[i].pending.steer;
+            i = i + 1usize;
+        }
+    }
+    return result;
 }
 fn applyRequest(game: mut Game, request: read Request, sample: read Flight) -> unit {
     if request.stage != 0u32 {
         stageVehicle(mut game.w);
-        game.auto.steering = false;
     }
     if request.steer {
         game.auto.tilt = request.tilt;
-        game.auto.steering = true;
     }
     if request.throttle {
         game.w.throttle = request.power;
     }
-    if request.disengage {
-        game.w.pilot = false;
-        clearGuidance(mut game);
+    if request.cutoff {
+        game.w.event = evCut;
+        if !sample.hasFuel {
+            game.w.event = evEmptyTank;
+        } else if sample.periapsis > airTop && sample.apoapsis > 0f32 {
+            game.w.event = evOrbit;
+        }
+    } else if request.disengage && !game.w.pilot {
         game.w.event = evManual;
-        if request.cutoff {
-            game.w.throttle = 0f32;
-            game.w.event = evCut;
-            if !sample.hasFuel {
-                game.w.event = evEmptyTank;
-            } else if sample.periapsis > airTop && sample.apoapsis > 0f32 {
-                game.w.event = evOrbit;
-            }
-        }
     }
 }
-fn deliver(game: mut Game, event: FlightEvent) -> Result!(bool, Label) {
-    var i: usize = 0usize;
-    var step: u64 = game.w.ticks + 1u64;
-    while i < game.auto.subscriptions.count && game.w.pilot {
-        var item: Subscription = game.auto.subscriptions.entries[i];
-        i = i + 1usize;
-        if item.kind != event.kind || (item.kind == 0u32 && step % item.period as u64 != 0u64) {
-            continue;
-        }
-        var sample: Flight = measurements(read game.w, step);
-        let value(request) = invokeController(
-            mut game.auto.controller,
-            read game.w,
-            read sample,
-            event,
-            item.handler
-        ) else error(e) {
-            return err!(bool, Label)(move e);
-        }
-        applyRequest(mut game, read request, read sample);
-    }
-    return ok!(bool, Label)(true);
-}
-fn runController(game: mut Game) -> Result!(bool, Label) {
-    var stage: u32 = game.w.completed;
-    var count: usize = game.w.emptyCount;
+fn runControllers(game: mut Game) -> unit {
+    var sample: Flight = measurements(read game.w, game.w.ticks + 1u64);
+    collectScripts(mut game.auto, read game.w, read sample);
     game.w.emptyCount = 0usize;
     var i: usize = 0usize;
-    while i < count && game.w.pilot {
-        var source: i32 = game.w.emptied[i];
-        var event: FlightEvent = make FlightEvent {
-            kind: FUEL_EMPTY,
-            stage: stage,
-            part: source,
-            engine: game.w.parts[source as usize].consumer
-        };
-        let value(sent) = deliver(mut game, event) else error(e) {
-            return err!(bool, Label)(move e);
+    while i < game.auto.count {
+        if game.auto.slots[i].status == scriptTrapped && game.auto.slots[i].subscriptions.count != 0usize {
+            var message: Label = scriptProblem(read game.auto.slots[i]);
+            logController(read message);
+            stopScript(mut game.auto, i);
         }
         i = i + 1usize;
     }
-    return deliver(
-        mut game,
-        make FlightEvent {
-            kind: 0u32,
-            stage: 0u32,
-            part: -1i32,
-            engine: -1i32
-        }
-    );
+    rejectConflicts(mut game.auto);
+    var commands: Request = acceptedCommands(mut game.auto);
+    updatePilot(mut game);
+    applyRequest(mut game, read commands, read sample);
 }
 fn flightBatch(game: mut Game, left: i32) -> Result!(i32, Label) {
     if !game.w.pilot {
         return advanceBatch(mut game.w, left);
     }
     game.w.command = zero();
-    let value(sent) = runController(mut game) else error(e) {
-        controllerFault(mut game, e);
-        game.paused = true;
-        game.w.throttle = 0f32;
-        game.warp = 0i32;
-        game.actual = 0f32;
-        game.backlog = 0u64;
-        return ok!(i32, Label)(0i32);
-    }
+    runControllers(mut game);
     if game.auto.steering {
         var target: Vec = courseTarget(read game.w, game.auto.tilt);
         pointNose(mut game.w, target);

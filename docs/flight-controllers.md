@@ -1,10 +1,15 @@
 # Crust flight controllers
 
-## Select a program
+## Assign scripts
 
-The preset selects `controllers/ascent.crs`. A new vehicle starts in **Manual** mode. The vehicle file stores the relative path of the program and the stage assignments.
+The preset uses `controllers/ascent.crs`. A new vehicle starts in **Manual** mode. Assign up to eight different files. The vehicle file stores the relative paths in slot order and the stage assignments.
 
-In the assembly bay, press **G** or click **Script**. The **Current** mark shows the program on the vehicle. Click a folder to open or close it. Click a file to see its path. Click **Select** or press **Enter** to use the file. Press **Esc** to cancel. Select **Manual** or press **Shift+G** for manual control.
+1. In the assembly bay, press **G** or click **Script**.
+2. Click a folder to open or close it. Click a file to see its path.
+3. Press **Space** to add the file to the list or to remove it. You can also click **Add** or **Remove**. To clear the list, highlight **Manual** and press **Space**.
+4. Check the slot numbers. Press **Enter** to apply the edited list or **Esc** to cancel. Use **U** in the bay to undo the last change.
+
+To replace the list with one file, highlight that file and click **Use only** before you edit the list. To remove all scripts immediately, press **Shift+G**.
 
 Use the mouse wheel to scroll. Use **Up**, **Down**, **Page Up** and **Page Down** to move the selection. Press **Right** to open a folder or go to its first item. Press **Left** to close a folder or go to its parent. Press **R** to read the directory again.
 
@@ -18,7 +23,7 @@ Keep the program in `controllers/` or a subdirectory, for example `controllers/c
 4. Press **Enter** to go to the pad. Press **Space** for the first stage.
 5. Press **M** to see the orbit. Check the periapsis at cutoff.
 
-The game reads the selected file on selection, on return to the bay and before transfer to the pad. It reuses the compiled module when the name and file contents are the same. Flight and map views use the same instance. **R** on the pause screen starts a new instance of the same revision. Return to the bay to load edits. Manual mode skips initialization.
+The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. The flight and map views share the same set of instances. **R** on the pause screen starts a new instance of each loaded revision. Return to the bay to load edits. Manual mode skips initialization.
 
 Use only local scripts that you trust. The JIT limits access to host data. It cannot guarantee progress or limit the time to compile a program.
 
@@ -54,11 +59,15 @@ Register one to 32 subscriptions during initialization. Give `eachNthTick` a han
 
 Step 1 starts after the first stage command. Each step takes 1/60 s of simulation time. The step number advances during a low-thrust pad hold. Mission time starts at liftoff. Pause stops the simulation. Time acceleration preserves every scheduled call.
 
-**G** switches automatic control on or off. Steering, throttle changes, SAS selection and manual staging in flight cancel automatic control. The game clears the steering target. On re-engagement, the program keeps its global data and its original tick schedule. The game skips missed calls and events. Use the current part data to check the vehicle when you engage the program again.
+On the pad, in flight or on the map, click a script row or press its number key (**1** to **8**). You can do this while paused. Move the pointer over a row to see the file path. **Off** stops callbacks. The script keeps its global data and its original tick schedule. When you switch it on again, the game skips missed calls and events.
+
+Press **G** during flight to switch all active scripts off. If all scripts are off, **G** switches on all available scripts. Steering, throttle changes, SAS selection and manual staging in flight switch off all active scripts and clear the steering target.
 
 The game records each empty fuel source during the physics step. A tank can become empty while a second tank still supplies the same engine. Two motors that run out of fuel together cause two events. Released parts cannot cause new events.
 
-At the start of the next step, the game sends the events in time order. For simultaneous events, it uses part index order. It calls the handlers for each event in registration order. Each handler gets the original event and the latest vehicle data. If a handler releases both motors, the next handler can still identify both sources. The game runs the periodic handlers last. It then calculates the motion for the step.
+At the start of the next step, each active script receives the same vehicle measurements. Scripts with scheduled work run in parallel. Each has a private instance, global variables, input records, subscriptions and poll allowance. A script has access only to its own data and the supplied interface.
+
+Within each script, the game sends events in time order. For simultaneous events, it uses part index order. It calls handlers in registration order. Each handler receives a fresh copy of the original event. Periodic handlers run last. If a handler requests a stage change, later handlers in that script see the predicted vehicle after the change. Other scripts see the original vehicle until the game accepts and applies the commands.
 
 ## Inputs
 
@@ -93,24 +102,32 @@ Before you advance a stage, compare `e -> stage` with `flight.stage`. If they di
 | `stage()` | Activate the next group from the assembly bay. Use this command in an event or periodic handler. An absent or unsafe group causes a script error. |
 | `steer(tilt)` | Set the tilt from local vertical toward the selected course. Use an `f32` in radians from −π to π. |
 | `throttle(power)` | Set liquid engine power. Use an `f32` from 0 to 1. |
-| `cutoff()` | Set liquid thrust to zero and return control to the pilot. |
-| `disengage()` | Return control to the pilot at the current throttle. |
+| `cutoff()` | Request zero throttle and switch this script off. |
+| `disengage()` | Switch this script off and keep the current throttle. |
 
-Use `steer` and `throttle` only in periodic handlers. The game keeps both settings between updates. It calculates the attitude command each step. A stage command clears the steering target. A step permits one stage command, one throttle setting and one steering setting. A second write to the same control causes an error. Use a stop command alone. It ends dispatch for the step. The pilot gives the first stage command. The supplied programs leave parachute deployment to the pilot.
+Use `steer` and `throttle` only in periodic handlers. Each script can request one stage change, one throttle setting and one steering setting per step. A second write by that script to the same control causes an error. Use a stop command alone. It ends dispatch for that script. The pilot gives the first stage command. The supplied programs leave parachute deployment to the pilot.
 
 Use `sqrt(x)`, `atan2(y, x)` and `pointing_error(tilt)` with `f32` arguments. They return an `f32`. The angles are in radians. The pointing error is the angle between the nose and the requested direction.
 
+## Simultaneous commands
+
+The game collects the commands from all scripts before it changes the vehicle. It checks all pairs of scripts for differences in throttle or steering. Equal values are compatible. A cutoff requests zero throttle. All requests for the next stage refer to the same group. The game activates that group once.
+
+If two scripts request different values for the same control, both show **Conflict**. The game discards all commands from each script in the conflict. For example, if one script requests separation and 40 percent throttle and another requests 80 percent throttle, the vehicle keeps its stage and throttle. A third script can still steer. Press the number key of one of the stopped scripts to start its callbacks again.
+
+The game applies the accepted stage command first. It then applies steering and throttle. The throttle stays at the last accepted setting until a new command changes it. The steering target stays active while a script that supplied it remains on. A stage change clears the old target.
+
 ## Errors
 
-The display shows the file, line, byte column, phase and reason for a script error. The console gives the full message. If compilation or initialization fails, use manual control on the pad. Return to the bay to load a corrected file.
+Move the pointer over a failed script to see its diagnostic. The console gives the full message. A load or compilation error prevents that script from starting. Return to the bay to load a corrected file.
 
-A handler must finish before the game accepts its commands. A trap, invalid command or exhausted poll allowance stops the controller. A release from an earlier successful handler remains in effect. The game clears steering, cuts liquid thrust, sets normal time and pauses. Press **Esc** to continue manually. Solid boosters continue to burn when you resume.
+A trap, an invalid command or an exhausted poll allowance gives the script the status **Trapped**. The game discards all its commands for this step before it checks for conflicts. This includes commands from earlier handlers in the step. The game destroys the instance. You cannot switch it on again during this flight. Other scripts and the simulation continue at the selected speed. Retry starts a new flight.
 
-The instance has a 64 KiB arena and 64 call frames. Initialization has an allowance of 8,192 polls. All handlers in one step share 2,048 polls. The JIT polls at function entries, backward branches and after imports. The poll allowance gives no time guarantee.
+The instance has a 64 KiB arena and 64 call frames. Initialization has an allowance of 8,192 polls. All handlers of one script share 2,048 polls per step. The JIT polls at function entries, backward branches and after imports. The poll allowance gives no time guarantee.
 
 ## Host contract and verification
 
-The game owns the controller resource. The physics state and saved vehicle contain no JIT handles. The host retains the compiled module, source and callback data for the required lifetimes. It destroys the instance before it releases the module. Each script arena has an additional 4,096 bytes of private padding. Host transfers stay within the logical size.
+The game owns the controllers. The simulation thread runs the first script with scheduled work. Other scripts with scheduled work use SDL worker threads. The simulation thread waits for all results before it checks commands. The game stops and joins each worker before it releases the associated instance. The physics state and saved vehicle contain no JIT handles. The host retains the compiled module, source and callback data for the required lifetimes. It destroys the instance before it releases the module. Each script arena has an additional 4,096 bytes of private padding. Host transfers stay within the logical size.
 
 The build embeds the interface, telemetry records and stage constants. The host and script use the same record declarations. The adapter checks input sizes and alignments. It writes the named inputs again before each handler. A script can change its input bytes through an alias. The host checks requests against its own measurements.
 

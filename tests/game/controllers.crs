@@ -16,28 +16,32 @@ fn scriptFixture(path: Label) -> Game {
     return move game;
 }
 fn installTestProgram(game: mut Game, file: Bytes) -> unit {
-    game.auto.program = compileController(
-        mut game.auto.controller,
-        move file,
-        read game.plan.script
+    game.auto.count = game.plan.scripts.count;
+    setProgram(
+        mut game.auto.slots[0usize],
+        compileController(
+            mut game.auto.controllers,
+            0usize,
+            move file,
+            read game.plan.scripts.names[0usize]
+        )
     );
-    showProgramStatus(mut game.auto);
     startOnPad(mut game);
 }
 fn checkRejectedProgram(source: Label, reason: Label) -> unit {
     var game: Game = scriptedFlight(source);
     expect(
-        game.mode == inFlight && game.w.phase == padReady && !game.w.pilot && game.auto.subscriptions.count == 0usize,
+        game.mode == inFlight && game.w.phase == padReady && !game.w.pilot && game.auto.slots[
+            0usize
+        ].subscriptions.count == 0usize,
         "Reject the complete registration table"
     );
     expect(
-        character(read game.auto.scriptError, 0usize) != 0u8,
+        game.auto.slots[0usize].problem[0usize] != 0u8,
         "Report the controller failure"
     );
-    expect(
-        hasReason(read game.auto.scriptError, read reason),
-        "Report the failing phase and reason"
-    );
+    var message: Label = scriptProblem(read game.auto.slots[0usize]);
+    expect(hasReason(read message, read reason), "Report the failing phase and reason");
     dispatch(mut game, press(actGuidance));
     dispatch(mut game, press(actStage));
     requireSuccess(simulate(mut game, 2i32));
@@ -130,21 +134,23 @@ fn checkScriptFault(source: Label, reason: Label) -> unit {
     game.warp = 3i32;
     requireSuccess(simulate(mut game, 600i32));
     expect(
-        game.paused && game.w.ticks == 0u64 && game.warp == 0i32 && !game.w.pilot,
-        "Fault stops the batch before integration"
+        !game.paused && game.w.ticks == 600u64 && game.warp == 3i32 && !game.w.pilot,
+        "A script fault leaves the flight and warp running"
     );
     expect(
-        game.w.throttle == 0f32 && !game.auto.steering && game.auto.subscriptions.count == 0usize,
+        game.w.throttle == 1f32 && !game.auto.steering && game.auto.slots[0usize].subscriptions.count == 0usize,
         "Discard pending controls and retire the script"
     );
+    var message: Label = scriptProblem(read game.auto.slots[0usize]);
+    expect(hasReason(read message, read reason), "Keep the handler failure location");
+    dispatch(mut game, press(actGuidance));
     expect(
-        hasReason(read game.auto.scriptError, read reason),
-        "Keep the handler failure location"
+        !game.w.pilot && game.auto.slots[0usize].status == scriptTrapped,
+        "Trap locks out the script until retry"
     );
-    dispatch(mut game, press(actPause));
     dispatch(mut game, press(actFull));
     requireSuccess(simulate(mut game, 1i32));
-    expect(game.w.ticks == 1u64 && !game.w.pilot, "Manual recovery after a trap");
+    expect(game.w.ticks == 601u64 && !game.w.pilot, "Manual recovery after a trap");
 }
 fn checkScriptFaults() -> unit {
     checkScriptFault(
@@ -193,7 +199,7 @@ fn checkTankEvents() -> unit {
     quickAdd(mut game, tank);
     quickAdd(mut game, tank);
     quickAdd(mut game, motor);
-    game.plan.script = scriptName("tanks.crs");
+    game.plan.scripts = singleScript(scriptName("tanks.crs"));
     let value(file) = assetBytes(caption("tests/controllers/tanks.crs")) else error(e) {
         diagnose(read e);
         trap;
@@ -241,8 +247,10 @@ fn checkDepletion() -> unit {
     dispatch(mut other, press(actStage));
     requireSuccess(simulate(mut other, 3600i32));
     expect(
-        other.paused && other.w.nb == 3i32 && other.w.boosters == 0i32 && other.w.ticks == 3522u64,
-        "Keep the first release after a second handler fails"
+        !other.paused && other.w.nb == 1i32 && other.w.boosters == 2i32 && other.w.ticks == 3600u64 && other.auto.slots[
+            0usize
+        ].status == scriptTrapped,
+        "Discard the first release after a second handler fails"
     );
 }
 fn checkWarpController() -> unit {
@@ -275,7 +283,7 @@ fn checkControllerPad() -> unit {
     dispatch(mut game, press(actNew));
     quickAdd(mut game, tank);
     quickAdd(mut game, motor);
-    game.plan.script = scriptName("test.crs");
+    game.plan.scripts = singleScript(scriptName("test.crs"));
     startTestScript(
         mut game,
         caption(
@@ -367,11 +375,14 @@ fn checkTelemetryLayout() -> unit {
         offsetof(PartInfo, lit),
         offsetof(PartInfo, attached)
     };
-    expect(game.auto.subscriptions.count == 32usize, "Register each input field offset");
+    expect(
+        game.auto.slots[0usize].subscriptions.count == 32usize,
+        "Register each input field offset"
+    );
     var i: usize = 0usize;
-    while i < game.auto.subscriptions.count {
+    while i < game.auto.slots[0usize].subscriptions.count {
         expect(
-            game.auto.subscriptions.entries[i].period == offsets[i] as u32 + 1u32,
+            game.auto.slots[0usize].subscriptions.entries[i].period == offsets[i] as u32 + 1u32,
             "Host and script input field offsets agree"
         );
         i = i + 1usize;

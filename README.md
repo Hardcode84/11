@@ -33,17 +33,20 @@ On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Versi
 
 The cyan line shows the predicted path with gravity alone. Thrust and drag change this path. The blue dashed lines show the paths of released parts. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
-## Program the flight controller
+## Assign flight scripts
 
-The preset uses [controllers/ascent.crs](controllers/ascent.crs) for guidance and staging. Select [controllers/staging.crs](controllers/staging.crs) for automatic separation alone. The [soft start example](controllers/custom/soft-start.crs) increases the throttle from half to full in two seconds. It then gives you control.
+The preset uses [ascent.crs](controllers/ascent.crs) for guidance and staging. To try two independent scripts, use [staging.crs](controllers/staging.crs) for separation and [soft-start.crs](controllers/custom/soft-start.crs) for throttle. The second script increases the throttle from half to full in two seconds and then switches itself off.
 
-Put your own `.crs` file in `controllers/` or one of its subdirectories. In the bay, press **G** or click **Script**. Click a folder to open it. Click a file and then **Select**. Press **Esc** to cancel. Press **Shift+G** to select **Manual** immediately.
+1. Put your own `.crs` files in `controllers/` or its subdirectories.
+2. In the bay, press **G** or click **Script**. Click a folder to open it.
+3. Highlight a file. Press **Space** or click **Add** to assign it. Use **Remove** to remove an assignment. The picker shows the number of each assigned script.
+4. Press **Enter** to apply the list or **Esc** to cancel. To use one file alone, highlight it and click **Use only** before you edit the list. Press **Shift+G** for manual control.
 
-Edit the selected file in the source tree or the extracted package. Return to the bay and press **Enter** to load the changes. Retry starts a fresh instance of the same script revision.
+Assign up to eight scripts. On the pad, in flight or on the map, press **1** to **8** or click a script row to switch that script on or off. Each script has private data. The game calls its handlers only while the script is on.
 
-The game runs the selected program once at the top level on the pad. Register handlers with `eachNthTick` and `onEvent`. The [flight controller guide](docs/flight-controllers.md) gives an example, the measurements and the commands.
+If scripts request different values for one control in the same step, the game rejects all commands from those scripts and shows **Conflict**. You can switch them on again. A trap disables the failed script for the rest of the flight. The other scripts continue.
 
-If the script fails to load, you can launch manually. A script error during flight pauses the game and cuts liquid thrust. Press **Esc** to continue manually.
+Edit the files in the source tree or the extracted package. Return to the bay to load changes. Retry starts fresh instances of the same revisions. See the [flight controller guide](docs/flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
 
 ## Assemble a vehicle
 
@@ -80,7 +83,7 @@ Use the side of a tank on the bottom stage for boosters and fins. Move the point
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
 | [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
 | C or R | Start a new vehicle or restore the preset |
-| S or L | Save or load the vehicle, mounts, stage assignments, program path and launch direction in the SDL preferences directory |
+| S or L | Save or load the vehicle, mounts, stage assignments, script paths and launch direction in the SDL preferences directory |
 | V | Switch between the vehicle list and the stage list |
 | G or Shift+G | Open the script picker or select manual control |
 | Enter or Space | Move the vehicle to the launch pad |
@@ -113,7 +116,8 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | T | Switch the stability assist system (SAS) on or off. SAS holds the attitude when you release the steering keys. |
 | Hold F | Temporarily reverse the SAS setting during manual flight |
 | Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
-| G | Switch the selected program on or off |
+| 1 to 8 | Switch one script on or off |
+| G | Switch all active scripts off. If all scripts are off, switch on all available scripts. |
 | M | Switch between the vehicle and the orbital map |
 | Hold Tab | Show flight data and key controls. On the map, also show the color key. |
 | Right drag or mouse wheel | Rotate the view or change the zoom |
@@ -168,13 +172,13 @@ Run `make check-layers` to check the source dependencies. The compiler checks th
 
 The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
-The game owns the controller and its source. Each pad entry with a selected program creates a new script instance. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
+The game owns the script instances, their sources and their worker threads. Each pad entry creates one instance for each assigned file. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
 
 Crust generates resource cleanup for the trusted adapters. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
 
 ## Verification
 
-Run `make test` without a display. Use the supplied ascent program. The controller checks include program selection, registration errors, fuel events for individual sources, poll limits, manual recovery, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+Run `make test` without a display. Use the supplied ascent program. The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
 Run `make smoke` with a display. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 
@@ -197,4 +201,4 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs` and `swap.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.
+The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs` `swap.crs` and `workers.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.

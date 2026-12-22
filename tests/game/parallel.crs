@@ -1,0 +1,306 @@
+fn installProgram(game: mut Game, index: usize, source: Label) -> unit {
+    setProgram(
+        mut game.auto.slots[index],
+        compileController(
+            mut game.auto.controllers,
+            index,
+            testSource(read source),
+            read game.plan.scripts.names[index]
+        )
+    );
+}
+fn checkParallelScripts() -> unit {
+    var game: Game = newGame();
+    game.plan.scripts.names[1usize] = scriptName("second.crs");
+    game.plan.scripts.names[2usize] = scriptName("third.crs");
+    game.plan.scripts.count = 3usize;
+    game.auto.count = 3usize;
+    installProgram(
+        mut game,
+        0usize,
+        caption(
+            "var n:i32=0i32; fn f()->unit{n=n+1i32; if n==1i32 {stage();throttle(0.25f32);} else {throttle(0.5f32);}} eachNthTick(1u32,f);"
+        )
+    );
+    installProgram(
+        mut game,
+        1usize,
+        caption(
+            "var n:i32=5i32; fn f()->unit{n=n+1i32; if n!=6i32 || flight.stage!=1u32 {trap;} throttle(0.75f32);} eachNthTick(1u32,f);"
+        )
+    );
+    installProgram(
+        mut game,
+        2usize,
+        caption(
+            "fn f()->unit{if flight.stage!=1u32 {trap;} steer(0.25f32);} eachNthTick(1u32,f);"
+        )
+    );
+    startOnPad(mut game);
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.auto.slots[0usize].status == scriptConflict && game.auto.slots[1usize].status == scriptConflict,
+        "Disable both conflicting scripts"
+    );
+    expect(
+        game.w.nb == 1i32 && game.w.throttle == 1f32 && game.auto.steering && game.auto.tilt == 0.25f32,
+        "Reject all commands from conflicting scripts and keep independent steering"
+    );
+    toggleScript(mut game, 0usize);
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.w.throttle == 0.5f32 && game.auto.slots[1usize].status == scriptConflict,
+        "Resume only the selected script with its own globals"
+    );
+}
+fn checkPilotPanel() -> unit {
+    var game: Game = newGame();
+    var h: InputState = newInput();
+    var view: ViewState = startViews();
+    handleKey(mut game, mut view, read h, keyG);
+    clickScript(mut game, mut view, scriptName("staging.crs"));
+    clickAt(mut game, mut view, 409f32, 663f32);
+    expect(
+        game.picker.draft.count == 2usize && game.plan.scripts.count == 1usize,
+        "Keep assignments private until confirmation"
+    );
+    handleKey(mut game, mut view, read h, keyEscape);
+    expect(
+        game.plan.scripts.count == 1usize && game.ed.used == 0i32,
+        "Cancel multiple script selection"
+    );
+    handleKey(mut game, mut view, read h, keyG);
+    clickScript(mut game, mut view, scriptName("staging.crs"));
+    handleKey(mut game, mut view, read h, keySpace);
+    handleKey(mut game, mut view, read h, keyR);
+    handleKey(mut game, mut view, read h, keyEnter);
+    var restored: Design = blankDesign();
+    expect(
+        game.plan.scripts.count == 2usize && decoded(
+            decode(mut restored, encode(read game.plan))
+        ) && sameScripts(read restored.scripts, read game.plan.scripts),
+        "Save all assigned scripts in slot order"
+    );
+    game.plan = restored;
+    handleKey(mut game, mut view, read h, keyEnter);
+    expect(
+        game.auto.count == 2usize && game.auto.slots[1usize].status == scriptOn,
+        "Start both files on the pad"
+    );
+    handleKey(mut game, mut view, read h, keySpace);
+    requireSuccess(simulate(mut game, 10i32));
+    handleKey(mut game, mut view, read h, keyM);
+    handleKey(mut game, mut view, read h, keyOne);
+    expect(
+        game.w.pilot && !game.auto.steering && game.auto.slots[1usize].status == scriptOn,
+        "Stop one steering script in orbit view"
+    );
+    var row: Rect = scriptBounds(2usize, 0usize);
+    clickAt(mut game, mut view, row.x + 28f32, row.y + 10f32);
+    requireSuccess(simulate(mut game, 3513i32));
+    expect(
+        game.w.completed == 2u32 && game.w.nb == 3i32 && game.auto.slots[0usize].status == scriptOn && game.auto.slots[
+            1usize
+        ].status == scriptOn,
+        "Matching stage requests activate one group"
+    );
+    dispatch(mut game, press(actReturnToBay));
+    handleKey(mut game, mut view, read h, keyG);
+    handleKey(mut game, mut view, read h, keySpace);
+    handleKey(mut game, mut view, read h, keyEnter);
+    expect(
+        game.plan.scripts.count == 1usize && game.auto.count == 1usize,
+        "Remove one file"
+    );
+    handleKey(mut game, mut view, read h, keyU);
+    expect(
+        sameScripts(read game.plan.scripts, read restored.scripts),
+        "Undo the group edit"
+    );
+}
+fn checkTrapIsolation() -> unit {
+    var game: Game = newGame();
+    game.plan.scripts.names[1usize] = scriptName("fault.crs");
+    game.plan.scripts.names[2usize] = scriptName("init.crs");
+    game.plan.scripts.count = 3usize;
+    game.auto.count = 3usize;
+    installProgram(
+        mut game,
+        0usize,
+        caption(
+            "var n:i32=0i32; fn f()->unit{n=n+1i32;throttle(n as f32 * 0.125f32);} eachNthTick(1u32,f);"
+        )
+    );
+    installProgram(
+        mut game,
+        1usize,
+        caption(
+            "fn f()->unit{throttle(0.75f32);stage();} fn g()->unit{trap;} eachNthTick(2u32,f);eachNthTick(2u32,g);"
+        )
+    );
+    installProgram(mut game, 2usize, caption("fn f()->unit{} eachNthTick(1u32,f); trap;"));
+    startOnPad(mut game);
+    expect(
+        game.auto.slots[2usize].status == scriptTrapped && game.w.pilot,
+        "Isolate an initializer trap"
+    );
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 2i32));
+    expect(
+        !game.paused && game.w.completed == 1u32 && game.w.throttle == 0.25f32 && game.auto.slots[
+            1usize
+        ].status == scriptTrapped,
+        "Trap discards the whole private batch before conflict resolution"
+    );
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(mut game, mut view, read h, keyTwo);
+    handleKey(mut game, mut view, read h, keyThree);
+    handleKey(mut game, mut view, read h, keyOne);
+    requireSuccess(simulate(mut game, 9i32));
+    handleKey(mut game, mut view, read h, keyOne);
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.w.throttle == 0.375f32 && game.auto.slots[1usize].status == scriptTrapped && game.auto.slots[
+            2usize
+        ].status == scriptTrapped,
+        "Skip disabled callbacks and keep failed scripts locked"
+    );
+    dispatch(mut game, press(actRetry));
+    expect(
+        game.auto.slots[1usize].status == scriptOn,
+        "Create fresh instances on retry"
+    );
+}
+fn checkConflictGroup() -> unit {
+    var game: Game = newGame();
+    game.plan.scripts.names[1usize] = scriptName("bridge.crs");
+    game.plan.scripts.names[2usize] = scriptName("stop.crs");
+    game.plan.scripts.names[3usize] = scriptName("peer.crs");
+    game.plan.scripts.count = 4usize;
+    game.auto.count = 4usize;
+    installProgram(
+        mut game,
+        0usize,
+        caption("fn f()->unit{steer(0.3f32);stage();} eachNthTick(1u32,f);")
+    );
+    installProgram(
+        mut game,
+        1usize,
+        caption("fn f()->unit{steer(0.4f32);throttle(0.7f32);} eachNthTick(1u32,f);")
+    );
+    installProgram(mut game, 2usize, caption("fn f()->unit{cutoff();} eachNthTick(1u32,f);"));
+    installProgram(
+        mut game,
+        3usize,
+        caption("fn f()->unit{throttle(0.7f32);} eachNthTick(1u32,f);")
+    );
+    startOnPad(mut game);
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 1i32));
+    var i: usize = 0usize;
+    while i < 4usize {
+        expect(
+            game.auto.slots[i].status == scriptConflict,
+            "Find all conflicts before disabling any participant"
+        );
+        i = i + 1usize;
+    }
+    expect(
+        !game.w.pilot && !game.auto.steering && game.w.throttle == 1f32 && game.w.completed == 1u32,
+        "No partial output in a chain of conflicts"
+    );
+    toggleScript(mut game, 1usize);
+    toggleScript(mut game, 3usize);
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.auto.steering && game.w.throttle == 0.7f32 && game.auto.slots[3usize].status == scriptOn,
+        "Accept equal throttle values"
+    );
+    toggleScript(mut game, 1usize);
+    toggleScript(mut game, 3usize);
+    toggleScript(mut game, 0usize);
+    toggleScript(mut game, 2usize);
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.w.pilot && game.w.throttle == 0f32 && game.auto.steering && game.w.completed == 2u32 && game.auto.slots[
+            2usize
+        ].status == scriptOff,
+        "Cutoff stops only its issuer and allows independent steering and staging"
+    );
+}
+fn checkEventIsolation() -> unit {
+    var game: Game = newGame();
+    game.plan.scripts.names[1usize] = scriptName("observer.crs");
+    game.plan.scripts.names[2usize] = scriptName("inactive.crs");
+    game.plan.scripts.count = 3usize;
+    game.auto.count = 3usize;
+    installProgram(
+        mut game,
+        1usize,
+        caption(
+            "var n:i32=0i32; fn fuel(e:*FlightEvent)->unit { if flight.stage!=1u32 || e->stage!=1u32 || !flight.parts[e->part as usize].attached {trap;} n=n+1i32; e->part=-1i32;} fn f()->unit{if n!=2i32 {trap;}} onEvent(FUEL_EMPTY,fuel); eachNthTick(3523u32,f);"
+        )
+    );
+    installProgram(
+        mut game,
+        2usize,
+        caption("fn fuel(e:*FlightEvent)->unit {trap;} onEvent(FUEL_EMPTY,fuel);")
+    );
+    startOnPad(mut game);
+    toggleScript(mut game, 2usize);
+    dispatch(mut game, press(actStage));
+    requireSuccess(simulate(mut game, 3522i32));
+    expect(
+        game.w.emptyCount == 2usize,
+        "Both sources emptied while the third script was off"
+    );
+    toggleScript(mut game, 2usize);
+    requireSuccess(simulate(mut game, 1i32));
+    expect(
+        game.w.completed == 2u32 && game.auto.slots[0usize].status == scriptOn && game.auto.slots[
+            1usize
+        ].status == scriptOn && game.auto.slots[2usize].status == scriptOn,
+        "Keep event data private and skip events from a disabled interval"
+    );
+}
+fn checkScriptCapacity() -> unit {
+    var plan: Design = blankDesign();
+    preset(mut plan);
+    plan.schedule = stagePlan(read plan);
+    plan.schedule.custom = true;
+    plan.scripts.count = maxScripts;
+    var i: usize = 0usize;
+    while i < maxScripts {
+        var name: ScriptName = scriptName("");
+        name.bytes[0usize] = 65u8 + i as u8;
+        var j: usize = 1usize;
+        while j < scriptCapacity - 5usize {
+            name.bytes[j] = 98u8;
+            j = j + 1usize;
+        }
+        name.bytes[j] = 46u8;
+        name.bytes[j + 1usize] = 99u8;
+        name.bytes[j + 2usize] = 114u8;
+        name.bytes[j + 3usize] = 115u8;
+        plan.scripts.names[i] = name;
+        i = i + 1usize;
+    }
+    var restored: Design = blankDesign();
+    var data: DesignData = encode(read plan);
+    expect(
+        decoded(decode(mut restored, data)) && sameScripts(
+            read restored.scripts,
+            read plan.scripts
+        ),
+        "Save eight maximum length paths and the stage schedule"
+    );
+    data.bytes[2usize + plan.n as usize * 5usize] = 57u8;
+    expect(!decoded(decode(mut restored, data)), "Reject an excessive number of scripts");
+    plan.scripts.names[7usize] = plan.scripts.names[2usize];
+    expect(
+        !decoded(decode(mut restored, encode(read plan))),
+        "Reject a duplicate path"
+    );
+}

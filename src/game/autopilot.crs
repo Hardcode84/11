@@ -1,49 +1,156 @@
-record Autopilot {
-    controller: Controller;
+const scriptReady: u32 = 0u32;
+const scriptOn: u32 = 1u32;
+const scriptOff: u32 = 2u32;
+const scriptConflict: u32 = 3u32;
+const scriptTrapped: u32 = 4u32;
+const scriptLoadError: u32 = 5u32;
+record ScriptState {
     subscriptions: Subscriptions;
+    status: u32;
+    problem: [u8; 640];
+    pending: Request;
+    steering: bool;
+    skipEvents: bool;
+}
+record Autopilot {
+    controllers: Controllers;
+    slots: [ScriptState; 8];
+    count: usize;
     steering: bool;
     tilt: f32;
-    scriptError: Label;
-    program: Result!(bool, Label);
 }
-fn newAutopilot(name: read ScriptName) -> Autopilot {
-    var controller: Controller = newController();
-    var program: Result!(bool, Label) = loadController(mut controller, read name);
-    var autopilot: Autopilot = make Autopilot {
-        controller: move controller,
-        subscriptions: emptyTable(),
+fn newAutopilot(names: read ScriptSet) -> Autopilot {
+    var auto: Autopilot = make Autopilot {
+        controllers: newControllers(),
+        slots: blankSlots(),
+        count: 0usize,
         steering: false,
-        tilt: 0f32,
-        scriptError: caption(""),
-        program: move program
+        tilt: 0f32
     };
-    showProgramStatus(mut autopilot);
-    return move autopilot;
+    reloadPrograms(mut auto, read names);
+    return move auto;
 }
-fn reloadProgram(autopilot: mut Autopilot, name: read ScriptName) -> unit {
-    autopilot.program = loadController(mut autopilot.controller, read name);
-    showProgramStatus(mut autopilot);
-}
-fn showProgramStatus(autopilot: mut Autopilot) -> unit {
-    autopilot.scriptError = caption("");
-    if !autopilot.program.ok {
-        autopilot.scriptError = autopilot.program.data.error;
-        logController(read autopilot.scriptError);
+fn setProgram(slot: mut ScriptState, program: Result!(bool, Label)) -> unit {
+    slot.status = scriptReady;
+    setProblem(mut slot, caption(""));
+    if !program.ok {
+        slot.status = scriptLoadError;
+        setProblem(mut slot, program.data.error);
+        logController(read program.data.error);
     }
 }
-fn retireController(game: mut Game) -> unit {
-    game.w.pilot = false;
-    game.auto.subscriptions.count = 0usize;
-    clearGuidance(mut game);
-    let value(stopped) = stopController(mut game.auto.controller) else error(e) {
+fn reloadPrograms(auto: mut Autopilot, names: read ScriptSet) -> unit {
+    var i: usize = names.count;
+    while i < auto.count {
+        releaseSlot(mut auto.controllers, i);
+        i = i + 1usize;
+    }
+    auto.count = names.count;
+    auto.slots = blankSlots();
+    i = 0usize;
+    while i < auto.count {
+        setProgram(
+            mut auto.slots[i],
+            loadController(mut auto.controllers, i, read names.names[i])
+        );
+        i = i + 1usize;
+    }
+}
+fn stopScript(auto: mut Autopilot, i: usize) -> unit {
+    auto.slots[i].subscriptions.count = 0usize;
+    auto.slots[i].steering = false;
+    let value(stopped) = stopController(mut auto.controllers, i) else error(e) {
         logController(read e);
-        game.auto.scriptError = e;
-        game.auto.program = err!(bool, Label)(e);
+        auto.slots[i].status = scriptLoadError;
+        setProblem(mut auto.slots[i], e);
         return;
     }
 }
-fn controllerFault(game: mut Game, problem: Label) -> unit {
-    logController(read problem);
-    game.auto.scriptError = problem;
-    retireController(mut game);
+fn retireScripts(game: mut Game) -> unit {
+    clearGuidance(mut game);
+    var i: usize = 0usize;
+    while i < game.auto.count {
+        stopScript(mut game.auto, i);
+        i = i + 1usize;
+    }
+}
+fn startScripts(game: mut Game) -> unit {
+    game.w.pilot = false;
+    var sample: Flight = measurements(read game.w, 0u64);
+    var i: usize = 0usize;
+    while i < game.auto.count {
+        var slot: mut ScriptState = mut game.auto.slots[i];
+        if slot.status != scriptLoadError {
+            setProblem(mut slot, caption(""));
+            slot.skipEvents = false;
+            let value(started) = startController(
+                mut game.auto.controllers,
+                i,
+                read game.w,
+                read sample,
+                mut slot.subscriptions
+            ) else error(e) {
+                slot.status = scriptTrapped;
+                setProblem(mut slot, e);
+                logController(read e);
+                stopScript(mut game.auto, i);
+                i = i + 1usize;
+                continue;
+            }
+            slot.status = scriptOn;
+            game.w.pilot = true;
+        }
+        i = i + 1usize;
+    }
+}
+fn clearGuidance(game: mut Game) -> unit {
+    game.w.pilot = false;
+    game.w.emptyCount = 0usize;
+    game.auto.steering = false;
+    var i: usize = 0usize;
+    while i < game.auto.count {
+        if game.auto.slots[i].status == scriptOn {
+            game.auto.slots[i].status = scriptOff;
+        }
+        game.auto.slots[i].steering = false;
+        i = i + 1usize;
+    }
+}
+fn updatePilot(game: mut Game) -> unit {
+    game.w.pilot = false;
+    game.auto.steering = false;
+    var i: usize = 0usize;
+    while i < game.auto.count {
+        if game.auto.slots[i].status == scriptOn {
+            game.w.pilot = true;
+            if game.auto.slots[i].steering {
+                game.auto.steering = true;
+            }
+        }
+        i = i + 1usize;
+    }
+    if !game.w.pilot {
+        game.w.emptyCount = 0usize;
+    }
+}
+fn toggleScript(game: mut Game, index: usize) -> unit {
+    if index >= game.auto.count {
+        return;
+    }
+    var slot: mut ScriptState = mut game.auto.slots[index];
+    if slot.status == scriptOn {
+        slot.status = scriptOff;
+        slot.steering = false;
+    } else if slot.status == scriptOff || slot.status == scriptConflict {
+        slot.status = scriptOn;
+        slot.skipEvents = game.w.emptyCount != 0usize;
+        game.w.hold = 0i32;
+    } else {
+        return;
+    }
+    updatePilot(mut game);
+    game.w.event = evManual;
+    if game.w.pilot {
+        game.w.event = evGuidance;
+    }
 }

@@ -1,0 +1,100 @@
+fn dueThisStep(slot: mut ScriptState, w: read World, step: u64) -> bool {
+    if slot.status != scriptOn {
+        return false;
+    }
+    slot.pending = emptyRequest();
+    var i: usize = 0usize;
+    while i < slot.subscriptions.count {
+        var item: Subscription = slot.subscriptions.entries[i];
+        if item.kind == 0u32 {
+            if step % item.period as u64 == 0u64 {
+                return true;
+            }
+        } else if w.emptyCount != 0usize && !slot.skipEvents {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    slot.skipEvents = false;
+    return false;
+}
+fn afterStage(c: mut Controller, w: read World, event: FlightEvent, handler: u64) -> Result!(
+    Request,
+    Label
+) {
+    var projected: World = w;
+    stageVehicle(mut projected);
+    var sample: Flight = measurements(read projected, w.ticks + 1u64);
+    return invokeController(mut c, read projected, read sample, event, handler);
+}
+fn deliver(
+    c: mut Controller,
+    slot: mut ScriptState,
+    w: read World,
+    sample: read Flight,
+    event: FlightEvent
+) -> unit {
+    var i: usize = 0usize;
+    while i < slot.subscriptions.count {
+        var item: Subscription = slot.subscriptions.entries[i];
+        i = i + 1usize;
+        if item.kind != event.kind || (
+            item.kind == 0u32 && sample.step % item.period as u64 != 0u64
+        ) {
+            continue;
+        }
+        var response: Result!(Request, Label) = uninit;
+        if slot.pending.stage != 0u32 {
+            response = afterStage(mut c, read w, event, item.handler);
+        } else {
+            response = invokeController(mut c, read w, read sample, event, item.handler);
+        }
+        if !response.ok {
+            slot.status = scriptTrapped;
+            setProblem(mut slot, response.data.error);
+            return;
+        }
+        slot.pending = response.data.value;
+        if slot.pending.disengage {
+            return;
+        }
+    }
+}
+fn collectScript(
+    c: mut Controller,
+    slot: mut ScriptState,
+    w: read World,
+    sample: read Flight
+) -> unit {
+    var i: usize = 0usize;
+    if slot.skipEvents {
+        i = w.emptyCount;
+        slot.skipEvents = false;
+    }
+    while i < w.emptyCount {
+        var source: i32 = w.emptied[i];
+        var event: FlightEvent = make FlightEvent {
+            kind: FUEL_EMPTY,
+            stage: w.completed,
+            part: source,
+            engine: w.parts[source as usize].consumer
+        };
+        deliver(mut c, mut slot, read w, read sample, event);
+        if slot.status != scriptOn || slot.pending.disengage {
+            return;
+        }
+        i = i + 1usize;
+    }
+    deliver(
+        mut c,
+        mut slot,
+        read w,
+        read sample,
+        make FlightEvent {
+            kind: 0u32,
+            stage: 0u32,
+            part: -1i32,
+            engine: -1i32
+        }
+    );
+}
