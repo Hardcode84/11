@@ -14,7 +14,56 @@ At 200× and 60 frames per second, each frame requires 200 ticks. The warp test 
 
 The test reports the mean and longest update times. It counts updates that took more than 1/60 s. Each case has 185 full updates. The test supplies a fixed number of ticks. It excludes frame pacing and changes to the time backlog.
 
-## Cost of worker notification
+## Worker notification in Crust 044a9c2
+
+The first task in a queue requests a worker. When a worker takes a task, it can request another worker for the remaining tasks. The scheduler accounts for workers already on their way. Workers search the queues outside the lock for the idle list. After useful work, a worker polls its wait word before it sleeps.
+
+The test used game revision `57d5514` on a Ryzen Threadripper PRO 7995WX. The [Crust flight driver](https://github.com/Hardcode84/9/blob/044a9c22d6bee9f19b7f9854c6cde05e46c3a833/benchmarks/tasks/flight.py) assigned the host to CPU 8 and seven workers to CPUs 9 through 15. These CPUs share one L3 cache. The driver ran both builds in order and then in reverse order without performance counters. Each cell gives two median flight times in milliseconds.
+
+| Flight | d0e1090 | 044a9c2 | Time reduction |
+| --- | ---: | ---: | ---: |
+| Ascent only | 91.34, 91.18 | 71.56, 72.62 | 21% |
+| Seven counters | 186.83, 186.21 | 104.74, 104.69 | 44% |
+| Seven longer callbacks | 284.75, 284.85 | 238.23, 240.08 | 16% |
+
+At 200× with seven counters, the mean update time fell from 6.13–6.16 ms to 3.53–3.63 ms. All updates finished within 1/60 s. In a separate test, each thread had a different L3 cache. The mean fell from 13.67 to 7.73 ms.
+
+Across all cases in one process, voluntary context switches fell from about 2.76 million to 0.51 million. Mean system CPU time fell from 5.95 to 1.04 s. Mean user CPU time rose from 13.48 to 18.03 s. Total CPU time fell by about 2%.
+
+### Worker activity
+
+Separate diagnostic builds counted operations per thread. The table gives mean counts per flight with seven counters. The probes counted one warm-up flight and five measured flights. The new worker notification counts exclude shutdown signals. A worker can receive a notification while it polls. Only a worker that entered the sleep state needs a kernel wake call.
+
+| Operation | d0e1090 | 044a9c2 |
+| --- | ---: | ---: |
+| Notifications to idle workers | 92,340 | 48,984 |
+| Notifications followed by no task before the next idle period | 50,183 | 18,000 |
+| Kernel wake calls for workers | 92,340 | 13,583 |
+| Kernel wake calls for the idle list lock | 82,383 | 12,283 |
+| Inbox lock acquisitions | 2,023,970 | 0 |
+
+All tasks in this replay entered the host queue. The new scheduler checks an empty inbox with an atomic read. The Vulkan upload path still uses an inbox for external completion.
+
+### Cost of polling
+
+A diagnostic build set `TS_POLL_LIMIT` to zero. The standard limit is 12,288 checks. The table gives median elapsed times in milliseconds on the same CPUs. Each column used a separate timing run.
+
+| Flight | Standard limit | No polling |
+| --- | ---: | ---: |
+| Ascent only | 74 | 62 |
+| Seven counters | 103 | 90 |
+| Seven longer callbacks | 233 | 316 |
+
+With seven counters, disabling polling reduced mean CPU time per flight from 462 to 149 ms. With longer callbacks, it reduced CPU time from 1,606 to 1,147 ms but increased elapsed time by 36%. Keep both loads in the comparison when changing the polling limit.
+
+To repeat the revision comparison in the source tree, save each benchmark executable in `build` after you compile it with its Crust revision. Check the CPU layout first. Use eight physical cores that share one L3 cache.
+
+```sh
+lscpu -e=CPU,CORE,CACHE
+taskset -c 8-15 python3 crust/benchmarks/tasks/flight.py build/bench-d0e1090 build/scheduling-bench
+```
+
+## Cost of worker notification in Crust d0e1090
 
 The tests used game revision `7a0a2dc`, Crust `d0e1090` and a Ryzen Threadripper PRO 7995WX. The host ran on CPU 8. The seven workers ran on CPUs 9 through 15. All eight CPUs share one L3 cache. The probes used a separate executable for each measurement.
 
