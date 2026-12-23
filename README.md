@@ -22,6 +22,8 @@ On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Versi
 
 Resize the window or press **F11** to switch to full screen. The scene fills the display area. The controls stay at the edges of the window. A wider window shows more of the scene on each side. A taller window shows more above and below the vehicle.
 
+Vulkan uses vertical synchronization (FIFO). The game limits the frame rate to the refresh rate of the display that contains the window. If the display specifies no refresh rate, the game uses a limit of 60 FPS.
+
 ## First flight
 
 1. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
