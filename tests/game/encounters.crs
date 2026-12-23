@@ -47,31 +47,61 @@ fn checkPassClock(jobs: read Executor, game: mut Game) -> unit {
         "Stop a million-fold frame before entry"
     );
     expect(separationMeters(read game.w) > 25f64, "Outside at the guard tick");
-    while game.w.ticks < 36652u64 {
+    var before: World = game.w;
+    while game.w.ticks < 35324u64 && game.w.collision.count == 0u64 {
         var n: i32 = scheduledAdvance(read jobs, mut game, 110000i32);
-        expect(n == 1i32, "Use full physics for every tick of an encounter");
-        var d: f64 = separationMeters(read game.w);
+        expect(n == 1i32, "Use full physics before impact");
         expect(
-            (d <= 25f64) == (game.w.ticks < 36652u64),
-            "Sample both sides of the forecast boundary"
+            separationMeters(read game.w) <= 25f64,
+            "Enter the forecast interval on the next tick"
         );
-        if game.w.ticks == 35324u64 {
-            expect(
-                near(d, 0.179223f64, 1e-6f64) && mag(
-                    sub(game.w.bodies[0usize].pos, game.w.watch.pass.position)
-                ) < 1f64,
-                "Return to the predicted location"
-            );
-        }
+    }
+    var hit: ImpactReport = game.w.collision;
+    expect(
+        hit.count == 1u64 && hit.first == 3usize && hit.second == 4usize && game.w.event == evCollision,
+        "Collide at the separated faces"
+    );
+    expect(
+        !hasApproach(read game.w) && game.warp == maxWarpIndex,
+        "Discard both old paths and keep the selected multiplier"
+    );
+    checkFirstTouch(read before, read hit);
+    var after: World = game.w;
+    game.w = before;
+    dispatch(read jobs, mut game, press(actResetWarp));
+    while game.w.ticks < after.ticks {
+        requireSuccess(
+            replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16667u64)
+        );
     }
     expect(
-        fastCoast(read game) && !hasApproach(read game.w),
-        "Expire the completed pass"
+        game.w.collision.time == hit.time && game.w.collision.impulse == hit.impulse,
+        "Normal speed and maximum warp agree on the impact"
     );
-    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 100u64));
+    sameCoast(read game.w.bodies[0usize], read after.bodies[0usize]);
+    sameCoast(read game.w.bodies[1usize], read after.bodies[1usize]);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
     expect(
-        game.w.ticks == 42652u64 && game.warp == maxWarpIndex && !game.limited,
-        "Resume the selected rate after the pass"
+        game.w.bodies[0usize].track.epoch == after.ticks && game.w.bodies[1usize].track.epoch == after.ticks,
+        "Rebuild both trajectories after impact"
+    );
+    requireSuccess(simulate(read jobs, mut game, 360i32));
+    expect(
+        separationMeters(read game.w) > separationMeters(read after) && game.w.collision.count == 1u64,
+        "The stages separate after rebound"
+    );
+}
+fn checkFirstTouch(before: read World, hit: read ImpactReport) -> unit {
+    var a: Body = before.bodies[0usize];
+    var b: Body = before.bodies[1usize];
+    var dt: f64 = hit.time - before.elapsed;
+    sampleCenter(mut a, before.ticks, dt);
+    sampleCenter(mut b, before.ticks, dt);
+    var gap: f64 = inner(sub(a.pos, b.pos), a.pose.y) - (a.center.y - b.center.y);
+    report("Surface gap at impact in micrometres", (gap * 1e6f64) as f32, 3i32);
+    expect(
+        absolute(gap) <= 1.01e-6f64 && near(hit.speed, 1.13205f64, 0.00001f64),
+        "Contact at the two facing axial ends"
     );
 }
 fn checkStageReturn(jobs: read Executor) -> unit {
@@ -132,6 +162,7 @@ fn circularStage(b: mut Body, x: f64) -> unit {
     b.track.mode = localMotion;
 }
 fn checkFormation(jobs: read Executor, game: mut Game) -> unit {
+    dispatch(read jobs, mut game, press(actCut));
     var r: f64 = 210000f64;
     var a: Rotation = rotation(20f64 / r);
     var v: f64 = sqrt64(mu() / r);
@@ -185,24 +216,69 @@ fn checkStagePairs(jobs: read Executor, game: mut Game) -> unit {
         ) && near(p.closest.ticks as f64 / ticksPerSecond as f64, closest, 1e-8f64),
         "Opposite circular paths agree with both analytic roots"
     );
+    checkFastStrike(read jobs, mut game, r);
+    checkFormation(read jobs, mut game);
+}
+fn checkFastStrike(jobs: read Executor, game: mut Game, r: f64) -> unit {
     game.w.bodies[1usize].track.mode = localMotion;
     game.w.bodies[2usize].track.mode = localMotion;
     game.w.bodies[1usize].pos = vec(75f64, r, 0f64);
     game.w.bodies[2usize].pos = vec(-75f64, r, 0f64);
     game.w.bodies[1usize].vel = vec(-3000f64, 0f64, 0f64);
     game.w.bodies[2usize].vel = vec(3000f64, 0f64, 0f64);
+    var initial: World = game.w;
     expect(
         scheduledAdvance(read jobs, mut game, 1000i32) == 1i32 && closeFlight(read game.w),
         "Reach a pass shorter than one tick"
     );
-    p = game.w.watch.pass;
+    var p: Approach = game.w.watch.pass;
     expect(
         p.enter.ticks > unitsPerTick() && p.leave.ticks < 2u64 * unitsPerTick() && p.distance < 1e-5f64,
         "Detect both boundaries between successive ticks"
     );
+    var started: u64 = clockUs();
+    var count: i32 = scheduledAdvance(read jobs, mut game, 1000i32);
     expect(
-        scheduledAdvance(read jobs, mut game, 1000i32) == 1i32 && fastCoast(read game),
-        "Run the one tick that contains both boundaries"
+        count == 1i32 && game.w.collision.count > 0u64 && game.w.nb == 5i32,
+        "A 6 km/s strike breaks both detached booster mounts inside one tick"
     );
-    checkFormation(read jobs, mut game);
+    expect(
+        game.w.parts[9usize].parent < 0i32 && game.w.parts[10usize].parent < 0i32 && game.w.parts[
+            9usize
+        ].failure.impact && game.w.parts[10usize].failure.impact,
+        "Both failed attachments record impulse overload"
+    );
+    report("Fast collision tick us", (clockUs() - started) as f32, 0i32);
+    var primary: Body = game.w.bodies[0usize];
+    game.w = initial;
+    game.w.bodies[2usize].pos.z = 15f64;
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.w.nb == 3i32 && game.w.collision.count == 0u64 && fastCoast(read game),
+        "A sub-tick near miss leaves both stages intact and resumes warp"
+    );
+    sameCoast(read game.w.bodies[0usize], read primary);
+    game.w = initial;
+    checkIndependentBurn(read jobs, mut game);
+
+}
+
+fn checkIndependentBurn(jobs: read Executor, game: mut Game) -> unit {
+    dispatch(read jobs, mut game, press(actFull));
+    var initial: World = game.w;
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.w.nb == 5i32 && game.w.bodies[0usize].track.mode == localMotion,
+        "Power the core during a separate debris strike"
+    );
+    var primary: Body = game.w.bodies[0usize];
+    game.w = initial;
+    game.w.bodies[2usize].pos.z = 15f64;
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    report(
+        "Burn offset during debris impact in micrometres",
+        (1e6f64 * mag(sub(game.w.bodies[0usize].pos, primary.pos))) as f32,
+        6i32
+    );
+    sameCoast(read game.w.bodies[0usize], read primary);
 }

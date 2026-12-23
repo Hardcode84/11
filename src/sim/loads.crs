@@ -9,25 +9,51 @@ fn inertiaProduct(p: read Part, v: Vec) -> Vec {
     }
     return result;
 }
-fn limitLoad(w: mut World, i: i32, axialLoad: f32, shear: f32, bend: f32) -> bool {
-    var load: f32 = axialLoad;
-    var limit: f32 = 500000f32;
-    if shear > 220000f32 {
-        load = shear;
-        limit = 220000f32;
+record MountFailure {
+    component: u32;
+    impact: bool;
+    load: f64;
+    limit: f64;
+}
+fn overload(f: mut MountFailure, component: u32, load: f64, limit: f64) -> unit {
+    if load > limit && load * f.limit > f.load * limit {
+        f.component = component;
+        f.load = load;
+        f.limit = limit;
     }
-    if bend > 650000f32 {
-        load = bend;
-        limit = 650000f32;
+}
+fn checkMount(p: mut Part, axis: Vec, bend: Vec, impact: bool) -> bool {
+    var limits: MountLimits = p.strength;
+    if impact {
+        limits = p.shock;
     }
-    if load <= limit {
+    var reaction: Vec = p.residual;
+    var along: f64 = inner(axis, reaction);
+    var shear: f64 = mag(sub(reaction, mul(axis, along)));
+    var twist: f64 = inner(axis, bend);
+    var overstress: MountFailure = make MountFailure {
+        component: 0u32,
+        impact: impact,
+        load: 0f64,
+        limit: 1f64
+    };
+    overload(mut overstress, 1u32, absolute(along), limits.axial);
+    overload(mut overstress, 2u32, shear, limits.shear);
+    overload(
+        mut overstress,
+        3u32,
+        mag(sub(bend, mul(axis, twist))),
+        limits.bending
+    );
+    overload(mut overstress, 4u32, absolute(twist), limits.torsion);
+    if !impact {
+        p.load = max(absolute(along) as f32, shear as f32);
+    }
+    if overstress.component == 0u32 {
         return false;
     }
-    w.parts[i as usize].fail = true;
-    w.failed = i;
-    w.failureTime = w.elapsed;
-    w.failureLoad = load;
-    w.failureLimit = limit;
+    p.failure = overstress;
+    p.fail = true;
     return true;
 }
 fn residuals(w: mut World, id: i32, a: Vec, alpha: Vec, spin: Vec) -> unit {
@@ -54,12 +80,38 @@ fn residuals(w: mut World, id: i32, a: Vec, alpha: Vec, spin: Vec) -> unit {
         }
     }
 }
-fn recover(w: mut World, id: i32, a: Vec, alpha: Vec, impact: bool) -> bool {
+fn recover(w: mut World, id: i32, a: Vec, alpha: Vec) -> bool {
     var spin: Vec = w.bodies[id as usize].spin;
-    if impact {
-        spin = zero();
-    }
     residuals(mut w, id, a, alpha, spin);
+    return mountReactions(mut w, id, false);
+}
+// The impulse and application point are in the assembly frame.
+fn impactLoads(w: mut World, index: usize, strikePoint: Vec, push: Vec) -> bool {
+    var id: i32 = w.parts[index].body;
+    var b: read Body = read w.bodies[id as usize];
+    var dv: Vec = mul(push, 1f64 / b.mass);
+    var torque: Vec = wedge(sub(strikePoint, b.center), push);
+    var dw: Vec = global(read b.inv, torque);
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: mut Part = mut w.parts[i];
+        if p.body == id {
+            var arm: Vec = sub(p.pos, b.center);
+            p.residual = mul(add(dv, wedge(dw, arm)), p.mass);
+            p.moment = add(
+                mul(inertiaProduct(read p, dw), p.mass),
+                wedge(arm, p.residual)
+            );
+            if i == index {
+                p.residual = sub(p.residual, push);
+                p.moment = sub(p.moment, torque);
+            }
+        }
+        i = i + 1usize;
+    }
+    return mountReactions(mut w, id, true);
+}
+fn mountReactions(w: mut World, id: i32, impact: bool) -> bool {
     var failed: bool = false;
     var i: i32 = w.n;
     while i > 0i32 {
@@ -77,23 +129,56 @@ fn recover(w: mut World, id: i32, a: Vec, alpha: Vec, impact: bool) -> bool {
                 moment,
                 wedge(sub(p.joint, w.bodies[id as usize].center), reaction)
             );
-            var along: f64 = inner(axis, reaction);
-            var shear: f32 = mag(sub(reaction, mul(axis, along))) as f32;
-            var axialLoad: f32 = ab(along as f32);
-            p.load = max(axialLoad, shear);
-            p.twist = ab(inner(axis, bend) as f32);
-            p.bend = mag(sub(bend, mul(axis, inner(axis, bend)))) as f32;
-            var bending: f32 = max(p.bend, p.twist);
+            if checkMount(mut p, axis, bend, impact) {
+                failed = true;
+            }
+            if id == 0i32 && !impact {
+                w.peak = max(w.peak, p.load);
+            }
             var parentIndex: usize = p.parent as usize;
             w.parts[parentIndex].residual = add(w.parts[parentIndex].residual, reaction);
             w.parts[parentIndex].moment = add(w.parts[parentIndex].moment, moment);
-            if id == 0i32 && !impact {
-                w.peak = max(w.peak, max(axialLoad, shear));
-                if limitLoad(mut w, i, axialLoad, shear, bending) {
-                    failed = true;
-                }
-            }
         }
     }
     return failed;
+}
+// A free rotation can skip load checks while all possible mount reactions stay below their limits.
+fn safeRotation(w: read World, id: usize) -> bool {
+    var b: read Body = read w.bodies[id];
+    var rate: f64 = inner(b.spin, b.spin);
+    if rate == 0f64 {
+        return true;
+    }
+    var momentum: Vec = global(read b.inertia, b.spin);
+    var alpha: Vec = global(read b.inv, wedge(b.spin, momentum));
+    var extent: f64 = 0f64;
+    var limit: f64 = 1e300f64;
+    var moment: f64 = 1e300f64;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = read w.parts[i];
+        if p.body == id as i32 {
+            var reach: f64 = partReach(read p, b.center);
+            if reach > extent {
+                extent = reach;
+            }
+            if p.parent >= 0i32 {
+                if p.strength.axial < limit {
+                    limit = p.strength.axial;
+                }
+                if p.strength.shear < limit {
+                    limit = p.strength.shear;
+                }
+                if p.strength.bending < moment {
+                    moment = p.strength.bending;
+                }
+                if p.strength.torsion < moment {
+                    moment = p.strength.torsion;
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+    var load: f64 = b.mass * extent * (rate + mag(alpha));
+    return load < limit && 2f64 * extent * load < moment;
 }

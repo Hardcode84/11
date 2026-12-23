@@ -635,7 +635,7 @@ Run the [clock tests](../tests/game/clock.crs) from the preset at tick 115,500. 
 
 In the control build at `d8e356f`, the 90-day request took 1,027,395 batches. Requests of up to 599 ticks took 1,027,905 batches. The final positions differed by 1.016 mm. With the retained orbit, the first case took one batch. The second took 778,899 batches and gave the same final position.
 
-Run the [stage tests](../tests/game/stage_clock.crs) with the axial stack of the preset vehicle. Set the radius to 210 km after lift-off. Use the stage command to separate the two sections in a circular orbit. After the two sections move apart, compare one 90-day request with 16 ms updates at maximum speed. Stop both runs on the same tick. Require equal position, velocity, attitude and spin for both sections. Repeat with a short burn of the upper stage. Require the same final state for the lower stage.
+Run the [stage tests](../tests/game/stage_clock.crs) with the axial stack of the preset vehicle. Set the radius to 210 km after lift-off. Use the stage command to separate the two sections in a circular orbit. After the two sections move apart, compare one 90-day request with 16 ms updates at maximum speed. Stop both runs on the same tick. Require equal position, velocity, attitude and spin for both sections. Check that the two sections collide at the same time in both runs. Repeat with a short burn of the upper stage. The burn prevents the collision. Compare the lower stage with its original orbit.
 
 For the entry test, set the periapsis at the top of the atmosphere before separation. The impulse puts the lower stage on a path into air. Check the last dashed line segment and the amber dot against the predicted point. Require the update to end on the predicted step. Keep the selected rate. At 2×, compare the next 50 ms with six individual steps for both bodies. Repeat that step with the upper engine on. Change only the lower stage to a circular orbit. Require equal upper stage motion in both cases.
 
@@ -651,11 +651,23 @@ Search the next two hours or to the first entry into air, whichever comes first.
 
 Use the same bounds to find the minimum distance in the interval. Use a distance tolerance of 1 µm. If the pair stays in range at the end of the search, show the minimum for the available interval. Show one pair on the map. Select the earliest entry. For equal times, select the lowest pair of body numbers in order.
 
-Keep times relative to the flight tick at the start of the search. Stop orbital warp at the last tick before entry. Use individual steps through the tick that contains the exit. Keep each orbit and the selected multiplier. If a pair has no predicted exit, check it again after one hour. Repeat the search at the earliest applicable time for all pairs. The clock checks the entire interval even if both crossings occur in one tick. Contact forces and damage between vehicles are outside this calculation.
+Keep times relative to the flight tick at the start of the search. Stop orbital warp at the last tick before entry. Use individual steps through the tick that contains the exit. Keep each orbit and the selected multiplier. If a pair has no predicted exit, check it again after one hour. Repeat the search at the earliest applicable time for all pairs. The clock checks the entire interval even if both crossings occur in one tick. The forecast uses the paths before contact. The flight step checks the parts for contact.
 
-Run the [encounter tests](../tests/game/encounters.crs). Point the axial stack normal to the orbital plane and separate the stages. At revision `698660c`, one request advanced 110,000 ticks across the return. The smallest distance in the 60 Hz samples was 0.179223 m at tick 35,324. Require the map to show the pass. At 1,000,000×, stop at tick 33,996. Use individual steps through tick 36,652. Check the same forecast times with alternate 7 ms and 18 ms frames at 2×. Apply thrust and check that the old warning clears.
+Run the [encounter tests](../tests/game/encounters.crs). Point the axial stack normal to the orbital plane and separate the stages. At revision `698660c`, one request advanced 110,000 ticks across the return. The smallest distance in the 60 Hz samples was 0.179223 m at tick 35,324. Require the map to show the pass. At 1,000,000×, stop at tick 33,996. Use individual steps until the parts touch. Check the impact time and impulse against the same flight at 1×. Check the same forecast times with alternate 7 ms and 18 ms frames at 2×. Apply thrust and check that the old warning clears.
 
 For two released stages on opposite circular paths of radius R, the distance at time t is 2R times the absolute cosine of the orbital angle from the initial positions. Start at opposite ends of a diameter. Compare the entry, minimum and exit times with this solution. Then set the relative speed to 6 km/s. Check both crossings between two consecutive ticks.
+
+### Collisions between bodies
+
+During flight, check parts on different bodies. Include a released part immediately. Exclude bodies on the ground. Use a [convex hull](../src/sim/hulls.crs) with 16 sides inside the circular section of each part. Use the actual tip position for a straight or flush cone. Use the part height and radius for all other shapes.
+
+Limit the [search interval](../src/sim/sweep.crs) to the next change of motion. Reject pairs whose bounding spheres stay apart. For each remaining pair, test the face normals and the cross products of the edges. If a plane keeps the shapes apart for the full interval, skip that interval. Also test a plane that turns with the first body. If necessary, divide the interval and check the first half first. Use a contact tolerance of 1 µm and a minimum closing speed of 1 µm/s.
+
+Search pairs in parallel. Select the earliest hit. Use part order for equal times. Advance the two bodies to contact. Keep each other body on its own step until its next event. Apply [opposite impulses](../src/sim/impact.crs) at the same point along the contact normal. Use a coefficient of restitution of 0.2 and zero friction.
+
+Calculate the [mount reactions](../src/sim/loads.crs) from the changes in linear and angular momentum. Open all mounts that exceed their [impact limits](parts.md#mount-limits) in the same event. Keep the position and velocity of each part at release. Check the remainder of the step again. Replace the affected orbits and the close approach prediction.
+
+For the 6 km/s crossing, require both booster mounts to break within one tick. Repeat with a lateral offset of 15 m. Require both mounts to stay intact. Repeat both runs with the main engine on. Require equal position, velocity, attitude and spin of the main vehicle in the two runs.
 
 ### Control flight before integration
 

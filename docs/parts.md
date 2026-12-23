@@ -14,6 +14,8 @@ var sections: f64 = 2f64;
 cylinder(&body, 350f64, 1.5f64 * sections, 0.9f64);
 fuelTank(&body, 1600f64 * sections);
 body.paint = 0x7d94d6u32;
+body.strength.shear = 320000f64;
+body.shock.torsion = 48000f64;
 registerPart("example.tank", "DELTA TANK", &body);
 ```
 
@@ -28,6 +30,19 @@ If a file fails to compile or run, the game stops before it opens the bay. Read 
 Use 1 to 47 lower-case letters, digits, periods, underscores or hyphens for the ID. Use 1 to 12 upper-case letters, digits, spaces, periods or hyphens for the name. Keep spaces inside the name.
 
 Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. The preset and the flight script constants use eleven fixed stock IDs. The nose cones use the same catalog lookup as custom parts. Keep the files in `parts/stock/`.
+
+## Mount limits
+
+Each part sets the limits for its attachment to its parent. The root part has no parent. Set the limits after `cylinder` and before `registerPart`. Use a positive, finite value for each limit.
+
+| Field | Continuous load (`strength`) | Impact impulse (`shock`) |
+| --- | ---: | ---: |
+| `axial` | 500000 N | 60000 N·s |
+| `shear` | 220000 N | 25000 N·s |
+| `bending` | 650000 N·m | 45000 N·m·s |
+| `torsion` | 650000 N·m | 45000 N·m·s |
+
+The table gives the defaults. If a load exceeds one limit, the mount breaks. The example increases the shear limit for continuous loads and the torsion limit for impacts. A released stage keeps the limits of its remaining mounts.
 
 ## Properties
 

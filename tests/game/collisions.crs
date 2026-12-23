@@ -1,0 +1,109 @@
+record Budget {
+    linear: Vec;
+    angular: Vec;
+    energy: f64;
+}
+fn pairBudget(w: read World, origin: Vec, velocity: Vec) -> Budget {
+    var sum: Budget = make Budget {
+        linear: zero(),
+        angular: zero(),
+        energy: 0f64
+    };
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        var b: read Body = read w.bodies[i];
+        var v: Vec = sub(b.vel, velocity);
+        var p: Vec = mul(v, b.mass);
+        sum.linear = add(sum.linear, p);
+        sum.angular = add(
+            sum.angular,
+            add(angularMomentum(read b), wedge(sub(b.pos, origin), p))
+        );
+        sum.energy = sum.energy + 0.5f64 * (
+            inner(p, v) + inner(b.spin, global(read b.inertia, b.spin))
+        );
+        i = i + 1usize;
+    }
+    return sum;
+}
+fn checkImpulse(w: mut World, hit: Strike) -> unit {
+    var origin: Vec = w.bodies[0usize].pos;
+    var velocity: Vec = w.bodies[0usize].vel;
+    var start: Budget = pairBudget(read w, origin, velocity);
+    var broken: bool = resolveStrike(mut w, hit, hit.time);
+    expect(
+        !broken && mag(w.bodies[0usize].spin) > 0.001f64,
+        "An off-center hit turns the upper stage"
+    );
+    var finish: Budget = pairBudget(read w, origin, velocity);
+    var loss: f64 = 0.5f64 * (1f64 - rebound) * w.collision.impulse * w.collision.speed;
+    expect(
+        mag(sub(finish.linear, start.linear)) < 1e-7f64 && mag(
+            sub(finish.angular, start.angular)
+        ) < 1e-6f64,
+        "Impact preserves linear and angular momentum"
+    );
+    expect(
+        loss > 0f64 && near(start.energy - finish.energy, loss, 1e-6f64),
+        "Kinetic energy loss agrees with the contact impulse"
+    );
+    expect(
+        mag(w.parts[0usize].residual) < 1e-8f64 && mag(w.parts[0usize].moment) < 1e-8f64,
+        "No impulse residual at the root"
+    );
+}
+fn checkRecontact(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    separateAlong(read jobs, mut game, 210000f64, identity());
+    expect(game.w.collision.count == 0u64, "Touching stages can separate freely");
+    game.w.bodies[1usize].track.mode = localMotion;
+    game.w.bodies[1usize].spin = vec(0f64, 0f64, 3.5f64);
+    var start: World = game.w;
+    prepareOrbits(mut start);
+    var dt: f64 = 1f64 / tickRate as f64;
+    var plan: TickPlan = beginStep(read start, dt);
+    interval(mut start, mut plan);
+    requireSuccess(applyForces(read jobs, mut start, 0i32, mut plan));
+    expect(
+        !prepareLoads(mut start, 0i32, mut plan),
+        "The return begins below the strength limit"
+    );
+    let value(hit) = nextContact(read jobs, read start, mut plan) else error(e) {
+        trap;
+    }
+    expect(
+        hit.hit && hit.time > 0f64 && hit.time < dt,
+        "Rotation brings a separated rim back into contact in the next tick"
+    );
+    var x: ShapeMotion = shapeMotion(read start, read plan, hit.first);
+    var y: ShapeMotion = shapeMotion(read start, read plan, hit.second);
+    var a: Body = trialBody(read start, x, hit.time);
+    var b: Body = trialBody(read start, y, hit.time);
+    start.bodies[x.body] = a;
+    start.bodies[y.body] = b;
+    checkImpulse(mut start, hit);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.collision.count > 0u64 && game.w.event == evCollision,
+        "Handle recontact immediately after stage release"
+    );
+}
+fn checkGroundBreak(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    game.w.phase = flying;
+    game.w.bodies[0usize].pos.y = game.w.bodies[0usize].pos.y + 1f64;
+    game.w.bodies[0usize].vel = vec(0f64, -120f64, 0f64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.event == evCrashed && game.w.nb > 1i32,
+        "A hard surface strike breaks mounts before terminal recovery"
+    );
+    expect(
+        game.w.failed >= 0i32 && game.w.parts[game.w.failed as usize].failure.impact,
+        "Report impact damage on touchdown"
+    );
+    expect(
+        game.w.failureTime > 0f64 && game.w.failureTime == game.w.elapsed && game.w.elapsed < 1f64 / 60f64,
+        "Date the failure at ground contact inside the tick"
+    );
+}
