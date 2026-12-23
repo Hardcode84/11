@@ -2,7 +2,7 @@
 
 **Status — Draft for review.** The [simulation summary](../README.md#simulation) describes the current game. The [vehicle physics design](vehicle-physics.md) gives possible methods. This document specifies the results that a player can observe.
 
-The first section records the requested capabilities. The other sections propose additions, tests and decisions. Water and player construction are options.
+Section 1 records the requested capabilities and decisions. Sections 2 and 3 propose additions and tests. Section 4 lists the open questions.
 
 ## 1. Requested capabilities
 
@@ -14,12 +14,28 @@ The first section records the requested capabilities. The other sections propose
 | F4 | Vessel collisions | Detect contact between vessels, detached parts, debris and surface structures. Include the first instant after release. Detect fast crossings even if both objects are clear at the start and end of a step. |
 | F5 | Damage and breakup | Use the contact location, direction, relative motion and part strength to determine damage. A local failure can break a mount, disable a part or split a vessel. Each surviving assembly continues to move and can cause another impact. |
 | F6 | Flight continuity | Change between thrust, gravitational coast, atmospheric flight and surface contact without a jump in position, velocity, attitude, spin or time. Retain the effects of earlier burns, damage and fuel use. |
-| F7 | Persistent orbits | A satellite in a stable orbit stays on its expected path when the player leaves it, accelerates time, saves and reloads. Preserve its position along the orbit as well as the orbit shape. Specify the duration and accuracy in section 4. |
+| F7 | Stable parking orbits | A vessel in a parking orbit must remain stable indefinitely without corrective burns. Preserve its expected orbit shape and phase through time warp, changes of focus, saves and reloads. |
 | F8 | Maneuver planning | Add, edit, reorder and remove future burns. Show the burn time, direction, duration, required velocity change, fuel use and resulting path. Identify the first infeasible burn and its effect on later maneuvers. |
 | F9 | Encounters | Predict the time, location, closest distance and relative velocity of encounters with moving bodies and vessels. Show flybys, impacts, atmospheric entry and escape. Distinguish a close pass from a rendezvous. |
 | F10 | Lagrange points | For a selected pair of bodies, show L1 through L5 and the trajectory in the rotating frame. Let the player plan a transfer, observe drift and make corrections near a point. |
 | F11 | Time warp | Support long coasts and controlled acceleration during active flight. Show the actual rate. Stop or reduce warp before an event that needs player input. Resolve events in time order even when several occur during one display frame. |
 | F12 | Distance and time scales | Fly from a surface to another planet or star system and back to close operations. Preserve local distances, low relative velocities and the timing of short burns after long travel. |
+| F13 | Celestial motion | Stars, planets and moons follow prescribed trajectories. The simulation must calculate the position of a given body at a specified future time in constant time. The work per query must be independent of the time interval and the number of revolutions. |
+
+### Prediction and simulation scope
+
+F13 applies to a single position query. A search for the first encounter can require many queries. The form and complexity of the prescribed trajectories remain open. The gravity model for vessels also remains open.
+
+For now, exclude relativistic effects and communication delays from all missions, including interstellar flights.
+
+### Preferences and capacity
+
+| Topic | Priority | Target |
+| --- | --- | --- |
+| Parking orbit prediction | Desirable | Calculate a parked vessel's future position in constant time. The stability guarantee in F7 applies regardless of query cost. |
+| Structural flexibility | Highly desirable | Simulate structural flex under load. The level of detail remains open. |
+| Player-built structures | Highly desirable if construction is enabled | Allow damage and destruction. The level of detail remains open. |
+| Concurrent objects | Minimum scale | Support at least hundreds of simultaneous vessels, parts and debris objects. Exact counts and the mix of active and inactive objects remain open. |
 
 ### Optional water
 
@@ -69,7 +85,8 @@ Record the initial world, timed commands and observed events. Compare normal spe
 | Land on a rotating moon | Three legs settle on uneven ground. The lander stays at the same surface coordinates through a long warp. It can lift off again. |
 | Roll across a runway seam | A wheel crosses the seam without a false impact. Braking on a slope can cause a skid. A fast strike on a narrow obstacle damages the correct gear. |
 | Separate paired boosters | One clears the core. The other turns back and strikes it. A fragment then hits a second vessel. No contact is lost or applied twice. |
-| Leave a satellite in orbit | First use an isolated planet. Check the orbital period, shape and phase against the two-body solution. Repeat with a nearby moon. Compare the drift with a reference trajectory that includes the moon. Warp, focus changes and reloads must keep the additional error within the same tolerance. |
+| Leave a satellite in a parking orbit | Check shape and phase after increasing numbers of revolutions. Repeat with a nearby moon under conditions that qualify for F7. The satellite must stay in orbit without corrections. Compare direct prediction with repeated advances, warp and reloads. |
+| Predict a moving target | Query the same celestial body at dates in a different order each run. Include dates many revolutions apart. Check the positions against the prescribed path. Verify that the bound on work per query stays independent of the prediction interval. Measure the same cost separately for a parked vessel. |
 | Return through the atmosphere | A shallow pass exits the atmosphere. A deeper pass lands or breaks up. The forecast and flight agree on the first event within the declared uncertainty. |
 | Dock after a long coast | Two craft approach with a large shared orbital velocity. The measured closing speed stays continuous through a frame change. Dock, transfer fuel and separate. Check the mass and momentum balances. |
 | Plan a multi-burn flyby | Edit the first burn. The later encounter and alarm change together. Execute the finite burn and compare the closest approach and encounter time with the prediction. |
@@ -77,16 +94,17 @@ Record the initial world, timed commands and observed events. Compare normal spe
 | Warp with two missions | A distant probe reaches its burn before the selected craft arrives. Process the burn or stop for the player. A later impact on the probe does not stop the selected craft. |
 | Arrive at another star | After the longest supported trip, perform a short correction and approach a local target. Compare separation and relative speed with an equivalent test started near the target at the arrival time. |
 
-## 4. Decisions before solver selection
+## 4. Open decisions before solver selection
 
 | Decision | Question to resolve |
 | --- | --- |
-| Orbit stability | Where must a parked orbit repeat? Where should other bodies perturb it? What drift requires a correction by the player? |
-| Gravity and time | Which bodies influence each other? How do stars and planets move? For which pairs do Lagrange points have a defined meaning? What are the maximum speed and mission duration? Do communication delay or relativistic effects affect play? |
-| World scale | What are the largest system separation, smallest contact feature, maximum closing speed and longest unattended coast? |
+| Parking orbits | Which orbits qualify for F7? How does the player identify them? Which events end the guarantee? How does the vessel enter and leave a parking orbit without a discontinuity? |
+| Gravity and celestial paths | How complex should the prescribed trajectories be? Which bodies affect a vessel in each region? How should perturbations, flybys and motion near Lagrange points coexist with F7? Which pairs support L1 through L5? |
+| Structural response | What degree of flex, vibration and damping affects flight? How much detail should damage, collapse and debris from player-built structures have? |
+| World scale | What are the largest system separation, smallest contact feature, maximum flight and closing speeds, longest unattended coast and longest mission? |
 | Accuracy | Set separate tolerances for surface drift, contact penetration, docking speed, orbital phase, encounter distance and event time. Specify the reference case and duration for each tolerance. |
-| Warp and control | Which events interrupt warp automatically? How much warning does the player need? Can unattended scripts execute burns? Which actions require confirmation? |
-| Persistence | Can a structure move, break or change the terrain? Which debris remains hazardous? What happens to a script if its control part is destroyed? |
-| Capacity and cost | Set target counts for parts, active contacts, persistent vessels, debris and simultaneous forecasts. Set limits for frame time, prediction latency, memory and save size on named hardware. |
+| Warp and forecasts | The maximum warp factor and prediction horizon remain unset. Which events interrupt warp automatically? How much warning does the player need? |
+| Control and persistence | Can unattended scripts execute burns? Which actions require confirmation? What happens to a script if its control part is destroyed? Can structures move or change the terrain? Which debris remains hazardous? |
+| Capacity and cost | Specify the vessel count, parts per vessel, debris count, active contacts and simultaneous forecasts for each test. Set limits for frame time, prediction latency, memory and save size on named hardware. |
 
 Use the acceptance flights to compare candidate methods. Measure errors and cost on the same missions. Record any change in the first event, landing outcome or required maneuver even if the average position error is small.
