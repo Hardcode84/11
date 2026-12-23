@@ -173,7 +173,7 @@ build/coast-interface.crs: tools/forecast/interface.crs tools/forecast/api.crs t
 
 .PHONY: crust-toolchain forecast test-forecast
 
-FORECAST_CLIENT := tools/mission.crs tools/coast.crs tools/transfer.crs
+FORECAST_CLIENT := tools/mission.crs tools/coast.crs tools/transfer.crs tools/world.crs
 
 build/forecast: $(FORECAST) $(FORECAST_DRIVER) $(FORECAST_CLIENT) Makefile | crust-toolchain
 	$(CRUST) --forecast -o $@ $(FORECAST_LIBS) $(FORECAST) $(FORECAST_CLIENT)

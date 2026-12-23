@@ -198,6 +198,29 @@ Keep the original epoch, relative state and full phase data through warp, saves 
 
 Recheck the orbit after a burn, impulse, split, mass transfer or change in the hazard bounds. Do not fit the ship to a nearby ellipse. A new structure can invalidate clearance without changing the orbit. A pure torque can change contact geometry without changing the center trajectory.
 
+### Single-vessel forecast API
+
+Use [a custom world and flight plan](../README.md#define-a-world-and-a-flight-plan) or the transfer experiment below. Both use the same cursor. The world owns the region data and the body catalogs. The plan owns the initial state and the list of commands. Keep both inputs unchanged while you use the cursor. A copy of the cursor can advance independently.
+
+1. Call `emptyMap` and `addStar`. For each planet, call `newSystem` with a `centralBody`. Call `addMoon` in order of increasing orbit radius. Pass the system and a `PlanetOrbit` to `addPlanet`. The map takes a copy. Use the returned index as the frame number. The range from orbit radius minus region radius to orbit radius plus region radius must clear all other ranges and the star.
+2. Call `prepareFlight` with the map, epoch, frame number, SI state and mass. For a stellar state, this operation also finds the initial planetary region. Call `flightPlan` with the result. Add commands with `addBurn` and `addImpulse`. The initial mass for each burn includes all previous propellant consumption.
+3. Call `startFlight`. Call `nextSolar` with read access to the map and plan, write access to the cursor and an absolute deadline. Repeat on `batchPending`. Read `changes` on `batchEvents`. Request the same deadline again until the result is `reached` or the path ends. Use `Result!` to check for errors.
+4. Read `asSI(c.absoluteState)` for the stellar position and velocity. Use `asSI(c.relative)` for the state in the reported frame. The field `planet` identifies this frame. At exit, the reported frame is the departing system and `zone` is already zero for the next stellar interval. At contact, the origin is the body center. The field `mass` gives the vehicle mass in kg.
+
+Surface contact ends the path. At a region crossing, keep the same stellar position and velocity. A burn that crosses the boundary keeps its original start time, mass and force direction in stellar axes. At the same epoch, end the old burn, apply impulses in input order and start the next burn. Report the causes in one batch. Discard predictions after a command. An observation keeps the current step or stellar search interval.
+
+| Condition | Propagation |
+| --- | --- |
+| A burn is active | Integrate the current gravity field and thrust with DOP853. Check the full step for surfaces and region boundaries. |
+| A local orbit passes the parking test | Sample the relative Kepler ellipse from its original epoch. Add the prescribed position and velocity of the central body. |
+| A stellar ellipse clears the star and the radial ranges of all planetary regions | Sample the stellar ellipse directly from its original epoch. |
+| Other stellar coasts | Use the universal anomaly and search for the first crossing of any region or the star. |
+| Other local coasts | Use DOP853 with the moving body paths. |
+
+Test parking at the initial state and after each command or change of region. Use the supplied spherical surface for the hazard radius. Require a negative value of `P` with a margin of 10⁻¹² times the sum of the absolute terms. For stellar parking, check the star and the closest radial limit of each region. If the current radius lies in a planetary range, use the stellar crossing search. The margin is a numerical guard for this experiment. It gives no bound on phase error over many revolutions.
+
+The [flight plan tests](../tests/forecast/plans.crs) use five planets with zero through four moons. Check a polar orbit about the fourth moon at 3 billion seconds. Require zero numerical force evaluations. Check a two-burn sequence against a separate integration with a maximum step of 1 s. Check both directions of a region crossing during a four-second burn. At these crossings the vessel stays within 4 km of the outer limit. The radial weight there rounds to zero. Use a stellar integration with thrust for the reference. Repeat with an observation one clock unit before the crossing.
+
 ### Solar system experiment
 
 **Can the pilot change the cutoff by one flight tick and see a surface crossing change to a flyby?** Use the standalone forecast. Start with one vessel, one star and three planet and moon pairs from `system.md` in the orbital study. Give the client the world, the initial state, the burn and a deadline. The input must permit a flight with no specified destination. Print the body, time, direction and relative state at each crossing. Continue after a flyby until the next event or the deadline.
@@ -208,7 +231,7 @@ Use prescribed circular paths for this test. Store the bodies, their parent fram
 
 | Distance from the center of a pair | Motion during coast |
 | --- | --- |
-| Through 18,000 km | Use the local pair equations above. Integrate through the inner regions and near L1 through L5. Check inner motion against a relative conic. |
+| Through 18,000 km | Use a direct conic for a parking orbit. Integrate other local motion, including flight near L1 through L5. |
 | 18,000 to 60,000 km | Integrate the gradient of the full transition potential. Include the derivative of the radial weight and the stellar tide correction. |
 | Outside all regions | Follow a stellar conic. Search for entry into every region that the ship can reach. |
 
@@ -220,7 +243,7 @@ Use the same field for prediction, thrust and warp. For the nominal flight, the 
 
 Use [the transfer command](../README.md#fly-between-planets). The study uses one star with a gravitational parameter of 3.06 × 10¹⁶ m³/s² and a radius of 1,000 km. The three systems follow circular paths with radii of 3.6, 5.4 and 8.1 million km. Their initial angles are 0, 0.5096 and −2 rad. The local axes have fixed angles of 0, 1.4 and −1.7 rad about the z axis. Each system uses the same moon catalog. With additional moons, start the stellar transition at 1.5 times the outer orbit radius and end it at 5 times that radius.
 
-Call `prepareTransfer`, then `startTransfer`. Use `nextSolar` to request events through an absolute deadline. The 6,000 kg vessel starts in a circular orbit at a radius of 800 km and an angle of −1.9 rad. Apply 52 kN in the tangential direction with an exhaust speed of 3,000 m/s. End the last powered step at cutoff. At each region crossing, keep position and velocity continuous in stellar axes.
+Call `studyMap`, `studyStart` and `studyBurn` to set the example data. Use the single-vessel forecast API above. The 6,000 kg vessel starts in a circular orbit at a radius of 800 km and an angle of −1.9 rad. Apply 52 kN in the tangential direction with an exhaust speed of 3,000 m/s. End the last powered step at cutoff. At each region crossing, keep position and velocity continuous in stellar axes.
 
 During stellar cruise, use a Kepler arc with a universal anomaly. Search for entry into each moving region and for contact with the star. During each interval, the vessel travels less than half its initial distance from the star. Keep each checked interval until the client reaches its end. An earlier deadline only changes the sample time. Return partial progress after 64 intervals. An entry starts local integration at the crossing time. An exit starts a new stellar arc. Surface contact ends the flight.
 

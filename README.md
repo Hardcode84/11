@@ -226,6 +226,45 @@ Use `--transfer cutoff` with a cutoff time in seconds after ignition. The [trans
 
 The first flight hits planet 2. One more tick of thrust at 60 Hz gives a flyby. The last flight hits moon 2 of planet 2. Each line gives time since ignition and the relative state in nonrotating axes. Use the system center for cutoff, entry and exit. Use the body center for surface contact. During stellar cruise the origin is the star.
 
+### Define a world and a flight plan
+
+Use `--star` to supply a custom world. Add each planet with its own moons. Then give the initial state, the maneuvers and the observation times. Use SI units and radians. All times are absolute seconds from the world epoch.
+
+```sh
+./build/forecast --star 3.06e16 1000000 \
+  --planet 3.6e9 0 0 0 3e12 600000 1560000 3480000 60000000 \
+  --planet 5.4e9 .5096 .1 1.4 2e12 410000 1000000 2000000 60000000 \
+  --moon 12e6 0 .2 6e10 200000 630000 1620000 \
+  --ship 0 1 6000 800000 0 0 0 1936.4916731037085 0 \
+  --burn 100 200 300 0 0 3000 --impulse 200 0 0 1 \
+  --burn 200 300 0 0 -300 3000 0 150 300 3000000000
+```
+
+The vessel starts in a circular orbit about planet 1. At 200 s the first burn ends. The vessel gets a 1 m/s increase in velocity along the z axis and starts the second burn. At 300 s the mass is 5,980 kg. The orbit qualifies for analytical parking. Compare `evaluations` at 300 s and 3 billion seconds. The number of force evaluations stays the same.
+
+| Argument | Meaning |
+| --- | --- |
+| `--star mu radius` | Give one stellar gravitational parameter in m³/s² and a surface radius in meters. |
+| `--planet orbit phase inclination yaw mu surface inner outer edge` | Give the circular orbit radius, three angles, the gravitational parameter and four radii. Phase is the orbital angle at time zero. Inclination tilts the orbit about x. Yaw turns the local axes about z. |
+| `--moon distance phase inclination mu surface inner outer` | Add a [moon](#add-moons-to-the-forecast) to the last planet. A custom planet starts with zero moons. |
+| `--ship time frame mass x y z vx vy vz` | Give the initial epoch, frame number, mass in kg, position in meters and velocity in m/s. |
+| `--impulse time dx dy dz` | Add a velocity change in m/s without propellant consumption. |
+| `--burn start stop fx fy fz exhaust` | Apply a constant force in newtons until cutoff. Give the exhaust speed in m/s. |
+
+Use frame 0 for stellar coordinates. Number planetary systems from 1 in input order. For a planetary frame, give the state relative to the center of mass of the planet and its moons. Use nonrotating local axes. Supply a stellar state for a start outside all planetary regions. Maneuver vectors always use stellar axes.
+
+Keep `surface < inner < outer`. The stellar transition starts at `outer` for a planet without moons. With moons, it starts at 1.5 times the outermost orbit radius. Set `edge` above this limit. The radial ranges of planetary regions must stay separate from each other and from the star.
+
+Give commands in time order. Burns cannot overlap. Put impulses between burns, including at a common cutoff and ignition time. Keep the vehicle mass positive. A surface contact ends the flight before any command at that time. The client prints `parked_body=0` for parking about the star or the active planet. A positive number identifies a moon.
+
+You can also add commands to the study flight after the departure burn. This correction takes the vessel clear of planet 2 through the deadline.
+
+```sh
+./build/forecast --transfer 84 --impulse 150000 0 0 100 2600000
+```
+
+See the [Crust forecast API](docs/flight-design.md#single-vessel-forecast-api) for the event order and the rules for switching propagation methods.
+
 ### Receive a drift event
 
 Use the standalone client to measure the distance from the selected Lagrange point. The first command stops when the distance reaches 2,000 m. The second runs a [Crust correction script](examples/forecast/station.crs) for one day.

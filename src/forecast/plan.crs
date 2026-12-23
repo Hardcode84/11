@@ -1,0 +1,119 @@
+const burnStart: u32 = 32768u32;
+const impulseEvent: u32 = 65536u32;
+record FlightStart {
+    time: Epoch;
+    zone: usize;
+    state: State;
+    mass: f64;
+}
+record Maneuver {
+    start: Epoch;
+    finish: Epoch;
+    vector: Vec;
+    exhaust: f64;
+    tangential: bool;
+    mass: f64;
+}
+fn idleEngine() -> Maneuver {
+    return make Maneuver {
+        start: instant(0u64),
+        finish: instant(0u64),
+        vector: zero(),
+        exhaust: 0f64,
+        tangential: false,
+        mass: 0f64
+    };
+}
+fn massAt(cmd: Maneuver, dt: f64) -> f64 {
+    return cmd.mass - mag(cmd.vector) * dt / cmd.exhaust;
+}
+// Supply SI units. Frame zero is stellar. Other frames use the local nonrotating axes.
+fn prepareFlight(map: read StarMap, time: Epoch, frame: usize, initial: State, mass: f64) -> Result!(
+    FlightStart,
+    Problem
+) {
+    if frame >= regionCount(read map) || time.ticks == forever ||!(
+        mass > 0f64 && finite(mass) && finite(mag(initial.pos)) && finite(mag(initial.vel))
+    ) {
+        return err!(FlightStart, Problem)(
+            problem("Invalid spacecraft epoch, frame, state or mass")
+        );
+    }
+    var r: Region = regionAt(read map, frame);
+    var y: State = fromSI(initial);
+    if frame != 0usize && mag(y.pos) > r.edge {
+        return err!(FlightStart, Problem)(
+            problem("Supply a stellar state outside the selected planetary region")
+        );
+    }
+    if frame == 0usize {
+        var i: usize = 1usize;
+        while i < regionCount(read map) {
+            var zone: Region = regionAt(read map, i);
+            var d: State = planetaryState(read zone, time, y);
+            if mag(d.pos) <= zone.edge {
+                frame = i;
+                y = d;
+                break;
+            }
+            i = i + 1usize;
+        }
+    }
+    return ok!(FlightStart, Problem)(
+        make FlightStart {
+            time: time,
+            zone: frame,
+            state: y,
+            mass: mass
+        }
+    );
+}
+fn schedule(plan: mut FlightPlan, cmd: Maneuver) -> Result!(usize, Problem) {
+    var earliest: Epoch = flightStart(read plan).time;
+    var n: usize = maneuverCount(read plan);
+    if n > 0usize {
+        earliest = maneuverAt(read plan, n - 1usize).finish;
+    }
+    if cmd.start.ticks < earliest.ticks || cmd.finish.ticks == forever || cmd.finish.ticks < cmd.start.ticks {
+        return err!(usize, Problem)(
+            problem("Maneuvers must be chronological and cannot overlap")
+        );
+    }
+    if !finite(mag(cmd.vector)) || exactlyZero(cmd.vector) {
+        return err!(usize, Problem)(problem("Expected a finite nonzero maneuver vector"));
+    }
+    var mass: f64 = finalMass(read plan);
+    cmd.mass = mass;
+    if cmd.start.ticks < cmd.finish.ticks {
+        mass = massAt(cmd, seconds(elapsed(cmd.start, cmd.finish)));
+        if!(mass > 0f64) {
+            return err!(usize, Problem)(problem("Thrust duration consumes all vehicle mass"));
+        }
+    }
+    return storeManeuver(mut plan, cmd, mass);
+}
+// Apply a change of stellar velocity in m/s without consumption of propellant.
+fn addImpulse(plan: mut FlightPlan, time: Epoch, delta: Vec) -> Result!(usize, Problem) {
+    var cmd: Maneuver = idleEngine();
+    cmd.start = time;
+    cmd.finish = time;
+    cmd.vector = delta;
+    return schedule(mut plan, cmd);
+}
+// Hold the force vector in stellar axes. Supply newtons and exhaust speed in m/s.
+fn addBurn(plan: mut FlightPlan, start: Epoch, finish: Epoch, force: Vec, exhaust: f64) -> Result!(
+    usize,
+    Problem
+) {
+    if!(finish.ticks > start.ticks && exhaust > 0f64 && finite(exhaust)) {
+        return err!(usize, Problem)(
+            problem("Expected a positive burn duration and exhaust speed")
+        );
+    }
+    var cmd: Maneuver = idleEngine();
+    cmd.start = start;
+    cmd.finish = finish;
+    cmd.vector = force;
+    cmd.exhaust = exhaust;
+    return schedule(mut plan, cmd);
+}

@@ -1,0 +1,87 @@
+fn poweredBoundary(map: read StarMap, w: read PlanetarySystem, step: read CoastStep) -> Result!(
+    Boundary,
+    Problem
+) {
+    var acc: f64 = curveAcceleration(read step);
+    var limit: Boundary = boundary(step.finish, noChange);
+    var i: usize = 0usize;
+    while i < regionCount(read map) {
+        var r: Region = regionAt(read map, i);
+        var y: State = planetCenter(read r, moment(step.start));
+        var path: PathState = shiftPath(restPath(), y.pos, y.vel, r.rate, 1f64);
+        var shell: Shell = make Shell {
+            index: i,
+            offset: zero(),
+            radius: r.edge,
+            kind: systemEntry,
+            initial: path,
+            rate: r.rate
+        };
+        if i == 0usize {
+            shell.kind = starSurface;
+        }
+        let value(next) = firstShell(read w, read step, shell, acc, step.start, limit) else error(
+            e
+        ) {
+            return err!(Boundary, Problem)(move e);
+        }
+        limit = next;
+        i = i + 1usize;
+    }
+    return ok!(Boundary, Problem)(limit);
+}
+fn extendPowered(
+    map: read StarMap,
+    w: read PlanetarySystem,
+    table: read Tableau,
+    c: mut CoastCursor
+) -> Result!(Boundary, Problem) {
+    var step: CoastStep = c.step;
+    let value(proposed) = integrateCoast(
+        read table,
+        read w,
+        read c.forces,
+        mut step,
+        c.proposed,
+        mut c.stats
+    ) else error(e) {
+        return err!(Boundary, Problem)(move e);
+    }
+    let value(limit) = poweredBoundary(read map, read w, read step) else error(e) {
+        return err!(Boundary, Problem)(move e);
+    }
+    c.step = step;
+    c.proposed = proposed;
+    if limit.kind != noChange {
+        c.end = limit;
+    }
+    return ok!(Boundary, Problem)(limit);
+}
+fn poweredCruise(
+    map: read StarMap,
+    w: read PlanetarySystem,
+    c: mut CoastCursor,
+    deadline: Epoch
+) -> Result!(Batch, Problem) {
+    var table: Tableau = dop853();
+    var work: u32 = 0u32;
+    while c.step.finish.ticks < deadline.ticks && c.end.kind == noChange {
+        if work == 64u32 {
+            c.through = c.step.finish;
+            return ok!(Batch, Problem)(
+                make Batch {
+                    status: batchPending,
+                    changes: noChange,
+                    time: c.through,
+                    earliest: c.through
+                }
+            );
+        }
+        let value(next) = extendPowered(read map, read w, read table, mut c) else error(e) {
+            return err!(Batch, Problem)(move e);
+        }
+        work = work + 1u32;
+    }
+    var until: Epoch = earlier(deadline, c.end.time);
+    return ok!(Batch, Problem)(publishCoast(mut c, until));
+}

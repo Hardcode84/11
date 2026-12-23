@@ -1,6 +1,6 @@
-fn solarTo(w: read PlanetarySystem, map: read StarMap, c: mut SolarCursor, t: Epoch) -> Batch {
+fn solarTo(map: read StarMap, plan: read FlightPlan, c: mut SolarCursor, t: Epoch) -> Batch {
     while true {
-        let value(b) = nextSolar(read w, read map, mut c, t) else error(e) {
+        let value(b) = nextSolar(read map, read plan, mut c, t) else error(e) {
             diagnose(read e);
             trap;
         }
@@ -20,7 +20,8 @@ fn checkFlightTime(b: Batch, kind: u32, time: f64) -> unit {
     );
 }
 fn checkHandoff(c: read SolarCursor, map: read StarMap) -> unit {
-    var y: State = stellarState(read map.regions[c.planet], c.through, c.relative);
+    var zone: Region = regionAt(read map, c.planet);
+    var y: State = stellarState(read zone, c.through, c.relative);
     expect(
         mag(sub(y.pos, c.absoluteState.pos)) * lengthUnit < 0.00001f64 && mag(
             sub(y.vel, c.absoluteState.vel)
@@ -37,26 +38,36 @@ fn checkFlight(
     kind: u32,
     position: Vec
 ) -> unit {
-    var map: StarMap = studyMap(read w);
-    let value(valid) = prepareTransfer(read w, read map, cutoff) else error(e) {
+    var map: StarMap = emptyMap();
+    let value(built) = studyMap(mut map, read w) else error(e) {
         diagnose(read e);
         trap;
     }
-    var c: SolarCursor = startTransfer(read w, read map, valid);
+    var plan: FlightPlan = flightPlan(studyStart(read w));
+    let value(valid) = studyBurn(mut plan, cutoff) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    var c: SolarCursor = startFlight(read map, read plan);
     var t: Epoch = atSecond(3000000u64);
-    var burn: Batch = solarTo(read w, read map, mut c, t);
+    var ignition: Batch = solarTo(read map, read plan, mut c, t);
+    expect(
+        ignition.changes == burnStart && ignition.time.ticks == 0u64,
+        "Start the departure burn"
+    );
+    var burn: Batch = solarTo(read map, read plan, mut c, t);
     expect(
         burn.time.ticks == cutoff.ticks && burn.changes == burnCutoff && c.coast.step.finish.ticks == cutoff.ticks,
         "End thrust at cutoff"
     );
-    checkFlightTime(solarTo(read w, read map, mut c, t), systemExit, leave);
+    checkFlightTime(solarTo(read map, read plan, mut c, t), systemExit, leave);
     expect(
         c.planet == 1usize && inner(c.relative.pos, c.relative.vel) > 0f64,
         "Leave home"
     );
     checkHandoff(read c, read map);
     var split: SolarCursor = c;
-    var entry: Batch = solarTo(read w, read map, mut c, t);
+    var entry: Batch = solarTo(read map, read plan, mut c, t);
     checkFlightTime(entry, systemEntry, arrive);
     expect(
         c.planet == 2usize && inner(c.relative.pos, c.relative.vel) < 0f64,
@@ -64,23 +75,23 @@ fn checkFlight(
     );
     checkHandoff(read c, read map);
     var near: Batch = solarTo(
-        read w,
         read map,
+        read plan,
         mut split,
         instant(entry.time.ticks - 1u64)
     );
-    var again: Batch = solarTo(read w, read map, mut split, entry.time);
+    var again: Batch = solarTo(read map, read plan, mut split, entry.time);
     expect(
         near.status == reached && again.changes == systemEntry && again.time.ticks == entry.time.ticks,
         "Retain entry at an observation boundary"
     );
-    var end: Batch = solarTo(read w, read map, mut c, t);
+    var end: Batch = solarTo(read map, read plan, mut c, t);
     checkFlightTime(end, kind, finish);
     expect(
         c.planet == 2usize && mag(sub(asSI(c.relative).pos, position)) < 1f64,
         "Final crossing within 1 m"
     );
-    var repeat: Batch = solarTo(read w, read map, mut split, t);
+    var repeat: Batch = solarTo(read map, read plan, mut split, t);
     expect(
         repeat.time.ticks == end.time.ticks && exactlyZero(
             sub(c.absoluteState.pos, split.absoluteState.pos)
@@ -88,7 +99,7 @@ fn checkFlight(
         "Preserve arrival after split requests"
     );
     if kind == systemExit {
-        var later: Batch = solarTo(read w, read map, mut c, atSecond(2600000u64));
+        var later: Batch = solarTo(read map, read plan, mut c, atSecond(2600000u64));
         expect(later.status == reached, "Continue after a flyby");
     } else {
         expect(c.ended, "Stop on the first surface");
@@ -159,10 +170,11 @@ fn checkTransfers() -> unit {
 }
 fn checkEscape(speed: f64) -> unit {
     var y: State = planarState(300f64, 0f64, 1f64, speed);
-    var a: Conic = conic(instant(0u64), y);
+    var a: Conic = conic(starMass, instant(0u64), y);
     var t: Epoch = instant(stellarSpan(read a));
     var end: State = stellarSample(read a, t);
     var reverse: Conic = conic(
+        starMass,
         instant(0u64),
         motionState(end.pos, mul(end.vel, -1f64))
     );
@@ -182,8 +194,16 @@ fn checkStellarSearch() -> unit {
     checkEscape(sqrt64(2f64 * starMass / 300f64 - 1f64));
     checkEscape(14f64);
     var w: PlanetarySystem = singleMoon();
-    var map: StarMap = studyMap(read w);
-    var fall: Conic = conic(instant(0u64), planarState(0.084f64, 0f64, -300f64, 0f64));
+    var map: StarMap = emptyMap();
+    let value(built) = studyMap(mut map, read w) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    var fall: Conic = conic(
+        starMass,
+        instant(0u64),
+        planarState(0.084f64, 0f64, -300f64, 0f64)
+    );
     let value(hit) = stellarBoundary(read map, read fall) else error(e) {
         diagnose(read e);
         trap;
@@ -195,10 +215,11 @@ fn checkStellarSearch() -> unit {
         "Resolve radial entry at the star"
     );
     var y: State = planarState(300f64, -8f64, 0f64, 20f64);
-    var a: Conic = conic(instant(0u64), y);
+    var a: Conic = conic(starMass, instant(0u64), y);
     var t: Epoch = instant(stellarSpan(read a));
+    var home: Region = regionAt(read map, 1usize);
     expect(
-        regionGap(read a, read map.regions[1usize], t) > 0f64,
+        regionGap(read a, read home, t) > 0f64,
         "Clear at the far end of the stellar search"
     );
     var b: Boundary = boundary(instant(0u64), noChange);
@@ -208,27 +229,20 @@ fn checkStellarSearch() -> unit {
             trap;
         }
         b = next;
-        a = conic(b.time, stellarSample(read a, b.time));
+        a = conic(starMass, b.time, stellarSample(read a, b.time));
     }
     expect(
         b.kind == systemEntry && b.body == 1usize && b.time.ticks < t.ticks,
         "Detect a home passage between clear samples"
     );
-    var invalid: Result!(Transfer, Problem) = prepareTransfer(
-        read w,
-        read map,
-        atSecond(347u64)
-    );
+    var plan: FlightPlan = flightPlan(studyStart(read w));
+    var invalid: Result!(usize, Problem) = studyBurn(mut plan, atSecond(347u64));
     expect(!invalid.ok, "Reject an exhausted vehicle");
     let value(added) = addMoon(mut w, studyMoon(180e6f64, 0f64, 0f64)) else error(e) {
         diagnose(read e);
         trap;
     }
-    map = studyMap(read w);
-    var overlap: Result!(Transfer, Problem) = prepareTransfer(
-        read w,
-        read map,
-        atSecond(84u64)
-    );
+    var invalidMap: StarMap = emptyMap();
+    var overlap: Result!(usize, Problem) = studyMap(mut invalidMap, read w);
     expect(!overlap.ok, "Reject intersecting planetary regions");
 }

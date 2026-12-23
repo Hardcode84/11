@@ -1,0 +1,282 @@
+fn accepted(result: Result!(usize, Problem)) -> unit {
+    if !result.ok {
+        diagnose(read result.data.error);
+        trap;
+    }
+}
+fn customWorld() -> StarMap {
+    var map: StarMap = emptyMap();
+    accepted(addStar(mut map, 3.06e16f64, 1e6f64));
+    var home: PlanetarySystem = newSystem(
+        centralBody(3e12f64, 600000f64, 1560000f64, 3480000f64)
+    );
+    var orbit: PlanetOrbit = make PlanetOrbit {
+        radius: 3.6e9f64,
+        phase: 0f64,
+        inclination: 0f64,
+        orientation: 0f64,
+        edge: 6e7f64
+    };
+    accepted(addPlanet(mut map, read home, orbit));
+    var i: usize = 2usize;
+    while i <= 5usize {
+        var w: PlanetarySystem = newSystem(centralBody(2e12f64, 410000f64, 1e6f64, 2e6f64));
+        var j: usize = 1usize;
+        while j < i {
+            accepted(addMoon(mut w, studyMoon(lengthUnit * j as f64, 0.3f64, 0.1f64)));
+            j = j + 1usize;
+        }
+        orbit.radius = orbit.radius + 1e9f64;
+        orbit.phase = 0.25f64 * i as f64;
+        orbit.inclination = 0.2f64;
+        orbit.orientation = 0.8f64;
+        orbit.edge = 1e8f64;
+        accepted(addPlanet(mut map, read w, orbit));
+        i = i + 1usize;
+    }
+    return move map;
+}
+fn planSeed(map: read StarMap, time: Epoch, frame: usize, y: State, mass: f64) -> FlightStart {
+    let value(seed) = prepareFlight(read map, time, frame, y, mass) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return seed;
+}
+fn homeOrbit() -> State {
+    return planarState(800000f64, 0f64, 0f64, sqrt64(3e12f64 / 800000f64));
+}
+fn checkSequence(map: read StarMap) -> unit {
+    var seed: FlightStart = planSeed(
+        read map,
+        atSecond(0u64),
+        1usize,
+        homeOrbit(),
+        6000f64
+    );
+    var plan: FlightPlan = flightPlan(seed);
+    var a: Epoch = atSecond(100u64);
+    var b: Epoch = atSecond(200u64);
+    var d: Epoch = atSecond(300u64);
+    var end: Epoch = atSecond(3000000000u64);
+    accepted(addBurn(mut plan, a, b, vec(300f64, 0f64, 0f64), 3000f64));
+    var invalid: Result!(usize, Problem) = addImpulse(
+        mut plan,
+        atSecond(199u64),
+        vec(1f64, 0f64, 0f64)
+    );
+    expect(
+        !invalid.ok && maneuverCount(read plan) == 1usize,
+        "Reject an overlap without changing the plan"
+    );
+    accepted(addImpulse(mut plan, b, vec(0f64, 0f64, 1f64)));
+    accepted(addBurn(mut plan, b, d, vec(0f64, 0f64, -300f64), 3000f64));
+    var c: SolarCursor = startFlight(read map, read plan);
+    expect(c.parked && c.host == 0usize, "Admit a circular parking orbit");
+    var first: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        first.time.ticks == a.ticks && first.changes == burnStart && c.evaluations == 0u64 && !c.parked,
+        "Start thrust from analytical parking"
+    );
+    var mid: Batch = solarTo(read map, read plan, mut c, atSecond(150u64));
+    expect(mid.status == reached && c.mass == 5995f64, "Sample mass during thrust");
+    var second: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        second.time.ticks == b.ticks && second.changes == (burnCutoff | impulseEvent | burnStart) && c.mass == 5990f64,
+        "Deliver all simultaneous commands once"
+    );
+    var third: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        third.time.ticks == d.ticks && third.changes == burnCutoff && c.mass == 5980f64 && c.parked,
+        "Resume analytical parking at the actual cutoff state"
+    );
+    var y: State = asSI(c.relative);
+    checkCoastState(
+        y,
+        motionState(
+            vec(598944.348842481f64, 531240.891024289f64, -150.310332781f64),
+            vec(-1280.498231009f64, 1448.418053406f64, -3.992940421f64)
+        )
+    );
+    var split: SolarCursor = c;
+    var work: u64 = c.evaluations;
+    var last: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        last.status == reached && c.evaluations == work,
+        "No force steps in 95 years of parking"
+    );
+    solarTo(read map, read plan, mut split, atSecond(2000000000u64));
+    solarTo(read map, read plan, mut split, end);
+    expect(
+        exactlyZero(sub(c.relative.pos, split.relative.pos)) && exactlyZero(
+            sub(c.relative.vel, split.relative.vel)
+        ),
+        "Parked samples keep the original epoch"
+    );
+}
+fn checkPoweredCrossing(map: read StarMap, enter: bool) -> unit {
+    var initial: State = planarState(59999000f64, 0f64, 1000f64, 0f64);
+    var frame: usize = 1usize;
+    var kind: u32 = systemExit;
+    var x: f64 = 3660003002.382046f64;
+    var vx: f64 = 1001.19110274034f64;
+    if enter {
+        frame = 0usize;
+        initial = planarState(3660001000f64, 0f64, -1000f64, sqrt64(3.06e16f64 / 3.6e9f64));
+        kind = systemEntry;
+        x = 3659997002.382046f64;
+        vx = -998.808897269645f64;
+    }
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, atSecond(0u64), frame, initial, 1000f64)
+    );
+    accepted(
+        addBurn(
+            mut plan,
+            atSecond(0u64),
+            atSecond(4u64),
+            vec(300f64, 0f64, 0f64),
+            3000f64
+        )
+    );
+    var c: SolarCursor = startFlight(read map, read plan);
+    var end: Epoch = atSecond(10u64);
+    solarTo(read map, read plan, mut c, end);
+    var split: SolarCursor = c;
+    var crossing: Batch = solarTo(read map, read plan, mut c, end);
+    expect(crossing.changes == kind && c.planet == 1usize, "Change frames under thrust");
+    checkHandoff(read c, read map);
+    var before: Batch = solarTo(
+        read map,
+        read plan,
+        mut split,
+        instant(crossing.time.ticks - 1u64)
+    );
+    var again: Batch = solarTo(read map, read plan, mut split, crossing.time);
+    expect(
+        before.status == reached && again.time.ticks == crossing.time.ticks && again.changes == kind,
+        "Keep a powered crossing across deadlines"
+    );
+    var stop: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        stop.changes == burnCutoff && c.mass == 999.6f64,
+        "Use total burn time after a frame change"
+    );
+    checkCoastState(
+        asSI(c.absoluteState),
+        planarState(x, 11661.903789671f64, vx, 2915.475947408f64)
+    );
+}
+fn checkLunarParking(map: read StarMap) -> unit {
+    var start: Epoch = atSecond(12500u64);
+    var finish: Epoch = atSecond(3000000000u64);
+    var w: read PlanetarySystem = systemAt(read map, 5usize);
+    var zone: Region = regionAt(read map, 5usize);
+    var p: PathState = primaryPath(read w, 4usize, moment(start));
+    var y: State = motionState(
+        add(p.pos, vec(400000f64 / lengthUnit, 0f64, 0f64)),
+        add(p.vel, vec(0f64, 0f64, sqrt64(6e10f64 / 4e5f64) / velocityUnit()))
+    );
+    var initial: State = asSI(stellarState(read zone, start, y));
+    var plan: FlightPlan = flightPlan(planSeed(read map, start, 0usize, initial, 500f64));
+    var c: SolarCursor = startFlight(read map, read plan);
+    expect(
+        c.zone == 5usize && c.parked && c.host == 4usize,
+        "Resolve a stellar state near the fourth moon of planet five"
+    );
+    var b: Batch = solarTo(read map, read plan, mut c, finish);
+    p = primaryPath(read w, 4usize, moment(finish));
+    expect(
+        b.status == reached && c.evaluations == 0u64 && absolute(
+            mag(sub(c.relative.pos, p.pos)) * lengthUnit - 400000f64
+        ) < 0.001f64,
+        "Carry a lunar orbit with the moving primary"
+    );
+}
+fn checkPlans() -> unit {
+    var map: StarMap = customWorld();
+    checkSequence(read map);
+    checkPoweredCrossing(read map, true);
+    checkPoweredCrossing(read map, false);
+    checkLunarParking(read map);
+    checkStellarPlan();
+    checkCorrection();
+}
+fn checkCorrection() -> unit {
+    var w: PlanetarySystem = singleMoon();
+    var map: StarMap = emptyMap();
+    accepted(studyMap(mut map, read w));
+    var base: FlightPlan = flightPlan(studyStart(read w));
+    var plan: FlightPlan = flightPlan(studyStart(read w));
+    accepted(studyBurn(mut base, atSecond(84u64)));
+    accepted(studyBurn(mut plan, atSecond(84u64)));
+    var t: Epoch = atSecond(2356100u64);
+    accepted(addImpulse(mut plan, t, vec(0f64, 0f64, 100f64)));
+    var control: SolarCursor = startFlight(read map, read base);
+    var c: SolarCursor = startFlight(read map, read plan);
+    var before: Epoch = instant(t.ticks - 1u64);
+    while control.through.ticks < before.ticks {
+        var a: Batch = solarTo(read map, read base, mut control, before);
+        var b: Batch = solarTo(read map, read plan, mut c, before);
+        expect(
+            a.time.ticks == b.time.ticks && a.changes == b.changes && exactlyZero(
+                sub(c.absoluteState.pos, control.absoluteState.pos)
+            ),
+            "A planned impulse preserves earlier flight"
+        );
+    }
+    var end: Epoch = atSecond(2600000u64);
+    var original: Batch = solarTo(read map, read base, mut control, end);
+    var impulse: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        impulse.changes == impulseEvent && impulse.time.ticks == t.ticks && absolute(
+            asSI(c.absoluteState).vel.z - 100f64
+        ) < 1e-10f64,
+        "Apply a stellar impulse once"
+    );
+    var changed: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        original.changes == systemEntry && changed.changes == systemEntry && changed.time.ticks > original.time.ticks + 2000000u64,
+        "Recalculate the next encounter after the correction"
+    );
+}
+fn checkStellarPlan() -> unit {
+    var map: StarMap = emptyMap();
+    accepted(addStar(mut map, 1e12f64, 1000f64));
+    var origin: Epoch = atSecond(0u64);
+    var impact: FlightPlan = flightPlan(
+        planSeed(
+            read map,
+            origin,
+            0usize,
+            planarState(1000f64, 0f64, 20f64, 100f64),
+            500f64
+        )
+    );
+    accepted(addImpulse(mut impact, origin, vec(1000f64, 0f64, 0f64)));
+    var hit: SolarCursor = startFlight(read map, read impact);
+    var b: Batch = solarTo(read map, read impact, mut hit, atSecond(1u64));
+    expect(
+        b.time.ticks == 0u64 && b.changes == starSurface && hit.ended && hit.command == 0usize,
+        "Surface contact at the initial epoch takes priority"
+    );
+    var t: Epoch = atSecond(3000000000u64);
+    var circular: State = planarState(1e6f64, 0f64, 0f64, 1000f64);
+    var plan: FlightPlan = flightPlan(planSeed(read map, origin, 0usize, circular, 500f64));
+    accepted(addImpulse(mut plan, t, vec(0f64, 0f64, 2000f64)));
+    var c: SolarCursor = startFlight(read map, read plan);
+    expect(c.parked, "Bound stellar orbit without planetary crossings");
+    var change: Batch = solarTo(read map, read plan, mut c, t);
+    expect(
+        change.changes == impulseEvent && !c.parked && c.evaluations == 0u64,
+        "Leave stellar parking on command"
+    );
+    var a: Rotation = rotation(3e6f64);
+    checkCoastState(
+        asSI(c.absoluteState),
+        motionState(
+            vec(1e6f64 * a.c, 1e6f64 * a.s, 0f64),
+            vec(-1000f64 * a.s, 1000f64 * a.c, 2000f64)
+        )
+    );
+}

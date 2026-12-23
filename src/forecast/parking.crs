@@ -1,0 +1,93 @@
+// Admit only ellipses with a strict margin at both forbidden radii.
+fn inaccessible(energy2: f64, h2: f64, mu: f64, r: f64) -> bool {
+    var gravity: f64 = 2f64 * mu * r;
+    var kinetic: f64 = energy2 * sq(r);
+    return kinetic + gravity - h2 < -1e-12f64 * (absolute(kinetic) + gravity + h2);
+}
+fn canPark(b: OrbitBody, y: State) -> bool {
+    var r: f64 = mag(y.pos);
+    if r <= b.surface || r >= b.innerRadius {
+        return false;
+    }
+    var h: Vec = wedge(y.pos, y.vel);
+    var energy2: f64 = inner(y.vel, y.vel) - 2f64 * b.mass / r;
+    var h2: f64 = inner(h, h);
+    return energy2 < 0f64 && inaccessible(energy2, h2, b.mass, b.surface) && inaccessible(
+        energy2,
+        h2,
+        b.mass,
+        b.innerRadius
+    );
+}
+fn stellarParking(map: read StarMap, y: State) -> bool {
+    var r: f64 = mag(y.pos);
+    var star: Region = regionAt(read map, 0usize);
+    if r <= star.edge {
+        return false;
+    }
+    var h: Vec = wedge(y.pos, y.vel);
+    var h2: f64 = inner(h, h);
+    var energy2: f64 = inner(y.vel, y.vel) - 2f64 * star.mu / r;
+    if energy2 >= 0f64 || !inaccessible(energy2, h2, star.mu, star.edge) {
+        return false;
+    }
+    var i: usize = 1usize;
+    while i < regionCount(read map) {
+        var zone: Region = regionAt(read map, i);
+        if absolute(r - zone.orbit) <= zone.edge {
+            return false;
+        }
+        var nearest: f64 = zone.orbit - zone.edge;
+        if r > zone.orbit {
+            nearest = zone.orbit + zone.edge;
+        }
+        if !inaccessible(energy2, h2, star.mu, nearest) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+fn parkingBody(
+    map: read StarMap,
+    zone: usize,
+    w: read PlanetarySystem,
+    t: Epoch,
+    y: State
+) -> usize {
+    if zone == 0usize {
+        if stellarParking(read map, y) {
+            return 0usize;
+        }
+        return 1usize;
+    }
+    var i: usize = moonCount(read w) + 1usize;
+    var origin: PathState = restPath();
+    while i > 0usize {
+        i = i - 1usize;
+        var body: OrbitBody = bodyAt(read w, i);
+        var p: PathState = nextBody(mut origin, read body, moment(t));
+        if canPark(body, relativeState(motionState(p.pos, p.vel), y)) {
+            return i;
+        }
+    }
+    return moonCount(read w) + 1usize;
+}
+fn parkedState(w: read PlanetarySystem, index: usize, step: read CoastStep, t: Epoch) -> Result!(
+    State,
+    Problem
+) {
+    if t.ticks == step.start.ticks {
+        return ok!(State, Problem)(step.from);
+    }
+    var p: PathState = primaryPath(read w, index, moment(step.start));
+    var y: State = asSI(relativeState(motionState(p.pos, p.vel), step.from));
+    let value(orbit) = ellipse(bodyAt(read w, index).mass * massUnit, y) else error(e) {
+        return err!(State, Problem)(move e);
+    }
+    var now: State = fromSI(sample(read orbit, elapsed(step.start, t)));
+    p = primaryPath(read w, index, moment(t));
+    return ok!(State, Problem)(
+        motionState(add(p.pos, now.pos), add(p.vel, now.vel))
+    );
+}
