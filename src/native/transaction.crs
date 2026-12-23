@@ -1,0 +1,228 @@
+// Linux x86-64 file descriptors and directory-relative operations.
+extern fn openAt(dir: i32, path: *u8, flags: i32, mode: u32) -> i32 = "openat";
+extern fn closeFd(fd: i32) -> i32 = "close";
+extern fn writeFd(fd: i32, data: *u8, n: usize) -> isize = "write";
+extern fn syncFd(fd: i32) -> i32 = "fsync";
+extern fn unlinkAt(dir: i32, path: *u8, flags: i32) -> i32 = "unlinkat";
+extern fn renameAt(dir: i32, tmp: *u8, dest: i32, name: *u8, flags: u32) -> i32 = "renameat2";
+extern fn fileMode(fd: i32, mode: u32) -> i32 = "fchmod";
+extern fn statAt(dir: i32, name: *u8, info: *FileStatus, flags: i32) -> i32 = "fstatat";
+extern fn currentError() -> *i32 = "__errno_location";
+extern fn randomBytes(out: *u8, n: usize, flags: u32) -> isize = "getrandom";
+const currentDirectory: i32 = -100i32;
+const directoryFlags: i32 = 0x90000i32;
+const createExclusive: i32 = 0x800c1i32;
+const noFollowLink: i32 = 256i32;
+const noReplace: u32 = 1u32;
+const interrupted: i32 = 4i32;
+const noEntry: i32 = 2i32;
+record FileStatus {
+    device: u64;
+    inode: u64;
+    links: u64;
+    mode: u32;
+    uid: u32;
+    gid: u32;
+    padding: u32;
+    tail: [u64; 13];
+}
+opaque;
+record SaveFailure {
+    problem: Failure;
+    installed: bool;
+}
+resource Transaction {
+    dir: i32;
+    fd: i32;
+    name: [u8; 32];
+    staged: bool;
+}
+opaque drop endTransaction;
+
+fn cleanupError(op: *u8) -> unit {
+    var e: Failure = failure(op, *currentError());
+    diagnose(read e);
+}
+fn endTransaction(tx: mut Transaction) -> unit {
+    if tx.fd >= 0i32 && closeFd(tx.fd) != 0i32 {
+        cleanupError("Close temporary file");
+    }
+    if tx.staged && unlinkAt(tx.dir, &tx.name[0usize], 0i32) != 0i32 {
+        cleanupError("Remove temporary file");
+    }
+    if closeFd(tx.dir) != 0i32 {
+        cleanupError("Close save directory");
+    }
+}
+fn beginTransaction(path: *u8, offset: usize) -> Result!(Transaction, Failure) {
+    let value(parent) = array(1u32, offset + 2usize) else error(e) {
+        return err!(Transaction, Failure)(move e);
+    }
+    parent.ptr[0usize] = 46u8;
+    copy(parent.ptr, path, offset);
+    var dir: i32 = openAt(currentDirectory, parent.ptr, directoryFlags, 0u32);
+    if dir < 0i32 {
+        return err!(Transaction, Failure)(failure("Open save directory", *currentError()));
+    }
+    var name: [u8; 32] = uninit;
+    clear(&name[0usize], 32usize);
+    return ok!(Transaction, Failure)(
+        make Transaction {
+            dir: dir,
+            fd: -1i32,
+            name: name,
+            staged: false
+        }
+    );
+}
+fn stageFile(tx: mut Transaction) -> Result!(bool, Failure) {
+    var nonce: [u8; 10] = uninit;
+    var bytes: isize = randomBytes(&nonce[0usize], 10usize, 0u32);
+    if bytes < 0isize {
+        return err!(bool, Failure)(failure("Generate temporary name", *currentError()));
+    }
+    if bytes != 10isize {
+        return err!(bool, Failure)(failure("Incomplete random temporary name", 0i32));
+    }
+    copy(&tx.name[0usize], ".apsides-", 9usize);
+    var i: usize = 0usize;
+    while i < 10usize {
+        tx.name[9usize + 2usize * i] = "0123456789abcdef"[(nonce[i] >> 4u8) as usize];
+        tx.name[10usize + 2usize * i] = "0123456789abcdef"[(nonce[i] & 15u8) as usize];
+        i = i + 1usize;
+    }
+    tx.fd = openAt(tx.dir, &tx.name[0usize], createExclusive, 384u32);
+    if tx.fd < 0i32 {
+        return err!(bool, Failure)(failure("Create temporary file", *currentError()));
+    }
+    tx.staged = true;
+    return ok!(bool, Failure)(true);
+}
+fn syncFile(fd: i32) -> bool {
+    while syncFd(fd) != 0i32 {
+        if *currentError() != interrupted {
+            return false;
+        }
+    }
+    return true;
+}
+fn writeContents(tx: mut Transaction, data: *u8, n: usize) -> Result!(bool, Failure) {
+    var offset: usize = 0usize;
+    while offset < n {
+        var count: isize = writeFd(tx.fd, &data[offset], n - offset);
+        if count < 0isize && *currentError() == interrupted {
+            continue;
+        }
+        if count < 0isize {
+            return err!(bool, Failure)(failure("Write temporary file", *currentError()));
+        }
+        if count == 0isize {
+            return err!(bool, Failure)(failure("Incomplete file write", 0i32));
+        }
+        offset = offset + count as usize;
+    }
+    return ok!(bool, Failure)(true);
+}
+fn finishFile(tx: mut Transaction, old: read FileStatus) -> Result!(bool, Failure) {
+    if old.mode != 0u32 {
+        let value(temp) = saveTarget(tx.dir, &tx.name[0usize]) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+        if temp.uid != old.uid || temp.gid != old.gid {
+            return err!(bool, Failure)(failure("Cannot preserve file owner", 0i32));
+        }
+        if fileMode(tx.fd, old.mode & 511u32) != 0i32 {
+            return err!(bool, Failure)(
+                failure("Preserve file permissions", *currentError())
+            );
+        }
+    }
+    if !syncFile(tx.fd) {
+        return err!(bool, Failure)(failure("Sync temporary file", *currentError()));
+    }
+    var fd: i32 = tx.fd;
+    tx.fd = -1i32;
+    if closeFd(fd) != 0i32 {
+        return err!(bool, Failure)(failure("Close temporary file", *currentError()));
+    }
+    return ok!(bool, Failure)(true);
+}
+fn saveTarget(dir: i32, name: *u8) -> Result!(FileStatus, Failure) {
+    var info: FileStatus = uninit;
+    if statAt(dir, name, &info, noFollowLink) != 0i32 {
+        if *currentError() != noEntry {
+            return err!(FileStatus, Failure)(
+                failure("Inspect save target", *currentError())
+            );
+        }
+        clear(&info as *u8, sizeof(FileStatus));
+    } else if (info.mode & 0xfe00u32) != 0x8000u32 || info.links != 1u64 {
+        return err!(FileStatus, Failure)(
+            failure("Save requires a regular file with one link", 0i32)
+        );
+    }
+    return ok!(FileStatus, Failure)(info);
+}
+fn installContents(tx: mut Transaction, name: *u8, data: *u8, n: usize) -> Result!(bool, Failure) {
+    let value(old) = saveTarget(tx.dir, name) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    if old.mode != 0u32 && (old.mode & 128u32) == 0u32 {
+        return err!(bool, Failure)(failure("File is read-only", 0i32));
+    }
+    let value(created) = stageFile(mut tx) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    let value(written) = writeContents(mut tx, data, n) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    let value(ready) = finishFile(mut tx, read old) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    var flags: u32 = noReplace;
+    if old.mode != 0u32 {
+        flags = 0u32;
+        let value(now) = saveTarget(tx.dir, name) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+        if now.inode != old.inode || now.device != old.device {
+            return err!(bool, Failure)(failure("Save target changed during write", 0i32));
+        }
+    }
+    if renameAt(tx.dir, &tx.name[0usize], tx.dir, name, flags) != 0i32 {
+        return err!(bool, Failure)(failure("Install saved file", *currentError()));
+    }
+    tx.staged = false;
+    return ok!(bool, Failure)(true);
+}
+fn replaceContents(path: *u8, data: *u8, n: usize) -> Result!(bool, SaveFailure) {
+    var offset: usize = strSize(path);
+    while offset != 0usize && path[offset - 1usize] != 47u8 {
+        offset = offset - 1usize;
+    }
+    let value(tx) = beginTransaction(path, offset) else error(e) {
+        return err!(bool, SaveFailure)(
+            make SaveFailure {
+                problem: move e,
+                installed: false
+            }
+        );
+    }
+    let value(installed) = installContents(mut tx, &path[offset], data, n) else error(e) {
+        return err!(bool, SaveFailure)(
+            make SaveFailure {
+                problem: move e,
+                installed: false
+            }
+        );
+    }
+    if !syncFile(tx.dir) {
+        return err!(bool, SaveFailure)(
+            make SaveFailure {
+                problem: failure("Sync save directory", *currentError()),
+                installed: true
+            }
+        );
+    }
+    return ok!(bool, SaveFailure)(true);
+}

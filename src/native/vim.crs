@@ -1,0 +1,151 @@
+extern fn codeOpen(file: *CodeFile, name: *u8) -> *u8 = "codeOpen";
+extern fn codeDestroy(w: *u8) -> unit = "codeDestroy";
+extern fn codeKey(w: *u8, key: usize) -> bool = "codeKey";
+extern fn codeQuit(w: *u8) -> bool = "codeQuit";
+extern fn codeSaved(w: *u8) -> u32 = "codeSaved";
+extern fn codeFlush(w: *u8) -> bool = "codeFlush";
+extern fn codePaste(w: *u8, content: *u8) -> bool = "codePaste";
+extern fn codeCanClose(w: *u8) -> bool = "codeCanClose";
+extern fn codePoint(w: *u8, row: usize, column: usize, wheel: i32) -> bool = "codePoint";
+extern fn codeFrame(w: *u8) -> *CodeScreen = "codeFrame";
+
+resource ScriptEditor {
+    workspace: *u8;
+    path: Bytes;
+    screen: *CodeScreen;
+    last: u64;
+    rejected: bool;
+}
+opaque drop dropSource;
+fn dropSource(source: mut ScriptEditor) -> unit {
+    if source.workspace != null(*u8) {
+        codeDestroy(source.workspace);
+    }
+}
+fn noSource() -> ScriptEditor {
+    return make ScriptEditor {
+        workspace: null(*u8),
+        path: make Bytes {
+            ptr: null(*u8),
+            size: 0usize
+        },
+        screen: null(*CodeScreen),
+        last: 0u64,
+        rejected: false
+    };
+}
+fn sourceOpen(source: read ScriptEditor) -> bool {
+    return source.workspace != null(*u8);
+}
+fn startSource(name: read ScriptName, path: Bytes) -> Result!(ScriptEditor, Failure) {
+    var file: CodeFile = make CodeFile {
+        path: path.ptr,
+        allocate: sourceAllocate,
+        release: sourceFree,
+        load: readScriptFile,
+        save: writeScriptFile
+    };
+    var source: ScriptEditor = noSource();
+    source.path = move path;
+    source.workspace = codeOpen(&file, &name.bytes[0usize]);
+    if !sourceOpen(read source) {
+        return err!(ScriptEditor, Failure)(failure("Cannot open script in CrVim", 0i32));
+    }
+    source.screen = codeFrame(source.workspace);
+    return ok!(ScriptEditor, Failure)(move source);
+}
+fn openSource(name: read ScriptName) -> Result!(ScriptEditor, Failure) {
+    let value(dir) = scriptDirectory() else error(e) {
+        return err!(ScriptEditor, Failure)(move e);
+    }
+    let value(path) = join(dir.ptr, &name.bytes[0usize]) else error(e) {
+        return err!(ScriptEditor, Failure)(move e);
+    }
+    return startSource(read name, move path);
+}
+fn sourceQuit(source: read ScriptEditor) -> bool {
+    return codeQuit(source.workspace);
+}
+fn sourceSaved(source: read ScriptEditor) -> u32 {
+    return codeSaved(source.workspace);
+}
+fn sourceScreen(source: read ScriptEditor) -> read CodeScreen from source {
+    return read * source.screen;
+}
+fn updateSource(source: mut ScriptEditor, accepted: bool) -> unit {
+    source.rejected = !accepted;
+    source.last = clockUs();
+    source.screen = codeFrame(source.workspace);
+}
+fn sourceRejected(source: read ScriptEditor) -> bool {
+    return source.rejected;
+}
+fn sourceCanClose(source: mut ScriptEditor) -> bool {
+    var okToQuit: bool = codeCanClose(source.workspace);
+    updateSource(mut source, okToQuit);
+    return okToQuit;
+}
+fn sourceKey(source: mut ScriptEditor, key: usize) -> unit {
+    var accepted: bool = codeKey(source.workspace, key);
+    updateSource(mut source, accepted);
+}
+fn sourceText(source: mut ScriptEditor, textValue: *u8) -> unit {
+    var accepted: bool = true;
+    while *textValue != 0u8 && !sourceQuit(read source) {
+        if !codeKey(source.workspace, *textValue as usize) {
+            accepted = false;
+            break;
+        }
+        textValue = textValue + 1isize;
+    }
+    updateSource(mut source, accepted);
+}
+fn sourceFlush(source: mut ScriptEditor) -> unit {
+    if source.screen -> waiting && clockUs() - source.last > 1000000u64 {
+        var accepted: bool = codeFlush(source.workspace);
+        updateSource(mut source, accepted);
+    }
+}
+fn sourcePoint(source: mut ScriptEditor, row: usize, column: usize, wheel: i32) -> unit {
+    var accepted: bool = codePoint(source.workspace, row, column, wheel);
+    updateSource(mut source, accepted);
+}
+fn sourceAllocate(n: usize, size: usize) -> *u8 {
+    return alloc(n, size);
+}
+fn sourceFree(data: *u8) -> unit {
+    free(data);
+}
+
+fn readScriptFile(path: *u8, data: *u8, cap: usize) -> isize {
+    var size: usize = uninit;
+    var file: *u8 = loadFile(path, &size);
+    if file == null(*u8) {
+        var e: Failure = sdlFailure("Read flight script");
+        diagnose(read e);
+        return -1isize;
+    }
+    var bytes: Bytes = make Bytes {
+        ptr: file,
+        size: size
+    };
+    if bytes.size >= cap {
+        puts("Controller exceeds the editor capacity");
+        return -1isize;
+    }
+    copy(data, bytes.ptr, bytes.size);
+    return bytes.size as isize;
+}
+fn writeScriptFile(path: *u8, data: *u8, n: usize) -> u32 {
+    let value(saved) = replaceContents(path, data, n) else error(e) {
+        diagnose(read e.problem);
+        if e.installed {
+            return saveUncertain;
+        }
+        return saveFailed;
+    }
+    return saveComplete;
+}
+fn replaceSource(target: mut ScriptEditor, source: ScriptEditor) -> unit {
+    target = move source;
+}

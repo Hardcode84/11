@@ -1,0 +1,106 @@
+fn checkSourcePicker(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var h: InputState = newInput();
+    var view: ViewState = startViews();
+    handleKey(read jobs, mut game, mut view, read h, keyG);
+    handleKey(read jobs, mut game, mut view, read h, keySpace);
+    var cursor: i32 = game.picker.cursor;
+    var draft: ScriptSet = game.picker.draft;
+    handleKey(read jobs, mut game, mut view, read h, keyE);
+    expect(sourceOpen(read game.picker.source), "Edit a highlighted controller");
+    var first: u8 = sourceScreen(read game.picker.source).lines[0usize].cells[0usize];
+    sourceText(mut game.picker.source, "iG ");
+    sourceInput(
+        mut game.picker.source,
+        mut h,
+        make InputEvent {
+            kind: keyEvent,
+            key: keyEscape
+        }
+    );
+    expect(
+        !sourceCanClose(mut game.picker.source),
+        "Block window close while the script has edits"
+    );
+    sourceText(mut game.picker.source, ":q\r");
+    expect(
+        !sourceQuit(read game.picker.source) && sourceRejected(read game.picker.source),
+        "Keep unsaved edits"
+    );
+    sourceText(mut game.picker.source, ":q!\r");
+    expect(sourceQuit(read game.picker.source), "Discard edits");
+    finishSource(read jobs, mut game);
+    expect(
+        game.picker.open && game.picker.cursor == cursor && sameScripts(
+            read game.picker.draft,
+            read draft
+        ),
+        "Return to the same draft"
+    );
+    clickAt(read jobs, mut game, mut view, 730f32, 128f32);
+    expect(sourceOpen(read game.picker.source), "Open CrVim from the picker button");
+    var screen: read CodeScreen = sourceScreen(read game.picker.source);
+    expect(
+        !screen.dirty && screen.lines[0usize].cells[0usize] == first,
+        "Discarded text stays off disk"
+    );
+}
+fn checkSourceWrite(jobs: read Executor) -> unit {
+    var files: SaveFixture = saveFixture("/control.crs");
+    fixtureSeed(read files, "fn f()->unit{throttle(0.25f32);}\neachNthTick(1u32,f);\n");
+    var inode: u64 = fixtureIdentity(read files);
+    var name: ScriptName = scriptName("control.crs");
+    let value(source) = startSource(read name, fixturePath(read files)) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    sourceText(mut source, ":s/25/75/\r");
+    sourceText(mut source, ":w! ../another.crs\r");
+    expect(
+        sourceRejected(read source) && sourceSaved(read source) == saveFailed,
+        "Limit writes to the selected controller"
+    );
+    sourceText(mut source, ":wq\r");
+    expect(
+        sourceSaved(read source) == saveComplete && sourceQuit(read source),
+        "Save and close CrVim"
+    );
+    expect(inode != fixtureIdentity(read files), "Replace the script in one rename");
+    var path: Bytes = fixturePath(read files);
+    let value(content) = loadBytes(read path) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    var game: Game = newGame(read jobs);
+    installTestProgram(read jobs, mut game, move content);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(game.w.throttle == 0.75f32, "Execute the saved source through the flight JIT");
+}
+fn checkVehicleWrite(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var files: SaveFixture = saveFixture("/vehicle.txt");
+    var path: Bytes = fixturePath(read files);
+    var data: DesignData = encode(read game.plan, read game.catalog);
+    let value(created) = saveDesign(read path, read data) else error(e) {
+        diagnose(read e.problem);
+        trap;
+    }
+    var inode: u64 = fixtureIdentity(read files);
+    game.plan.scripts = blankScripts();
+    data = encode(read game.plan, read game.catalog);
+    let value(changed) = saveDesign(read path, read data) else error(e) {
+        diagnose(read e.problem);
+        trap;
+    }
+    expect(inode != fixtureIdentity(read files), "Replace the saved vehicle in one rename");
+    let value(content) = loadBytes(read path) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    var copyPlan: Design = blankDesign();
+    expect(
+        decoded(decode(mut copyPlan, read game.catalog, vehicleData(read content))) && copyPlan.scripts.count == 0usize && copyPlan.n == game.plan.n,
+        "Read the complete replacement vehicle"
+    );
+}

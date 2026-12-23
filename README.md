@@ -46,7 +46,15 @@ Assign up to eight scripts. On the pad, in flight or on the map, press **1** to 
 
 If scripts request different values for one control in the same step, the game rejects all commands from those scripts and shows **Conflict**. You can switch them on again. A trap disables the failed script for the rest of the flight. The other scripts continue.
 
-Edit the files in the source tree or the extracted package. Return to the bay to load changes. Retry starts fresh instances of the same revisions. See the [flight controller guide](docs/flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
+To edit a script, highlight it in the picker and press **E** or click **Edit**. In CrVim, press **i** to insert text and **Esc** to return to Normal mode. Type `:wq` and press **Enter** to save and return to the picker. Use `:q!` to discard unsaved changes.
+
+The game reloads an assigned script when you close CrVim after a save. If you use an external editor, return to the bay to load changes. Retry starts fresh instances of the same revisions. See the [flight controller guide](docs/flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
+
+## Save files
+
+The game uses the same procedure for a vehicle and a flight script. It writes a temporary file in the destination directory and calls `fsync` on the file. It closes the file, renames it to the destination and calls `fsync` on the directory. A failure before the rename leaves the original file in place. If the directory sync fails, the new file is visible but a power failure can cause data loss. Save again.
+
+Use a regular file that you own and can write. The game rejects symbolic links, files with multiple hard links and files with special permission bits.
 
 ## Add parts
 
@@ -167,6 +175,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/parts/` | Validate part data and register definitions. |
 | `src/controller/` | Bind flight controller operations. |
 | `src/script/` | Manage JIT modules and report script errors. |
+| `src/vim/` | Connect CrVim to the script file and the display. |
 | `src/game/` | Schedule flight callbacks. Apply commands. Manage the design, undo history, flight modes and mission clock. |
 | `src/sim/` | Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
@@ -197,7 +206,7 @@ The host acquires a swapchain image. A task records the commands and submits the
 
 ## Resource ownership
 
-The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
+The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. The build uses `tools/vim.crs` to compile the CrVim library and its host adapter. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
 The game owns the script instances and the source files in memory. Each pad entry creates one instance for each assigned file. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
 

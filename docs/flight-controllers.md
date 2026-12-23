@@ -15,6 +15,26 @@ Use the mouse wheel to scroll. Use **Up**, **Down**, **Page Up** and **Page Down
 
 Keep the program in `controllers/` or a subdirectory, for example `controllers/custom/soft-start.crs`. Use a relative path of at most 223 printable ASCII characters after `controllers/`. Use `/` between names. Exclude colons, backslashes, empty names, `.` and `..`. Give the file a name and the lowercase extension `.crs`.
 
+## Edit a script in the bay
+
+Press **G**, highlight a file and press **E** or click **Edit**. CrVim opens the selected file. The editor keeps the draft list and the selected row. While the editor is open, the keyboard and mouse control the editor.
+
+| Input | Action |
+| --- | --- |
+| **i**, **Esc** | Enter Insert mode or return to Normal mode. |
+| Click, mouse wheel | Move the cursor or scroll in Normal mode. |
+| **Ctrl+Shift+V** | Paste text from the clipboard in Normal or Insert mode. |
+| **u**, **Ctrl+R** | Undo or redo a change. |
+| `/text`, **Enter** | Find text. |
+| `:w`, **Enter** | Save the selected file. |
+| `:wq`, **Enter** | Save and return to the picker. |
+| `:q`, **Enter** | Return to the picker if all changes are saved. |
+| `:q!`, **Enter** | Discard changes since the last save and return to the picker. |
+
+The editor can read and write only the selected file. Keep the file smaller than 1 MiB. The display uses printable ASCII characters. A question mark represents each other Unicode character.
+
+When you leave the editor after a save, the game reloads the file if the vehicle uses it. Check the log if the compiler reports an error. To correct the error, press **E** again. If you cancel the draft list, the saved file stays on disk.
+
 ## Test a custom program
 
 1. Copy `controllers/ascent.crs` to `controllers/test.crs`.

@@ -125,7 +125,13 @@ fn mouseEvent(win: read Window, h: mut InputState, event: *PlatformEvent) -> Res
     }
     return ok!(bool, Failure)(false);
 }
-fn poll(win: read Window, h: mut InputState) -> Result!(InputEvent, Failure) {
+fn isMouseEvent(kind: u32) -> bool {
+    return kind == 0x401u32 || kind == 0x400u32 || kind == 0x403u32;
+}
+fn poll(win: read Window, h: mut InputState, source: mut ScriptEditor) -> Result!(
+    InputEvent,
+    Failure
+) {
     var event: PlatformEvent = uninit;
     while SDL_PollEvent(&event as *u8) {
         var kind: u32 = event.kind;
@@ -139,7 +145,17 @@ fn poll(win: read Window, h: mut InputState) -> Result!(InputEvent, Failure) {
         if kind == 0x206u32 || kind == 0x207u32 {
             h.resize = true;
         }
-        if kind == 0x300u32 && event.payload[9usize] == 0u8 {
+        if kind == 0x303u32 && sourceOpen(read source) {
+            var content: *u8 = uninit;
+            copy(&content as *u8, &event.state as *u8, sizeof(*u8));
+            sourceText(mut source, content);
+            return ok!(InputEvent, Failure)(
+                make InputEvent {
+                    kind: textEvent
+                }
+            );
+        }
+        if kind == 0x300u32 && (event.payload[9usize] == 0u8 || sourceOpen(read source)) {
             var key: i32 = uninit;
             copy(&key as *u8, &event.payload[0usize], 4usize);
             if key != 0i32 {
@@ -154,7 +170,7 @@ fn poll(win: read Window, h: mut InputState) -> Result!(InputEvent, Failure) {
                 );
             }
         }
-        if kind == 0x401u32 || kind == 0x400u32 || kind == 0x403u32 {
+        if isMouseEvent(kind) {
             let value(clicked) = mouseEvent(read win, mut h, &event) else error(e) {
                 return err!(InputEvent, Failure)(move e);
             }
@@ -189,4 +205,29 @@ fn taskPoolWidth() -> u32 {
         return 8u32;
     }
     return count as u32;
+}
+extern fn startText(win: *u8) -> bool = "SDL_StartTextInput";
+extern fn stopText(win: *u8) -> bool = "SDL_StopTextInput";
+extern fn getClipboard() -> *u8 = "SDL_GetClipboardText";
+fn textMode(win: read Window, active: bool) -> Result!(bool, Failure) {
+    if active && !startText(win.ptr) {
+        return err!(bool, Failure)(sdlFailure("SDL_StartTextInput"));
+    }
+    if !active && !stopText(win.ptr) {
+        return err!(bool, Failure)(sdlFailure("SDL_StopTextInput"));
+    }
+    return ok!(bool, Failure)(true);
+}
+fn pasteSource(source: mut ScriptEditor) -> unit {
+    var content: *u8 = getClipboard();
+    if content == null(*u8) || *content == 0u8 {
+        var e: Failure = sdlFailure("Empty clipboard");
+        diagnose(read e);
+        free(content);
+        updateSource(mut source, false);
+        return;
+    }
+    var accepted: bool = codePaste(source.workspace, content);
+    free(content);
+    updateSource(mut source, accepted);
 }

@@ -11,6 +11,7 @@ record ScriptTree {
     skipped: bool;
 }
 record ScriptPicker {
+    source: ScriptEditor;
     tree: ScriptTree;
     draft: ScriptSet;
     open: bool;
@@ -19,6 +20,7 @@ record ScriptPicker {
 }
 fn closedPicker() -> ScriptPicker {
     return make ScriptPicker {
+        source: noSource(),
         tree: emptyTree(),
         draft: blankScripts(),
         open: false,
@@ -148,6 +150,8 @@ fn pickerCommand(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
 fn pickerAction(jobs: read Executor, game: mut Game, action: u32) -> unit {
     if action == actCancel {
         closePicker(mut game.picker);
+    } else if action == actOpenSource {
+        editSource(mut game);
     } else if action == actManual {
         closePicker(mut game.picker);
         setScripts(read jobs, mut game, blankScripts());
@@ -164,18 +168,21 @@ fn pickerAction(jobs: read Executor, game: mut Game, action: u32) -> unit {
     } else if action == actRefreshScripts {
         openPicker(read jobs, mut game);
     } else if action == actFolderLeft || action == actFolderRight {
-        var index: i32 = game.picker.cursor;
-        var entry: ScriptEntry = scriptEntry(read game.picker.tree, index);
-        if entry.folder && entry.expanded == (action == actFolderLeft) {
-            chooseEntry(read jobs, mut game);
-        } else if action == actFolderLeft {
-            var parent: i32 = pickerParent(read game.picker);
-            positionPicker(mut game.picker, parent);
-        } else if entry.expanded && index < game.picker.tree.count {
-            var next: ScriptEntry = scriptEntry(read game.picker.tree, index + 1i32);
-            if next.depth > entry.depth {
-                positionPicker(mut game.picker, index + 1i32);
-            }
+        navigateFolder(read jobs, mut game, action);
+    }
+}
+fn navigateFolder(jobs: read Executor, game: mut Game, action: u32) -> unit {
+    var index: i32 = game.picker.cursor;
+    var entry: ScriptEntry = scriptEntry(read game.picker.tree, index);
+    if entry.folder && entry.expanded == (action == actFolderLeft) {
+        chooseEntry(read jobs, mut game);
+    } else if action == actFolderLeft {
+        var parent: i32 = pickerParent(read game.picker);
+        positionPicker(mut game.picker, parent);
+    } else if entry.expanded && index < game.picker.tree.count {
+        var next: ScriptEntry = scriptEntry(read game.picker.tree, index + 1i32);
+        if next.depth > entry.depth {
+            positionPicker(mut game.picker, index + 1i32);
         }
     }
 }
@@ -183,5 +190,40 @@ fn scrollScripts(picker: mut ScriptPicker, wheel: i32) -> unit {
     var last: i32 = picker.tree.count + 1i32 - pickerLines;
     if last > 0i32 {
         picker.first = clamp(picker.first as f32 - wheel as f32 * 3f32, 0f32, last as f32) as i32;
+    }
+}
+fn canEditSource(picker: read ScriptPicker) -> bool {
+    var entry: ScriptEntry = scriptEntry(read picker.tree, picker.cursor);
+    return picker.cursor != 0i32 && !entry.folder;
+}
+fn editSource(game: mut Game) -> unit {
+    if !canEditSource(read game.picker) {
+        game.notice = caption("SELECT A SCRIPT TO EDIT");
+        return;
+    }
+    var entry: ScriptEntry = scriptEntry(read game.picker.tree, game.picker.cursor);
+    let value(source) = openSource(read entry.name) else error(e) {
+        diagnose(read e);
+        game.notice = caption("CANNOT OPEN SCRIPT IN CRVIM  SEE LOG");
+        return;
+    }
+    replaceSource(mut game.picker.source, move source);
+}
+fn finishSource(jobs: read Executor, game: mut Game) -> unit {
+    var saved: u32 = sourceSaved(read game.picker.source);
+    replaceSource(mut game.picker.source, noSource());
+    if saved != saveFailed {
+        var entry: ScriptEntry = scriptEntry(read game.picker.tree, game.picker.cursor);
+        var index: usize = scriptIndex(read game.plan.scripts, read entry.name);
+        game.notice = caption("SCRIPT SAVED");
+        if index < game.plan.scripts.count {
+            reloadPrograms(read jobs, mut game.auto, read game.plan.scripts);
+            if game.auto.slots[index].status == scriptLoadError {
+                game.notice = caption("SAVED  COMPILE ERROR  SEE LOG");
+            }
+        }
+    }
+    if saved == saveUncertain {
+        game.notice = caption("SCRIPT REPLACED  DIRECTORY SYNC FAILED");
     }
 }
