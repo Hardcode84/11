@@ -13,7 +13,12 @@ extern fn SDL_Vulkan_CreateSurface(
     surface: **u8
 ) -> bool = "SDL_Vulkan_CreateSurface";
 extern fn SDL_GetWindowSizeInPixels(win: *u8, w: *i32, h: *i32) -> bool = "SDL_GetWindowSizeInPixels";
+const windowResized: u32 = 0x206u32;
+const pixelSizeChanged: u32 = 0x207u32;
+extern fn SDL_PumpEvents() -> unit = "SDL_PumpEvents";
+extern fn SDL_FlushEvents(low: u32, high: u32) -> unit = "SDL_FlushEvents";
 extern fn SDL_PollEvent(event: *u8) -> bool = "SDL_PollEvent";
+extern fn SDL_GetMouseState(x: *f32, y: *f32) -> u32 = "SDL_GetMouseState";
 extern fn SDL_GetKeyboardState(n: *i32) -> *u8 = "SDL_GetKeyboardState";
 extern fn SDL_GetScancodeFromKey(key: i32, mods: *u16) -> i32 = "SDL_GetScancodeFromKey";
 extern fn SDL_Delay(ms: u32) -> unit = "SDL_Delay";
@@ -48,7 +53,7 @@ fn newWindow(sdl: read Platform) -> Result!(Window, Failure) {
         "Apsides | Flight Works",
         logicalWidth as i32,
         logicalHeight as i32,
-        0x10000020u64
+        0x10002020u64
     );
     if window == null(*u8) {
         return err!(Window, Failure)(sdlFailure("SDL_CreateWindow"));
@@ -76,17 +81,23 @@ fn held(key: i32) -> bool {
         SDL_GetScancodeFromKey(key, null(*u16)) as usize
     ] != 0u8;
 }
-fn mouse(win: read Window, h: mut InputState, x: f32, y: f32) -> Result!(bool, Failure) {
+fn windowLayout(win: read Window, h: mut InputState, size: read Dimensions) -> Result!(
+    bool,
+    Failure
+) {
     var width: i32 = uninit;
     var heightPx: i32 = uninit;
     if !SDL_GetWindowSize(win.ptr, &width, &heightPx) {
         return err!(bool, Failure)(sdlFailure("SDL_GetWindowSize"));
     }
-    var frameArea: Viewport = fitViewport(width as f32, heightPx as f32);
-    if frameArea.scale > 0f32 {
-        h.mx = (x - frameArea.left) / frameArea.scale;
-        h.my = (y - frameArea.top) / frameArea.scale;
+    if !drawable(read size) || width <= 0i32 || heightPx <= 0i32 {
+        return ok!(bool, Failure)(false);
     }
+    setLayout(mut h, frameArea(read size), width as f32, heightPx as f32);
+    var x: f32 = uninit;
+    var y: f32 = uninit;
+    var buttons: u32 = SDL_GetMouseState(&x, &y);
+    setPointer(mut h, x, y);
     return ok!(bool, Failure)(true);
 }
 // SDL3 event union on LP64. The common header occupies the first 16 bytes.
@@ -99,61 +110,50 @@ record PlatformEvent {
     state: u32;
     payload: [u8; 100];
 }
-fn mouseEvent(win: read Window, h: mut InputState, event: *PlatformEvent) -> Result!(
-    bool,
-    Failure
-) {
+fn mouseEvent(h: mut InputState, event: *PlatformEvent) -> bool {
     var kind: u32 = event -> kind;
     var pos: [f32; 4] = uninit;
     copy(&pos as *u8, &event -> payload[0usize], 16usize);
     if kind == 0x403u32 {
         h.wheel = h.wheel + pos[0usize] as i32;
-        return ok!(bool, Failure)(false);
+        return false;
     }
-    let value(updated) = mouse(read win, mut h, pos[0usize], pos[1usize]) else error(e) {
-        return err!(bool, Failure)(move e);
-    }
+    setPointer(mut h, pos[0usize], pos[1usize]);
     if kind == 0x401u32 && (event -> state & 255u32) == 1u32 {
-        return ok!(bool, Failure)(true);
+        return true;
     }
     if kind == 0x400u32 && (event -> state & 2u32) != 0u32 {
-        h.pan = h.pan + pos[3usize] as i32;
+        h.pan = h.pan + pos[3usize] * h.unitsY;
     }
     if kind == 0x400u32 && (event -> state & 4u32) != 0u32 {
-        h.drag = h.drag + pos[2usize] as i32;
-        h.lift = h.lift + pos[3usize] as i32;
+        h.drag = h.drag + pos[2usize] * h.unitsX;
+        h.lift = h.lift + pos[3usize] * h.unitsY;
     }
-    return ok!(bool, Failure)(false);
+    return false;
 }
 fn isMouseEvent(kind: u32) -> bool {
     return kind == 0x401u32 || kind == 0x400u32 || kind == 0x403u32;
 }
-fn poll(win: read Window, h: mut InputState, source: mut ScriptEditor) -> Result!(
-    InputEvent,
-    Failure
-) {
+fn poll(h: mut InputState, source: mut ScriptEditor) -> InputEvent {
     var event: PlatformEvent = uninit;
     while SDL_PollEvent(&event as *u8) {
         var kind: u32 = event.kind;
         if kind == 0x100u32 {
-            return ok!(InputEvent, Failure)(
-                make InputEvent {
-                    kind: quitEvent
-                }
-            );
+            return make InputEvent {
+                kind: quitEvent
+            };
         }
-        if kind == 0x206u32 || kind == 0x207u32 {
+        if kind == windowResized || kind == pixelSizeChanged {
             h.resize = true;
+            break;
         }
         if kind == 0x303u32 && sourceOpen(read source) {
             var content: *u8 = uninit;
             copy(&content as *u8, &event.state as *u8, sizeof(*u8));
             sourceText(mut source, content);
-            return ok!(InputEvent, Failure)(
-                make InputEvent {
-                    kind: textEvent
-                }
-            );
+            return make InputEvent {
+                kind: textEvent
+            };
         }
         if kind == 0x300u32 && (event.payload[9usize] == 0u8 || sourceOpen(read source)) {
             var key: i32 = uninit;
@@ -162,34 +162,25 @@ fn poll(win: read Window, h: mut InputState, source: mut ScriptEditor) -> Result
                 var mods: u8 = event.payload[4usize];
                 h.shift = (mods & 3u8) != 0u8;
                 h.ctrl = (mods & 0xc0u8) != 0u8;
-                return ok!(InputEvent, Failure)(
-                    make InputEvent {
-                        kind: keyEvent,
-                        key: key
-                    }
-                );
+                return make InputEvent {
+                    kind: keyEvent,
+                    key: key
+                };
             }
         }
         if isMouseEvent(kind) {
-            let value(clicked) = mouseEvent(read win, mut h, &event) else error(e) {
-                return err!(InputEvent, Failure)(move e);
-            }
-            if clicked {
+            if mouseEvent(mut h, &event) {
                 h.shift = false;
                 h.ctrl = false;
-                return ok!(InputEvent, Failure)(
-                    make InputEvent {
-                        kind: clickEvent
-                    }
-                );
+                return make InputEvent {
+                    kind: clickEvent
+                };
             }
         }
     }
-    return ok!(InputEvent, Failure)(
-        make InputEvent {
-            kind: idleEvent
-        }
-    );
+    return make InputEvent {
+        kind: idleEvent
+    };
 }
 fn flightFailure(reason: read Label) -> Failure {
     return failure(reason.text, 0i32);

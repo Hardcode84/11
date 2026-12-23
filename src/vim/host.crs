@@ -56,6 +56,8 @@ fn codeOpen(file: *CodeFile, name: *u8) -> *Workspace {
         return null(*Workspace);
     }
     w -> file = *file;
+    w -> screen.rows = codeRows;
+    w -> screen.cols = codeCols;
     vim_copy(&w -> name[0usize], name, vim_len(name) + 1usize);
     vim_host_init(&w -> host, w as *u8, allocateCode, releaseCode, readCode, writeCode);
     var slot: *Editor = &w -> editor;
@@ -91,9 +93,9 @@ fn codeKey(w: *Workspace, key: usize) -> bool {
         return showPage(w, pageVim);
     }
     if a -> split {
-        return page_key(mut * a, key, codeRows / 2usize);
+        return page_key(mut * a, key, w -> screen.rows / 2usize);
     }
-    return page_key(mut * a, key, codeRows);
+    return page_key(mut * a, key, w -> screen.rows);
 }
 fn codeFlush(w: *Workspace) -> bool {
     return editor_flush(mut w -> editor);
@@ -117,12 +119,12 @@ fn codeCanClose(w: *Workspace) -> bool {
 fn codePoint(w: *Workspace, row: usize, column: usize, wheel: i32) -> bool {
     var a: *VimSession = w -> editor.session;
     if w -> manual != null(*Manual) {
-        return manualPoint(w -> manual, row, column, wheel);
+        return manualPoint(w -> manual, w -> screen.rows, row, column, wheel);
     }
     var lower: bool = a -> lower;
-    var height: usize = codeRows;
+    var height: usize = w -> screen.rows;
     if a -> split {
-        height = codeRows / 2usize;
+        height = w -> screen.rows / 2usize;
         if wheel == 0i32 {
             lower = row >= height;
             row = row % height;
@@ -174,10 +176,11 @@ fn mapStyles(
     line: mut CodeLine,
     pos: usize,
     left: usize,
+    cols: usize,
     styles: *u8
 ) -> unit {
     var x: usize = 0usize;
-    while vim_byte(read b, pos) != 10u8 && x < left + codeCols {
+    while vim_byte(read b, pos) != 10u8 && x < left + cols {
         if vim_byte(read b, pos) == 9u8 {
             x = x + b.tabstop as usize - x % (b.tabstop as usize);
         } else {
@@ -201,7 +204,7 @@ fn codeWindow(
     if active {
         b = &a -> v.text;
     }
-    vim_view(read * b, mut * view, rows, codeCols);
+    vim_view(read * b, mut * view, rows, screen -> cols);
     var pos: usize = view -> top;
     var first: usize = line_number(read * b, pos);
     if screen -> page == 0u8 {
@@ -220,23 +223,30 @@ fn codeWindow(
     var i: usize = 0usize;
     while i < rows {
         var line: *CodeLine = &screen -> lines[offset + i];
-        line -> number = MISS;
+        line -> number = ~0usize;
         line -> styles[0usize] = 1u8;
         if pos < b -> size {
             if screen -> page == 0u8 && !screen -> highlightFailed {
-                mapStyles(read * b, mut * line, pos, view -> left, a -> scratch);
+                mapStyles(
+                    read * b,
+                    mut * line,
+                    pos,
+                    view -> left,
+                    screen -> cols,
+                    a -> scratch
+                );
             }
             line -> number = gutterNumber(read a -> v, first, i, view -> row);
         }
         var lo: usize = 0usize;
         var hi: usize = 0usize;
         if active {
-            vim_selection(&a -> v, pos, view -> left + codeCols, &lo, &hi);
+            vim_selection(&a -> v, pos, view -> left + screen -> cols, &lo, &hi);
         }
-        line -> start = visibleColumn(lo, view -> left);
-        line -> end = visibleColumn(hi, view -> left);
-        var n: usize = vim_row(b, &pos, view -> left, codeCols, a -> converted);
-        codeCells(&line -> cells[0usize], a -> converted, n, codeCols);
+        line -> start = visibleColumn(lo, view -> left, screen -> cols);
+        line -> end = visibleColumn(hi, view -> left, screen -> cols);
+        var n: usize = vim_row(b, &pos, view -> left, screen -> cols, a -> converted);
+        codeCells(&line -> cells[0usize], a -> converted, n, screen -> cols);
         i = i + 1usize;
     }
 }
@@ -250,14 +260,14 @@ fn codeFrame(w: *Workspace) -> *CodeScreen {
         a = m -> editor.session;
         screen -> page = m -> page;
         screen -> total = line_number(read a -> v.text, a -> v.text.size - 1usize);
-        fitManual(read a -> v.text, mut m -> view);
-        codeWindow(a, screen, &m -> view, 0usize, codeRows, true);
+        fitManual(read a -> v.text, mut m -> view, screen -> rows);
+        codeWindow(a, screen, &m -> view, 0usize, screen -> rows, true);
     } else if a -> split {
-        var half: usize = codeRows / 2usize;
+        var half: usize = screen -> rows / 2usize;
         codeWindow(a, screen, &w -> upper, 0usize, half, !a -> lower);
         codeWindow(a, screen, &w -> lower, half, half, a -> lower);
     } else {
-        codeWindow(a, screen, &w -> upper, 0usize, codeRows, true);
+        codeWindow(a, screen, &w -> upper, 0usize, screen -> rows, true);
     }
     var v: *Vim = &a -> v;
     screen -> split = a -> split;
@@ -277,7 +287,7 @@ fn codeFrame(w: *Workspace) -> *CodeScreen {
     if screen -> prompt {
         var start: usize = v -> command_pos;
         var lead: usize = 0usize;
-        while start > 0usize && lead < codeCols - 2usize {
+        while start > 0usize && lead < screen -> cols - 2usize {
             start = start - 1usize;
             if (v -> command[start] & 192u8) != 128u8 {
                 lead = lead + 1usize;
@@ -288,14 +298,19 @@ fn codeFrame(w: *Workspace) -> *CodeScreen {
             &status[1usize],
             &v -> command[start],
             v -> command_size - start,
-            codeCols - 1usize
+            screen -> cols - 1usize
         );
         screen -> cursor = 1usize + lead;
     } else if screen -> page == 0u8 && w -> saved == saveUncertain {
         var warning: *u8 = "File replaced. Directory sync failed. Retry :w";
-        codeCells(status, warning, vim_len(warning), codeCols);
+        codeCells(status, warning, vim_len(warning), screen -> cols);
     } else {
-        codeCells(status, v -> storage.message, vim_len(v -> storage.message), codeCols);
+        codeCells(
+            status,
+            v -> storage.message,
+            vim_len(v -> storage.message),
+            screen -> cols
+        );
     }
     return screen;
 }

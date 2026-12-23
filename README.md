@@ -20,6 +20,8 @@ After you pull changes, run `git submodule update --init` before you build. This
 
 On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Version 1.22.0 generates the code but reports the `deprecated-since` and `frozen` attributes as unknown.
 
+Resize the window or press **F11** to switch to full screen. The scene fills the display area. The controls stay at the edges of the window. A wider window shows more of the scene on each side. A taller window shows more above and below the vehicle.
+
 ## First flight
 
 1. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
