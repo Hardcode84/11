@@ -1,0 +1,224 @@
+fn readPair(argv: Arguments, at: usize) -> Result!(Mission, Problem) {
+    var args: [f64; 16] = make [f64; 16] {
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64
+    };
+    var i: usize = 0usize;
+    while i < 16usize {
+        let value(num) = realArg(argv, at + i) else error(e) {
+            return err!(Mission, Problem)(move e);
+        }
+        args[i] = num;
+        i = i + 1usize;
+    }
+    return ok!(Mission, Problem)(
+        make Mission {
+            start: instant(0u64),
+            body: make Center {
+                origin: motionState(zero(), zero()),
+                mu: args[0usize],
+                hazard: args[1usize],
+                limit: args[2usize]
+            },
+            threshold: args[3usize],
+            first: motionState(
+                vec(args[4usize], args[5usize], args[6usize]),
+                vec(args[7usize], args[8usize], args[9usize])
+            ),
+            second: motionState(
+                vec(args[10usize], args[11usize], args[12usize]),
+                vec(args[13usize], args[14usize], args[15usize])
+            )
+        }
+    );
+}
+fn printVector(v: Vec) -> unit {
+    printReal(v.x);
+    textPart(" ");
+    printReal(v.y);
+    textPart(" ");
+    printReal(v.z);
+}
+fn displayChange(bits: u32) -> unit {
+    if (bits & encounterBegin) != 0u32 {
+        textPart(" EncounterBegin A B");
+    }
+    if (bits & encounterEnd) != 0u32 {
+        textPart(" EncounterEnd A B");
+    }
+    if (bits & lowerBoundary) != 0u32 {
+        textPart(" A Hazard");
+    }
+    if (bits & upperBoundary) != 0u32 {
+        textPart(" A GravityTransition");
+    }
+    if (bits & (lowerBoundary << 2u32)) != 0u32 {
+        textPart(" B Hazard");
+    }
+    if (bits & (upperBoundary << 2u32)) != 0u32 {
+        textPart(" B GravityTransition");
+    }
+    if (bits & alarmEvent) != 0u32 {
+        textPart(" Alarm");
+    }
+}
+fn displayTrack(track: read Track, t: Epoch) -> unit {
+    if t.ticks > track.end.time.ticks {
+        textPart("ended");
+        return;
+    }
+    var now: State = sample(read track.arc, elapsed(track.start, t));
+    textPart("position_m=");
+    printVector(now.pos);
+    textPart(" velocity_m_s=");
+    printVector(now.vel);
+}
+fn displayBatch(c: read Cursor, b: Batch) -> unit {
+    textPart("t=");
+    printReal(seconds(elapsed(c.pair.start, b.time)));
+    if b.status == reached {
+        textPart(" Reached");
+    } else {
+        displayChange(b.changes);
+        textPart(" ticks=[");
+        digits(b.earliest.ticks, 1u32);
+        textPart(",");
+        digits(b.time.ticks, 1u32);
+        textPart("]");
+    }
+    if b.time.ticks <= c.pair.a.end.time.ticks && b.time.ticks <= c.pair.b.end.time.ticks {
+        var rel: State = separation(read c.pair, b.time);
+        textPart(" distance_m=");
+        printReal(mag(rel.pos));
+        textPart(" relative_m=");
+        printVector(rel.pos);
+        textPart(" relative_m_s=");
+        printVector(rel.vel);
+    }
+    if b.time.ticks >= c.pair.a.end.time.ticks || b.time.ticks >= c.pair.b.end.time.ticks {
+        textPart(" A ");
+        displayTrack(read c.pair.a, b.time);
+        textPart(" B ");
+        displayTrack(read c.pair.b, b.time);
+    }
+    line("");
+}
+fn printStats(c: read Cursor) -> unit {
+    textPart("Search samples=");
+    digits(c.stats.samples, 1u32);
+    textPart(" intervals=");
+    digits(c.stats.intervals, 1u32);
+    line("");
+}
+fn deadlineArg(argv: Arguments, id: usize, count: usize) -> Result!(Epoch, Problem) {
+    if id == count {
+        return ok!(Epoch, Problem)(instant(2000u64 * ticksPerSecond));
+    }
+    let value(num) = realArg(argv, id) else error(e) {
+        return err!(Epoch, Problem)(move e);
+    }
+    var ticks: f64 = num * ticksPerSecond as f64;
+    if!(ticks >= 0f64 && ticks < forever as f64) {
+        return err!(Epoch, Problem)(problem("Deadline outside the clock range"));
+    }
+    return ok!(Epoch, Problem)(instant((ticks + 0.5f64) as u64));
+}
+fn drive(c: mut Cursor, until: Epoch, stop: bool) -> Result!(bool, Problem) {
+    while true {
+        let value(batch) = nextBatch(mut c, until) else error(e) {
+            return err!(bool, Problem)(move e);
+        }
+        if batch.status != batchPending {
+            displayBatch(read c, batch);
+            if batch.status == reached {
+                return ok!(bool, Problem)(false);
+            }
+            if stop {
+                return ok!(bool, Problem)(true);
+            }
+        }
+    }
+}
+fn runForecast(jobs: read Executor, argc: i32, argv: Arguments) -> i32 {
+    var id: usize = 1usize;
+    var count: usize = argc as usize;
+    if id < count && matches(argv, id, "--help") {
+        line(
+            "forecast [--single-worker] [--stop] [--pair mu hazard limit distance ax ay az avx avy avz bx by bz bvx bvy bvz] [--alarm time] [deadline ...]"
+        );
+        line("Use SI units. Deadlines are absolute times in seconds. The default is 2000.");
+        return 0i32;
+    }
+    var stop: bool = id < count && matches(argv, id, "--stop");
+    if stop {
+        id = id + 1usize;
+    }
+    var m: Mission = referenceMission();
+    if id < count && matches(argv, id, "--pair") {
+        if count - id < 17usize {
+            line(
+                "Expected --pair mu hazard limit distance ax ay az avx avy avz bx by bz bvx bvy bvz"
+            );
+            return 1i32;
+        }
+        let value(custom) = readPair(argv, id + 1usize) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        m = custom;
+        id = id + 17usize;
+    }
+    let value(pair) = preparePair(read jobs, read m) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    var c: Cursor = forecast(read pair);
+    if id < count && matches(argv, id, "--alarm") {
+        if id + 1usize == count {
+            line("Expected a time after --alarm");
+            return 1i32;
+        }
+        let value(alarm) = deadlineArg(argv, id + 1usize, count) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        let value(scheduled) = setAlarm(mut c, alarm) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        id = id + 2usize;
+    }
+    return runDeadlines(mut c, argv, id, count, stop);
+}
+fn runDeadlines(c: mut Cursor, argv: Arguments, id: usize, count: usize, stop: bool) -> i32 {
+    while true {
+        let value(until) = deadlineArg(argv, id, count) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        let value(stopped) = drive(mut c, until, stop) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        id = id + 1usize;
+        if stopped || id >= count {
+            break;
+        }
+    }
+    printStats(read c);
+    return 0i32;
+}

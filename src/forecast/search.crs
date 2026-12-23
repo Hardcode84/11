@@ -1,0 +1,91 @@
+record SearchStats {
+    samples: u64;
+    intervals: u64;
+}
+fn earlier(a: Epoch, b: Epoch) -> Epoch {
+    if a.ticks < b.ticks {
+        return a;
+    }
+    return b;
+}
+fn measured(pair: read Pair, t: Epoch, stats: mut SearchStats) -> State {
+    stats.samples = stats.samples + 2u64;
+    return separation(read pair, t);
+}
+fn crossed(pair: read Pair, t: Epoch, inside: bool, stats: mut SearchStats) -> bool {
+    var rel: State = measured(read pair, t, mut stats);
+    return (mag(rel.pos) <= pair.threshold) != inside;
+}
+fn isolate(pair: read Pair, lo: Epoch, hi: Epoch, inside: bool, stats: mut SearchStats) -> Epoch {
+    while hi.ticks - lo.ticks > 1u64 {
+        var mid: Epoch = instant(lo.ticks + (hi.ticks - lo.ticks) / 2u64);
+        if crossed(read pair, mid, inside, mut stats) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return hi;
+}
+// For h seconds, the change in dot(position, velocity) is at most
+// h * (maximum speed squared + maximum distance * maximum acceleration).
+fn monotone(rel: State, d: f64, v: f64, h: f64, acc: f64) -> bool {
+    var vmax: f64 = v + h * acc;
+    var dmax: f64 = d + h * vmax;
+    return absolute(inner(rel.pos, rel.vel)) > h * (sq(vmax) + dmax * acc);
+}
+fn sweep(pair: read Pair, start: Epoch, end: Epoch, inside: bool, stats: mut SearchStats) -> Result!(
+    Boundary,
+    Problem
+) {
+    var rel: State = measured(read pair, start, mut stats);
+    var d: f64 = mag(rel.pos);
+    var v: f64 = mag(rel.vel);
+    var gap: f64 = absolute(d - pair.threshold);
+    var span: u64 = end.ticks - start.ticks;
+    while span > 0u64 {
+        stats.intervals = stats.intervals + 1u64;
+        var right: Epoch = instant(start.ticks + span);
+        var h: f64 = seconds(elapsed(start, right));
+        var reach: f64 = h * (v + 0.5f64 * pair.acceleration * h);
+        if gap > reach || monotone(rel, d, v, h, pair.acceleration) {
+            if gap <= reach && crossed(read pair, right, inside, mut stats) {
+                var kind: u32 = encounterBegin;
+                if inside {
+                    kind = encounterEnd;
+                }
+                return ok!(Boundary, Problem)(
+                    boundary(isolate(read pair, start, right, inside, mut stats), kind)
+                );
+            }
+            return ok!(Boundary, Problem)(boundary(right, noChange));
+        }
+        span = span / 2u64;
+    }
+    return err!(Boundary, Problem)(problem("Encounter cannot be resolved at clock precision"));
+}
+fn scanPair(
+    pair: read Pair,
+    from: Epoch,
+    until: Epoch,
+    inside: bool,
+    stats: mut SearchStats
+) -> Result!(Boundary, Problem) {
+    if sameCircles(read pair) {
+        stats.intervals = stats.intervals + 1u64;
+        return circularEncounter(read pair, from, until, inside);
+    }
+    var current: Epoch = from;
+    var work: u32 = 0u32;
+    while current.ticks < until.ticks && work < 256u32 {
+        let value(part) = sweep(read pair, current, until, inside, mut stats) else error(e) {
+            return err!(Boundary, Problem)(move e);
+        }
+        if part.kind != noChange {
+            return ok!(Boundary, Problem)(part);
+        }
+        current = part.time;
+        work = work + 1u32;
+    }
+    return ok!(Boundary, Problem)(boundary(current, noChange));
+}

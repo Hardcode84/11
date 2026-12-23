@@ -1,0 +1,162 @@
+fn lunarMission() -> Mission {
+    var m: Mission = referenceMission();
+    m.body.mu = 6e10f64;
+    m.body.hazard = 200000f64;
+    m.body.limit = 630000f64;
+    m.first = motionState(
+        vec(400000f64, 0f64, 0f64),
+        vec(0f64, 0f64, 424.26406871192853f64)
+    );
+    m.second = motionState(
+        vec(-400000f64, 0f64, 0f64),
+        vec(0f64, -424.26406871192853f64, 0f64)
+    );
+    return m;
+}
+fn checkParked(jobs: read Executor) -> unit {
+    var m: Mission = lunarMission();
+    var pair: Pair = prepare(read jobs, read m);
+    var c: Cursor = forecast(read pair);
+    var arc: read Ellipse = read pair.a.arc;
+    expect(
+        absolute(minimumRadius(read arc) - 400000f64) < 1e-6f64 && absolute(
+            maximumRadius(read arc) - 600000f64
+        ) < 1e-6f64,
+        "Elliptic turning radii"
+    );
+    expect(pair.a.end.kind == noChange, "Complete ellipse remains clear");
+    var at: Epoch = instant(13603495231757u64);
+    var half: State = sample(read arc, elapsed(m.start, at));
+    expect(
+        mag(sub(half.pos, vec(-600000f64, 0f64, 0f64))) < 0.0001f64,
+        "Inclined apoapsis position"
+    );
+    expect(absolute(half.vel.z + 282.842712474619f64) < 1e-6f64, "Apoapsis velocity");
+    var late: Epoch = atSecond(5000000000u64);
+    var future: State = sample(read arc, elapsed(m.start, late));
+    var origin: State = sample(read arc, elapsed(m.start, m.start));
+    expect(
+        mag(sub(origin.pos, m.first.pos)) == 0f64 && mag(sub(origin.vel, m.first.vel)) == 0f64,
+        "Sample at epoch"
+    );
+    var replay: State = sample(read arc, elapsed(m.start, late));
+    expect(
+        mag(sub(future.pos, replay.pos)) == 0f64 && c.initial && c.through.ticks == 0u64,
+        "Query order and preview isolation"
+    );
+    expect(
+        absolute(
+            0.5f64 * inner(future.vel, future.vel) - m.body.mu / mag(future.pos) + 60000f64
+        ) < 1e-6f64,
+        "Energy after a long jump"
+    );
+}
+fn checkOuter(jobs: read Executor) -> unit {
+    var m: Mission = lunarMission();
+    m.first.vel.z = 447.213595499958f64;
+    var pair: Pair = prepare(read jobs, read m);
+    var c: Cursor = forecast(read pair);
+    var limit: Epoch = atSecond(3000u64);
+    var first: Batch = pullUntilReady(mut c, limit);
+    expect(first.changes == upperBoundary, "Outer gravity boundary");
+    expect(
+        absolute(seconds(elapsed(m.start, first.time)) - 2640.7597629034035f64) < 1e-8f64,
+        "Time to first outer boundary"
+    );
+    var edge: State = sample(read pair.a.arc, elapsed(m.start, first.time));
+    expect(
+        absolute(mag(edge.pos) - 630000f64) < 1e-5f64 && inner(edge.pos, edge.vel) > 0f64,
+        "Outward crossing"
+    );
+    var ended: Result!(State, Problem) = sampleTrack(read pair.a, limit);
+    var other: Result!(State, Problem) = sampleTrack(read pair.b, limit);
+    expect(!ended.ok && other.ok, "Only the affected forecast stops");
+    var last: Batch = pullUntilReady(mut c, limit);
+    expect(last.status == reached, "Continue independent trajectory");
+}
+fn checkHazard(jobs: read Executor) -> unit {
+    var m: Mission = lunarMission();
+    m.body.hazard = 350000f64;
+    m.first.vel.z = 330f64;
+    m.threshold = 1000000f64;
+    var pair: Pair = prepare(read jobs, read m);
+    var c: Cursor = forecast(read pair);
+    var begin: Batch = pullUntilReady(mut c, atSecond(0u64));
+    expect(begin.changes == encounterBegin, "Initially inside encounter range");
+    var stop: Batch = pullUntilReady(mut c, pair.a.end.time);
+    expect(
+        stop.changes == lowerBoundary && stop.time.ticks > 0u64,
+        "Hazard event on deadline"
+    );
+    var impact: State = sample(read pair.a.arc, elapsed(m.start, stop.time));
+    expect(
+        absolute(mag(impact.pos) - m.body.hazard) < 1e-5f64 && inner(impact.pos, impact.vel) < 0f64,
+        "First inward boundary crossing"
+    );
+    var last: Batch = pullUntilReady(mut c, atSecond(5000u64));
+    expect(last.status == reached, "Truncated encounter has no false exit");
+}
+fn checkTangency(jobs: read Executor) -> unit {
+    var m: Mission = lunarMission();
+    m.body.mu = 0.75f64;
+    m.body.hazard = 0.5f64;
+    m.body.limit = 2f64;
+    m.threshold = 0.1f64;
+    m.first = motionState(vec(1f64, 0f64, 0f64), vec(0f64, 1f64, 0f64));
+    m.second = motionState(mul(m.first.pos, -1f64), mul(m.first.vel, -1f64));
+    var pair: Pair = prepare(read jobs, read m);
+    var c: Cursor = forecast(read pair);
+    var contact: Batch = pullUntilReady(mut c, atSecond(10u64));
+    expect(
+        contact.changes == (upperBoundary | (upperBoundary << 2u32)),
+        "Simultaneous tangent boundaries"
+    );
+    expect(
+        absolute(seconds(elapsed(m.start, contact.time)) - 6.66432440723755f64) < 1e-9f64,
+        "Tangent at apoapsis"
+    );
+    m.body.limit = 2.00001f64;
+    pair = prepare(read jobs, read m);
+    expect(pair.a.end.kind == noChange, "Just clear of outer boundary");
+    m.body.limit = 1.99999f64;
+    pair = prepare(read jobs, read m);
+    expect(pair.a.end.time.ticks < contact.time.ticks, "Crossing before apoapsis");
+}
+fn checkInvalid(jobs: read Executor) -> unit {
+    var m: Mission = referenceMission();
+    m.threshold = 0f64;
+    var bad: Result!(Pair, Problem) = preparePair(read jobs, read m);
+    expect(!bad.ok, "Reject an empty encounter range");
+    m = referenceMission();
+    m.first.vel = zero();
+    bad = preparePair(read jobs, read m);
+    expect(!bad.ok, "Reject a radial fall");
+    m = referenceMission();
+    m.second.vel.y = 2000f64;
+    bad = preparePair(read jobs, read m);
+    expect(!bad.ok, "Reject an unbound second trajectory");
+}
+fn checkOffApsis(jobs: read Executor) -> unit {
+    var m: Mission = referenceMission();
+    m.body.mu = 1f64;
+    m.body.hazard = 0.25f64;
+    m.body.limit = 1.6f64;
+    m.threshold = 0.2f64;
+    m.first = motionState(vec(-0.6f64, 0.8f64, 0f64), vec(-1f64, 0f64, 0f64));
+    m.second = motionState(vec(0f64, 0f64, 1f64), vec(1f64, 0f64, 0f64));
+    var pair: Pair = prepare(read jobs, read m);
+    var dt: Duration = elapsed(pair.start, pair.a.end.time);
+    expect(
+        absolute(seconds(dt) - (fullCircle / 4f64 + 0.6f64)) < 1e-9f64,
+        "Time from eccentric anomaly pi/2 to apoapsis"
+    );
+    var turn: State = sample(read pair.a.arc, dt);
+    expect(
+        mag(sub(turn.pos, vec(-1.6f64, 0f64, 0f64))) < 1e-8f64,
+        "Off-apsis propagation"
+    );
+    expect(
+        mag(sub(turn.vel, vec(0f64, -0.5f64, 0f64))) < 1e-8f64,
+        "Off-apsis velocity"
+    );
+}

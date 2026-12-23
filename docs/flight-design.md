@@ -15,6 +15,20 @@ Design a standalone Crust simulation. Give it a command line client that loads a
 
 **Question.** Can the simulation predict and stop at the first approach when both vessels have permanent parking orbits and the complete encounter fits between two observations?
 
+### Standalone experiment
+
+The [command line client](../README.md#standalone-orbit-forecast) implements the two-vessel preview. It can stop at an alarm. The remaining sections describe the proposed system. Full flight, applied thrust and gravity outside the exact region require separate experiments.
+
+Use `preparePair` to prepare both elliptic arcs in independent Crust tasks. Use `forecast` to open a cursor and `nextBatch` to read it. The cursor supports one pending time alarm. Use `sampleTrack` to read a state at an absolute time within a path. Copying a cursor gives an independent forecast. All times refer to the original mission epoch.
+
+The clock has 3,000,000,000 units per second. A 60 Hz period has exactly 50,000,000 units. The unsigned 64-bit clock covers about 195 years. The last value indicates an arc with no scheduled end. A crossing time is rounded up to a clock unit. The reported interval gives the clock resolution. Floating point errors in the orbit and the event calculation can exceed that interval. Compare each test with an independent reference before using the results for flight.
+
+For two circular paths of equal radius, write the relative position as `p cos(nt) + q sin(nt)`. Here p is the initial relative position and q is the initial relative velocity divided by the common angular speed n. The squared separation varies with twice the angular speed. Calculate its minimum, maximum and phase to find both crossings directly. At a single tangent touch, deliver entry and exit together.
+
+For other elliptic pairs, bound relative displacement and the change of the derivative of squared separation. Skip a clear interval. On a monotone interval, isolate a crossing by bisection. Subdivide other intervals in time order. After 256 completed intervals, return partial progress if work remains. If the clock cannot resolve a possible crossing, return an error. This client resumes partial searches immediately.
+
+The reference command reports entry at 1,570.791326795 s and exit at 1,570.801326795 s. Both endpoints of the one-second control interval are clear. The direct search uses no intermediate trajectory samples. The counters exclude the samples for display. After preparation the cursor and the interval search use fixed storage and allocate no heap memory.
+
 ### Incremental forecast
 
 Make the forecast the main interface. Open a cursor for a maneuver preview or for full flight. Give it an immutable mission state and a command plan. The cursor owns a predicted state, pending work and the events it has processed. The client calls `next(deadline)` repeatedly. The deadline is an absolute simulation time. A later call can extend it without a restart.

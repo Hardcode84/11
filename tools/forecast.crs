@@ -1,0 +1,160 @@
+extern fn puts(s: *u8) -> i32 = "puts";
+extern fn put(c: i32) -> i32 = "putchar";
+extern fn compare(a: *u8, b: *u8) -> i32 = "strcmp";
+extern fn parseReal(s: *u8, end: **u8) -> f64 = "strtod";
+extern fn sincos64(x: f64, s: *f64, c: *f64) -> unit = "sincos";
+fn rotation(a: f64) -> Rotation {
+    var rot: Rotation = uninit;
+    sincos64(a, &rot.s, &rot.c);
+    return rot;
+}
+fn line(message: *u8) -> unit {
+    puts(message);
+}
+fn expect(passed: bool, message: *u8) -> unit {
+    if !passed {
+        puts(message);
+        trap;
+    }
+}
+fn main(argc: i32, argv: **u8) -> i32 {
+    var authority: TaskHost = make TaskHost {
+        marker: 0u8
+    };
+    var width: u32 = 2u32;
+    if argc > 1i32 && compare(argv[1usize], "--single-worker") == 0i32 {
+        width = 1u32;
+        argc = argc - 1i32;
+        argv = &argv[1usize];
+    }
+    let value(pool) = pool_open(read authority, width) else error(code) {
+        puts("Cannot open forecast workers");
+        return 1i32;
+    }
+    var jobs: Executor = make Executor {
+        host: move authority,
+        pool: move pool
+    };
+    var result: i32 = runForecast(
+        read jobs,
+        argc,
+        make Arguments {
+            data: argv
+        }
+    );
+    pool_shutdown(read jobs.host, mut jobs.pool);
+    return result;
+}
+record Problem {
+    message: *u8;
+}
+opaque;
+fn problem(message: *u8) -> Problem {
+    return make Problem {
+        message: message
+    };
+}
+fn diagnose(e: read Problem) -> unit {
+    puts(e.message);
+}
+record TrackWork {
+    mission: *Mission;
+    results: [Result!(Track, Problem); 2];
+}
+opaque;
+fn trackWorker(data: *u8, index: usize) -> unit {
+    var work: *TrackWork = data as *TrackWork;
+    var m: *Mission = work -> mission;
+    var initial: State = m -> first;
+    if index == 1usize {
+        initial = m -> second;
+    }
+    work -> results[index] = prepareTrack(m -> start, read m -> body, initial);
+}
+fn prepareTracks(jobs: read Executor, m: read Mission) -> Result!(Pair, Problem) {
+    var work: TrackWork = uninit;
+    work.mission = &m;
+    if runBatch(read jobs, 2usize, &work as *u8, trackWorker) != TASK_OK {
+        return err!(Pair, Problem)(problem("Failed to prepare trajectory tasks"));
+    }
+    var first: Result!(Track, Problem) = work.results[0usize];
+    if !first.ok {
+        return err!(Pair, Problem)(first.data.error);
+    }
+    var a: Track = first.data.value;
+    var second: Result!(Track, Problem) = work.results[1usize];
+    if !second.ok {
+        return err!(Pair, Problem)(second.data.error);
+    }
+    var b: Track = second.data.value;
+    var bound: f64 = accelerationLimit(read m.body, read a.arc) + accelerationLimit(
+        read m.body,
+        read b.arc
+    );
+    if!(bound > 0f64 && finite(bound)) {
+        return err!(Pair, Problem)(problem("Acceleration outside the representable range"));
+    }
+    return ok!(Pair, Problem)(
+        make Pair {
+            start: m.start,
+            a: a,
+            b: b,
+            threshold: m.threshold,
+            acceleration: bound
+        }
+    );
+}
+fn textPart(message: *u8) -> unit {
+    var i: usize = 0usize;
+    while message[i] != 0u8 {
+        put(message[i] as i32);
+        i = i + 1usize;
+    }
+}
+fn digits(num: u64, minimum: u32) -> unit {
+    var div: u64 = 1u64;
+    while num / div >= 10u64 || minimum > 1u32 {
+        div = div * 10u64;
+        if minimum > 1u32 {
+            minimum = minimum - 1u32;
+        }
+    }
+    while div > 0u64 {
+        put(48i32 + ((num / div) % 10u64) as i32);
+        div = div / 10u64;
+    }
+}
+fn printReal(num: f64) -> unit {
+    if num < 0f64 {
+        put(45i32);
+        num = -num;
+    }
+    if!(num < 1e18f64) {
+        textPart("outside decimal display range");
+        return;
+    }
+    var whole: u64 = num as u64;
+    var subunits: u64 = ((num - whole as f64) * 1e9f64 + 0.5f64) as u64;
+    if subunits == 1000000000u64 {
+        whole = whole + 1u64;
+        subunits = 0u64;
+    }
+    digits(whole, 1u32);
+    put(46i32);
+    digits(subunits, 9u32);
+}
+fn realArg(argv: Arguments, id: usize) -> Result!(f64, Problem) {
+    var tail: *u8 = uninit;
+    var num: f64 = parseReal(argv.data[id], &tail);
+    if tail == argv.data[id] || *tail != 0u8 || !finite(num) {
+        return err!(f64, Problem)(problem("Expected a finite number"));
+    }
+    return ok!(f64, Problem)(num);
+}
+fn matches(argv: Arguments, id: usize, name: *u8) -> bool {
+    return compare(argv.data[id], name) == 0i32;
+}
+record Arguments {
+    data: **u8;
+}
+opaque;

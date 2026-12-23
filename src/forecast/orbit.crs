@@ -1,0 +1,159 @@
+extern fn fused(a: f64, b: f64, c: f64) -> f64 foreign(scalar) = "fma";
+extern fn absolute(x: f64) -> f64 foreign(scalar) = "fabs";
+
+record Epoch {
+    ticks: u64;
+}
+record Duration {
+    ticks: u64;
+}
+const ticksPerSecond: u64 = 3000000000u64;
+fn instant(ticks: u64) -> Epoch {
+    return make Epoch {
+        ticks: ticks
+    };
+}
+fn seconds(dt: Duration) -> f64 {
+    return dt.ticks as f64 / ticksPerSecond as f64;
+}
+fn elapsed(start: Epoch, end: Epoch) -> Duration {
+    return make Duration {
+        ticks: end.ticks - start.ticks
+    };
+}
+record State {
+    pos: Vec;
+    vel: Vec;
+}
+fn motionState(pos: Vec, vel: Vec) -> State {
+    return make State {
+        pos: pos,
+        vel: vel
+    };
+}
+fn relativeState(a: State, b: State) -> State {
+    return motionState(sub(b.pos, a.pos), sub(b.vel, a.vel));
+}
+record Center {
+    origin: State;
+    mu: f64;
+    hazard: f64;
+    limit: f64;
+}
+fn centerAt(body: read Center, dt: Duration) -> State {
+    return motionState(
+        add(body.origin.pos, mul(body.origin.vel, seconds(dt))),
+        body.origin.vel
+    );
+}
+record Ellipse {
+    initial: State;
+    a: f64;
+    n: f64;
+    r: f64;
+    c: f64;
+    s: f64;
+    eccentricity: f64;
+}
+fn minimumRadius(arc: read Ellipse) -> f64 {
+    return arc.a * (1f64 - arc.eccentricity);
+}
+fn maximumRadius(arc: read Ellipse) -> f64 {
+    return arc.a * (1f64 + arc.eccentricity);
+}
+fn finite(x: f64) -> bool {
+    return x - x == 0f64;
+}
+fn ellipse(mu: f64, initial: State) -> Result!(Ellipse, Problem) {
+    var r: f64 = mag(initial.pos);
+    if!(mu > 0f64 && r > 0f64 && finite(mu) && finite(r)) {
+        return err!(Ellipse, Problem)(
+            problem("Expected a positive gravity parameter and orbital radius")
+        );
+    }
+    if mag(wedge(initial.pos, initial.vel)) == 0f64 {
+        return err!(Ellipse, Problem)(problem("Radial trajectories have no orbital plane"));
+    }
+    var binding: f64 = 2f64 * mu / r - inner(initial.vel, initial.vel);
+    if!(binding > 0f64) {
+        return err!(Ellipse, Problem)(
+            problem("The first forecast requires bound elliptical orbits")
+        );
+    }
+    var a: f64 = mu / binding;
+    var c: f64 = 1f64 - r / a;
+    var s: f64 = inner(initial.pos, initial.vel) / sqrt64(mu * a);
+    var e: f64 = norm(c, s);
+    var n: f64 = sqrt64(mu / a) / a;
+    if!(e < 1f64 && n > 0f64 && finite(n) && finite(a * mu) && a * mu > 0f64) {
+        return err!(Ellipse, Problem)(problem("Degenerate orbit or insufficient precision"));
+    }
+    return ok!(Ellipse, Problem)(
+        make Ellipse {
+            initial: initial,
+            a: a,
+            n: n,
+            r: r,
+            c: c,
+            s: s,
+            eccentricity: e
+        }
+    );
+}
+fn meanPhase(n: f64, dt: Duration) -> f64 {
+    var whole: f64 = (dt.ticks / ticksPerSecond) as f64;
+    var fraction: f64 = (dt.ticks % ticksPerSecond) as f64 / ticksPerSecond as f64;
+    var high: f64 = n * whole;
+    var low: f64 = fused(n, whole, -high) + n * fraction;
+    var a: Rotation = rotation(high);
+    var b: Rotation = rotation(low);
+    return atan2_64(a.s * b.c + a.c * b.s, a.c * b.c - a.s * b.s);
+}
+fn anomaly(arc: read Ellipse, phase: f64) -> f64 {
+    var left: f64 = -fullCircle;
+    var right: f64 = fullCircle;
+    var u: f64 = phase;
+    var step: i32 = 0i32;
+    while step < 64i32 {
+        var t: Rotation = rotation(u);
+        var residual: f64 = (u - phase) - arc.c * t.s + arc.s * (
+            2f64 * sq(sin64(0.5f64 * u))
+        );
+        if residual == 0f64 {
+            return u;
+        }
+        if residual < 0f64 {
+            left = u;
+        } else {
+            right = u;
+        }
+        var nextU: f64 = u - residual / (1f64 - arc.c * t.c + arc.s * t.s);
+        if nextU == u {
+            return u;
+        }
+        if step >= 8i32 || nextU <= left || nextU >= right {
+            nextU = 0.5f64 * (left + right);
+            if nextU == left || nextU == right {
+                return nextU;
+            }
+        }
+        u = nextU;
+        step = step + 1i32;
+    }
+    return u;
+}
+fn sample(arc: read Ellipse, dt: Duration) -> State {
+    var u: f64 = anomaly(read arc, meanPhase(arc.n, dt));
+    var sine: f64 = sin64(u);
+    var k: f64 = 2f64 * sq(sin64(0.5f64 * u));
+    var f: f64 = 1f64 - arc.a / arc.r * k;
+    var g: f64 = ((arc.r / arc.a) * sine + arc.s * k) / arc.n;
+    var pos: Vec = add(mul(arc.initial.pos, f), mul(arc.initial.vel, g));
+    var r: f64 = mag(pos);
+    var df: f64 = -arc.n * (arc.a / r) * (arc.a / arc.r) * sine;
+    var dg: f64 = 1f64 - arc.a / r * k;
+    return motionState(
+        pos,
+        add(mul(arc.initial.pos, df), mul(arc.initial.vel, dg))
+    );
+}

@@ -1,0 +1,86 @@
+record SeparationWave {
+    minimum: f64;
+    maximum: f64;
+    phase: f64;
+}
+fn circleSeparation(a: read Ellipse, b: read Ellipse) -> SeparationWave {
+    var p: Vec = sub(b.initial.pos, a.initial.pos);
+    var q: Vec = mul(sub(b.initial.vel, a.initial.vel), 1f64 / a.n);
+    var pp: f64 = inner(p, p);
+    var qq: f64 = inner(q, q);
+    var cross: f64 = 2f64 * inner(p, q);
+    var spread: f64 = norm(qq - pp, cross);
+    var peak: f64 = sqrt64(0.5f64 * (pp + qq + spread));
+    var low: f64 = peak;
+    if spread > 0f64 {
+        low = mag(wedge(p, q)) / peak;
+    }
+    return make SeparationWave {
+        minimum: low,
+        maximum: peak,
+        phase: 0.5f64 * atan2_64(-cross, qq - pp)
+    };
+}
+fn sameCircles(pair: read Pair) -> bool {
+    var a: read Ellipse = read pair.a.arc;
+    var b: read Ellipse = read pair.b.arc;
+    return a.eccentricity == 0f64 && b.eccentricity == 0f64 && a.r == b.r;
+}
+fn circleBoundary(pair: read Pair, from: Epoch, until: Epoch, angle: f64, kind: u32) -> Result!(
+    Boundary,
+    Problem
+) {
+    var n: f64 = pair.a.arc.n;
+    var current: u64 = elapsed(pair.start, from).ticks;
+    var end: u64 = elapsed(pair.start, until).ticks;
+    var period: f64 = fullCircle / 2f64;
+    var phase: f64 = seconds(elapsed(pair.start, from)) * n;
+    var cycle: f64 = ceiling((phase - angle) / period);
+    var target: f64 = fused(cycle, period, angle);
+    var ticks: f64 = ceiling((target / n) * ticksPerSecond as f64);
+    if ticks <= current as f64 {
+        ticks = ceiling((fused(cycle + 1f64, period, angle) / n) * ticksPerSecond as f64);
+    }
+    if ticks >= forever as f64 || (ticks > 0f64 && ticks as u64 > end) {
+        return ok!(Boundary, Problem)(boundary(until, noChange));
+    }
+    if!(ticks > current as f64 && ticks < forever as f64) {
+        return err!(Boundary, Problem)(problem("Circular crossing exceeds clock precision"));
+    }
+    return ok!(Boundary, Problem)(
+        boundary(instant(pair.start.ticks + ticks as u64), kind)
+    );
+}
+fn circularEncounter(pair: read Pair, from: Epoch, until: Epoch, inside: bool) -> Result!(
+    Boundary,
+    Problem
+) {
+    var wave: SeparationWave = circleSeparation(read pair.a.arc, read pair.b.arc);
+    var d: f64 = pair.threshold;
+    if d < wave.minimum || d >= wave.maximum {
+        return ok!(Boundary, Problem)(boundary(until, noChange));
+    }
+    if d == wave.minimum {
+        return circleBoundary(
+            read pair,
+            from,
+            until,
+            wave.phase,
+            encounterBegin | encounterEnd
+        );
+    }
+    var width: f64 = atan2_64(
+        sqrt64((d - wave.minimum) * (d + wave.minimum)),
+        sqrt64((wave.maximum - d) * (wave.maximum + d))
+    );
+    var resolution: f64 = pair.a.arc.n / ticksPerSecond as f64;
+    if 2f64 * width <= resolution || fullCircle / 2f64 - 2f64 * width <= resolution {
+        return err!(Boundary, Problem)(
+            problem("Circular crossing cannot be resolved at clock precision")
+        );
+    }
+    if inside {
+        return circleBoundary(read pair, from, until, wave.phase + width, encounterEnd);
+    }
+    return circleBoundary(read pair, from, until, wave.phase - width, encounterBegin);
+}

@@ -20,9 +20,12 @@ HIGHLIGHT := crust/api/crust0.crs crust/api/crust0_host.crs crust/stages/ascii.c
 VIM_EXPORTS := codeOpen codeDestroy codeKey codeQuit codeSaved codeFlush codePaste codeCanClose codePoint codeFrame
 LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
-bootstrap: | build
+crust-toolchain: | build
 	@test -f crust/Makefile || git submodule update --init crust
-	$(MAKE) -C crust all build/libcrust0.a build/libcrust0_host.a
+	$(MAKE) -C crust all
+
+bootstrap: | crust-toolchain
+	$(MAKE) -C crust build/libcrust0.a build/libcrust0_host.a
 	@test -f SDL/CMakeLists.txt || git submodule update --init SDL
 	cmake -S SDL -B build/sdl -GNinja -DCMAKE_BUILD_TYPE=Release -DSDL_TEST_LIBRARY=OFF -DSDL_X11_XTEST=OFF -DSDL_WAYLAND_LIBDECOR=OFF > build/sdl-config.log || { cat build/sdl-config.log; exit 1; }
 	cmake --build build/sdl --parallel $(JOBS)
@@ -40,7 +43,10 @@ build/shaders/%.spv: shaders/%.spv | build
 	mkdir -p build/shaders
 	cp $< $@
 
-crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/build/libcrust0_host.a $(filter crust/%,$(HIGHLIGHT)) crust/build/libcrust0.a: | bootstrap
+crust/lib/result.crs: | crust-toolchain
+	test -f $@
+
+crust/stages/script/api.crs crust/Makefile crust/build/libcrust0_host.a $(filter crust/%,$(HIGHLIGHT)) crust/build/libcrust0.a: | bootstrap
 	test -f $@
 
 .PHONY: build/tests/parts
@@ -115,7 +121,7 @@ check-layers: | bootstrap
 	$(CRUST) --game --check $(GAME)
 	$(CRUST) --render --check $(RENDER)
 
-test: all check-ownership check-layers
+test: all check-ownership check-layers test-forecast
 	./build/apsides --test
 	./build/apsides --single-worker --test
 
@@ -133,7 +139,7 @@ smoke: all
 
 clean:
 	if test -L build/controllers; then unlink build/controllers; fi
-	rm -f build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
+	rm -f build/forecast build/forecast-tests build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all
@@ -151,3 +157,21 @@ bundle: all
 	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/
 	cp $(addprefix shaders/,$(SPV)) build/apsides-linux-x86_64/shaders/
 	tar -czf build/apsides-linux-x86_64.tar.gz -C build apsides-linux-x86_64
+
+FORECAST := crust/lib/result.crs $(wildcard src/math/*.crs src/forecast/*.crs)
+FORECAST_DRIVER := compile.crs tools/forecast.crs tools/driver.crs tools/package.crs src/native/jobs.crs $(wildcard crust/lib/tasks/*.crs)
+FORECAST_LIBS := --ldflag=-latomic --ldflag=-pthread --ldflag=-lm
+.PHONY: crust-toolchain forecast test-forecast
+
+build/forecast: $(FORECAST) $(FORECAST_DRIVER) Makefile | crust-toolchain
+	$(CRUST) --forecast -o $@ $(FORECAST_LIBS) $(FORECAST) tools/mission.crs
+
+forecast: build/forecast
+	./build/forecast
+
+build/forecast-tests: $(FORECAST) $(FORECAST_DRIVER) $(wildcard tests/forecast/*.crs) Makefile | crust-toolchain
+	$(CRUST) --forecast -o $@ $(FORECAST_LIBS) $(FORECAST) $(wildcard tests/forecast/*.crs)
+
+test-forecast: build/forecast build/forecast-tests
+	./build/forecast-tests
+	./build/forecast-tests --single-worker

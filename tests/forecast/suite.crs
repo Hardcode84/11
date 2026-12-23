@@ -1,0 +1,144 @@
+fn prepare(jobs: read Executor, m: read Mission) -> Pair {
+    let value(pair) = preparePair(read jobs, read m) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return pair;
+}
+fn pull(c: mut Cursor, t: Epoch) -> Batch {
+    let value(b) = nextBatch(mut c, t) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return b;
+}
+fn pullUntilReady(c: mut Cursor, t: Epoch) -> Batch {
+    var b: Batch = pull(mut c, t);
+    while b.status == batchPending {
+        b = pull(mut c, t);
+    }
+    return b;
+}
+fn atSecond(n: u64) -> Epoch {
+    return instant(n * ticksPerSecond);
+}
+fn checkPass(pair: read Pair, step: u64) -> unit {
+    var c: Cursor = forecast(read pair);
+    var limit: Epoch = instant(pair.start.ticks + 2000u64 * ticksPerSecond);
+    var count: i32 = 0i32;
+    var until: Epoch = pair.start;
+    while until.ticks < limit.ticks {
+        until = earlier(instant(until.ticks + step), limit);
+        var b: Batch = pullUntilReady(mut c, until);
+        while b.status == batchEvents {
+            var rel: State = separation(read pair, b.time);
+            var expected: f64 = 1570.7913267948966f64;
+            if count == 0i32 {
+                expect(b.changes == encounterBegin, "Expected entry first");
+                expect(inner(rel.pos, rel.vel) < 0f64, "Inward crossing");
+            } else {
+                expect(b.changes == encounterEnd, "Expected exit second");
+                expect(inner(rel.pos, rel.vel) > 0f64, "Outward crossing");
+                expected = 1570.8013267948963f64;
+            }
+            var actual: f64 = seconds(elapsed(pair.start, b.time));
+            var lower: f64 = seconds(elapsed(pair.start, b.earliest));
+            expect(
+                lower <= expected && expected <= actual && actual - lower <= 1e-6f64,
+                "Event bracket contains the reference crossing"
+            );
+            expect(absolute(actual - expected) < 1e-9f64, "Reference crossing time");
+            expect(absolute(mag(rel.pos) - 10f64) < 0.002f64, "Threshold distance");
+            expect(absolute(mag(rel.vel) - 2000f64) < 1e-5f64, "Closing speed");
+            count = count + 1i32;
+            b = pullUntilReady(mut c, until);
+        }
+        expect(b.status == reached && b.time.ticks == until.ticks, "Exact deadline");
+    }
+    expect(count == 2i32, "A complete encounter fits between clear endpoints");
+}
+fn checkAlarm(pair: read Pair) -> unit {
+    var c: Cursor = forecast(read pair);
+    var limit: Epoch = atSecond(2000u64);
+    var first: Batch = pullUntilReady(mut c, limit);
+    var replay: Cursor = forecast(read pair);
+    var setting: Result!(bool, Problem) = setAlarm(mut replay, atSecond(15u64));
+    expect(setting.ok, "Schedule prior alarm");
+    var alarm: Batch = pullUntilReady(mut replay, limit);
+    expect(
+        alarm.changes == alarmEvent && alarm.time.ticks == 15u64 * ticksPerSecond,
+        "Earlier alarm wins"
+    );
+    setting = setAlarm(mut replay, first.time);
+    expect(setting.ok, "Schedule simultaneous alarm");
+    var before: Batch = pullUntilReady(mut replay, instant(first.time.ticks - 1u64));
+    expect(before.status == reached, "One quantum before entry");
+    var both: Batch = pullUntilReady(mut replay, first.time);
+    expect(both.changes == (alarmEvent | encounterBegin), "Batch all changes at deadline");
+    var again: Batch = pullUntilReady(mut replay, first.time);
+    expect(again.status == reached, "No duplicate alarm");
+    var bad: Result!(Batch, Problem) = nextBatch(mut replay, atSecond(1u64));
+    expect(
+        !bad.ok && replay.through.ticks == first.time.ticks,
+        "Backwards request preserves state"
+    );
+    var exit: Batch = pullUntilReady(mut replay, limit);
+    expect(exit.changes == encounterEnd, "Extension after alarm");
+}
+fn checkNoApproach(jobs: read Executor, m: Mission) -> unit {
+    m.second.vel = mul(m.second.vel, -1f64);
+    var pair: Pair = prepare(read jobs, read m);
+    var c: Cursor = forecast(read pair);
+    var result: Batch = pullUntilReady(mut c, atSecond(2000u64));
+    expect(
+        result.status == reached && result.changes == noChange,
+        "Opposite sides, same direction"
+    );
+}
+fn checkFrame(jobs: read Executor, m: Mission) -> unit {
+    m.start = instant(9000000000000000000u64);
+    m.body.origin = motionState(
+        vec(1e17f64, -2e18f64, 0f64),
+        vec(5e6f64, -3e6f64, 10f64)
+    );
+    var pair: Pair = prepare(read jobs, read m);
+    checkPass(read pair, 2000u64 * ticksPerSecond);
+    var dt: Duration = elapsed(atSecond(0u64), atSecond(100u64));
+    var center: State = centerAt(read m.body, dt);
+    expect(center.pos.z == 1000f64 && center.vel.x == 5e6f64, "Prescribed center motion");
+}
+fn checkPending(jobs: read Executor, m: Mission) -> unit {
+    m.second.pos = vec(0f64, 0f64, 1e6f64);
+    m.second.vel = vec(1100f64, 0f64, 0f64);
+    var pair: Pair = prepare(read jobs, read m);
+    var c: Cursor = forecast(read pair);
+    var deadline: Epoch = atSecond(500000u64);
+    var first: Batch = pull(mut c, deadline);
+    expect(
+        first.status == batchPending && first.time.ticks > 0u64 && first.time.ticks < deadline.ticks,
+        "Bounded incremental search"
+    );
+    var last: Batch = pullUntilReady(mut c, deadline);
+    expect(last.status == reached, "Resume partial search");
+}
+fn runForecast(jobs: read Executor, argc: i32, argv: Arguments) -> i32 {
+    var m: Mission = referenceMission();
+    var pair: Pair = prepare(read jobs, read m);
+    checkPass(read pair, 2000u64 * ticksPerSecond);
+    checkPass(read pair, ticksPerSecond);
+    checkPass(read pair, 71523456789u64);
+    checkAlarm(read pair);
+    checkFrame(read jobs, m);
+    checkNoApproach(read jobs, m);
+    checkPending(read jobs, m);
+    checkGrazing(read jobs);
+    checkUnequal(read jobs);
+    checkParked(read jobs);
+    checkOuter(read jobs);
+    checkHazard(read jobs);
+    checkTangency(read jobs);
+    checkOffApsis(read jobs);
+    checkInvalid(read jobs);
+    line("Passed forecast checks");
+    return 0i32;
+}

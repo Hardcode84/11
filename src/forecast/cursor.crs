@@ -1,0 +1,123 @@
+const batchEvents: u32 = 1u32;
+const reached: u32 = 2u32;
+const batchPending: u32 = 3u32;
+record Batch {
+    status: u32;
+    changes: u32;
+    earliest: Epoch;
+    time: Epoch;
+}
+record Cursor {
+    pair: Pair;
+    through: Epoch;
+    initial: bool;
+    inside: bool;
+    alarm: Epoch;
+    stats: SearchStats;
+}
+fn forecast(pair: read Pair) -> Cursor {
+    return make Cursor {
+        pair: pair,
+        through: pair.start,
+        initial: true,
+        inside: false,
+        alarm: instant(forever),
+        stats: make SearchStats {
+            samples: 0u64,
+            intervals: 0u64
+        }
+    };
+}
+fn finishedAt(c: read Cursor, t: Epoch) -> bool {
+    return t.ticks < c.through.ticks || (!c.initial && c.through.ticks == t.ticks);
+}
+fn setAlarm(c: mut Cursor, t: Epoch) -> Result!(bool, Problem) {
+    if finishedAt(read c, t) || t.ticks == forever || c.alarm.ticks != forever {
+        return err!(bool, Problem)(
+            problem("An alarm must be unique and in the unprocessed interval")
+        );
+    }
+    c.alarm = t;
+    return ok!(bool, Problem)(true);
+}
+fn nextLimit(c: read Cursor, deadline: Epoch) -> Epoch {
+    var limit: Epoch = earlier(c.alarm, deadline);
+    if !finishedAt(read c, c.pair.a.end.time) {
+        limit = earlier(limit, c.pair.a.end.time);
+    }
+    if !finishedAt(read c, c.pair.b.end.time) {
+        limit = earlier(limit, c.pair.b.end.time);
+    }
+    return limit;
+}
+fn pairEvent(c: mut Cursor, limit: Epoch) -> Result!(Boundary, Problem) {
+    if finishedAt(read c, c.pair.a.end.time) || finishedAt(read c, c.pair.b.end.time) {
+        return ok!(Boundary, Problem)(boundary(limit, noChange));
+    }
+    if c.initial && mag(
+        sub(c.pair.a.arc.initial.pos, c.pair.b.arc.initial.pos)
+    ) <= c.pair.threshold {
+        var changes: u32 = encounterBegin;
+        if sameCircles(read c.pair) {
+            var wave: SeparationWave = circleSeparation(
+                read c.pair.a.arc,
+                read c.pair.b.arc
+            );
+            if wave.minimum == c.pair.threshold && wave.maximum > wave.minimum {
+                changes = changes | encounterEnd;
+            }
+        }
+        return ok!(Boundary, Problem)(boundary(c.through, changes));
+    }
+    return scanPair(read c.pair, c.through, limit, c.inside, mut c.stats);
+}
+fn publish(c: mut Cursor, event: Boundary, deadline: Epoch) -> Batch {
+    var bits: u32 = event.kind;
+    var t: Epoch = event.time;
+    if !finishedAt(read c, t) {
+        if t.ticks == c.pair.a.end.time.ticks {
+            bits = bits | c.pair.a.end.kind;
+        }
+        if t.ticks == c.pair.b.end.time.ticks {
+            bits = bits | (c.pair.b.end.kind << 2u32);
+        }
+        if t.ticks == c.alarm.ticks {
+            bits = bits | alarmEvent;
+            c.alarm = instant(forever);
+        }
+    }
+    if event.kind != noChange {
+        c.inside = event.kind == encounterBegin;
+    }
+    var earliest: Epoch = t;
+    if t.ticks > c.pair.start.ticks && bits != noChange && bits != alarmEvent {
+        earliest = instant(t.ticks - 1u64);
+    }
+    c.through = t;
+    c.initial = false;
+    var status: u32 = batchEvents;
+    if bits == noChange {
+        status = batchPending;
+        if t.ticks == deadline.ticks {
+            status = reached;
+        }
+    }
+    return make Batch {
+        status: status,
+        changes: bits,
+        earliest: earliest,
+        time: t
+    };
+}
+fn nextBatch(c: mut Cursor, deadline: Epoch) -> Result!(Batch, Problem) {
+    if deadline.ticks < c.through.ticks || deadline.ticks == forever {
+        return err!(Batch, Problem)(
+            problem("Invalid deadline or forecast already advanced beyond it")
+        );
+    }
+    var limit: Epoch = nextLimit(read c, deadline);
+    let value(event) = pairEvent(mut c, limit) else error(e) {
+        return err!(Batch, Problem)(move e);
+    }
+    return ok!(Batch, Problem)(publish(mut c, event, deadline));
+}

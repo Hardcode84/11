@@ -160,6 +160,22 @@ The first stage command keeps your program selection. Steering, throttle changes
 
 For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Keep manual control. Press **Enter**, then **Space**. Press **X** after five seconds. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep touchdown speed below 11 m/s.
 
+## Standalone orbit forecast
+
+Run `make forecast` to build the Crust command line client and run the [two-vessel mission](docs/flight-design.md#reference-mission). This experiment runs independently of the game. It requires the Crust toolchain. It runs without a display, SDL or Vulkan. Run `make test-forecast` to check the simulation with one and two workers.
+
+```sh
+./build/forecast 1570 1571 2000
+./build/forecast --stop --alarm 15 2000
+./build/forecast --pair 6e10 200000 630000 10 400000 0 0 0 447.213595499958 0 -400000 0 0 0 -424.26406871192853 0 3000
+```
+
+The first command extends one forecast to three successive times in seconds. Both crossings of the 10 m threshold occur between 1,570 s and 1,571 s. The second command stops at the first event. Here the alarm occurs before the approach. The third command supplies two lunar orbits. A reaches the outer boundary at 2,640.759763 s. B continues to 3,000 s.
+
+Use `--help` for the order of the arguments. Give `--pair` the gravitational parameter in m³/s², the inner hazard radius, the outer radius and the encounter distance in meters. Then give each vessel's position in meters and velocity in m/s. Use three components per vector in nonrotating axes relative to the same body. Both orbits must be bound ellipses with nonzero angular momentum.
+
+The client reports the position and velocity of B relative to A. Vessels pass through each other. Each path ends at the first radial boundary. The hazard radius represents the upper limit of terrain or atmosphere, including vessel clearance. The outer radius limits the two-body solution. This experiment supplies no clearance for game time warp.
+
 ## Simulation
 
 The [flight and mission requirements](docs/flight-requirements.md) describe proposed capabilities and acceptance flights. The [flight design](docs/flight-design.md) proposes a gravity model and a common clock for all missions. This section describes the current game.
