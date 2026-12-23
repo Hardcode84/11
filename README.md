@@ -35,9 +35,11 @@ Vulkan uses vertical synchronization (FIFO). The game limits the frame rate to t
 7. Press **Esc** to pause. Rotate the map to compare the orbit with the equator. Press **Esc** again to continue.
 8. Press **/** for normal speed. Press **M** to see the rocket.
 
-Above 18 km, the cyan line shows the coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** if the vehicle will enter the atmosphere. **AIR IN S** gives the time to entry in seconds. The line disappears at entry.
+Above 18 km, the cyan line shows the coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** at the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. The line disappears at entry.
 
 The blue dashed lines show the paths of released parts. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
+
+For a long coast, cut thrust and release attitude hold. Wait for the released stages to reach the ground. Press **.** to select 1,000×, 10,000×, 100,000× or 1,000,000×. These rates require free rotation about a principal axis or a symmetric vehicle with slow rotation. The game returns to 1× when thrust, steering or atmospheric entry requires individual steps. Frequent script calls can reduce the actual rate.
 
 ## Assign flight scripts
 
@@ -148,7 +150,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | M | Switch between the vehicle and the orbital map |
 | Hold Tab | Show flight data and key controls. On the map, also show the color key. |
 | Right drag or mouse wheel | Rotate the view or change the zoom |
-| , or . | Decrease or increase time acceleration from 1× to 200× |
+| , or . | Change the rate up to 200× during powered flight or 1,000,000× during a free coast |
 | / | Return to normal speed |
 | Esc | Pause or resume |
 | R or B while paused or after touchdown | Return to the pad with full tanks or return to the bay |
@@ -322,7 +324,7 @@ The [vehicle design](docs/vehicle-physics.md) specifies the equations. Flight ha
 
 The active step is 1/60 s. Fuel depletion and ground contact can divide a step. At separation, each new center gets the local rigid velocity. The ejectors apply opposite impulses at a common point. Ground contact ends the flight of each body. Released bodies pass through each other. The demo has no docking, hinges or braces.
 
-Lyra has a radius of 180 km and a surface acceleration of 8 m/s². The atmosphere is stationary. Free flight above the atmosphere uses a two-body solution with universal variables. The solver limits each coast interval before atmospheric entry. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
+Lyra has a radius of 180 km and a surface acceleration of 8 m/s². The atmosphere is stationary. During a coast above the atmosphere, the flight clock and map use the [same orbit](docs/flight-design.md#persistent-coasts-and-the-flight-clock). Each position and velocity comes from the state at the start of the coast. At atmospheric entry the solver divides the step at the crossing. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
 
 The flight state and the orbital solver use the native Crust `f64` type. The attitude commands use vehicle axes and `f64` values. The throttle, display values and shaders use `f32`. The build uses the standard Crust C backend.
 
@@ -391,7 +393,7 @@ Crust generates resource cleanup for the trusted adapters. The adapters must kee
 
 Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](docs/task-scheduling.md) for the test conditions and results.
 
-Run `make test` without a display. It runs the flight checks with the default pool and with the host alone. The [map replay](docs/flight-design.md#active-vehicle-on-the-map) checks the preset ascent, one hour of attitude hold, a retrograde burn and the displayed point of entry. The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+Run `make test` without a display. It runs the flight checks with the default pool and with the host alone. The [map replay](docs/flight-design.md#active-vehicle-on-the-map) checks the preset ascent, a 90-day coast, one hour of attitude hold, a retrograde burn and the displayed point of entry. The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
 Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 

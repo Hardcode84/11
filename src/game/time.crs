@@ -1,4 +1,11 @@
-const maxWarpIndex: i32 = 5i32;
+const physicsWarpIndex: i32 = 5i32;
+const maxWarpIndex: i32 = 9i32;
+const maxFrameTicks: i32 = 600i32;
+fn fastCoast(game: read Game) -> bool {
+    return !game.auto.steering && !hasThrust(read game.w, 0i32) && canJump(read game.w) && !airborneDebris(
+        read game.w
+    );
+}
 fn timeInput(game: mut Game, action: u32) -> unit {
     if action == actPause {
         game.paused = !game.paused;
@@ -13,18 +20,24 @@ fn timeInput(game: mut Game, action: u32) -> unit {
     if action == actSlower && game.warp > 0i32 {
         game.warp = game.warp - 1i32;
     }
-    if action == actFaster && game.warp < maxWarpIndex {
+    if action == actFaster && game.warp < maxWarpIndex && (
+        game.warp < physicsWarpIndex || fastCoast(read game)
+    ) {
         game.warp = game.warp + 1i32;
     }
 }
 fn rates(index: usize) -> i32 {
-    var table: [i32; 6] = make [i32; 6] {
+    var table: [i32; 10] = make [i32; 10] {
         1i32,
         2i32,
         5i32,
         10i32,
         50i32,
-        200i32
+        200i32,
+        1000i32,
+        10000i32,
+        100000i32,
+        1000000i32
     };
     return table[index];
 }
@@ -46,17 +59,55 @@ fn ticksDue(game: mut Game, controls: PilotInput, us: u64) -> i32 {
         game.actual = 0f32;
         return 0i32;
     }
+    if game.warp > physicsWarpIndex && !fastCoast(read game) {
+        game.warp = 0i32;
+        game.backlog = game.backlog % 1000000u64;
+    }
     var rate: i32 = rates(game.warp as usize);
-    game.backlog = game.backlog + us * tickRate as u64 * rate as u64;
+    var perSecond: u64 = tickRate as u64 * rate as u64;
+    if game.warp > physicsWarpIndex && us > (2147483647000000u64 - game.backlog) / perSecond {
+        game.actual = 2147483647f32 * 1000000f32 / (tickRate as f32 * us as f32);
+        game.backlog = 0u64;
+        return 2147483647i32;
+    }
+    game.backlog = game.backlog + us * perSecond;
     var due: u64 = game.backlog / 1000000u64;
     game.actual = rate as f32;
-    if due > maxBatch as u64 {
-        due = maxBatch as u64;
-        game.actual = (maxBatch as f32 * 1000000f32 / tickRate as f32) / max(1f32, us as f32);
+    if game.warp > physicsWarpIndex {
+        game.backlog = game.backlog % 1000000u64;
+        return due as i32;
+    }
+    if due > maxFrameTicks as u64 {
+        due = maxFrameTicks as u64;
+        game.actual = (maxFrameTicks as f32 * 1000000f32 / tickRate as f32) / max(
+            1f32,
+            us as f32
+        );
         if game.warp > 0i32 {
             game.warp = game.warp - 1i32;
         }
     }
     game.backlog = game.backlog - due * 1000000u64;
     return due as i32;
+}
+
+// Stop accelerated flight on the first step that requires local physics.
+fn fastFrame(jobs: read Executor, game: mut Game, ticks: i32, us: u64) -> Result!(i32, Label) {
+    var advanced: i32 = 0i32;
+    var batches: i32 = 0i32;
+    while advanced < ticks && batches < maxFrameTicks {
+        let value(batch) = flightBatch(read jobs, mut game, ticks - advanced) else error(e) {
+            return err!(i32, Label)(move e);
+        }
+        advanced = advanced + batch;
+        batches = batches + 1i32;
+        if !fastCoast(read game) {
+            game.warp = 0i32;
+            break;
+        }
+    }
+    if advanced < ticks {
+        game.actual = advanced as f32 * 1000000f32 / (tickRate as f32 * max(1f32, us as f32));
+    }
+    return ok!(i32, Label)(advanced);
 }

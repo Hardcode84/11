@@ -85,6 +85,8 @@ Register one to 32 subscriptions during initialization. Give `eachNthTick` a han
 
 Step 1 starts after the first stage command. Each step takes 1/60 s of simulation time. The step number advances during a low-thrust pad hold. Mission time starts at liftoff. Pause stops the simulation. Time acceleration preserves every scheduled call.
 
+A handler for step K reads the state at the end of step K − 1. Its controls apply to step K. During a coast, the clock can advance directly to this state. A pending fuel event requires a check at the start of the next step. A steering target requires a control calculation at each step. A script that only observes events can stay on during a long coast.
+
 On the pad, in flight or on the map, click a script row or press its number key (**1** to **8**). You can do this while paused. Move the pointer over a row to see the file path. **Off** stops callbacks. The script keeps its global data and its original tick schedule. When you switch it on again, the game skips missed calls and events.
 
 Press **G** during flight to switch all active scripts off. If all scripts are off, **G** switches on all available scripts. Steering, throttle changes, SAS selection and manual staging in flight switch off all active scripts and clear the steering target.

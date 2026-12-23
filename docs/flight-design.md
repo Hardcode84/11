@@ -593,19 +593,19 @@ Connect the game to the public simulation operations after the standalone trials
 
 ### Active vehicle on the map
 
-The [map adapter](../src/game/trajectory.crs) reads the active body once for each map frame. The origin is the center of Lyra. Use nonrotating axes, metres and seconds. Time zero is the instant of the snapshot. A forecast has no access to the flight clock, commands or scripts. The drawing tasks read the same forecast until the end of the frame.
+The [map adapter](../src/game/trajectory.crs) reads the active body once for each map frame. The origin is the center of Lyra. Use nonrotating axes, metres and seconds. The map reads the orbit and the current flight tick. It gives the time to the next boundary from the instant of the snapshot. The drawing tasks read the same forecast until the end of the frame.
 
 The map and the command line client use the [same conic solution](../src/forecast/core/conic.crs) and [radial crossing test](../src/forecast/core/radial.crs). Use the current velocity even during thrust. Assume immediate cutoff. Start the line only above 198,000 m from the center. Stop at the first contact with that sphere. Include a tangent contact. Put **AIR** at the contact point. Round the event time up to a forecast clock unit.
 
-Show one revolution for a closed orbit. Limit the line to 128 times the initial distance from the center. This limit keeps an escape path finite at all zoom settings. If a crossing is beyond the range of the forecast clock, stop the line at the clock limit. The map uses 720 equal intervals of universal anomaly for the line. The crossing calculation is independent of this count. The dashed paths of released stages still use the vehicle orbital elements.
+Show one revolution for a closed orbit. Limit the line to 128 times the current distance from the center. This limit keeps an escape path finite at all zoom settings. If a crossing is beyond the range of the forecast clock, stop the line at the clock limit. The map uses 720 equal intervals of universal anomaly for the line. The crossing calculation is independent of this count. The dashed paths of released stages still use the vehicle orbital elements.
 
 Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Both worker settings gave these results.
 
 | Check | Result |
 | --- | --- |
-| Flight with time acceleration for 1,800 s | The forecast position error was 0.007 µm. |
+| Flight with time acceleration for 1,800 s | The position difference from a new forecast was less than 0.001 µm. |
 | Attitude hold for 216,000 single steps | The position and velocity of the center were equal to the control values at each step. The spin decreased. |
-| Forecast from the start of attitude hold | The position error after 3,600 s was 0.383 µm. |
+| Forecast from the start of attitude hold | The position difference from a new forecast after 3,600 s was 0.002 µm. |
 | Retrograde burn | The path changed during thrust. The last line segment ended at the entry marker in both camera positions. Flight crossed the air boundary on the predicted step. |
 | Retry | The script started on the pad with the clock at zero. The old path was absent. |
 
@@ -614,6 +614,24 @@ For a separate entry check, use a position of (210000, 0, 0) m and a velocity of
 ```sh
 ./build/forecast --star 259200000000 198000 --ship 0 0 1000 210000 0 0 0 1082.853373532829 0 400
 ```
+
+### Persistent coasts and the flight clock
+
+At the first unpowered step above the atmosphere, keep the position, velocity, flight tick and mission time of the active body. The [coast solver](../src/sim/coast.crs) uses this state for each sample. For a bound orbit, remove complete revolutions from the mean phase. Keep the original epoch through a change in display rate, an observation or a pure torque. End the coast at thrust, separation or passage into air. The drawing limit has no effect on flight.
+
+Calculate the first inward crossing of the air boundary. Advance in whole steps up to the last step before the crossing. Divide the next step at the crossing. Use the orbit up to that instant. Apply drag for the remaining time. A tangent contact ends the displayed line. The vehicle stays in vacuum if its path only touches the boundary.
+
+Keep a separate epoch for free rotation. For rotation about a principal axis, the angular velocity is constant. For a vehicle with equal transverse moments, calculate the rotation about the fixed angular momentum and the rotation about the vehicle axis. Use individual steps for general rotation, control torque or structural loads. The center can stay on the same orbit during these steps.
+
+The [controller scheduler](../src/game/controller.crs) checks the periods of all active scripts. A callback for step K limits the current coast to step K − 1. Collect and apply commands before step K. Pending fuel events require delivery on the next step. After each callback, check the new conditions before continuing.
+
+The [interactive clock](../src/game/time.crs) permits rates above 200× during free coasts after the released stages reach the ground. At these rates, process up to 600 batches per frame. Show the rate achieved. Return to normal speed if flight requires detailed simulation. Discard excess requested time at this transition. Keep the old 200× limit for powered flight and motion with airborne debris.
+
+Run the [clock tests](../tests/game/clock.crs) from the preset at tick 115,500. Advance 466,560,000 ticks in one request. Repeat with 486 updates of 16 ms at 1,000,000×. Require equal position, velocity, attitude, spin and time after 90 days. Compare with the Kepler solution before phase reduction. Require position agreement within 0.1 mm. Test a long escape, tangent contact and one day of free precession.
+
+In the control build at `d8e356f`, the 90-day request took 1,027,395 batches. Requests of up to 599 ticks took 1,027,905 batches. The final positions differed by 1.016 mm. With the retained orbit, the first case took one batch. The second took 778,899 batches and gave the same final position.
+
+For a scheduled burn, request callbacks at steps 200,000, 400,000 and 600,000. Apply thrust on the third call and cut the engine on step 600,001. Check the fuel, the return to normal speed and the new orbit epoch. In the retrograde flight, compare normal and accelerated entry on the same tick.
 
 ### Control flight before integration
 

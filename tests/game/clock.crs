@@ -1,0 +1,239 @@
+const ninetyDayTicks: i32 = 466560000i32;
+fn idlePilot() -> PilotInput {
+    return make PilotInput {
+        stick: zero(),
+        throttle: 0f32,
+        invert: false
+    };
+}
+fn selectFastWarp(jobs: read Executor, game: mut Game) -> unit {
+    var i: i32 = 0i32;
+    while i < maxWarpIndex {
+        dispatch(read jobs, mut game, press(actFaster));
+        i = i + 1i32;
+    }
+    expect(game.warp == maxWarpIndex, "Select maximum coast rate");
+}
+fn scheduledAdvance(jobs: read Executor, game: mut Game, n: i32) -> i32 {
+    let value(batch) = flightBatch(read jobs, mut game, n) else error(e) {
+        requireSuccess(err!(bool, Label)(move e));
+        trap;
+    }
+    return batch;
+}
+fn sameCoast(a: read Body, b: read Body) -> unit {
+    expect(
+        mag(sub(a.pos, b.pos)) == 0f64 && mag(sub(a.vel, b.vel)) == 0f64,
+        "Warp schedule preserves the orbit state"
+    );
+    expect(
+        mag(sub(a.pose.x, b.pose.x)) == 0f64 && mag(sub(a.pose.y, b.pose.y)) == 0f64 && mag(
+            sub(a.pose.z, b.pose.z)
+        ) == 0f64 && mag(sub(a.spin, b.spin)) == 0f64,
+        "Warp schedule preserves attitude and spin"
+    );
+}
+fn checkLongWarp(jobs: read Executor, game: mut Game) -> unit {
+    var start: World = game.w;
+    var path: LyraPath = predictedPath(read start);
+    var n: i32 = scheduledAdvance(read jobs, mut game, ninetyDayTicks);
+    expect(
+        n == ninetyDayTicks && game.w.track.epoch == start.track.epoch,
+        "Advance a 90-day coast from the original cutoff in one batch"
+    );
+    var finish: Body = game.w.bodies[0usize];
+    var endTime: f64 = game.w.elapsed;
+    var y: State = universalSample(
+        read path.arc,
+        ((start.ticks - start.track.epoch) as f64 / 60f64 + 7776000f64) * path.arc.speed / path.arc.radius
+    );
+    expect(
+        mag(sub(finish.pos, y.pos)) < 0.0001f64 && mag(sub(finish.vel, y.vel)) < 1e-6f64,
+        "90-day phase agrees with unwrapped Kepler time"
+    );
+    game.w = start;
+    selectFastWarp(read jobs, mut game);
+    var cloud: Exhaust = emptyExhaust();
+    var i: i32 = 0i32;
+    while i < 486i32 {
+        requireSuccess(update(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+        i = i + 1i32;
+    }
+    expect(
+        game.w.ticks == start.ticks + ninetyDayTicks as u64 && game.w.elapsed == endTime && game.backlog == 0u64,
+        "90 days at one million times normal speed"
+    );
+    sameCoast(read finish, read game.w.bodies[0usize]);
+    path = predictedPath(read game.w);
+    expect(
+        path.end.kind == noChange && mag(sub(pathPoint(read path, 0f64), finish.pos)) < 1e-8f64 && mag(
+            sub(pathPoint(read path, 1f64), finish.pos)
+        ) < 1e-7f64,
+        "Map follows the retained orbit after 90 days"
+    );
+    dispatch(read jobs, mut game, press(actResetWarp));
+    game.w = start;
+    checkPrecession(read jobs, mut game);
+    game.w = start;
+    checkEscapeWarp(read jobs, mut game);
+    game.w = start;
+    checkGrazingOrbit(read jobs, mut game);
+    game.w = start;
+}
+fn checkScriptClock(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    game.plan.scripts.names[1usize] = scriptName("coast.crs");
+    game.plan.scripts.count = 2usize;
+    game.auto.count = 2usize;
+    installProgram(
+        read jobs,
+        mut game,
+        1usize,
+        caption(
+            "var k:u64=0u64; fn count()->unit{k=k+1u64; if flight.step!=k*200000u64 {trap;} if k==3u64 {throttle(0.25f32);}} fn finish()->unit{if k!=3u64 || flight.step!=600001u64 {trap;} cutoff();} eachNthTick(200000u32,count); eachNthTick(600001u32,finish);"
+        )
+    );
+    startOnPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 115500i32));
+    expect(
+        game.w.pilot && game.auto.slots[1usize].status == scriptOn && !game.auto.steering,
+        "Keep a passive script on after ascent"
+    );
+    var epoch: u64 = game.w.track.epoch;
+    expect(
+        scheduledAdvance(read jobs, mut game, ninetyDayTicks) == 84499i32,
+        "Stop just before the first script tick"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.ticks == 200000u64 && game.w.track.epoch == epoch,
+        "Callbacks on the deadline preserve the orbit epoch"
+    );
+    selectFastWarp(read jobs, mut game);
+    var cloud: Exhaust = emptyExhaust();
+    var fuel: f32 = fuelLeft(read game.w);
+    requireSuccess(update(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+    expect(
+        game.warp == 0i32 && game.backlog == 0u64,
+        "Cancel high warp at ignition without retaining time debt"
+    );
+    expect(
+        game.w.ticks == 600000u64 && !game.w.track.active && game.w.throttle == 0.25f32 && fuelLeft(
+            read game.w
+        ) < fuel,
+        "Execute scheduled thrust on the correct tick during warp"
+    );
+    requireSuccess(update(read jobs, mut game, mut cloud, idlePilot(), 16667u64));
+    expect(
+        game.warp == 0i32 && game.w.ticks == 600001u64 && game.w.throttle == 0f32 && game.auto.slots[
+            1usize
+        ].status == scriptOff,
+        "Return to normal time for the cutoff"
+    );
+    expect(
+        game.w.track.active && game.w.track.epoch == 600000u64,
+        "Start the next coast from the burn result"
+    );
+}
+fn acceleratedEntry(
+    jobs: read Executor,
+    game: mut Game,
+    path: read LyraPath,
+    spent: i32,
+    total: i32
+) -> Body {
+    var start: World = game.w;
+    var updated: LyraPath = predictedPath(read start);
+    expect(
+        updated.end.kind == airEntry && mag(
+            sub(pathPoint(read updated, 1f64), pathPoint(read path, 1f64))
+        ) < 1e-6f64,
+        "Entry marker stays at the same point during a coast"
+    );
+    expect(
+        near(
+            (path.end.time.ticks - updated.end.time.ticks) as f64 / ticksPerSecond as f64,
+            spent as f64 / tickRate as f64,
+            1e-8f64
+        ),
+        "Map countdown uses the flight epoch"
+    );
+    selectFastWarp(read jobs, mut game);
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(update(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+    expect(
+        game.warp == 0i32 && !game.w.track.active && game.w.ticks == start.ticks + (total - spent) as u64,
+        "Fast warp stops on the atmospheric entry tick"
+    );
+    var result: Body = game.w.bodies[0usize];
+    game.w = start;
+    return result;
+}
+fn angularMomentum(b: read Body) -> Vec {
+    return global(read b.pose, global(read b.inertia, b.spin));
+}
+fn checkPrecession(jobs: read Executor, game: mut Game) -> unit {
+    game.w.track.active = false;
+    game.w.bodies[0usize].spin = vec(1e-5f64, 2e-5f64, -3e-5f64);
+    var initial: Body = game.w.bodies[0usize];
+    var n: i32 = scheduledAdvance(read jobs, mut game, 5184000i32);
+    var after: read Body = read game.w.bodies[0usize];
+    expect(
+        n == 5184000i32 && mag(sub(initial.spin, after.spin)) > 1e-6f64,
+        "One day of torque-free precession"
+    );
+    expect(
+        mag(sub(angularMomentum(read initial), angularMomentum(read after))) < 1e-12f64,
+        "Precession preserves angular momentum in inertial axes"
+    );
+    var i: i32 = 0i32;
+    while i < 86400i32 {
+        spinStep(mut initial, 1f64, zero());
+        i = i + 1i32;
+    }
+    expect(
+        mag(sub(initial.pose.y, after.pose.y)) < 1e-8f64 && mag(
+            sub(initial.spin, after.spin)
+        ) < 1e-11f64,
+        "Analytical attitude agrees with the rigid body solver"
+    );
+}
+fn checkGrazingOrbit(jobs: read Executor, game: mut Game) -> unit {
+    game.w.track.active = false;
+    var b: mut Body = mut game.w.bodies[0usize];
+    b.pos = vec(210000f64, 0f64, 0f64);
+    b.vel = vec(0f64, sqrt64(mu() * 2f64 * 198000f64 / (210000f64 * 408000f64)), 0f64);
+    var path: LyraPath = predictedPath(read game.w);
+    expect(path.end.kind == airEntry, "Map marks first contact with the air boundary");
+    var n: i32 = scheduledAdvance(read jobs, mut game, 40000i32);
+    expect(n == 40000i32 && game.w.track.active, "A tangent orbit spends no time in air");
+    var later: LyraPath = predictedPath(read game.w);
+    expect(
+        later.end.kind == airEntry && later.end.time.ticks > path.end.time.ticks,
+        "Next tangent contact is on the following revolution"
+    );
+}
+fn checkEscapeWarp(jobs: read Executor, game: mut Game) -> unit {
+    game.w.track.active = false;
+    game.w.bodies[0usize].pos = vec(210000f64, 0f64, 0f64);
+    game.w.bodies[0usize].vel = vec(0f64, 1800f64, 0f64);
+    var path: LyraPath = predictedPath(read game.w);
+    expect(path.end.kind == mapExtent, "Draw the outward hyperbolic branch");
+    var n: i32 = scheduledAdvance(read jobs, mut game, ninetyDayTicks);
+    var b: read Body = read game.w.bodies[0usize];
+    expect(
+        n == ninetyDayTicks && mag(b.pos) > mag(pathPoint(read path, 1f64)),
+        "Continue escape past the drawing limit"
+    );
+    var later: LyraPath = predictedPath(read game.w);
+    expect(
+        later.end.kind == mapExtent && mag(sub(pathPoint(read later, 0f64), b.pos)) < 1e-4f64,
+        "Map follows a long escape from the original orbit"
+    );
+    var energy: f64 = 0.5f64 * inner(b.vel, b.vel) - mu() / mag(b.pos);
+    expect(
+        near(energy, 0.5f64 * sq(1800f64) - mu() / 210000f64, 1e-6f64),
+        "Preserve energy on an escape trajectory"
+    );
+}

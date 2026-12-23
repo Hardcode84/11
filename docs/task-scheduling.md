@@ -8,7 +8,7 @@ The test checks the number of bodies, the tick count, the mount condition, both 
 
 All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
 
-## Maximum warp
+## Maximum warp during powered flight
 
 At 200× and 60 frames per second, each frame requires 200 ticks. The warp test calls `simulateFlight` once for each full update. It includes the exhaust calculations for the last 144 ticks of each update. It completes the final 100 ticks for the orbit checks. It excludes this short update from the measurements.
 
@@ -268,7 +268,7 @@ The next test kept eight workers and all task submissions. It sent notifications
 
 Separate tests with the counters isolated the two changes. The standard policy took 368 ms. Polling alone took 242 ms. Two notifications after submission without polling took 274 ms. The combination took 114 ms.
 
-At maximum warp with eight scripts and the counters, the following tests used the same two policies. Each cell gives mean update time in milliseconds and the number of updates over 1/60 s out of 185.
+At 200× with eight scripts and the counters, the following tests used the same two policies. Each cell gives mean update time in milliseconds and the number of updates over 1/60 s out of 185.
 
 | Worker CPUs | Standard | Poll both, up to 2 notifications |
 | --- | ---: | ---: |
