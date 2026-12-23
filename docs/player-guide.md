@@ -1,0 +1,182 @@
+# Apsides player guide
+
+[First flight](#first-flight) · [Flight controls](#fly-the-vehicle) · [Orbital map](#read-the-orbital-map) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
+
+## Start the demo
+
+Use Linux on x86-64. Use a Vulkan 1.2 driver with 32-bit float controls. The display must support an RGBA8 or BGRA8 UNORM surface.
+
+For the binary package, extract the archive. Run `./apsides` in the package directory.
+
+### Build from source
+
+For a source build, install Git, GCC, GNU Make, binutils, Python 3, libffi development files, CMake, Ninja and the Vulkan loader. Install the [SDL3 build dependencies](https://wiki.libsdl.org/SDL3/README-linux) for your display system. Run this command in the repository root.
+
+```sh
+make run
+```
+
+The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. Set `JOBS` to change the number of SDL build jobs. The default is eight.
+
+After you pull changes, run `git submodule update --init` before you build. This command selects the compiler and SDL3 versions for this revision.
+
+On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Version 1.22.0 generates the code but reports the `deprecated-since` and `frozen` attributes as unknown.
+
+### Display
+
+Resize the window or press **F11** to switch to full screen. The scene fills the display area. The controls stay at the edges of the window. A wider window shows more of the scene on each side. A taller window shows more above and below the vehicle.
+
+Vulkan uses vertical synchronization (FIFO). The game limits the frame rate to the refresh rate of the display that contains the window. If the display specifies no refresh rate, the game uses a limit of 60 FPS.
+
+## First flight
+
+1. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
+2. Press **Enter** to move the vehicle to the pad. Drag with the right mouse button to look around the rocket.
+3. Press **Space** or click **Ignite**. Check that the mission clock starts and the altitude increases.
+4. Press **M** to see the map. Press **.** three times for 10× time acceleration.
+5. Watch the booster release and the stage separation. Guidance cuts the engine when the periapsis exceeds 24.5 km.
+6. Check the lowest point (PE) and the highest point (AP). Keep PE above the atmosphere at 18 km.
+7. Press **Esc** to pause. Rotate the map to compare the orbit with the equator. Press **Esc** again to continue.
+8. Press **/** for normal speed. Press **M** to see the rocket.
+
+## Read the orbital map
+
+Above 18 km, the cyan line shows the coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** at the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. The line disappears at entry.
+
+The blue dashed lines show the coast paths of released stages. A small amber dot marks the first contact with the atmosphere. In the atmosphere, only the stage marker stays on the map. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
+
+A coral ring marked **CA** shows the closest approach for the next pair of coasting bodies. **CLOSE PASS** shows the body numbers. Body 0 is the active vehicle. The numbers beside the stage markers identify the other bodies. Read the times to entry, closest approach and exit in seconds. **MIN M** gives the minimum distance between the centers of mass in meters.
+
+The search covers up to two hours of coast above the atmosphere. The warning distance is at least 25 m. It increases for large vehicles. The clock uses individual physics ticks throughout a close pass. The bodies can pass through each other without damage.
+
+## Time warp
+
+Press **.** to increase the time multiplier and **,** to decrease it. Press **/** to return to 1×. At 2×, the game requests 120 physics ticks per second. Each tick still advances the simulation by 1/60 s. The same rule applies if only a released stage needs physics.
+
+A **red multiplier** shows the rate achieved when the last update fell short. The selected rate stays in effect. The game tries to reach it again on the next frame. Pause to check the selected rate.
+
+For a long coast, cut thrust and release attitude hold. Keep the active vehicle at low spin. The game can advance directly along the orbits when all bodies in flight can coast and turn freely. At 1,000× and above, the update ends when a coast changes to detailed flight. For a predicted close pass, it ends just before entry. The next update uses the same selected rate. Reduce the rate before a maneuver or landing.
+
+## Fly the vehicle
+
+The controls use the vehicle axes. The camera moves independently. The attitude indicator shows the sky in blue and the ground in orange. The amber mark at the center shows the nose direction. The green circle shows the direction of travel. If the velocity points behind the vehicle, a red cross shows the opposite direction. The pink mark shows the guidance target.
+
+| In flight | Action |
+| --- | --- |
+| W or S | Pitch down or up |
+| A or D | Yaw left or right. At launch, D turns the nose east. |
+| Q or E | Roll left or right |
+| Left Shift or Left Ctrl | Increase or decrease liquid engine throttle |
+| X or Z | Cut liquid thrust or set full throttle |
+| Space or the stage button | Activate the next numbered group |
+| T | Switch the stability assist system (SAS) on or off. SAS holds the attitude when you release the steering keys. |
+| Hold F | Temporarily reverse the SAS setting during manual flight |
+| Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
+| 1 to 8 | Switch one script on or off |
+| G | Switch all active scripts off. If all scripts are off, switch on all available scripts. |
+| M | Switch between the vehicle and the orbital map |
+| Hold Tab | Show flight data and key controls. On the map, also show the color key. |
+| Right drag or mouse wheel | Rotate the view or change the zoom |
+| , or . | Select a time multiplier from 1× to 1,000,000× |
+| / | Return to normal speed |
+| Esc | Pause or resume |
+| R or B while paused or after touchdown | Return to the pad with full tanks or return to the bay |
+| F11 | Switch between full screen and a window |
+
+### Launch and staging
+
+The vehicle stays on the pad until you press **Space** or click the stage button. You can set the throttle and select guidance before ignition. The engines use no fuel before ignition. The bay shows the first group’s TWR in amber if it is 1 or less. If thrust is too low after ignition, increase the throttle or activate more engines. The mission clock starts at liftoff.
+
+Each engine has its own exhaust plume. The liquid engines have blue flames. The solid boosters have orange flames and emit sparks. Smoke spreads across the pad and becomes thinner as air density decreases. The engines produce no smoke above 18 km.
+
+The first stage command keeps your program selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic control. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. Liquid engines use the current throttle setting. The game skips actions for released parts. An unsafe parachute blocks its entire group. Reduce speed and altitude before you try again.
+
+### Recover the pod
+
+For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Keep manual control. Press **Enter**, then **Space**. Press **X** after five seconds. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep touchdown speed below 11 m/s.
+
+## Assemble a vehicle
+
+Start at the crew pod. Add a tank and an engine for each liquid section. Put a separator between sections. Attach a parachute to the pod for recovery. The bay accepts 16 rows and 48 physical parts.
+
+To install four boosters, do these steps.
+
+1. Press **R** to restore the preset. Press **Backspace** three times to remove the fins, boosters and side decouplers.
+2. Select **Side Decoup.** on the first page. Point at the large tank on the lower stage.
+3. Press **X** until the indicator shows **4X**. Use **T** to turn the group in 15° steps. Move the pointer up or down to select one of five heights.
+4. Click the tank. Select **Booster** and click one of the four side decouplers. The editor installs a booster on each decoupler. You can also press **6** while the decoupler row is selected.
+5. Check the top view and the thrust-to-weight ratio (TWR). A red preview shows an invalid position. An empty side decoupler prevents launch.
+6. Press **Enter** to go to the pad. Press **Space** to launch.
+
+You can attach a side decoupler to any cylindrical part. Fit one cylinder to its outer face. You can then install another side decoupler on that cylinder. To try two side tanks with two outer boosters, press **C**, **2**, **3**, **9**, **1**, **9**, **6** on the first page.
+
+To cover a side tank, press **Page Down**. Select **Nose Cone** for a centered tip or **Flush Cone** for a straight inner edge. Click the tank. The base fits the tank diameter, and each matching tank gets a cone. Select the flush cone and press **Q** or **E** to turn it around the tank. Hold **Shift** for 15° steps. The bottom of the tank stays free for an engine.
+
+Each row represents one group. The number in the vehicle list gives the total number of copies. On a side branch, **X** changes the number of copies on each parent. For example, two decouplers on each of three tanks give six decouplers. Turn or move the parent to move all attached parts. The editor rejects an overlap on any copy.
+
+Side tanks supply the liquid engine in their section. The engine first takes equal quantities from the attached copies of the outer tank group. To give each tank its own engine, select the engine and click the side tank. Use **Esc** to clear the selection before you add a part to the center stack with a number key.
+
+### Assembly controls
+
+| In the assembly bay | Action |
+| --- | --- |
+| Hold Tab | Show part data, height, mass center, top view, thrust, fuel and camera controls |
+| Move the pointer over a part in the list on the left | Show the data for that part |
+| Click a part in the list on the left | Start a placement preview |
+| Click a part on the rocket during placement | Attach to a side decoupler, install a surface part or insert a cylinder below the selected part |
+| Click empty space in the bay during placement | Add an axial part to the bottom |
+| Page Up or Page Down, arrows above the list, or wheel over the list | Change the page of parts. |
+| 1 through 9 | Add the specified part on the current page. For a side part, select its parent first. With no selection, a side decoupler goes on the last center tank. |
+| Click the rocket or a row in the vehicle list | Select a part or group |
+| X or Shift+X | Cycle forward or backward through 1, 2, 3, 4, 6 and 8 copies. For an installed group, the editor skips counts that do not fit. |
+| Q or E | Turn a radial group by 90°. Hold Shift for 15° steps. |
+| T | Turn the radial preview or selected group by 15° |
+| M | Move the selection. Click the new attachment point. |
+| Delete or the X that appears when you point at a row | Remove the part or group. The editor also removes all groups attached to that part. |
+| Backspace | Remove the last row |
+| Ctrl+Z or U | Undo an edit |
+| Esc | Cancel placement or clear the selection. With no selection, exit. |
+| Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
+| [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
+| C or R | Start a new vehicle or restore the preset |
+| S or L | Save or load the vehicle, mounts, stage assignments, script paths and launch direction in the SDL preferences directory |
+| V | Switch between the vehicle list and the stage list |
+| G or Shift+G | Open the script picker or select manual control |
+| Enter or Space | Move the vehicle to the launch pad |
+
+## Set the stages
+
+Press **V**. The first column gives the activation order. One command activates all actions with the same number. **Row** refers to the vehicle list. Select an action to highlight its part. Use **<** and **>** above the list to change pages.
+
+* **Earlier** and **Later** move the selected action into the adjacent group.
+* **Split** puts the action in a new group after the current group.
+* **Off** removes the action from the sequence. **On** puts it in a new group at the end.
+* **< Stage** and **Stage >** exchange complete groups. **Reset** restores automatic assignments.
+
+For example, select **Fire Apogee** on the preset and click **Split**. The separator now operates one command before the upper engine starts. To try the sequence manually, press **Shift+G**, then **Enter**. Use **Space** for each group. Each booster has an ignition action. Each side decoupler has a release action. The automatic sequence releases outer branches first. You can change the order for each copy. An inner decoupler releases all the parts that remain attached to it.
+
+After a manual stage edit, new rows start with their actions off. New copies use the stage settings of the first copy on that parent. The editor removes empty groups and keeps the remaining groups in order. **U** undoes an edit.
+
+## Assign flight scripts
+
+The preset uses [ascent.crs](../controllers/ascent.crs) for guidance and staging. To try two independent scripts, use [staging.crs](../controllers/staging.crs) for separation and [soft-start.crs](../controllers/custom/soft-start.crs) for throttle. The second script increases the throttle from half to full in two seconds and then switches itself off.
+
+Put your own `.crs` files in `controllers/` or its subdirectories. Press **G** in the bay to [assign scripts](flight-controllers.md#assign-scripts). Highlight a file and press **E** to [edit it in CrVim](flight-controllers.md#edit-a-script-in-the-bay). Press **F1** for the editor manual.
+
+Assign up to eight scripts. On the pad, in flight or on the map, press **1** to **8** or click a script row to switch that script on or off. Each script has private data. The game calls its handlers only while the script is on.
+
+If scripts request different values for one control in the same step, the game rejects all commands from those scripts and shows **Conflict**. You can switch them on again. A trap disables the failed script for the rest of the flight. The other scripts continue.
+
+The game reloads an assigned script when you close CrVim after a save. If you use an external editor, return to the bay to load changes. Retry starts fresh instances of the same revisions. See the [flight controller guide](flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
+
+## Add parts
+
+Put Crust files in `parts/custom/` and start the game again. See the [part guide](parts.md) for the registration functions and model names. Press **Page Down** in the bay to see the [example tank and kick stage](../parts/custom/expedition.crs).
+
+## Save files
+
+In the assembly bay, press **S** to save the vehicle or **L** to load it. The game stores the design in the SDL preferences directory.
+
+The game uses the same procedure for a vehicle and a flight script. It writes a temporary file in the destination directory and calls `fsync` on the file. It closes the file, renames it to the destination and calls `fsync` on the directory. A failure before the rename leaves the original file in place. If the directory sync fails, the new file is visible but a power failure can cause data loss. Save again.
+
+Use a regular file that you own and can write. The game rejects symbolic links, files with multiple hard links and files with special permission bits.

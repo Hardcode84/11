@@ -1,0 +1,117 @@
+# Apsides development guide
+
+Use the source checkout for the tests and source links in this guide. See the [build instructions](player-guide.md#build-from-source) for the required tools and libraries. Run the commands in this guide from the repository root.
+
+## Simulation
+
+The [flight and mission requirements](flight-requirements.md) describe proposed capabilities and acceptance flights. The [flight design](flight-design.md) proposes a gravity model and a common clock for all missions. This section describes the current game.
+
+The [vehicle design](vehicle-physics.md) specifies the equations. Flight has three translation axes and three rotation axes. Each connected set of parts has one rigid body and a fixed attachment tree. The solver uses the full inertia tensor. It advances the attitude with quaternion rotations and keeps angular momentum in inertial axes during each step. The solver calculates the forces and moments at each mount. The axial limit is 500 kN. The shear limit is 220 kN. The bending and torsion limits are 650 kN·m each.
+
+The active step is 1/60 s. Fuel depletion and ground contact can divide a step. At separation, each new center gets the local rigid velocity. The ejectors apply opposite impulses at a common point. Ground contact ends the flight of each body. Released bodies pass through each other. The demo has no docking, hinges or braces.
+
+Lyra has a radius of 180 km and a surface acceleration of 8 m/s². The atmosphere is stationary. During a coast above the atmosphere, the flight clock and map use the [same orbit](flight-design.md#persistent-coasts-and-the-flight-clock). Each stage keeps its own position and velocity at the start of its coast. At atmospheric entry the solver divides the step at the crossing. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
+
+The flight state and the orbital solver use the native Crust `f64` type. The attitude commands use vehicle axes and `f64` values. The throttle, display values and shaders use `f32`. The build uses the standard Crust C backend.
+
+## Source layout
+
+| Directory | Responsibility |
+| --- | --- |
+| `src/app/` | Start a session. Route events, file operations and frame requests. |
+| `src/input/` | Map keys and modifiers to commands. Read the pilot axes and throttle. |
+| `controllers/` | Supply the selectable Crust programs. |
+| `parts/` | Supply the stock and custom part definitions. |
+| `src/parts/` | Validate part data and register definitions. |
+| `src/controller/` | Bind flight controller operations. |
+| `src/script/` | Manage JIT modules and report script errors. |
+| `src/vim/` | Connect CrVim to the script file and the display. |
+| `src/game/` | Schedule flight callbacks. Apply commands. Manage the design, undo history, flight modes and mission clock. |
+| `src/sim/` | Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
+| `src/forecast/core/` | Calculate conic paths, radial crossings and close passes for the game and the command line client. |
+| `src/forecast/host/` | Manage forecast storage and worker tasks. |
+| `src/forecast/` | Calculate drift, transfers, encounters and interplanetary flight for the command line client. |
+| `src/math/` | Supply scalar, vector and rotation functions. |
+| `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
+| `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |
+| `src/storage/` | Encode, validate, save and load vehicle designs. |
+| `src/native/` | Supply the trusted platform, data and graphics adapters. |
+| `tests/game/` | Exercise the game with `--test` and `--smoke`. |
+
+For a new control, define its command in `src/game/actions.crs`. Map the key in `src/input/`. Use the same command in the button list for the applicable view. The display and pointer tests use the same rectangles. Keep key codes and screen coordinates out of the game rules.
+
+The assembly bay and the physics model use the same part catalog. Vehicle files identify each part by its ID.
+
+Run `make check-layers` to check the source dependencies. The compiler checks four sets of source files in order.
+
+1. Check the [standalone forecast](forecast.md) library.
+2. Check the simulation without the window system, graphics or user interface.
+3. Check the game and the simulation with the same exclusions.
+4. Check the graphics and storage code without the views, key bindings or application loop.
+
+## Task execution
+
+The application starts one Crust task pool. The pool width is the number of logical CPUs, up to eight. This count includes the host. At width eight, seven worker threads can take tasks from the host queue. Use `--single-worker` as the first argument to run all tasks on the host.
+
+The host reads files, processes SDL events and controls the order of simulation steps. When the host joins a group, it can run ready tasks from the pool. It uses the results after all tasks in the group finish. Keep the input and output buffers until all tasks in the group finish. This rule also applies if the pool rejects a task.
+
+- Each active script with scheduled work gets one task. The host checks all commands before it changes the vehicle.
+- Tasks calculate the forces on groups of parts. The simulation adds the forces in part order. Separate bodies can move in parallel. Near the surface, the simulation finds the first contact time before it moves the bodies.
+- During a coast, tasks check [close passes](task-scheduling.md#close-passes-during-flight) between bodies. The host checks the results in body order.
+- Tasks move groups of particles and generate the exhaust for each nozzle. The game keeps the order of the surviving particles. It adds new particles in part order.
+- At startup, tasks build one indexed mesh for each part definition. They also build the turntable, launch site and open parachute. The GPU uses the same buffers after a window resize.
+- For each frame, tasks prepare the object transforms, sky, exhaust, orbit paths and interface. The host groups the transforms by mesh. The part list and the vehicle can use the same mesh in one draw.
+
+## Rendering
+
+The host acquires a swapchain image. A task records and submits one Vulkan render pass. The pass uses four graphics pipelines in this order.
+
+1. Draw the sky and planet with a full-screen triangle.
+2. Draw the opaque meshes. The vertex shader applies each transform, projection and selection color. The depth buffer stores the nearest surface.
+3. Draw the exhaust from back to front. Test the particle depth and keep the depth buffer unchanged.
+4. Draw the interface and orbit paths. The CPU builds this geometry each frame. The fragment shader calculates glyph coverage for each pixel.
+
+The host requests presentation and prepares the next frame. Two frame slots alternate. Each slot has a mapped buffer, command pool, command buffer, acquisition semaphore and fence. Before the upload tasks reuse a slot, the host waits for that slot's fence. It then signals a Crust external event. The tasks write to separate ranges in the buffer. Each swapchain image has its own depth buffer and presentation semaphore.
+
+## Resource ownership
+
+The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. The build uses `tools/vim.crs` to compile the CrVim library and its host adapter. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
+
+The game owns the script instances and the source files in memory. Each pad entry creates one instance for each assigned file. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device, the pipeline layout and the mesh buffers. `Presentation` owns the swapchain, its attachments, the graphics pipelines and both frame slots. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
+
+Crust generates resource cleanup for the trusted adapters. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
+
+## Verification
+
+### Tests and measurements
+
+Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](task-scheduling.md) for the test conditions and results.
+
+Run `make test` without a display. It runs the flight checks with the default pool and with the host alone. The [map replay](flight-design.md#active-vehicle-on-the-map) checks the preset ascent, a 90-day coast, one hour of attitude hold, a retrograde burn and the displayed point of entry. The [stage tests](../tests/game/stage_clock.crs) check two simultaneous orbits, the first entry into air and the effect of a burn on the other stage. The [encounter tests](../tests/game/encounters.crs) check the map marker, the transition to individual ticks and close passes that start and end within one tick.
+
+The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+
+Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
+
+### Rebuild the shaders
+
+The repository contains the SPIR-V files from four pairs of Crust shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](../crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
+
+```sh
+make shaders SHADER_LLVM="$LLVM_DIRECTORY" SPIRV_VAL="$(command -v spirv-val)"
+make smoke
+```
+
+The shader build runs the Vulkan 1.2 validator on all eight modules.
+
+## Commit checks
+
+Install pre-commit 4 or later. Run these commands once in each checkout.
+
+```sh
+make bootstrap
+pre-commit install
+pre-commit run --all-files
+```
+
+The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs` and `swap.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.

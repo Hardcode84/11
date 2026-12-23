@@ -1,6 +1,6 @@
 # Flight simulation design
 
-**Proposal for review.** The [requirements](flight-requirements.md) give the player goals. The [vehicle model](vehicle-physics.md) gives the equations for an assembly. This proposal connects that model to the clock, gravity, encounters and flight plan. The [demo](../README.md#simulation) implements only part of the vehicle model.
+**Proposal for review.** The [requirements](flight-requirements.md) give the player goals. The [vehicle model](vehicle-physics.md) gives the equations for an assembly. This proposal connects that model to the clock, gravity, encounters and flight plan. The [demo](development.md#simulation) implements only part of the vehicle model.
 
 Use one gravity field for all spacecraft. Give each vessel a trajectory that the map, the flight simulation and the event search can read. Keep two questions separate.
 
@@ -17,7 +17,7 @@ Design a standalone Crust simulation. Give it a command line client that loads a
 
 ### Standalone experiment
 
-The [command line client](../README.md#standalone-orbit-forecast) implements the two-vessel preview, the [adaptive coast test](#adaptive-coast-test) and the [solar system experiment](#solar-system-experiment). The first two modes can stop at an alarm. The transfer mode includes a finite burn.
+The [command line client](forecast.md) implements the two-vessel preview, the [adaptive coast test](#adaptive-coast-test) and the [solar system experiment](#solar-system-experiment). The first two modes can stop at an alarm. The transfer mode includes a finite burn.
 
 Use `preparePair` to prepare both elliptic arcs in independent Crust tasks. Use `forecast` to open a cursor and `nextBatch` to read it. The cursor supports one pending time alarm. Use `sampleTrack` to read a state at an absolute time within a path. Copying a cursor gives an independent forecast. All times refer to the original mission epoch.
 
@@ -150,7 +150,7 @@ Keep the five equilibrium points of the trial pair outside the corrections. Show
 
 ### Adaptive coast test
 
-Use the [Lagrange point commands](../README.md#coast-near-a-lagrange-point). The planet and moon follow prescribed circles with a separation of 12,000 km. Their gravitational parameters are 3 × 10¹² and 6 × 10¹⁰ m³/s². Their surface radii are 600 and 200 km. Use the larger lunar correction in the trial above. Use moving spheres for the two surfaces. Set the outer boundary at 18,000 km from the center of mass.
+Use the [Lagrange point commands](forecast.md#coast-near-a-lagrange-point). The planet and moon follow prescribed circles with a separation of 12,000 km. Their gravitational parameters are 3 × 10¹² and 6 × 10¹⁰ m³/s². Their surface radii are 600 and 200 km. Use the larger lunar correction in the trial above. Use moving spheres for the two surfaces. Set the outer boundary at 18,000 km from the center of mass.
 
 Use `prepareLagrange` to specify a displacement from an equilibrium or `prepareCoast` to supply a state relative to the center of mass. For a single moon, an explicit zero displacement with zero rotating velocity selects the constant solution if the point is outside both gravity corrections. Near L1, a small error in the starting state can grow until the vessel leaves the region. The test with a 10 µm displacement checks that the solver integrates small departures.
 
@@ -166,7 +166,7 @@ The [regression tests](../tests/forecast/coast.crs) also include a vertical depa
 
 #### Systems with more than one moon
 
-Use [prescribed circular orbits](../README.md#add-moons-to-the-forecast) in Jacobi coordinates. Orbit i gives the position of moon i relative to the center of mass of the interior bodies. Its angular speed is the square root of the total gravitational parameter through i divided by the cube of its radius. Split the displacement between the moon and the interior group in inverse proportion to their masses. Apply the same split to velocity and acceleration. Start with the outer orbit. The work per system query is proportional to the number of moons at any date.
+Use [prescribed circular orbits](forecast.md#add-moons-to-the-forecast) in Jacobi coordinates. Orbit i gives the position of moon i relative to the center of mass of the interior bodies. Its angular speed is the square root of the total gravitational parameter through i divided by the cube of its radius. Split the displacement between the moon and the interior group in inverse proportion to their masses. Apply the same split to velocity and acceleration. Start with the outer orbit. The work per system query is proportional to the number of moons at any date.
 
 Include the complete outer correction radius of each body in the bounds on the group. Reject an orbit if its correction can intersect these bounds. In the correction for body B, use the sum of all other potentials for `U`. Use the prescribed acceleration of B. This keeps the relative motion in the inner region independent of the other moons.
 
@@ -176,7 +176,7 @@ The [tests](../tests/forecast/moons.crs) add a second moon at 24,000 km. Start a
 
 #### Drift from an equilibrium
 
-The [drift controller experiment](../README.md#receive-a-drift-event) uses the three-dimensional distance from the selected point in rotating axes. The forecast searches each accepted step through the first physical boundary. It retains a crossing beyond the current deadline. An earlier alarm can interrupt the coast. If the alarm and crossing have the same clock time, the client receives one batch with both causes.
+The [drift controller experiment](forecast.md#receive-a-drift-event) uses the three-dimensional distance from the selected point in rotating axes. The forecast searches each accepted step through the first physical boundary. It retains a crossing beyond the current deadline. An earlier alarm can interrupt the coast. If the alarm and crossing have the same clock time, the client receives one batch with both causes.
 
 Read the event before applying an impulse. Keep the position, event time and pending alarm. Discard the remainder of the predicted step and calculate a new path from the corrected velocity. If the controller gives no command, keep the step. Check the return to the smaller radius and the next departure even if both occur in one step.
 
@@ -200,7 +200,7 @@ Recheck the orbit after a burn, impulse, split, mass transfer or change in the h
 
 ### Single-vessel forecast API
 
-Use [a custom world and flight plan](../README.md#define-a-world-and-a-flight-plan) or the transfer experiment below. Both use the same cursor. The world owns the region data and the body catalogs. The plan owns the initial state and the list of commands. Keep both inputs unchanged while you use the cursor. A copy of the cursor can advance independently.
+Use [a custom world and flight plan](forecast.md#define-a-world-and-a-flight-plan) or the transfer experiment below. Both use the same cursor. The world owns the region data and the body catalogs. The plan owns the initial state and the list of commands. Keep both inputs unchanged while you use the cursor. A copy of the cursor can advance independently.
 
 1. Call `emptyMap` and `addStar`. For each planet, call `newSystem` with a `centralBody`. Call `addMoon` in order of increasing orbit radius. Pass the system and a `PlanetOrbit` to `addPlanet`. The map takes a copy. Use the returned index as the frame number. The range from orbit radius minus region radius to orbit radius plus region radius must clear all other ranges and the star.
 2. Call `prepareFlight` with the map, epoch, frame number, SI state and mass. For a stellar state, this operation also finds the initial planetary region. Call `flightPlan` with the result. Add commands with `addBurn` and `addImpulse`. The initial mass for each burn includes all previous propellant consumption.
@@ -260,7 +260,7 @@ Use the same field for prediction, thrust and warp. For the nominal flight, the 
 
 #### Continuous flight from ignition
 
-Use [the transfer command](../README.md#fly-between-planets). The study uses one star with a gravitational parameter of 3.06 × 10¹⁶ m³/s² and a radius of 1,000 km. The three systems follow circular paths with radii of 3.6, 5.4 and 8.1 million km. Their initial angles are 0, 0.5096 and −2 rad. The local axes have fixed angles of 0, 1.4 and −1.7 rad about the z axis. Each system uses the same moon catalog. With additional moons, start the stellar transition at 1.5 times the outer orbit radius and end it at 5 times that radius.
+Use [the transfer command](forecast.md#fly-between-planets). The study uses one star with a gravitational parameter of 3.06 × 10¹⁶ m³/s² and a radius of 1,000 km. The three systems follow circular paths with radii of 3.6, 5.4 and 8.1 million km. Their initial angles are 0, 0.5096 and −2 rad. The local axes have fixed angles of 0, 1.4 and −1.7 rad about the z axis. Each system uses the same moon catalog. With additional moons, start the stellar transition at 1.5 times the outer orbit radius and end it at 5 times that radius.
 
 Call `studyMap`, `studyStart` and `studyBurn` to set the example data. Use the single-vessel forecast API above. The 6,000 kg vessel starts in a circular orbit at a radius of 800 km and an angle of −1.9 rad. Apply 52 kN in the tangential direction with an exhaust speed of 3,000 m/s. End the last powered step at cutoff. At each region crossing, keep position and velocity continuous in stellar axes.
 
@@ -359,7 +359,7 @@ The best of these mixed searches still costs 2.6 times the independent flight ca
 
 #### Fleet forecast API
 
-Use `fleetForecast(count, start, meters)` to allocate a cursor for a fixed number of vessels. Transfer each plan to `joinFleet`. Use one map and one initial epoch. Keep the map unchanged. The returned vessel ID is the index in input order. See the [command line example](../README.md#forecast-a-fleet).
+Use `fleetForecast(count, start, meters)` to allocate a cursor for a fixed number of vessels. Transfer each plan to `joinFleet`. Use one map and one initial epoch. Keep the map unchanged. The returned vessel ID is the index in input order. See the [command line example](forecast.md#forecast-a-fleet).
 
 Call `nextFleet` with the executor, map, cursor and absolute deadline. Repeat the call after each event or partial result. The deadline must be at or after the last published time. Discard the cursor after a search error.
 

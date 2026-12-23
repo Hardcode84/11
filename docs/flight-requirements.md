@@ -1,6 +1,6 @@
 # Flight and mission requirements
 
-**Status — Draft for review.** The [simulation summary](../README.md#simulation) describes the current game. The [vehicle physics design](vehicle-physics.md) gives possible methods. This document specifies the results that a player can observe.
+**Status — Draft for review.** The [simulation summary](development.md#simulation) describes the current game. The [vehicle physics design](vehicle-physics.md) gives possible methods. This document specifies the results that a player can observe.
 
 Section 1 records the requested capabilities and decisions. Sections 2 and 3 propose additions and tests. Section 4 lists the open questions.
 
