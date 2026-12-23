@@ -1,16 +1,16 @@
 fn present(
     jobs: read Executor,
-    gfx: mut Graphics,
-    frames: mut Presentation,
-    submitted: mut bool
+    gfx: read Graphics,
+    frames: read Presentation,
+    plan: read FramePlan
 ) -> Result!(Frame, Failure) {
-    var vertices: u32 = gfx.resources.canvas.n as u32;
+
     var idx: u32 = uninit;
     var r: i32 = vkAcquireNextImageKHR(
         gfx.dev.ptr,
         frames.chain.ptr,
         ~0u64,
-        gfx.resources.available.ptr,
+        activeSlot(read frames.slots) -> available.ptr,
         null(*u8),
         &idx
     );
@@ -30,7 +30,7 @@ fn present(
         gfx: &gfx,
         frames: &frames,
         index: idx,
-        vertices: vertices,
+        plan: &plan,
         result: ok!(bool, Failure)(false)
     };
     var status: usize = runBatch(read jobs, 1usize, &batch as *u8, submitTask);
@@ -40,7 +40,6 @@ fn present(
     if !batch.result.ok {
         return err!(Frame, Failure)(batch.result.data.error);
     }
-    submitted = true;
     var presentation: VkPresentInfoKHR = uninit;
     clear(&presentation as *u8, sizeof(VkPresentInfoKHR));
     presentation.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -76,7 +75,7 @@ record Submission {
     gfx: *Graphics;
     frames: *Presentation;
     index: u32;
-    vertices: u32;
+    plan: *FramePlan;
     result: Result!(bool, Failure);
 }
 opaque;
@@ -86,14 +85,17 @@ fn submitTask(data: *u8, i: usize) -> unit {
         read batch -> gfx[0usize],
         read batch -> frames[0usize],
         batch -> index,
-        batch -> vertices
+        read batch -> plan[0usize]
     );
 }
-fn recordAndSubmit(gfx: read Graphics, frames: read Presentation, idx: u32, vertices: u32) -> Result!(
-    bool,
-    Failure
-) {
-    var r: i32 = vkResetCommandBuffer(gfx.resources.commands.cmd, 0u32);
+fn recordAndSubmit(
+    gfx: read Graphics,
+    frames: read Presentation,
+    idx: u32,
+    plan: read FramePlan
+) -> Result!(bool, Failure) {
+    var slot: read FrameSlot = read activeSlot(read frames.slots)[0usize];
+    var r: i32 = vkResetCommandBuffer(slot.commands.cmd, 0u32);
     if r != 0i32 {
         return err!(bool, Failure)(failure("vkResetCommandBuffer", r));
     }
@@ -102,7 +104,7 @@ fn recordAndSubmit(gfx: read Graphics, frames: read Presentation, idx: u32, vert
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-    r = vkBeginCommandBuffer(gfx.resources.commands.cmd, &begin);
+    r = vkBeginCommandBuffer(slot.commands.cmd, &begin);
     if r != 0i32 {
         return err!(bool, Failure)(failure("vkBeginCommandBuffer", r));
     }
@@ -120,65 +122,47 @@ fn recordAndSubmit(gfx: read Graphics, frames: read Presentation, idx: u32, vert
     var ri: VkRenderPassBeginInfo = uninit;
     clear(&ri as *u8, sizeof(VkRenderPassBeginInfo));
     ri.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    ri.renderPass = frames.resources.pass.ptr;
+    ri.renderPass = frames.pass.ptr;
     ri.framebuffer = frames.draws.targets.ptr[idx as usize].data.value.targetFrame.ptr;
     ri.renderArea = rect;
     ri.clearValueCount = 2u32;
     ri.pClearValues = &clears[0usize];
 
-    vkCmdBeginRenderPass(gfx.resources.commands.cmd, &ri, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(
-        gfx.resources.commands.cmd,
-        VK_PIPELINE_BIND_POINT_GRAPHICS,
-        frames.draws.pipeline.ptr
+    vkCmdBeginRenderPass(slot.commands.cmd, &ri, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdSetViewport(slot.commands.cmd, 0u32, 1u32, &frames.chain.size.viewport);
+    vkCmdSetScissor(slot.commands.cmd, 0u32, 1u32, &rect);
+    recordScene(
+        slot.commands.cmd,
+        read gfx.meshes,
+        read slot.canvas.buffer,
+        read frames.draws,
+        read plan
     );
-    vkCmdSetViewport(
-        gfx.resources.commands.cmd,
-        0u32,
-        1u32,
-        &frames.chain.size.viewport
-    );
-    vkCmdSetScissor(gfx.resources.commands.cmd, 0u32, 1u32, &rect);
-    var offset: u64 = 0u64;
-    vkCmdBindVertexBuffers(
-        gfx.resources.commands.cmd,
-        0u32,
-        1u32,
-        &gfx.resources.canvas.buffer.ptr,
-        &offset
-    );
-    vkCmdDraw(gfx.resources.commands.cmd, vertices, 1u32, 0u32, 0u32);
-    vkCmdEndRenderPass(gfx.resources.commands.cmd);
-    r = vkEndCommandBuffer(gfx.resources.commands.cmd);
+    vkCmdEndRenderPass(slot.commands.cmd);
+    r = vkEndCommandBuffer(slot.commands.cmd);
     if r != 0i32 {
         return err!(bool, Failure)(failure("vkEndCommandBuffer", r));
     }
-    var stage: u32 = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    var stage: u32 = attachmentStages();
     var si: VkSubmitInfo = uninit;
     clear(&si as *u8, sizeof(VkSubmitInfo));
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.waitSemaphoreCount = 1u32;
-    si.pWaitSemaphores = &gfx.resources.available.ptr;
+    si.pWaitSemaphores = &slot.available.ptr;
     si.pWaitDstStageMask = &stage;
     si.commandBufferCount = 1u32;
-    si.pCommandBuffers = &gfx.resources.commands.cmd;
+    si.pCommandBuffers = &slot.commands.cmd;
     si.signalSemaphoreCount = 1u32;
     si.pSignalSemaphores = &frames.draws.targets.ptr[idx as usize].data.value.rendered.ptr;
 
-    r = vkQueueSubmit(gfx.dev.queue, 1u32, &si, gfx.resources.fence.ptr);
+    r = vkQueueSubmit(gfx.dev.queue, 1u32, &si, slot.fence.ptr);
     if r != 0i32 {
         return err!(bool, Failure)(failure("vkQueueSubmit", r));
     }
     return ok!(bool, Failure)(true);
 }
-fn retireGPU(gfx: read Graphics) -> Result!(bool, Failure) {
-    var r: i32 = vkWaitForFences(
-        gfx.dev.ptr,
-        1u32,
-        &gfx.resources.fence.ptr,
-        1u32,
-        ~0u64
-    );
+fn retireGPU(gfx: read Graphics, slot: read FrameSlot) -> Result!(bool, Failure) {
+    var r: i32 = vkWaitForFences(gfx.dev.ptr, 1u32, &slot.fence.ptr, 1u32, ~0u64);
     if r != 0i32 {
         let value(idle) = waitIdle(read gfx.dev) else error(e) {
             diagnose(read e);
@@ -186,9 +170,42 @@ fn retireGPU(gfx: read Graphics) -> Result!(bool, Failure) {
         }
         return err!(bool, Failure)(failure("vkWaitForFences", r));
     }
-    r = vkResetFences(gfx.dev.ptr, 1u32, &gfx.resources.fence.ptr);
+    r = vkResetFences(gfx.dev.ptr, 1u32, &slot.fence.ptr);
     if r != 0i32 {
         return err!(bool, Failure)(failure("vkResetFences", r));
     }
     return ok!(bool, Failure)(true);
+}
+
+fn drawStream(
+    cmd: *u8,
+    pipeline: read Pipeline,
+    buffer: read Buffer,
+    first: usize,
+    count: usize
+) -> unit {
+    if count == 0usize {
+        return;
+    }
+    var offset: u64 = 0u64;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.ptr);
+    vkCmdBindVertexBuffers(cmd, 0u32, 1u32, &buffer.ptr, &offset);
+    vkCmdDraw(cmd, count as u32, 1u32, first as u32, 0u32);
+}
+fn recordScene(
+    cmd: *u8,
+    bank: read MeshBank,
+    buffer: read Buffer,
+    draws: read DrawResources,
+    plan: read FramePlan
+) -> unit {
+    var head: usize = plan.skyCount;
+    drawStream(cmd, read draws.background, read buffer, 0usize, head);
+    if plan.instances != 0usize {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draws.mesh.ptr);
+        drawMeshes(cmd, read bank, read buffer, read plan);
+    }
+    drawStream(cmd, read draws.particles, read buffer, head, plan.particleCount);
+    head = head + plan.particleCount;
+    drawStream(cmd, read draws.ui, read buffer, head, plan.vertices - head);
 }

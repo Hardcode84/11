@@ -1,0 +1,234 @@
+record MeshRange {
+    first: u32;
+    base: i32;
+    count: u32;
+}
+record MeshBank {
+    storage: Upload;
+    ranges: Bytes;
+    indexOffset: u64;
+}
+resource Drafts {
+    buffers: Bytes;
+    count: usize;
+}
+opaque drop freeDrafts;
+fn freeDrafts(d: mut Drafts) -> unit {
+    var p: *MeshBuilder = d.buffers.ptr as *MeshBuilder;
+    var i: usize = 0usize;
+    while i < d.count {
+        free(p[i].storage.vertices as *u8);
+        free(p[i].storage.indices as *u8);
+        i = i + 1usize;
+    }
+}
+record BakeBatch {
+    book: *Catalog;
+    drafts: *MeshBuilder;
+}
+opaque;
+fn bakeMesh(data: *u8, i: usize) -> unit {
+    var batch: *BakeBatch = data as *BakeBatch;
+    var g: mut MeshBuilder = mut batch -> drafts[i];
+    var m: Axes = identity();
+    if i == turntableMesh {
+        buildPlatform(mut g, mut m, turntableRadius);
+    } else if i == launchSiteMesh {
+        buildSite(mut g, mut m);
+    } else if i == openCanopyMesh {
+        buildCanopy(mut g, read m);
+    } else {
+        var entry: PartSpec = definition(
+            read batch -> book[0usize],
+            (i - partMeshStart) as i32
+        );
+        model(
+            mut g,
+            mut m,
+            entry.spec.mesh,
+            entry.spec.paint,
+            entry.spec.heightM as f32,
+            entry.spec.radiusM as f32
+        );
+    }
+}
+record MeshStorage {
+    vertices: *MeshVertex;
+    indices: *u32;
+    capacity: usize;
+    unique: usize;
+    count: usize;
+    failed: bool;
+}
+opaque;
+fn sameVertex(a: MeshVertex, b: MeshVertex) -> bool {
+    return a.x == b.x && a.y == b.y && a.z == b.z && a.color == b.color && a.light == b.light && a.nx == b.nx && a.nz == b.nz && a.fixedX == b.fixedX && a.fixedZ == b.fixedZ;
+}
+fn growMesh(g: mut MeshStorage) -> bool {
+    var n: usize = 2usize * g.capacity;
+    if n == 0usize {
+        n = 512usize;
+    }
+    var vertices: *u8 = resizeBytes(g.vertices as *u8, n * sizeof(MeshVertex));
+    if vertices == null(*u8) {
+        return false;
+    }
+    g.vertices = vertices as *MeshVertex;
+    var indices: *u8 = resizeBytes(g.indices as *u8, n * sizeof(u32));
+    if indices == null(*u8) {
+        return false;
+    }
+    g.indices = indices as *u32;
+    g.capacity = n;
+    return true;
+}
+fn meshPoint(g: mut MeshStorage, v: MeshVertex) -> unit {
+    if g.failed {
+        return;
+    }
+    if g.count == g.capacity && !growMesh(mut g) {
+        g.failed = true;
+        return;
+    }
+    var index: usize = g.unique;
+    var j: usize = index;
+    while j > 0usize && g.unique - j < 4usize {
+        j = j - 1usize;
+        if sameVertex(g.vertices[j], v) {
+            index = j;
+            break;
+        }
+    }
+    if index == g.unique {
+        g.vertices[index] = v;
+        g.unique = g.unique + 1usize;
+    }
+    g.indices[g.count] = index as u32;
+    g.count = g.count + 1usize;
+}
+record MeshUpload {
+    drafts: *MeshBuilder;
+    ranges: *MeshRange;
+    vertices: *MeshVertex;
+    indices: *u32;
+}
+opaque;
+fn uploadMesh(data: *u8, i: usize) -> unit {
+    var batch: *MeshUpload = data as *MeshUpload;
+    var src: read MeshStorage = read batch -> drafts[i].storage;
+    var r: MeshRange = batch -> ranges[i];
+    copy(
+        &batch -> vertices[r.base as usize] as *u8,
+        src.vertices as *u8,
+        src.unique * sizeof(MeshVertex)
+    );
+    copy(
+        &batch -> indices[r.first as usize] as *u8,
+        src.indices as *u8,
+        src.count * sizeof(u32)
+    );
+}
+fn buildMeshes(jobs: read Executor, dev: read Device, book: read Catalog) -> Result!(
+    MeshBank,
+    Failure
+) {
+    var count: usize = partMeshStart + catalogCount(read book) as usize;
+    let value(buffers) = array(count as u32, sizeof(MeshBuilder)) else error(e) {
+        return err!(MeshBank, Failure)(move e);
+    }
+    var ptr: *MeshBuilder = buffers.ptr as *MeshBuilder;
+    var drafts: Drafts = make Drafts {
+        buffers: move buffers,
+        count: count
+    };
+    var batch: BakeBatch = make BakeBatch {
+        book: &book,
+        drafts: ptr
+    };
+    var status: usize = runBatch(read jobs, count, &batch as *u8, bakeMesh);
+    if status != TASK_OK {
+        return err!(MeshBank, Failure)(failure("Mesh tasks", status as i32));
+    }
+    let value(ranges) = array(count as u32, sizeof(MeshRange)) else error(e) {
+        return err!(MeshBank, Failure)(move e);
+    }
+    var table: *MeshRange = ranges.ptr as *MeshRange;
+    var total: usize = 0usize;
+    var unique: usize = 0usize;
+    var i: usize = 0usize;
+    while i < count {
+        var src: read MeshStorage = read ptr[i].storage;
+        if src.failed {
+            return err!(MeshBank, Failure)(failure("Mesh allocation failed", i as i32));
+        }
+        table[i] = make MeshRange {
+            first: total as u32,
+            base: unique as i32,
+            count: src.count as u32
+        };
+        total = total + src.count;
+        unique = unique + src.unique;
+        i = i + 1usize;
+    }
+    if total > 4294967295usize || unique > 2147483647usize {
+        return err!(MeshBank, Failure)(failure("Mesh index capacity exceeded", 0i32));
+    }
+    var offset: u64 = (unique * sizeof(MeshVertex)) as u64;
+    let value(storage) = newUpload(
+        read dev,
+        offset + (total * sizeof(u32)) as u64,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+    ) else error(e) {
+        return err!(MeshBank, Failure)(move e);
+    }
+    var output: *MeshVertex = storage.mapping.data as *MeshVertex;
+    var transfer: MeshUpload = make MeshUpload {
+        drafts: ptr,
+        ranges: table,
+        vertices: output,
+        indices: &output[unique] as *u32
+    };
+    status = runBatch(read jobs, count, &transfer as *u8, uploadMesh);
+    if status != TASK_OK {
+        return err!(MeshBank, Failure)(failure("Mesh uploads", status as i32));
+    }
+    return ok!(MeshBank, Failure)(
+        make MeshBank {
+            ranges: move ranges,
+            storage: move storage,
+            indexOffset: offset
+        }
+    );
+}
+fn drawMeshes(cmd: *u8, bank: read MeshBank, buffer: read Buffer, plan: read FramePlan) -> unit {
+    var offsets: [u64; 2] = make [u64; 2] {
+        0u64,
+        vertexBytes()
+    };
+    var buffers: [*u8; 2] = make [*u8; 2] {
+        bank.storage.buffer.ptr,
+        buffer.ptr
+    };
+    vkCmdBindVertexBuffers(cmd, 0u32, 2u32, &buffers[0usize], &offsets[0usize]);
+    vkCmdBindIndexBuffer(
+        cmd,
+        bank.storage.buffer.ptr,
+        bank.indexOffset,
+        VK_INDEX_TYPE_UINT32
+    );
+    var table: *MeshRange = bank.ranges.ptr as *MeshRange;
+    var i: usize = 0usize;
+    while i < plan.groupCount {
+        var group: MeshGroup = plan.groups[i];
+        var r: MeshRange = table[group.mesh];
+        vkCmdDrawIndexed(
+            cmd,
+            r.count,
+            group.count as u32,
+            r.first,
+            r.base,
+            group.first as u32
+        );
+        i = i + 1usize;
+    }
+}

@@ -1,7 +1,8 @@
 JOBS ?= 8
 .PHONY: all bootstrap run test clean
 FIXTURES := $(wildcard tests/controllers/*.crs)
-all: build/tests/parts build/parts build/apsides build/controllers $(addprefix build/,$(FIXTURES)) build/shaders/vert.spv build/shaders/frag.spv
+SPV := vert.spv frag.spv mesh.spv solid.spv sky.spv atmosphere.spv particle.spv plume.spv
+all: build/tests/parts build/parts build/apsides build/controllers $(addprefix build/,$(FIXTURES)) $(addprefix build/shaders/,$(SPV))
 	sha256sum --quiet -c shaders/manifest
 
 SDK := build/sdk/usr
@@ -32,7 +33,7 @@ build:
 .PHONY: shaders
 shaders: bootstrap | build
 	crust/build/crust shaders/build.crs "$(SHADER_LLVM)" "$(SPIRV_VAL)" build
-	cp build/vert.spv build/frag.spv shaders/
+	cp $(addprefix build/,$(SPV)) shaders/
 	sha256sum shaders/*.crs shaders/*.spv > shaders/manifest
 
 build/shaders/%.spv: shaders/%.spv | build
@@ -132,7 +133,7 @@ smoke: all
 
 clean:
 	if test -L build/controllers; then unlink build/controllers; fi
-	rm -f build/apsides build/scheduling-bench build/shaders/vert.spv build/shaders/frag.spv build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
+	rm -f build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all
@@ -148,5 +149,5 @@ bundle: all
 	cp crust/LICENSE build/apsides-linux-x86_64/CRUST-LICENSE
 	cp docs/parts.md docs/vehicle-physics.md docs/flight-controllers.md docs/task-scheduling.md build/apsides-linux-x86_64/docs/
 	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/
-	cp shaders/vert.spv shaders/frag.spv build/apsides-linux-x86_64/shaders/
+	cp $(addprefix shaders/,$(SPV)) build/apsides-linux-x86_64/shaders/
 	tar -czf build/apsides-linux-x86_64.tar.gz -C build apsides-linux-x86_64

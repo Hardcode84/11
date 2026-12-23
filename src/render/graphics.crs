@@ -4,6 +4,10 @@ fn vertexBytes() -> u64 {
 }
 
 record Canvas {
+    skyCount: usize;
+    particles: bool;
+    placements: [Placement; 50];
+    instances: usize;
     area: Viewport;
     origin: Anchor;
     storage: VertexStore;
@@ -14,7 +18,6 @@ record Upload {
     memory: Memory;
     buffer: Buffer;
     mapping: Mapping;
-    n: usize;
 }
 record Graphics {
     video: Platform;
@@ -22,10 +25,12 @@ record Graphics {
     instance: Instance;
     surface: Surface;
     dev: Device;
-    resources: DeviceResources;
+    layout: Layout;
+    meshes: MeshBank;
 }
 record Target {
     rendered: Semaphore;
+    depth: DepthBuffer;
     color: ImageView;
     targetFrame: Framebuffer;
 }
@@ -33,7 +38,7 @@ fn newTarget(
     dev: read Device,
     chain: read Chain,
     pass: read Pass,
-    depth: read ImageView,
+    depth: DepthBuffer,
     color: ImageView
 ) -> Result!(Target, Failure) {
     let value(rendered) = semaphore(read dev) else error(e) {
@@ -44,13 +49,14 @@ fn newTarget(
         read chain,
         read pass,
         read color,
-        read depth
+        read depth.view
     ) else error(e) {
         return err!(Target, Failure)(move e);
     }
     return ok!(Target, Failure)(
         make Target {
             rendered: move rendered,
+            depth: move depth,
             color: move color,
             targetFrame: move targetFrame
         }
@@ -62,11 +68,12 @@ record Frame {
 }
 record Presentation {
     chain: Chain;
-    resources: FrameResources;
+    pass: Pass;
     draws: DrawResources;
+    slots: FlightSlots;
 }
-fn newUpload(dev: read Device) -> Result!(Upload, Failure) {
-    let value(buf) = newBuffer(read dev) else error(e) {
+fn newUpload(dev: read Device, bytes: u64, usage: u32) -> Result!(Upload, Failure) {
+    let value(buf) = newBuffer(read dev, bytes, usage) else error(e) {
         return err!(Upload, Failure)(move e);
     }
     let value(mem) = vertexMemory(read dev, read buf) else error(e) {
@@ -79,15 +86,14 @@ fn newUpload(dev: read Device) -> Result!(Upload, Failure) {
         make Upload {
             memory: move mem,
             buffer: move buf,
-            mapping: move mapping,
-            n: 0usize
+            mapping: move mapping
         }
     );
 }
-fn openGraphics(jobs: read Executor) -> Result!(Graphics, Failure) {
-    let value(video) = startVideo() else error(e) {
-        return err!(Graphics, Failure)(move e);
-    }
+fn openGraphics(jobs: read Executor, video: Platform, book: read Catalog) -> Result!(
+    Graphics,
+    Failure
+) {
     let value(win) = newWindow(read video) else error(e) {
         return err!(Graphics, Failure)(move e);
     }
@@ -100,7 +106,10 @@ fn openGraphics(jobs: read Executor) -> Result!(Graphics, Failure) {
     let value(dev) = newDevice(read inst, read surface) else error(e) {
         return err!(Graphics, Failure)(move e);
     }
-    let value(resources) = deviceResources(read jobs, read dev) else error(e) {
+    let value(layout) = newLayout(read dev) else error(e) {
+        return err!(Graphics, Failure)(move e);
+    }
+    let value(meshes) = buildMeshes(read jobs, read dev, read book) else error(e) {
         return err!(Graphics, Failure)(move e);
     }
     return ok!(Graphics, Failure)(
@@ -110,7 +119,8 @@ fn openGraphics(jobs: read Executor) -> Result!(Graphics, Failure) {
             instance: move inst,
             surface: move surface,
             dev: move dev,
-            resources: move resources
+            layout: move layout,
+            meshes: move meshes
         }
     );
 }
@@ -144,30 +154,21 @@ fn configure(jobs: read Executor, gfx: read Graphics, size: read Dimensions) -> 
     let value(chain) = newChain(read gfx.dev, read gfx.surface, read size) else error(e) {
         return err!(Presentation, Failure)(move e);
     }
-    let value(vertexCode) = assetBytes(caption("shaders/vert.spv")) else error(e) {
+    let value(pass) = newPass(read gfx.dev, chainFormat(read chain)) else error(e) {
         return err!(Presentation, Failure)(move e);
     }
-    let value(fragmentCode) = assetBytes(caption("shaders/frag.spv")) else error(e) {
+    let value(draws) = newTargets(read jobs, read gfx, read chain, read pass) else error(e) {
         return err!(Presentation, Failure)(move e);
     }
-    let value(resources) = frameResources(
-        read jobs,
-        read gfx.dev,
-        read size,
-        chainFormat(read chain),
-        read vertexCode,
-        read fragmentCode
-    ) else error(e) {
-        return err!(Presentation, Failure)(move e);
-    }
-    let value(draws) = newTargets(read jobs, read gfx, read chain, read resources) else error(e) {
+    let value(slots) = flightSlots(read jobs, read gfx.dev) else error(e) {
         return err!(Presentation, Failure)(move e);
     }
     return ok!(Presentation, Failure)(
         make Presentation {
             chain: move chain,
-            resources: move resources,
-            draws: move draws
+            pass: move pass,
+            draws: move draws,
+            slots: move slots
         }
     );
 }

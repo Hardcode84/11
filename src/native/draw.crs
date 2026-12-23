@@ -8,8 +8,11 @@ record DrawBatch {
 opaque;
 fn buildLayer(data: *u8, i: usize) -> unit {
     var batch: *DrawBatch = data as *DrawBatch;
-    var g: mut Canvas = mut batch -> lists -> layers[i];
+    var g: mut Canvas = mut batch -> lists -> storage.layers[i];
     g.n = 0usize;
+    g.instances = 0usize;
+    g.skyCount = 0usize;
+    g.particles = false;
     g.layer = 0.9f32;
     drawLayer(
         mut g,
@@ -41,17 +44,35 @@ fn display(
         return err!(bool, Failure)(failure("Draw tasks", status as i32));
     }
     var i: usize = 0usize;
-    lists.vertices = 0usize;
+    var plan: mut FramePlan = mut lists.plan;
+    plan.groupCount = 0usize;
+    plan.skyCount = lists.storage.layers[0usize].skyCount;
+    plan.particleCount = 0usize;
+
     while i < lists.count {
-        var layer: mut Canvas = mut lists.layers[i];
+        var layer: mut Canvas = mut lists.storage.layers[i];
         if layer.storage.failed {
             return err!(bool, Failure)(failure("Vertex allocation failed", 0i32));
         }
-        layer.storage.offset = lists.vertices;
-        lists.vertices = lists.vertices + layer.n;
+        collectInstances(mut plan, mut layer);
+        if layer.particles {
+            layer.storage.offset = plan.skyCount + plan.particleCount;
+            plan.particleCount = plan.particleCount + layer.n;
+        }
         i = i + 1usize;
     }
-    if lists.vertices > vertexCount {
+    assignInstances(mut plan);
+    plan.vertices = plan.skyCount + plan.particleCount;
+    i = 0usize;
+    while i < lists.count {
+        var stream: mut Canvas = mut lists.storage.layers[i];
+        if !stream.particles {
+            stream.storage.offset = plan.vertices;
+            plan.vertices = plan.vertices + stream.n - stream.skyCount;
+        }
+        i = i + 1usize;
+    }
+    if plan.vertices > vertexCount {
         return err!(bool, Failure)(failure("Vertex capacity exceeded", 0i32));
     }
     return ok!(bool, Failure)(true);
@@ -63,12 +84,26 @@ record Transfers {
 opaque;
 fn copyLayer(data: *u8, i: usize) -> unit {
     var batch: *Transfers = data as *Transfers;
-    var layer: read Canvas = read batch -> lists -> layers[i];
-    if layer.n != 0usize {
+    var layer: read Canvas = read batch -> lists -> storage.layers[i];
+    var out: *Transform = &batch -> output[vertexCount] as *Transform;
+    var j: usize = 0usize;
+    while j < layer.instances {
+        var item: read Placement = read layer.placements[j];
+        out[batch -> lists -> plan.groups[item.groupIndex].first + item.ordinal] = item.transform;
+        j = j + 1usize;
+    }
+    if layer.skyCount != 0usize {
+        copy(
+            batch -> output as *u8,
+            layer.storage.data as *u8,
+            layer.skyCount * sizeof(Vertex)
+        );
+    }
+    if layer.n > layer.skyCount {
         copy(
             &batch -> output[layer.storage.offset] as *u8,
-            layer.storage.data as *u8,
-            layer.n * sizeof(Vertex)
+            &layer.storage.data[layer.skyCount] as *u8,
+            (layer.n - layer.skyCount) * sizeof(Vertex)
         );
     }
 }
@@ -78,13 +113,13 @@ fn uploadFirst(jobs: read Executor, canvas: mut Upload, lists: read DrawLists) -
 ) {
     var batch: Transfers = make Transfers {
         lists: &lists,
-        output: canvas.mapping.data
+        output: canvas.mapping.data as *Vertex
     };
     var status: usize = runBatch(read jobs, lists.count, &batch as *u8, copyLayer);
     if status != TASK_OK {
         return err!(bool, Failure)(failure("Vertex upload tasks", status as i32));
     }
-    canvas.n = lists.vertices;
+
     return ok!(bool, Failure)(true);
 }
 fn enqueueUploads(ctx: read Context, pair: read ExternalPair, batch: mut Transfers) -> usize {
@@ -116,11 +151,19 @@ fn gpuAdmission(scope: read Scope) -> Result!(ExternalPair, usize) {
 }
 fn frameCycle(
     jobs: read Executor,
-    gfx: mut Graphics,
+    gfx: read Graphics,
     frames: mut Presentation,
     state: mut Session,
     lists: mut DrawLists
 ) -> Result!(u32, Failure) {
+    let value(next) = nextFrame(read jobs, read gfx, read frames, mut state, mut lists) else error(
+        e
+    ) {
+        return err!(u32, Failure)(move e);
+    }
+    if next != frameReady {
+        return ok!(u32, Failure)(next);
+    }
     let value(scope) = scope_open(read jobs.pool) else error(code) {
         return err!(u32, Failure)(failure("GPU scope", code as i32));
     }
@@ -128,44 +171,29 @@ fn frameCycle(
         scope_cancel(read scope);
         return err!(u32, Failure)(failure("GPU admission", code as i32));
     }
-    var submitted: bool = false;
-    var next: Result!(u32, Failure) = nextFrame(
-        read jobs,
-        mut gfx,
-        mut frames,
-        mut state,
-        mut lists,
-        mut submitted
-    );
+
+    frames.slots.useSecond = !frames.slots.useSecond;
+    var slot: read FrameSlot = read activeSlot(read frames.slots)[0usize];
     var batch: Transfers = make Transfers {
         lists: &lists,
-        output: gfx.resources.canvas.mapping.data
+        output: slot.canvas.mapping.data as *Vertex
     };
-    var status: usize = TASK_OK;
-    if next.ok && next.data.value == frameReady {
-        var ctx: Context = scope_context(read scope);
-        status = enqueueUploads(read ctx, read pair, mut batch);
-        gfx.resources.canvas.n = lists.vertices;
-    }
+    var ctx: Context = scope_context(read scope);
+    var status: usize = enqueueUploads(read ctx, read pair, mut batch);
     var finish: Event = scope_finish(mut scope);
     var gpu: Result!(bool, Failure) = ok!(bool, Failure)(false);
-    if submitted {
-        gpu = retireGPU(read gfx);
+    if frames.slots.filled {
+        gpu = retireGPU(read gfx, read slot);
     }
+    frames.slots.filled = true;
     var completion: usize = TASK_OK;
-    if !gpu.ok || !next.ok {
+    if !gpu.ok {
         completion = TASK_PLATFORM;
     }
     complete(external_completion(move pair), completion);
     var outcome: usize = event_join(read jobs.host, read finish);
     if !gpu.ok {
-        if !next.ok {
-            diagnose(read next.data.error);
-        }
         return err!(u32, Failure)(gpu.data.error);
-    }
-    if !next.ok {
-        return move next;
     }
     if status != TASK_OK {
         return err!(u32, Failure)(failure("Schedule upload", status as i32));
@@ -173,5 +201,5 @@ fn frameCycle(
     if outcome != TASK_OK {
         return err!(u32, Failure)(failure("GPU completion", outcome as i32));
     }
-    return move next;
+    return ok!(u32, Failure)(next);
 }

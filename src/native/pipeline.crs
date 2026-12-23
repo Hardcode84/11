@@ -92,6 +92,17 @@ fn newPass(dev: read Device, format: u32) -> Result!(Pass, Failure) {
     rp.subpassCount = 1u32;
     rp.pSubpasses = &subpass;
 
+    var dependency: VkSubpassDependency = make VkSubpassDependency {
+        srcSubpass: VK_SUBPASS_EXTERNAL,
+        dstSubpass: 0u32,
+        srcStageMask: attachmentStages(),
+        dstStageMask: attachmentStages(),
+        srcAccessMask: VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+        dependencyFlags: 0u32
+    };
+    rp.dependencyCount = 1u32;
+    rp.pDependencies = &dependency;
     var status: i32 = vkCreateRenderPass(dev.ptr, &rp, null(*u8), &result);
     if status != 0i32 {
         return err!(Pass, Failure)(failure("vkCreateRenderPass", status));
@@ -103,12 +114,46 @@ fn newPass(dev: read Device, format: u32) -> Result!(Pass, Failure) {
         }
     );
 }
+const uiPass: usize = 0usize;
+const opaquePass: usize = 1usize;
+const skyPass: usize = 2usize;
+const particlePass: usize = 3usize;
+const pipelineCount: usize = 4usize;
+fn loadPipeline(
+    gfx: read Graphics,
+    pass: read Pass,
+    vertexPath: Label,
+    fragmentPath: Label,
+    kind: usize
+) -> Result!(Pipeline, Failure) {
+    let value(vertexCode) = assetBytes(vertexPath) else error(e) {
+        return err!(Pipeline, Failure)(move e);
+    }
+    let value(fragmentCode) = assetBytes(fragmentPath) else error(e) {
+        return err!(Pipeline, Failure)(move e);
+    }
+    let value(vs) = shader(read gfx.dev, read vertexCode) else error(e) {
+        return err!(Pipeline, Failure)(move e);
+    }
+    let value(fs) = shader(read gfx.dev, read fragmentCode) else error(e) {
+        return err!(Pipeline, Failure)(move e);
+    }
+    return createPipeline(
+        read gfx.dev,
+        read gfx.layout,
+        read pass,
+        read vs,
+        read fs,
+        kind
+    );
+}
 fn createPipeline(
     dev: read Device,
     layout: read Layout,
     pass: read Pass,
     vs: read Shader,
-    fs: read Shader
+    fs: read Shader,
+    kind: usize
 ) -> Result!(Pipeline, Failure) {
     var result: *u8 = uninit;
     var shaders: [VkPipelineShaderStageCreateInfo; 2] = uninit;
@@ -122,14 +167,15 @@ fn createPipeline(
     shaders[1usize].module = fs.ptr;
     shaders[1usize].pName = "main";
 
-    var binding: VkVertexInputBindingDescription = uninit;
+    var bindings: [VkVertexInputBindingDescription; 2] = uninit;
+    var binding: mut VkVertexInputBindingDescription = mut bindings[0usize];
     clear(&binding as *u8, sizeof(VkVertexInputBindingDescription));
     binding.binding = 0u32;
     binding.stride = sizeof(Vertex) as u32;
     binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-    var attrs: [VkVertexInputAttributeDescription; 3] = uninit;
-    clear(&attrs as *u8, sizeof([VkVertexInputAttributeDescription; 3]));
+    var attrs: [VkVertexInputAttributeDescription; 9] = uninit;
+    clear(&attrs as *u8, sizeof([VkVertexInputAttributeDescription; 9]));
     attrs[0usize].location = 0u32;
     attrs[0usize].binding = 0u32;
     attrs[0usize].format = VK_FORMAT_R32G32B32_SFLOAT;
@@ -147,10 +193,36 @@ fn createPipeline(
     clear(&inputs as *u8, sizeof(VkPipelineVertexInputStateCreateInfo));
     inputs.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     inputs.vertexBindingDescriptionCount = 1u32;
-    inputs.pVertexBindingDescriptions = &binding;
+    inputs.pVertexBindingDescriptions = &bindings[0usize];
     inputs.vertexAttributeDescriptionCount = 3u32;
     inputs.pVertexAttributeDescriptions = &attrs[0usize];
 
+    if kind == opaquePass {
+        bindings[0usize].stride = sizeof(MeshVertex) as u32;
+        attrs[8usize] = make VkVertexInputAttributeDescription {
+            binding: 0u32,
+            location: 8u32,
+            format: VK_FORMAT_R32G32_SFLOAT,
+            offset: 28u32
+        };
+        bindings[1usize] = make VkVertexInputBindingDescription {
+            binding: 1u32,
+            stride: sizeof(Transform) as u32,
+            inputRate: VK_VERTEX_INPUT_RATE_INSTANCE
+        };
+        var i: usize = 3usize;
+        while i < 8usize {
+            attrs[i] = make VkVertexInputAttributeDescription {
+                binding: 1u32,
+                location: i as u32,
+                format: VK_FORMAT_R32G32B32A32_SFLOAT,
+                offset: (i as u32 - 3u32) * 16u32
+            };
+            i = i + 1usize;
+        }
+        inputs.vertexBindingDescriptionCount = 2u32;
+        inputs.vertexAttributeDescriptionCount = 9u32;
+    }
     var ia: VkPipelineInputAssemblyStateCreateInfo = uninit;
     clear(&ia as *u8, sizeof(VkPipelineInputAssemblyStateCreateInfo));
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -176,13 +248,19 @@ fn createPipeline(
     var ds: VkPipelineDepthStencilStateCreateInfo = uninit;
     clear(&ds as *u8, sizeof(VkPipelineDepthStencilStateCreateInfo));
     ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    ds.depthTestEnable = 1u32;
-    ds.depthWriteEnable = 1u32;
+    if kind != skyPass {
+        ds.depthTestEnable = 1u32;
+    }
+    if kind == opaquePass || kind == uiPass {
+        ds.depthWriteEnable = 1u32;
+    }
     ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
     var blend: VkPipelineColorBlendAttachmentState = uninit;
     clear(&blend as *u8, sizeof(VkPipelineColorBlendAttachmentState));
-    blend.blendEnable = 1u32;
+    if kind == uiPass || kind == particlePass {
+        blend.blendEnable = 1u32;
+    }
     blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
     blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;

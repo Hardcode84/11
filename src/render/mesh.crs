@@ -1,31 +1,48 @@
-fn point(g: mut Canvas, m: read Camera, x: f32, y: f32, z: f32, c: u32, light: f32) -> unit {
-    var p: Vec = add(
-        m.origin,
-        global(read m.pose, vec(x as f64, y as f64, z as f64))
-    );
-    var d: f32 = p.z as f32 * m.scale;
-    var q: f32 = 1f32 - d / focal;
-    var depth: f32 = q;
-    if m.z > 0f32 {
-        depth = m.z - d * 0.0005f32;
-        q = 1f32;
-    }
-    if m.tint != 0u32 {
-        c = m.tint;
-    }
-    if m.z == 0f32 {
-        c = c | 0x1000000u32;
-    }
-    put(
-        mut g,
-        m.x + p.x as f32 * m.scale + (m.x - logicalWidth * 0.5f32) * (q - 1f32),
-        m.y - p.y as f32 * m.scale + (m.y - logicalHeight * 0.5f32) * (q - 1f32),
-        depth,
-        c,
-        light
+record MeshVertex {
+    x: f32;
+    y: f32;
+    z: f32;
+    color: u32;
+    light: f32;
+    nx: f32;
+    nz: f32;
+    fixedX: f32;
+    fixedZ: f32;
+}
+record MeshBuilder {
+    storage: MeshStorage;
+    normal: Vec;
+    fixed: Vec;
+    rimFraction: f64;
+}
+fn point(
+    g: mut MeshBuilder,
+    m: read Axes,
+    x: f32,
+    y: f32,
+    z: f32,
+    c: u32,
+    light: f32
+) -> unit {
+    var p: Vec = global(read m, vec(x as f64, y as f64, z as f64));
+    var faceNormal: Vec = g.normal;
+    var fixed: Vec = add(g.fixed, mul(p, g.rimFraction));
+    meshPoint(
+        mut g.storage,
+        make MeshVertex {
+            x: (p.x - fixed.x) as f32,
+            y: p.y as f32,
+            z: (p.z - fixed.z) as f32,
+            color: c,
+            light: light,
+            nx: faceNormal.x as f32,
+            nz: faceNormal.z as f32,
+            fixedX: fixed.x as f32,
+            fixedZ: fixed.z as f32
+        }
     );
 }
-fn band(g: mut Canvas, m: read Camera, y: f32, h: f32, r: f32, end: f32, c: u32) -> unit {
+fn band(g: mut MeshBuilder, m: read Axes, y: f32, h: f32, r: f32, end: f32, c: u32) -> unit {
     var i: i32 = 0i32;
     while i < 32i32 {
         var a: f32 = i as f32 * pi / 16f32;
@@ -35,35 +52,31 @@ fn band(g: mut Canvas, m: read Camera, y: f32, h: f32, r: f32, end: f32, c: u32)
         var u: f32 = sin(b);
         var v: f32 = cos(b);
         var mid: f32 = a + pi / 32f32;
-        var lit: f32 = clamp(
-            0.61f32 + 0.45f32 * inner(
-                global(read m.pose, vec(sin(mid) as f64, 0f64, cos(mid) as f64)),
-                vec(-0.65f64, 0.27f64, 0.78f64)
-            ) as f32 + 0.25f32 * (r - end) / max(h, 0.12f32),
-            0.36f32,
-            1.14f32
-        );
-        if i % 4i32 == 0i32 {
-            lit = lit * 0.96f32;
+        var lit: f32 = 0.85f32;
+        var tone: u32 = c;
+        if h != 0f32 {
+            g.normal = global(read m, vec(sin(mid) as f64, 0f64, cos(mid) as f64));
+            lit = 0.61f32 + 0.25f32 * (r - end) / max(h, 0.12f32);
+            if i % 4i32 == 0i32 {
+                tone = c | 0x1000000u32;
+            }
         }
-        if h == 0f32 {
-            lit = 0.85f32;
-        }
-        point(mut g, read m, x * r, y, z * r, c, lit);
-        point(mut g, read m, u * r, y, v * r, c, lit);
-        point(mut g, read m, x * end, y + h, z * end, c, lit);
-        point(mut g, read m, u * r, y, v * r, c, lit);
-        point(mut g, read m, u * end, y + h, v * end, c, lit);
-        point(mut g, read m, x * end, y + h, z * end, c, lit);
+        point(mut g, read m, x * r, y, z * r, tone, lit);
+        point(mut g, read m, u * r, y, v * r, tone, lit);
+        point(mut g, read m, x * end, y + h, z * end, tone, lit);
+        point(mut g, read m, u * r, y, v * r, tone, lit);
+        point(mut g, read m, u * end, y + h, v * end, tone, lit);
+        point(mut g, read m, x * end, y + h, z * end, tone, lit);
+        g.normal = zero();
         i = i + 1i32;
     }
 }
-fn stripe(g: mut Canvas, m: read Camera, y: f32, h: f32, r: f32, c: u32) -> unit {
+fn stripe(g: mut MeshBuilder, m: read Axes, y: f32, h: f32, r: f32, c: u32) -> unit {
     band(mut g, read m, y, h, r, r, c);
 }
 fn paint(
-    g: mut Canvas,
-    m: read Camera,
+    g: mut MeshBuilder,
+    m: read Axes,
     x: f32,
     y: f32,
     z: f32,
@@ -82,7 +95,7 @@ const shell: u32 = 0xe1eaf0u32;
 const steel: u32 = 0x6a8296u32;
 const dark: u32 = 0x273b50u32;
 const orange: u32 = 0xff722eu32;
-fn tankModel(g: mut Canvas, m: read Camera, k: i32, h: f32, skin: u32) -> unit {
+fn tankModel(g: mut MeshBuilder, m: read Axes, k: i32, h: f32, skin: u32) -> unit {
     stripe(mut g, read m, 0f32, h, 1f32, skin);
     band(mut g, read m, 0f32, 0f32, 1f32, 0f32, steel);
     band(mut g, read m, h, 0f32, 1f32, 0f32, steel);
@@ -112,8 +125,15 @@ fn tankModel(g: mut Canvas, m: read Camera, k: i32, h: f32, skin: u32) -> unit {
         j = j + 1i32;
     }
 }
-fn model(g: mut Canvas, m: mut Camera, k: i32, skin: u32, heightM: f32, radiusM: f32) -> unit {
-    var savedPose: Axes = m.pose;
+fn model(
+    g: mut MeshBuilder,
+    m: mut Axes,
+    k: i32,
+    skin: u32,
+    heightM: f32,
+    radiusM: f32
+) -> unit {
+    var savedPose: Axes = m;
     var h: f32 = heightM;
     var r: f32 = radiusM;
     if k == capsuleMesh {
@@ -143,16 +163,16 @@ fn model(g: mut Canvas, m: mut Camera, k: i32, skin: u32, heightM: f32, radiusM:
     if k == bellMesh {
         h = max(h, 1f32);
     }
-    m.pose.x = mul(savedPose.x, r as f64);
-    m.pose.z = mul(savedPose.z, r as f64);
-    m.pose.y = mul(savedPose.y, (heightM / h) as f64);
+    m.x = mul(savedPose.x, r as f64);
+    m.z = mul(savedPose.z, r as f64);
+    m.y = mul(savedPose.y, (heightM / h) as f64);
     if k == flushMesh {
-        m.pose.y = sub(m.pose.y, mul(m.pose.x, 1f64 / h as f64));
+        m.y = sub(m.y, mul(m.x, 1f64 / h as f64));
     }
     drawModel(mut g, mut m, k, skin, h);
-    m.pose = savedPose;
+    m = savedPose;
 }
-fn drawModel(g: mut Canvas, m: mut Camera, k: i32, skin: u32, h: f32) -> unit {
+fn drawModel(g: mut MeshBuilder, m: mut Axes, k: i32, skin: u32, h: f32) -> unit {
     if k == capsuleMesh {
         band(mut g, read m, 0f32, 0f32, 1f32, 0f32, dark);
         stripe(mut g, read m, 0f32, 0.22f32, 1.02f32, dark);
@@ -206,10 +226,10 @@ fn drawModel(g: mut Canvas, m: mut Camera, k: i32, skin: u32, h: f32) -> unit {
         stripe(mut g, read m, 0.09f32, 0.29f32, 1.04f32, amber);
         var j: i32 = 0i32;
         while j < 8i32 {
-            var saved: Axes = m.pose;
+            var saved: Axes = m;
             turnModel(mut m, read saved, j as f32 * pi / 4f32);
             paint(mut g, read m, -0.13f32, 0.09f32, 1.05f32, 0.26f32, 0.29f32, ink);
-            m.pose = saved;
+            m = saved;
             j = j + 1i32;
         }
     } else if k == canopyMesh {
@@ -227,12 +247,12 @@ fn drawModel(g: mut Canvas, m: mut Camera, k: i32, skin: u32, h: f32) -> unit {
     }
 }
 
-fn turnModel(m: mut Camera, base: read Axes, a: f32) -> unit {
+fn turnModel(m: mut Axes, base: read Axes, a: f32) -> unit {
     var rot: Rotation = rotation(a as f64);
-    m.pose.x = add(mul(base.x, rot.c), mul(base.z, rot.s));
-    m.pose.z = sub(mul(base.z, rot.c), mul(base.x, rot.s));
+    m.x = add(mul(base.x, rot.c), mul(base.z, rot.s));
+    m.z = sub(mul(base.z, rot.c), mul(base.x, rot.s));
 }
-fn fin(g: mut Canvas, m: read Camera) -> unit {
+fn fin(g: mut MeshBuilder, m: read Axes) -> unit {
     var i: i32 = -1i32;
     while i <= 1i32 {
         var z: f32 = i as f32 * 0.065f32;
@@ -282,14 +302,7 @@ fn vessel(
                 }
                 count = count + 1i32;
             }
-            model(
-                mut g,
-                mut m,
-                p.mesh,
-                p.paint,
-                (p.half * 2f64) as f32,
-                p.width as f32
-            );
+            placeMesh(mut g, read m, partMeshStart + p.definition as usize);
         }
     }
     m.tint = 0u32;

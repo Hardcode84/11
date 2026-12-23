@@ -184,7 +184,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/sim/` | Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
-| `src/render/` | Project geometry, draw meshes and text, update exhaust particles and manage graphics resources. |
+| `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |
 | `src/storage/` | Encode, validate, save and load vehicle designs. |
 | `src/native/` | Supply the trusted platform, data and graphics adapters. |
 | `tests/game/` | Exercise the game with `--test` and `--smoke`. |
@@ -204,15 +204,25 @@ The host reads files, processes SDL events and controls the order of simulation 
 - Each active script with scheduled work gets one task. The host checks all commands before it changes the vehicle.
 - Tasks calculate the forces on groups of parts. The simulation adds the forces in part order. Separate bodies can move in parallel. Near the surface, the simulation finds the first contact time before it moves the bodies.
 - Tasks move groups of particles and generate the exhaust for each nozzle. The game keeps the order of the surviving particles. It adds new particles in part order.
-- Tasks build the scene, vehicle meshes, orbit paths and interface in separate vertex lists. The order of the lists sets the drawing order.
+- At startup, tasks build one indexed mesh for each part definition. They also build the turntable, launch site and open parachute. The GPU uses the same buffers after a window resize.
+- For each frame, tasks prepare the object transforms, sky, exhaust, orbit paths and interface. The host groups the transforms by mesh. The part list and the vehicle can use the same mesh in one draw.
 
-The host acquires a swapchain image. A task records the commands and submits them to Vulkan. The host requests presentation. The CPU can then prepare the next frame while the GPU reads the vertex buffer. The upload tasks wait for a Crust external event. The host checks the Vulkan fence before it signals the event. Only then can the tasks write to the buffer. Each task writes to a separate range.
+## Rendering
+
+The host acquires a swapchain image. A task records and submits one Vulkan render pass. The pass uses four graphics pipelines in this order.
+
+1. Draw the sky and planet with a full-screen triangle.
+2. Draw the opaque meshes. The vertex shader applies each transform, projection and selection color. The depth buffer stores the nearest surface.
+3. Draw the exhaust from back to front. Test the particle depth and keep the depth buffer unchanged.
+4. Draw the interface and orbit paths. The CPU builds this geometry each frame. The fragment shader calculates glyph coverage for each pixel.
+
+The host requests presentation and prepares the next frame. Two frame slots alternate. Each slot has a mapped buffer, command pool, command buffer, acquisition semaphore and fence. Before the upload tasks reuse a slot, the host waits for that slot's fence. It then signals a Crust external event. The tasks write to separate ranges in the buffer. Each swapchain image has its own depth buffer and presentation semaphore.
 
 ## Resource ownership
 
 The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. The build uses `tools/vim.crs` to compile the CrVim library and its host adapter. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
-The game owns the script instances and the source files in memory. Each pad entry creates one instance for each assigned file. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device and the drawing resources. `Presentation` owns the swapchain and its attachments. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
+The game owns the script instances and the source files in memory. Each pad entry creates one instance for each assigned file. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device, the pipeline layout and the mesh buffers. `Presentation` owns the swapchain, its attachments, the graphics pipelines and both frame slots. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
 
 Crust generates resource cleanup for the trusted adapters. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
 
@@ -224,14 +234,14 @@ Run `make test` without a display. It runs the flight checks with the default po
 
 Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 
-The repository contains the SPIR-V files from the two Crust shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
+The repository contains the SPIR-V files from four pairs of Crust shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
 
 ```sh
 make shaders SHADER_LLVM="$LLVM_DIRECTORY" SPIRV_VAL="$(command -v spirv-val)"
 make smoke
 ```
 
-The shader build runs the Vulkan 1.2 validator on both modules.
+The shader build runs the Vulkan 1.2 validator on all eight modules.
 
 ## Commit checks
 

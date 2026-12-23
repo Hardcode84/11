@@ -233,24 +233,28 @@ fn createFramebuffer(
     );
 }
 record DrawResources {
-    pipeline: Pipeline;
+    ui: Pipeline;
+    mesh: Pipeline;
+    background: Pipeline;
+    particles: Pipeline;
     targets: Targets;
 }
 record TargetBatch {
     gfx: *Graphics;
     chain: *Chain;
-    resources: *FrameResources;
+    pass: *Pass;
     handles: **u8;
     targets: *Result!(Target, Failure);
-    pipeline: *Result!(Pipeline, Failure);
+    ui: *Result!(Pipeline, Failure);
+    background: *Result!(Pipeline, Failure);
+    particles: *Result!(Pipeline, Failure);
+    mesh: *Result!(Pipeline, Failure);
 }
 opaque;
-fn buildTarget(
-    dev: read Device,
-    chain: read Chain,
-    resources: read FrameResources,
-    image: *u8
-) -> Result!(Target, Failure) {
+fn buildTarget(dev: read Device, chain: read Chain, pass: read Pass, image: *u8) -> Result!(
+    Target,
+    Failure
+) {
     let value(color) = createImageView(
         read dev,
         image,
@@ -259,42 +263,61 @@ fn buildTarget(
     ) else error(e) {
         return err!(Target, Failure)(move e);
     }
-    return newTarget(
-        read dev,
-        read chain,
-        read resources.pass,
-        read resources.depth.view,
-        move color
-    );
+    let value(depth) = newDepth(read dev, read chain.size) else error(e) {
+        return err!(Target, Failure)(move e);
+    }
+    return newTarget(read dev, read chain, read pass, move depth, move color);
 }
 fn setupTarget(data: *u8, index: usize) -> unit {
     var batch: *TargetBatch = data as *TargetBatch;
     var gfx: read Graphics = read batch -> gfx[0usize];
-    var resources: read FrameResources = read batch -> resources[0usize];
-    if index == 0usize {
-        batch -> pipeline[0usize] = createPipeline(
-            read gfx.dev,
-            read gfx.resources.layout,
-            read resources.pass,
-            read resources.vs,
-            read resources.fs
+    var pass: read Pass = read batch -> pass[0usize];
+    if index == uiPass {
+        batch -> ui[0usize] = loadPipeline(
+            read gfx,
+            read pass,
+            caption("shaders/vert.spv"),
+            caption("shaders/frag.spv"),
+            index
         );
-        return;
+    } else if index == opaquePass {
+        batch -> mesh[0usize] = loadPipeline(
+            read gfx,
+            read pass,
+            caption("shaders/mesh.spv"),
+            caption("shaders/solid.spv"),
+            index
+        );
+    } else if index == skyPass {
+        batch -> background[0usize] = loadPipeline(
+            read gfx,
+            read pass,
+            caption("shaders/sky.spv"),
+            caption("shaders/atmosphere.spv"),
+            index
+        );
+    } else if index == particlePass {
+        batch -> particles[0usize] = loadPipeline(
+            read gfx,
+            read pass,
+            caption("shaders/particle.spv"),
+            caption("shaders/plume.spv"),
+            index
+        );
+    } else {
+        var i: usize = index - pipelineCount;
+        batch -> targets[i] = buildTarget(
+            read gfx.dev,
+            read batch -> chain[0usize],
+            read pass,
+            batch -> handles[i]
+        );
     }
-    var i: usize = index - 1usize;
-    batch -> targets[i] = buildTarget(
-        read gfx.dev,
-        read batch -> chain[0usize],
-        read resources,
-        batch -> handles[i]
-    );
 }
-fn newTargets(
-    jobs: read Executor,
-    gfx: read Graphics,
-    chain: read Chain,
-    resources: read FrameResources
-) -> Result!(DrawResources, Failure) {
+fn newTargets(jobs: read Executor, gfx: read Graphics, chain: read Chain, pass: read Pass) -> Result!(
+    DrawResources,
+    Failure
+) {
     var dev: read Device = read gfx.dev;
     var count: u32 = 0u32;
     var status: i32 = vkGetSwapchainImagesKHR(dev.ptr, chain.ptr, &count, null(**u8));
@@ -318,18 +341,24 @@ fn newTargets(
         ptr: ptr,
         count: count
     };
-    var pipelineResult: Result!(Pipeline, Failure) = pendingResource!(Pipeline)();
+    var meshResult: Result!(Pipeline, Failure) = pendingResource!(Pipeline)();
+    var backgroundResult: Result!(Pipeline, Failure) = pendingResource!(Pipeline)();
+    var particlesResult: Result!(Pipeline, Failure) = pendingResource!(Pipeline)();
+    var uiResult: Result!(Pipeline, Failure) = pendingResource!(Pipeline)();
     var batch: TargetBatch = make TargetBatch {
         gfx: &gfx,
         chain: &chain,
-        resources: &resources,
+        pass: &pass,
         handles: handles,
         targets: ptr,
-        pipeline: &pipelineResult
+        ui: &uiResult,
+        background: &backgroundResult,
+        particles: &particlesResult,
+        mesh: &meshResult
     };
     var taskStatus: usize = runBatch(
         read jobs,
-        count as usize + 1usize,
+        count as usize + pipelineCount,
         &batch as *u8,
         setupTarget
     );
@@ -338,7 +367,16 @@ fn newTargets(
             failure("Swapchain target tasks", taskStatus as i32)
         );
     }
-    let value(pipeline) = takeResource!(Pipeline)(move pipelineResult) else error(e) {
+    let value(mesh) = takeResource!(Pipeline)(move meshResult) else error(e) {
+        return err!(DrawResources, Failure)(move e);
+    }
+    let value(background) = takeResource!(Pipeline)(move backgroundResult) else error(e) {
+        return err!(DrawResources, Failure)(move e);
+    }
+    let value(particles) = takeResource!(Pipeline)(move particlesResult) else error(e) {
+        return err!(DrawResources, Failure)(move e);
+    }
+    let value(ui) = takeResource!(Pipeline)(move uiResult) else error(e) {
         return err!(DrawResources, Failure)(move e);
     }
     var i: usize = 0usize;
@@ -350,7 +388,10 @@ fn newTargets(
     }
     return ok!(DrawResources, Failure)(
         make DrawResources {
-            pipeline: move pipeline,
+            ui: move ui,
+            background: move background,
+            particles: move particles,
+            mesh: move mesh,
             targets: move targets
         }
     );

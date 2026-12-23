@@ -4,81 +4,37 @@ fn pendingResource!(T)() -> Result!(T, Failure) {
 fn takeResource!(T)(resourceResult: Result!(T, Failure)) -> Result!(T, Failure) {
     return move resourceResult;
 }
-record DeviceResources {
-    layout: Layout;
+record FrameSlot {
     canvas: Upload;
     commands: Commands;
     available: Semaphore;
     fence: Fence;
 }
-record DeviceSetup {
-    dev: *Device;
-    layout: *Result!(Layout, Failure);
-    canvas: *Result!(Upload, Failure);
-    commands: *Result!(Commands, Failure);
-    available: *Result!(Semaphore, Failure);
-    fence: *Result!(Fence, Failure);
+record FlightSlots {
+    first: FrameSlot;
+    second: FrameSlot;
+    useSecond: bool;
+    filled: bool;
 }
-opaque;
-fn setupDevice(data: *u8, index: usize) -> unit {
-    var batch: *DeviceSetup = data as *DeviceSetup;
-    if index == 0usize {
-        batch -> layout[0usize] = newLayout(read batch -> dev[0usize]);
-        return;
+fn newSlot(dev: read Device) -> Result!(FrameSlot, Failure) {
+    let value(canvas) = newUpload(
+        read dev,
+        vertexBytes() + instanceLimit as u64 * sizeof(Transform) as u64,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+    ) else error(e) {
+        return err!(FrameSlot, Failure)(move e);
     }
-    if index == 1usize {
-        batch -> canvas[0usize] = newUpload(read batch -> dev[0usize]);
-        return;
+    let value(commands) = newCommands(read dev) else error(e) {
+        return err!(FrameSlot, Failure)(move e);
     }
-    if index == 2usize {
-        batch -> commands[0usize] = newCommands(read batch -> dev[0usize]);
-        return;
+    let value(available) = semaphore(read dev) else error(e) {
+        return err!(FrameSlot, Failure)(move e);
     }
-    if index == 3usize {
-        batch -> available[0usize] = semaphore(read batch -> dev[0usize]);
-        return;
+    let value(fence) = newFence(read dev) else error(e) {
+        return err!(FrameSlot, Failure)(move e);
     }
-    if index == 4usize {
-        batch -> fence[0usize] = newFence(read batch -> dev[0usize]);
-        return;
-    }
-}
-fn deviceResources(jobs: read Executor, dev: read Device) -> Result!(DeviceResources, Failure) {
-    var layoutResult: Result!(Layout, Failure) = pendingResource!(Layout)();
-    var canvasResult: Result!(Upload, Failure) = pendingResource!(Upload)();
-    var commandsResult: Result!(Commands, Failure) = pendingResource!(Commands)();
-    var availableResult: Result!(Semaphore, Failure) = pendingResource!(Semaphore)();
-    var fenceResult: Result!(Fence, Failure) = pendingResource!(Fence)();
-    var batch: DeviceSetup = make DeviceSetup {
-        dev: &dev,
-        layout: &layoutResult,
-        canvas: &canvasResult,
-        commands: &commandsResult,
-        available: &availableResult,
-        fence: &fenceResult
-    };
-    var status: usize = runBatch(read jobs, 5usize, &batch as *u8, setupDevice);
-    if status != TASK_OK {
-        return err!(DeviceResources, Failure)(failure("Device resource tasks", status as i32));
-    }
-    let value(layout) = takeResource!(Layout)(move layoutResult) else error(e) {
-        return err!(DeviceResources, Failure)(move e);
-    }
-    let value(canvas) = takeResource!(Upload)(move canvasResult) else error(e) {
-        return err!(DeviceResources, Failure)(move e);
-    }
-    let value(commands) = takeResource!(Commands)(move commandsResult) else error(e) {
-        return err!(DeviceResources, Failure)(move e);
-    }
-    let value(available) = takeResource!(Semaphore)(move availableResult) else error(e) {
-        return err!(DeviceResources, Failure)(move e);
-    }
-    let value(fence) = takeResource!(Fence)(move fenceResult) else error(e) {
-        return err!(DeviceResources, Failure)(move e);
-    }
-    return ok!(DeviceResources, Failure)(
-        make DeviceResources {
-            layout: move layout,
+    return ok!(FrameSlot, Failure)(
+        make FrameSlot {
             canvas: move canvas,
             commands: move commands,
             available: move available,
@@ -86,97 +42,50 @@ fn deviceResources(jobs: read Executor, dev: read Device) -> Result!(DeviceResou
         }
     );
 }
-record FrameResources {
-    vs: Shader;
-    fs: Shader;
-    depth: DepthBuffer;
-    pass: Pass;
-}
-record FrameSetup {
+record SlotBatch {
     dev: *Device;
-    size: *Dimensions;
-    format: u32;
-    vertexCode: *Bytes;
-    fragmentCode: *Bytes;
-    vs: *Result!(Shader, Failure);
-    fs: *Result!(Shader, Failure);
-    depth: *Result!(DepthBuffer, Failure);
-    pass: *Result!(Pass, Failure);
+    first: *Result!(FrameSlot, Failure);
+    second: *Result!(FrameSlot, Failure);
 }
 opaque;
-fn setupFrame(data: *u8, index: usize) -> unit {
-    var batch: *FrameSetup = data as *FrameSetup;
-    if index == 0usize {
-        batch -> vs[0usize] = shader(
-            read batch -> dev[0usize],
-            read batch -> vertexCode[0usize]
-        );
-        return;
-    }
-    if index == 1usize {
-        batch -> fs[0usize] = shader(
-            read batch -> dev[0usize],
-            read batch -> fragmentCode[0usize]
-        );
-        return;
-    }
-    if index == 2usize {
-        batch -> depth[0usize] = newDepth(
-            read batch -> dev[0usize],
-            read batch -> size[0usize]
-        );
-        return;
-    }
-    if index == 3usize {
-        batch -> pass[0usize] = newPass(read batch -> dev[0usize], batch -> format);
-        return;
+fn setupSlot(data: *u8, i: usize) -> unit {
+    var batch: *SlotBatch = data as *SlotBatch;
+    if i == 0usize {
+        batch -> first[0usize] = newSlot(read batch -> dev[0usize]);
+    } else {
+        batch -> second[0usize] = newSlot(read batch -> dev[0usize]);
     }
 }
-fn frameResources(
-    jobs: read Executor,
-    dev: read Device,
-    size: read Dimensions,
-    format: u32,
-    vertexCode: read Bytes,
-    fragmentCode: read Bytes
-) -> Result!(FrameResources, Failure) {
-    var vsResult: Result!(Shader, Failure) = pendingResource!(Shader)();
-    var fsResult: Result!(Shader, Failure) = pendingResource!(Shader)();
-    var depthResult: Result!(DepthBuffer, Failure) = pendingResource!(DepthBuffer)();
-    var passResult: Result!(Pass, Failure) = pendingResource!(Pass)();
-    var batch: FrameSetup = make FrameSetup {
+fn flightSlots(jobs: read Executor, dev: read Device) -> Result!(FlightSlots, Failure) {
+    var a: Result!(FrameSlot, Failure) = pendingResource!(FrameSlot)();
+    var b: Result!(FrameSlot, Failure) = pendingResource!(FrameSlot)();
+    var batch: SlotBatch = make SlotBatch {
         dev: &dev,
-        size: &size,
-        format: format,
-        vertexCode: &vertexCode,
-        fragmentCode: &fragmentCode,
-        vs: &vsResult,
-        fs: &fsResult,
-        depth: &depthResult,
-        pass: &passResult
+        first: &a,
+        second: &b
     };
-    var status: usize = runBatch(read jobs, 4usize, &batch as *u8, setupFrame);
+    var status: usize = runBatch(read jobs, 2usize, &batch as *u8, setupSlot);
     if status != TASK_OK {
-        return err!(FrameResources, Failure)(failure("Frame resource tasks", status as i32));
+        return err!(FlightSlots, Failure)(failure("Frame resources", status as i32));
     }
-    let value(vs) = takeResource!(Shader)(move vsResult) else error(e) {
-        return err!(FrameResources, Failure)(move e);
+    let value(first) = takeResource!(FrameSlot)(move a) else error(e) {
+        return err!(FlightSlots, Failure)(move e);
     }
-    let value(fs) = takeResource!(Shader)(move fsResult) else error(e) {
-        return err!(FrameResources, Failure)(move e);
+    let value(second) = takeResource!(FrameSlot)(move b) else error(e) {
+        return err!(FlightSlots, Failure)(move e);
     }
-    let value(depth) = takeResource!(DepthBuffer)(move depthResult) else error(e) {
-        return err!(FrameResources, Failure)(move e);
-    }
-    let value(pass) = takeResource!(Pass)(move passResult) else error(e) {
-        return err!(FrameResources, Failure)(move e);
-    }
-    return ok!(FrameResources, Failure)(
-        make FrameResources {
-            vs: move vs,
-            fs: move fs,
-            depth: move depth,
-            pass: move pass
+    return ok!(FlightSlots, Failure)(
+        make FlightSlots {
+            first: move first,
+            second: move second,
+            useSecond: false,
+            filled: false
         }
     );
+}
+fn activeSlot(slots: read FlightSlots) -> *FrameSlot {
+    if slots.useSecond {
+        return &slots.second;
+    }
+    return &slots.first;
 }
