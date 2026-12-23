@@ -1,0 +1,208 @@
+const gravityTest: f64 = 3e12f64;
+fn fleetOrbit(index: usize) -> Ellipse {
+    var a: f64 = 900000f64 + 200000f64 * ((index * 9973usize) % 1009usize) as f64 / 1009f64;
+    var e: f64 = 0.02f64 + 0.14f64 * ((index * 4957usize) % 1013usize) as f64 / 1013f64;
+    var node: Rotation = rotation(index as f64 * 1.234567f64);
+    var tilt: Rotation = rotation(0.2f64 * ((index * 203usize) % 509usize) as f64 / 509f64);
+    var axis: Rotation = rotation(index as f64 * 2.39996323f64);
+    var x: Vec = vec(node.c, node.s, 0f64);
+    var y: Vec = vec(-node.s * tilt.c, node.c * tilt.c, tilt.s);
+    var r: f64 = a * (1f64 - e);
+    var v: f64 = sqrt64(gravityTest * (1f64 + e) / r);
+    var init: State = motionState(
+        add(mul(x, r * axis.c), mul(y, r * axis.s)),
+        add(mul(x, -v * axis.s), mul(y, v * axis.c))
+    );
+    if index < 2usize {
+        var sign: f64 = 1f64;
+        if index == 1usize {
+            sign = -1f64;
+        }
+        var turn: Rotation = rotation(index as f64 * 0.16f64);
+        var ang: Rotation = rotation(-305.123f64 * sqrt64(gravityTest / 1e18f64));
+        init = motionState(
+            vec(
+                1e6f64 * ang.c,
+                sign * 1e6f64 * ang.s * turn.c,
+                1e6f64 * ang.s * turn.s
+            ),
+            mul(
+                vec(-ang.s, sign * ang.c * turn.c, ang.c * turn.s),
+                sqrt64(gravityTest / 1e6f64)
+            )
+        );
+    }
+    let value(arc) = ellipse(gravityTest, init) else error(issue) {
+        diagnose(read issue);
+        trap;
+    }
+    if index >= 2usize {
+        var dt: Duration = elapsed(
+            instant(0u64),
+            instant(((index * 7919usize) % 3779usize) as u64 * ticksPerSecond)
+        );
+        let value(other) = ellipse(gravityTest, sample(read arc, dt)) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        return other;
+    }
+    return arc;
+}
+fn requireIndex(result: Result!(usize, Problem)) -> unit {
+    if !result.ok {
+        diagnose(read result.data.error);
+        trap;
+    }
+}
+fn studyWorld() -> StarMap {
+    var w: PlanetarySystem = newSystem(studyPlanet());
+    requireIndex(addMoon(mut w, studyMoon(lengthUnit, 0f64, 0f64)));
+    var map: StarMap = emptyMap();
+    requireIndex(studyMap(mut map, read w));
+    return move map;
+}
+fn circularSeed(index: usize, n: usize, mu: f64, host: usize, paired: bool) -> State {
+    var sign: f64 = 1f64;
+    if paired && index % 2usize == 1usize {
+        sign = -1f64;
+        index = index - 1usize;
+    }
+    var r: f64 = 700000f64 + 700000f64 * index as f64 / n as f64;
+    if host == 1usize {
+        r = 275000f64 + 300000f64 * index as f64 / n as f64;
+    }
+    var v: f64 = sqrt64(mu / r);
+    var a: Rotation = rotation(-305.123f64 * v / r);
+    return motionState(
+        vec(r * a.c, sign * r * a.s, 0f64),
+        vec(-v * a.s, sign * v * a.c, 0f64)
+    );
+}
+fn seedRow(
+    map: read StarMap,
+    f: mut Fleet,
+    i: usize,
+    n: usize,
+    dense: bool,
+    paired: bool
+) -> unit {
+    var zone: usize = 1usize;
+    var host: usize = 0usize;
+    if !dense {
+        zone = 1usize + (i / 2usize) % 3usize;
+        host = (i / 6usize) % 2usize;
+    }
+    var w: read PlanetarySystem = systemAt(read map, zone);
+    var mu: f64 = bodyAt(read w, host).mass * massUnit;
+    var y: State = circularSeed(i, n, mu, host, paired);
+    if dense {
+        y = fleetOrbit(i).initial;
+    }
+    let value(arc) = ellipse(mu, y) else error(issue) {
+        diagnose(read issue);
+        trap;
+    }
+    putRow(mut f, i, projected(arc, mu));
+    putBand(
+        mut f,
+        i,
+        make Band {
+            overlap: false,
+            zone: zone,
+            host: host,
+            slot: i,
+            id: i,
+            low: minimumRadius(read arc),
+            high: maximumRadius(read arc),
+            start: instant(0u64),
+            finish: instant(forever)
+        }
+    );
+}
+fn seedOrbit(map: read StarMap, band: Band, row: read Row) -> FlightStart {
+    var p: PathState = primaryPath(
+        systemAt(read map, band.zone),
+        band.host,
+        moment(band.start)
+    );
+    var d: State = fromSI(row.arc.initial);
+    return make FlightStart {
+        time: band.start,
+        zone: band.zone,
+        state: motionState(add(d.pos, p.pos), add(d.vel, p.vel)),
+        mass: 1000f64
+    };
+}
+fn independent(map: read StarMap, f: mut Fleet, n: usize, end: Epoch) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        var a: Band = bandAt(read f, i);
+        var plan: FlightPlan = flightPlan(
+            seedOrbit(read map, a, fleetRow(read f, a.id))
+        );
+        var c: SolarCursor = startFlight(read map, read plan);
+        let value(b) = nextSolar(read map, read plan, mut c, end) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        expect(
+            b.status == reached && c.parked && c.coast.host == a.host && c.zone == a.zone && c.evaluations == 0u64,
+            "Require a single parked residence"
+        );
+        putFlight(mut f, a.id, c);
+        i = i + 1usize;
+    }
+}
+
+fn indexParking(map: read StarMap, f: mut Fleet, n: usize) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        var c: read SolarCursor = flightAt(read f, i);
+        var w: read PlanetarySystem = systemAt(read map, c.zone);
+        var b: OrbitBody = bodyAt(read w, c.coast.host);
+        var mu: f64 = b.mass * massUnit;
+        let value(arc) = ellipse(mu, asSI(c.arc.initial)) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        var key: Band = make Band {
+            overlap: false,
+            zone: c.zone,
+            host: c.coast.host,
+            slot: i,
+            id: i,
+            low: minimumRadius(read arc),
+            high: maximumRadius(read arc),
+            start: c.arc.start,
+            finish: c.through
+        };
+        expect(
+            key.high + reachMeters < b.innerRadius * lengthUnit,
+            "Parking band requires a boundary overlap check"
+        );
+        putRow(mut f, i, projected(arc, mu));
+        putBand(mut f, i, key);
+        i = i + 1usize;
+    }
+}
+fn extendParking(map: read StarMap, f: mut Fleet, n: usize, end: Epoch) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        var c: SolarCursor = copyFlight(read f, i);
+        var initial: FlightStart = make FlightStart {
+            time: c.arc.start,
+            zone: c.zone,
+            state: c.coast.step.from,
+            mass: c.mass
+        };
+        var plan: FlightPlan = flightPlan(initial);
+        let value(b) = nextSolar(read map, read plan, mut c, end) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        expect(b.status == reached, "Extension interrupted");
+        putFlight(mut f, i, c);
+        i = i + 1usize;
+    }
+}

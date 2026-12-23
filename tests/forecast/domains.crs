@@ -1,0 +1,165 @@
+fn compareLocal(map: read StarMap, vx: f64, vy: f64, kind: u32) -> unit {
+    var y: State = planarState(800000f64, 0f64, vx, vy);
+    var w: read PlanetarySystem = systemAt(read map, 1usize);
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, atSecond(0u64), 1usize, y, 1000f64)
+    );
+    var flight: SolarCursor = startFlight(read map, read plan);
+    var split: SolarCursor = flight;
+    var event: Batch = solarTo(read map, read plan, mut flight, atSecond(5000u64));
+    expect(
+        event.changes == kind && flight.evaluations == 0u64,
+        "First local boundary without integration"
+    );
+    var control: CoastCursor = openCoast(read w, y);
+    var mid: Epoch = instant(event.time.ticks / 2u64);
+    solarTo(read map, read plan, mut split, mid);
+    coastTo(read w, mut control, mid);
+    checkCoastState(
+        asSI(split.relative),
+        asSI(interpolate(read control.step, mid))
+    );
+    var before: Batch = solarTo(
+        read map,
+        read plan,
+        mut split,
+        instant(event.time.ticks - 1u64)
+    );
+    var again: Batch = solarTo(read map, read plan, mut split, event.time);
+    expect(
+        before.status == reached && again.changes == kind && exactlyZero(
+            sub(flight.relative.pos, split.relative.pos)
+        ),
+        "Keep the arc across split requests"
+    );
+    var end: Batch = coastTo(read w, mut control, event.time);
+    checkCoastState(
+        asSI(flight.relative),
+        asSI(interpolate(read control.step, end.time))
+    );
+    var r: f64 = 1560000f64;
+    if kind == planetSurface {
+        r = 600000f64;
+    }
+    expect(
+        absolute(mag(asSI(flight.relative).pos) - r) < 1e-5f64,
+        "Resolve the boundary radius"
+    );
+}
+fn poweredDomain(map: read StarMap) -> unit {
+    var y: State = planarState(1559000f64, 0f64, 1000f64, 0f64);
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, atSecond(0u64), 1usize, y, 1000f64)
+    );
+    var end: Epoch = atSecond(4u64);
+    accepted(
+        addBurn(mut plan, atSecond(0u64), end, vec(300f64, 0f64, 0f64), 3000f64)
+    );
+    var c: SolarCursor = startFlight(read map, read plan);
+    solarTo(read map, read plan, mut c, end);
+    var b: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        b.changes == bodyExit && c.evaluations > 0u64 && c.coast.host == 1usize,
+        "Keep thrust through a local exit"
+    );
+    var cutoff: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        cutoff.changes == burnCutoff && c.mass == 999.6f64,
+        "Preserve the cutoff and mass"
+    );
+}
+fn checkDomains() -> unit {
+    var map: StarMap = customWorld();
+    var escape: f64 = sqrt64(7.5e6f64);
+    compareLocal(read map, 0f64, 2400f64, bodyExit);
+    compareLocal(read map, 0f64, escape - 1e-7f64, bodyExit);
+    compareLocal(read map, 0f64, escape, bodyExit);
+    compareLocal(read map, 0f64, escape + 1e-7f64, bodyExit);
+    compareLocal(read map, 0f64, 3200f64, bodyExit);
+    compareLocal(read map, -600f64, 2500f64, bodyExit);
+    compareLocal(read map, -1000f64, 0f64, planetSurface);
+    compareLocal(read map, 1000f64, 0f64, planetSurface);
+    compareLocal(read map, 200f64, 800f64, planetSurface);
+    compareLocal(read map, -3000f64, 1300f64, planetSurface);
+    poweredDomain(read map);
+    checkTangent(read map);
+    parabolicLimit();
+    burnAtExit(read map);
+    startOnEdge(read map, 1000f64, true);
+    startOnEdge(read map, 2000f64, false);
+}
+fn checkTangent(map: read StarMap) -> unit {
+    var y: State = planarState(800000f64, 0f64, 0f64, 1792.8429140015905f64);
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, atSecond(0u64), 1usize, y, 1000f64)
+    );
+    var flight: SolarCursor = startFlight(read map, read plan);
+    var event: Batch = solarTo(read map, read plan, mut flight, atSecond(3000u64));
+    checkFlightTime(event, planetSurface, 1062.273397f64);
+    expect(
+        absolute(asSI(flight.relative).pos.x + 600000f64) < 1e-5f64,
+        "Contact at the opposite apsis"
+    );
+}
+fn startOnEdge(map: read StarMap, speed: f64, inside: bool) -> unit {
+    var y: State = planarState(1560000f64, 0f64, 0f64, speed);
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, atSecond(0u64), 1usize, y, 1000f64)
+    );
+    var flight: SolarCursor = startFlight(read map, read plan);
+    var b: Batch = solarTo(read map, read plan, mut flight, atSecond(100u64));
+    expect(
+        b.status == reached && (flight.evaluations == 0u64) == inside && (
+            mag(asSI(flight.relative).pos) < 1560000f64
+        ) == inside,
+        "Enter the correct domain from a tangent start"
+    );
+}
+fn parabolicLimit() -> unit {
+    var map: StarMap = emptyMap();
+    accepted(addStar(mut map, 3.06e16f64, 1e6f64));
+    var home: PlanetarySystem = newSystem(
+        centralBody(massUnit, 600000f64, 2f64 * lengthUnit, 3f64 * lengthUnit)
+    );
+    accepted(addPlanet(mut map, read home, studyRegion(read home, 300f64, 0f64, 0f64)));
+    var y: State = planarState(lengthUnit, 0f64, velocityUnit(), velocityUnit());
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, atSecond(0u64), 1usize, y, 1000f64)
+    );
+    var c: SolarCursor = startFlight(read map, read plan);
+    expect(c.arc.alpha == 0f64, "Start at exactly zero binding energy");
+    var event: Batch = solarTo(read map, read plan, mut c, atSecond(50000u64));
+    var x: f64 = sqrt64(3f64) - 1f64;
+    checkFlightTime(
+        event,
+        bodyExit,
+        (x + sq(x) * (0.5f64 + x / 6f64)) * lengthUnit / velocityUnit()
+    );
+    expect(
+        c.evaluations == 0u64 && absolute(mag(c.relative.pos) - 2f64) < 1e-12f64,
+        "Exit on a parabola"
+    );
+}
+fn burnAtExit(map: read StarMap) -> unit {
+    var y: State = planarState(800000f64, 0f64, 0f64, 2400f64);
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, atSecond(0u64), 1usize, y, 1000f64)
+    );
+    var c: SolarCursor = startFlight(read map, read plan);
+    var exit: Batch = solarTo(read map, read plan, mut c, atSecond(2000u64));
+    var cutoff: Epoch = atSecond(1200u64);
+    accepted(addBurn(mut plan, exit.time, cutoff, vec(1f64, 0f64, 0f64), 3000f64));
+    var powered: SolarCursor = startFlight(read map, read plan);
+    var event: Batch = solarTo(read map, read plan, mut powered, exit.time);
+    expect(
+        event.changes == (bodyExit | burnStart) && powered.coast.host == 1usize && powered.evaluations == 0u64,
+        "Report ignition and exit together"
+    );
+    var repeat: Batch = solarTo(read map, read plan, mut powered, exit.time);
+    expect(repeat.status == reached, "Publish a coincident boundary only once");
+    var end: Batch = solarTo(read map, read plan, mut powered, cutoff);
+    expect(
+        end.changes == burnCutoff && powered.evaluations > 0u64,
+        "Start integration after exit"
+    );
+}

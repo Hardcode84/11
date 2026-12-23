@@ -1,0 +1,114 @@
+extern fn hyperbolicSin(x: f64) -> f64 foreign(scalar) = "sinh";
+record Conic {
+    start: Epoch;
+    initial: State;
+    radius: f64;
+    speed: f64;
+    radial: f64;
+    alpha: f64;
+}
+fn conic(mu: f64, start: Epoch, y: State) -> Conic {
+    var r: f64 = mag(y.pos);
+    var v: f64 = sqrt64(mu / r);
+    return make Conic {
+        start: start,
+        initial: y,
+        radius: r,
+        speed: v,
+        radial: inner(y.pos, y.vel) / (r * v),
+        alpha: 2f64 - inner(y.vel, y.vel) / sq(v)
+    };
+}
+record Universal {
+    u1: f64;
+    u2: f64;
+    u3: f64;
+}
+// For |alpha x²| <= 1/2, the first omitted terms are below 1e-21.
+fn universal(alpha: f64, x: f64) -> Universal {
+    var z: f64 = -alpha * sq(x);
+    var c: f64 = 0f64;
+    var s: f64 = 0f64;
+    var k: f64 = 20f64;
+    while k >= 2f64 {
+        c = (1f64 + z * c) / (k * (k - 1f64));
+        s = (1f64 + z * s) / (k * (k + 1f64));
+        k = k - 2f64;
+    }
+    return make Universal {
+        u1: x * (1f64 + z * s),
+        u2: sq(x) * c,
+        u3: sq(x) * x * s
+    };
+}
+fn conicTerms(alpha: f64, x: f64) -> Universal {
+    if absolute(alpha) * sq(x) <= 0.5f64 {
+        return universal(alpha, x);
+    }
+    var k: f64 = sqrt64(absolute(alpha));
+    var u: f64 = k * x;
+    var s: f64 = 0f64;
+    var h: f64 = 0f64;
+    if alpha > 0f64 {
+        s = sin64(u);
+        h = sin64(0.5f64 * u);
+    } else {
+        s = hyperbolicSin(u);
+        h = hyperbolicSin(0.5f64 * u);
+    }
+    var first: f64 = s / k;
+    return make Universal {
+        u1: first,
+        u2: 2f64 * sq(h / k),
+        u3: (x - first) / alpha
+    };
+}
+fn conicTime(a: read Conic, x: f64, u: Universal) -> f64 {
+    return x + a.radial * u.u2 + (1f64 - a.alpha) * u.u3;
+}
+fn conicSample(a: read Conic, hi: f64, h: f64) -> State {
+    if h == 0f64 {
+        return a.initial;
+    }
+
+    var lo: f64 = 0f64;
+    var x: f64 = h;
+    if x > hi {
+        x = hi;
+    }
+    var u: Universal = conicTerms(a.alpha, x);
+    var i: u32 = 0u32;
+    while i < 64u32 {
+        var errorTime: f64 = conicTime(read a, x, u) - h;
+        if errorTime == 0f64 {
+            break;
+        }
+        if errorTime < 0f64 {
+            lo = x;
+        } else {
+            hi = x;
+        }
+        var r: f64 = 1f64 + a.radial * u.u1 + (1f64 - a.alpha) * u.u2;
+        var next: f64 = x - errorTime / r;
+        if next == x {
+            break;
+        }
+        if next <= lo || next >= hi || i >= 8u32 {
+            next = 0.5f64 * (lo + hi);
+        }
+        x = next;
+        u = conicTerms(a.alpha, x);
+        i = i + 1u32;
+    }
+    var g: f64 = (u.u1 + a.radial * u.u2) * a.radius / a.speed;
+    var pos: Vec = add(mul(a.initial.pos, 1f64 - u.u2), mul(a.initial.vel, g));
+    var radius: f64 = mag(pos);
+    var vel: Vec = add(
+        mul(a.initial.pos, -a.speed * u.u1 / radius),
+        mul(a.initial.vel, 1f64 - a.radius * u.u2 / radius)
+    );
+    return motionState(pos, vel);
+}
+fn conicDuration(a: read Conic, t: Epoch) -> f64 {
+    return seconds(elapsed(a.start, t)) * velocityUnit() / lengthUnit * a.speed / a.radius;
+}

@@ -1,0 +1,279 @@
+const permanent: usize = 496usize;
+const scheduleOnly: u32 = 0u32;
+const wholeDomain: u32 = 1u32;
+const radialBand: u32 = 2u32;
+const relativeBound: u32 = 3u32;
+record Census {
+    mode: u32;
+    totals: Totals;
+    count: usize;
+    overlaps: usize;
+    evaluations: u64;
+    ordinary: u64;
+    adjacent: u64;
+    staticPairs: u64;
+}
+fn residence(map: read StarMap, c: read SolarCursor, id: usize) -> Band {
+    var w: read PlanetarySystem = systemAt(read map, c.zone);
+    var a: Band = make Band {
+        overlap: false,
+        slot: id,
+        id: id,
+        zone: c.zone,
+        host: c.coast.host,
+        start: c.through,
+        finish: c.through,
+        low: 0f64,
+        high: 1e100f64
+    };
+    if a.zone != 0usize && a.host <= moonCount(read w) {
+        var b: OrbitBody = bodyAt(read w, a.host);
+        a.low = b.surface * lengthUnit;
+        a.high = b.innerRadius * lengthUnit;
+    }
+    return a;
+}
+fn appendResidence(map: read StarMap, f: mut Fleet, a: Band, stats: mut Census) -> unit {
+    putBand(mut f, stats.count, a);
+    stats.count = stats.count + 1usize;
+    if a.zone == 0usize {
+        return;
+    }
+    var w: read PlanetarySystem = systemAt(read map, a.zone);
+    if a.host <= moonCount(read w) {
+        a.host = moonCount(read w) + 1usize;
+        a.low = 0f64;
+        a.high = regionAt(read map, a.zone).edge * lengthUnit;
+    } else {
+        var r: Region = regionAt(read map, a.zone);
+        a.low = (r.orbit - r.edge) * lengthUnit;
+        a.high = (r.orbit + r.edge) * lengthUnit;
+        a.zone = 0usize;
+        a.host = 0usize;
+    }
+    a.overlap = true;
+    putBand(mut f, stats.count, a);
+    stats.count = stats.count + 1usize;
+    stats.overlaps = stats.overlaps + 1usize;
+}
+fn transferSchedule(
+    map: read StarMap,
+    f: mut Fleet,
+    j: usize,
+    end: Epoch,
+    stats: mut Census
+) -> unit {
+    var w: read PlanetarySystem = systemAt(read map, 1usize);
+    var seed: FlightStart = studyStart(read w);
+    var p: PathState = primaryPath(read w, 0usize, moment(seed.time));
+    var offset: State = bodyRelative(read w, 0usize, seed.time, seed.state);
+    var tilt: Rotation = rotation(j as f64 * 0.0005f64);
+    seed.state = motionState(
+        add(
+            p.pos,
+            vec(offset.pos.x, offset.pos.y * tilt.c, offset.pos.y * tilt.s)
+        ),
+        add(
+            p.vel,
+            vec(offset.vel.x, offset.vel.y * tilt.c, offset.vel.y * tilt.s)
+        )
+    );
+    var plan: FlightPlan = flightPlan(seed);
+    requireIndex(
+        studyBurn(
+            mut plan,
+            instant(84u64 * ticksPerSecond + (j % 3usize) as u64 * (ticksPerSecond / 60u64))
+        )
+    );
+    var c: SolarCursor = startFlight(read map, read plan);
+    var a: Band = residence(read map, read c, permanent + j);
+    while !c.ended && c.through.ticks < end.ticks {
+        if stats.mode != scheduleOnly && c.coast.forces.engine.finish.ticks != 0u64 {
+            saveBurn(read map, read plan, mut f, mut c, a, mut stats);
+            a = residence(read map, read c, permanent + j);
+            continue;
+        }
+        let value(b) = nextSolar(read map, read plan, mut c, end) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        if b.status == batchPending {
+            continue;
+        }
+        if b.time.ticks > a.start.ticks {
+            if stats.mode != scheduleOnly {
+                expect(
+                    b.status == reached && c.zone == 1usize && c.coast.host == 0usize && c.anomaly > 0f64,
+                    "Expected an uninterrupted local coast after cutoff"
+                );
+                a.slot = stats.count;
+                putFlight(mut f, a.slot, c);
+            }
+            a.finish = b.time;
+            appendResidence(read map, mut f, a, mut stats);
+        }
+        if !c.ended {
+            a = residence(read map, read c, permanent + j);
+        }
+    }
+    stats.evaluations = stats.evaluations + c.evaluations;
+}
+fn saveBurn(
+    map: read StarMap,
+    plan: read FlightPlan,
+    f: mut Fleet,
+    c: mut SolarCursor,
+    a: Band,
+    stats: mut Census
+) -> unit {
+    var cutoff: Epoch = c.coast.forces.engine.finish;
+    while a.start.ticks < cutoff.ticks {
+        let value(b) = nextSolar(
+            read map,
+            read plan,
+            mut c,
+            instant(a.start.ticks + 1u64)
+        ) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        expect(
+            b.status == reached && c.coast.step.start.ticks == a.start.ticks,
+            "Expected a powered step in the home domain"
+        );
+        a.finish = c.coast.step.finish;
+        a.slot = stats.count;
+        putFlight(mut f, a.slot, c);
+        appendResidence(read map, mut f, a, mut stats);
+        a.start = a.finish;
+    }
+    let value(b) = nextSolar(read map, read plan, mut c, cutoff) else error(issue) {
+        diagnose(read issue);
+        trap;
+    }
+    expect(b.changes == burnCutoff, "Expected cutoff after the last powered step");
+}
+fn checkOverlap(
+    w: read PlanetarySystem,
+    f: read Fleet,
+    a: Band,
+    b: Band,
+    stats: mut Census
+) -> unit {
+    if a.overlap || b.overlap {
+        stats.adjacent = stats.adjacent + 1u64;
+    } else if a.id < permanent && b.id < permanent {
+        if stats.mode != scheduleOnly {
+            var c: Cursor = openPair(fleetRow(read f, a.id), fleetRow(read f, b.id));
+            scanEvents(mut c, a.finish, mut stats.totals);
+        }
+        stats.staticPairs = stats.staticPairs + 1u64;
+    } else {
+        if stats.mode != scheduleOnly {
+            proveClear(
+                read w,
+                read f,
+                a,
+                b,
+                mut stats.totals,
+                stats.mode == relativeBound
+            );
+        }
+        stats.ordinary = stats.ordinary + 1u64;
+    }
+}
+fn scanSchedule(w: read PlanetarySystem, f: mut Fleet, stats: mut Census) -> unit {
+    if stats.mode >= radialBand {
+        refineBands(read w, mut f, stats.count);
+    }
+    orderBands(mut f, stats.count);
+    var i: usize = 0usize;
+    while i < stats.count {
+        var a: Band = bandAt(read f, i);
+        var j: usize = i + 1usize;
+        while j < stats.count {
+            var b: Band = bandAt(read f, j);
+            if !candidate(a, b) {
+                break;
+            }
+            j = j + 1usize;
+            if a.id == b.id || a.start.ticks >= b.finish.ticks || b.start.ticks >= a.finish.ticks {
+                continue;
+            }
+            if a.overlap && b.overlap {
+                continue;
+            }
+            checkOverlap(read w, read f, a, b, mut stats);
+        }
+        i = i + 1usize;
+    }
+}
+fn mixedSchedule(map: read StarMap, horizon: u64, mode: u32) -> unit {
+    let value(data) = fleetData(1024usize) else error(issue) {
+        diagnose(read issue);
+        trap;
+    }
+    var f: Fleet = move data;
+    var end: Epoch = instant(horizon * ticksPerSecond);
+    var i: usize = 0usize;
+    while i < permanent {
+        seedRow(read map, mut f, i, permanent, false, i >= 464usize);
+        i = i + 1usize;
+    }
+    var stats: Census = make Census {
+        mode: mode,
+        totals: totals(),
+        count: permanent,
+        overlaps: 0usize,
+        evaluations: 0u64,
+        ordinary: 0u64,
+        adjacent: 0u64,
+        staticPairs: 0u64
+    };
+    var t: u64 = cpuTicks();
+    independent(read map, mut f, permanent, end);
+    i = 0usize;
+    while i < 16usize {
+        transferSchedule(read map, mut f, i, end, mut stats);
+        i = i + 1usize;
+    }
+    var base: u64 = cpuTicks() - t;
+    t = cpuTicks();
+    indexParking(read map, mut f, permanent);
+    scanSchedule(systemAt(read map, 1usize), mut f, mut stats);
+    var extra: u64 = cpuTicks() - t;
+    expect(
+        stats.staticPairs == 16u64 && stats.ordinary > 0u64,
+        "Mixed schedule lost crossing pairs"
+    );
+    if mode != scheduleOnly {
+        expect(
+            stats.totals.events == 32u64 && stats.adjacent == 0u64 && stats.totals.searches == stats.ordinary + stats.staticPairs,
+            "Check all mixed pairs through the first 600 s"
+        );
+        if mode == wholeDomain {
+            textPart("domain");
+        } else if mode == radialBand {
+            textPart("radial");
+        } else {
+            textPart("relative");
+        }
+        field(base);
+        field(extra);
+        field(stats.totals.searches);
+        field(stats.totals.samples);
+        field(stats.totals.events);
+        line("");
+        return;
+    }
+    textPart("mixed");
+    field(horizon);
+    field(stats.evaluations);
+    field((stats.count - stats.overlaps) as u64);
+    field(stats.staticPairs);
+    field(stats.ordinary);
+    field(stats.adjacent);
+    field(base);
+    field(extra);
+    line("");
+}

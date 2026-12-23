@@ -139,7 +139,7 @@ smoke: all
 
 clean:
 	if test -L build/controllers; then unlink build/controllers; fi
-	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
+	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all
@@ -187,3 +187,12 @@ build/forecast-tests: $(FORECAST) $(FORECAST_DRIVER) $(wildcard tests/forecast/*
 test-forecast: build/forecast build/forecast-tests
 	./build/forecast-tests
 	./build/forecast-tests --single-worker
+
+.PHONY: bench-forecast
+FLEET := $(filter-out benchmarks/fleet/storage.crs,$(wildcard benchmarks/fleet/*.crs))
+
+build/fleet-bench: $(FORECAST) $(FORECAST_DRIVER) $(FLEET) benchmarks/fleet/storage.crs Makefile | crust-toolchain
+	$(CRUST) --fleet -o $@ $(FORECAST_LIBS) $(FORECAST) $(FLEET)
+
+bench-forecast: build/fleet-bench
+	./build/fleet-bench --single-worker

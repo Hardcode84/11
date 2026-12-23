@@ -1,0 +1,158 @@
+const bodyEntry: u32 = 131072u32;
+const bodyExit: u32 = 262144u32;
+extern fn inverseTanh(x: f64) -> f64 foreign(scalar) = "atanh";
+
+fn bodyRelative(w: read PlanetarySystem, index: usize, t: Epoch, y: State) -> State {
+    var p: PathState = primaryPath(read w, index, moment(t));
+    return motionState(sub(y.pos, p.pos), sub(y.vel, p.vel));
+}
+fn inward(
+    w: read PlanetarySystem,
+    forces: read Forces,
+    t: Epoch,
+    y: State,
+    p: PathState,
+    d: Vec
+) -> bool {
+    var v: Vec = sub(y.vel, p.vel);
+    var rate: f64 = inner(d, v);
+    if rate != 0f64 {
+        return rate < 0f64;
+    }
+    var acc: Vec = sub(systemFlow(read w, read forces, t, 0f64, y).vel, p.acc);
+    return inner(v, v) + inner(d, acc) <= 0f64;
+}
+fn bodyDomain(w: read PlanetarySystem, forces: read Forces, t: Epoch, y: State) -> usize {
+    var i: usize = moonCount(read w) + 1usize;
+    var origin: PathState = restPath();
+    while i > 0usize {
+        i = i - 1usize;
+        var body: OrbitBody = bodyAt(read w, i);
+        var p: PathState = nextBody(mut origin, read body, moment(t));
+        var d: Vec = sub(y.pos, p.pos);
+        var r: f64 = mag(d);
+        if r < body.innerRadius || (
+            r == body.innerRadius && inward(read w, read forces, t, y, p, d)
+        ) {
+            return i;
+        }
+    }
+    return moonCount(read w) + 1usize;
+}
+// The requested radius is in units of the initial separation. A negative
+// result means the indicated crossing is absent on the forward branch.
+fn radialAnomaly(a: read Conic, s: f64, outward: bool) -> f64 {
+    var k: f64 = 2f64 - a.alpha * (1f64 + s);
+    var disc: f64 = fused(k, s - 1f64, sq(a.radial));
+    if disc < 0f64 || (disc == 0f64 && outward) {
+        return -1f64;
+    }
+    var rate: f64 = sqrt64(disc);
+    if !outward {
+        rate = -rate;
+    }
+    var num: f64 = rate - a.radial;
+    var den: f64 = k;
+    if rate == 0f64 || rate * a.radial > 0f64 {
+        num = s - 1f64;
+        den = rate + a.radial;
+    }
+    if a.alpha > 0f64 {
+        var scale: f64 = sqrt64(a.alpha);
+        if den < 0f64 {
+            den = -den;
+            num = -num;
+        }
+        var angle: f64 = 2f64 * atan2_64(scale * num, den);
+        if angle <= 0f64 {
+            angle = angle + fullCircle;
+        }
+        return angle / scale;
+    }
+    var q: f64 = num / den;
+    if q <= 0f64 {
+        return -1f64;
+    }
+    if a.alpha == 0f64 {
+        return 2f64 * q;
+    }
+    var scale: f64 = sqrt64(-a.alpha);
+    if q * scale >= 1f64 {
+        return -1f64;
+    }
+    return 2f64 * inverseTanh(q * scale) / scale;
+}
+record Passage {
+    end: Boundary;
+    anomaly: f64;
+}
+fn localPassage(a: read Conic, b: OrbitBody, index: usize) -> Result!(Passage, Problem) {
+    var impact: f64 = radialAnomaly(read a, b.surface / a.radius, false);
+    var escape: f64 = radialAnomaly(read a, b.innerRadius / a.radius, true);
+    var x: f64 = escape;
+    var kind: u32 = bodyExit;
+    if impact > 0f64 && (escape < 0f64 || impact < escape) {
+        kind = planetSurface;
+        if index > 0usize {
+            kind = moonSurface;
+        }
+        x = impact;
+    }
+    if x < 0f64 && a.alpha > 0f64 {
+        return ok!(Passage, Problem)(
+            make Passage {
+                end: boundary(instant(forever), noChange),
+                anomaly: -1f64
+            }
+        );
+    }
+    var h: f64 = conicTime(read a, x, conicTerms(a.alpha, x));
+    var ticks: f64 = ceiling(
+        h * a.radius / a.speed * lengthUnit / velocityUnit() * ticksPerSecond as f64
+    );
+    if!(x > 0f64 && ticks > 0f64 && finite(ticks)) {
+        return err!(Passage, Problem)(problem("Cannot resolve the next local conic crossing"));
+    }
+    var end: Boundary = boundary(instant(forever), noChange);
+    if ticks < (forever - a.start.ticks) as f64 {
+        end = boundary(instant(a.start.ticks + ticks as u64), kind);
+    }
+    end.body = index;
+    return ok!(Passage, Problem)(
+        make Passage {
+            end: end,
+            anomaly: x
+        }
+    );
+}
+fn advanceLocal(w: read PlanetarySystem, c: mut SolarCursor, limit: Epoch) -> Result!(
+    Batch,
+    Problem
+) {
+    var index: usize = c.coast.host;
+    if c.anomaly == 0f64 {
+        let value(pass) = localPassage(read c.arc, bodyAt(read w, index), index) else error(e) {
+            return err!(Batch, Problem)(move e);
+        }
+        c.coast.end = pass.end;
+        c.anomaly = pass.anomaly;
+    }
+    var t: Epoch = earlier(limit, c.coast.end.time);
+    if c.anomaly < 0f64 {
+        let value(state) = parkedState(read w, index, read c.coast.step, t) else error(e) {
+            return err!(Batch, Problem)(move e);
+        }
+        c.relative = state;
+    } else {
+        var d: State = conicSample(
+            read c.arc,
+            c.anomaly,
+            conicDuration(read c.arc, t)
+        );
+        var p: PathState = primaryPath(read w, index, moment(t));
+        c.relative = motionState(add(d.pos, p.pos), add(d.vel, p.vel));
+    }
+    c.through = t;
+    c.absoluteState = stellarState(read c.coast.forces.zone, t, c.relative);
+    return ok!(Batch, Problem)(publishCoast(mut c.coast, t));
+}

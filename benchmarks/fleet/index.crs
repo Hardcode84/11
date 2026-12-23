@@ -1,0 +1,206 @@
+const reachMeters: f64 = 10f64;
+record Band {
+    slot: usize;
+    overlap: bool;
+    zone: usize;
+    host: usize;
+    low: f64;
+    high: f64;
+    id: usize;
+    start: Epoch;
+    finish: Epoch;
+}
+record Row {
+    arc: Ellipse;
+    normal: Vec;
+    eccentric: Vec;
+    latus: f64;
+    acc: f64;
+}
+fn projected(arc: Ellipse, mu: f64) -> Row {
+    var y: State = arc.initial;
+    var h: Vec = wedge(y.pos, y.vel);
+    var e: Vec = sub(mul(wedge(y.vel, h), 1f64 / mu), mul(y.pos, 1f64 / arc.r));
+    return make Row {
+        arc: arc,
+        normal: mul(h, 1f64 / mag(h)),
+        eccentric: e,
+        latus: inner(h, h) / mu,
+        acc: mu / sq(minimumRadius(read arc))
+    };
+}
+fn disjoint(a: read Row, b: read Row) -> bool {
+    var node: Vec = wedge(a.normal, b.normal);
+    var sine: f64 = mag(node);
+    if sine * minimumRadius(read a.arc) <= 2f64 * reachMeters || sine * minimumRadius(
+        read b.arc
+    ) <= 2f64 * reachMeters {
+        return false;
+    }
+    var delta: Vec = sub(mul(b.eccentric, a.latus), mul(a.eccentric, b.latus));
+    var gap: f64 = absolute(
+        absolute(a.latus - b.latus) * sine - absolute(inner(delta, node))
+    );
+    var e: f64 = a.arc.eccentricity;
+    var f: f64 = b.arc.eccentricity;
+    var margin: f64 = (1f64 + e) * (1f64 + f) * sine + 2f64 * (
+        a.latus * f / minimumRadius(read b.arc) + b.latus * e / minimumRadius(read a.arc)
+    );
+    return gap > reachMeters * margin + 1e-6f64;
+}
+fn beforeBand(a: Band, b: Band) -> bool {
+    if a.zone != b.zone {
+        return a.zone < b.zone;
+    }
+    if a.host != b.host {
+        return a.host < b.host;
+    }
+    return a.low < b.low;
+}
+fn sift(f: mut Fleet, i: usize, n: usize) -> unit {
+    var item: Band = bandAt(read f, i);
+    while i * 2usize + 1usize < n {
+        var j: usize = i * 2usize + 1usize;
+        if j + 1usize < n && beforeBand(bandAt(read f, j), bandAt(read f, j + 1usize)) {
+            j = j + 1usize;
+        }
+        var larger: Band = bandAt(read f, j);
+        if !beforeBand(item, larger) {
+            break;
+        }
+        putBand(mut f, i, larger);
+        i = j;
+    }
+    putBand(mut f, i, item);
+}
+fn orderBands(f: mut Fleet, n: usize) -> unit {
+    var i: usize = n / 2usize;
+    while i > 0usize {
+        i = i - 1usize;
+        sift(mut f, i, n);
+    }
+    while n > 1usize {
+        n = n - 1usize;
+        var tail: Band = bandAt(read f, n);
+        var root: Band = bandAt(read f, 0usize);
+        putBand(mut f, n, root);
+        putBand(mut f, 0usize, tail);
+        sift(mut f, 0usize, n);
+    }
+}
+record Totals {
+    bands: u64;
+    searches: u64;
+    samples: u64;
+    events: u64;
+    first: Epoch;
+    last: Epoch;
+}
+fn totals() -> Totals {
+    return make Totals {
+        bands: 0u64,
+        searches: 0u64,
+        samples: 0u64,
+        events: 0u64,
+        first: instant(forever),
+        last: instant(0u64)
+    };
+}
+fn openPair(a: read Row, b: read Row) -> Cursor {
+    var start: Epoch = instant(0u64);
+    var clear: Boundary = boundary(instant(forever), noChange);
+    var p: Pair = make Pair {
+        start: start,
+        threshold: reachMeters,
+        acceleration: a.acc + b.acc,
+        a: make Track {
+            start: start,
+            arc: a.arc,
+            end: clear
+        },
+        b: make Track {
+            start: start,
+            arc: b.arc,
+            end: clear
+        }
+    };
+    return forecast(read p);
+}
+fn scanEvents(c: mut Cursor, end: Epoch, stats: mut Totals) -> unit {
+    var initial: u64 = c.stats.samples;
+    while true {
+        let value(batch) = nextBatch(mut c, end) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        if batch.status == reached {
+            break;
+        }
+        if batch.status == batchEvents {
+            stats.events = stats.events + 1u64;
+            stats.first = earlier(stats.first, batch.time);
+            if batch.time.ticks > stats.last.ticks {
+                stats.last = batch.time;
+            }
+        }
+    }
+    stats.samples = stats.samples + c.stats.samples - initial;
+    stats.searches = stats.searches + 1u64;
+}
+fn candidate(a: Band, b: Band) -> bool {
+    return a.zone == b.zone && a.host == b.host && b.low <= a.high + reachMeters + 1e-6f64;
+}
+fn selectPairs(f: mut Fleet, n: usize, stats: mut Totals) -> unit {
+    orderBands(mut f, n);
+    var i: usize = 0usize;
+    while i < n {
+        var a: Band = bandAt(read f, i);
+        var j: usize = i + 1usize;
+        while j < n {
+            var b: Band = bandAt(read f, j);
+            if !candidate(a, b) {
+                break;
+            }
+            j = j + 1usize;
+            stats.bands = stats.bands + 1u64;
+            if disjoint(fleetRow(read f, a.id), fleetRow(read f, b.id)) {
+                continue;
+            }
+            var c: Cursor = openPair(fleetRow(read f, a.id), fleetRow(read f, b.id));
+            let value(count) = retainPair(mut f, c) else error(issue) {
+                diagnose(read issue);
+                trap;
+            }
+        }
+        i = i + 1usize;
+    }
+}
+fn referenceSearch(f: read Fleet, n: usize, end: Epoch) -> Totals {
+    var stats: Totals = totals();
+    var i: usize = 0usize;
+    while i < n {
+        var a: Band = bandAt(read f, i);
+        var j: usize = i + 1usize;
+        while j < n {
+            var b: Band = bandAt(read f, j);
+            j = j + 1usize;
+            if a.zone != b.zone || a.host != b.host {
+                continue;
+            }
+            var c: Cursor = openPair(fleetRow(read f, a.id), fleetRow(read f, b.id));
+            var count: u64 = stats.events;
+            scanEvents(mut c, end, mut stats);
+            if count != stats.events {
+                expect(
+                    candidate(a, b) && !disjoint(
+                        fleetRow(read f, a.id),
+                        fleetRow(read f, b.id)
+                    ),
+                    "Discarded a real encounter"
+                );
+            }
+        }
+        i = i + 1usize;
+    }
+    return stats;
+}

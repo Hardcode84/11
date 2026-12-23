@@ -3,7 +3,8 @@ record SolarCursor {
     command: usize;
     mass: f64;
     parked: bool;
-    host: usize;
+    eventBody: usize;
+    anomaly: f64;
     evaluations: u64;
     planet: usize;
     coast: CoastCursor;
@@ -34,15 +35,15 @@ fn startFlight(map: read StarMap, plan: read FlightPlan) -> SolarCursor {
     if end.kind == starSurface {
         anchor.pos = vec(zone.edge, 0f64, 0f64);
     }
-    var host: usize = parkingBody(read map, seed.zone, read w, seed.time, y);
-    return make SolarCursor {
+    var c: SolarCursor = make SolarCursor {
         zone: seed.zone,
         planet: seed.zone,
         coast: regionCursor(read m, zone, end),
         command: 0usize,
         mass: seed.mass,
-        parked: host <= moonCount(read w),
-        host: host,
+        parked: false,
+        eventBody: 0usize,
+        anomaly: 0f64,
         evaluations: 0u64,
         through: seed.time,
         absoluteState: absoluteY,
@@ -51,6 +52,39 @@ fn startFlight(map: read StarMap, plan: read FlightPlan) -> SolarCursor {
         checked: boundary(seed.time, noChange),
         ended: false
     };
+    if end.kind == noChange {
+        selectDomain(read map, read w, mut c, y, noChange);
+    }
+    return c;
+}
+fn selectDomain(
+    map: read StarMap,
+    w: read PlanetarySystem,
+    c: mut SolarCursor,
+    y: State,
+    transition: u32
+) -> unit {
+    c.anomaly = 0f64;
+    c.parked = false;
+    var coast: bool = c.coast.forces.engine.finish.ticks == 0u64;
+    if c.zone == 0usize {
+        c.parked = coast && stellarParking(read map, y);
+        return;
+    }
+    var index: usize = bodyDomain(read w, read c.coast.forces, c.through, y);
+    if (transition & (bodyEntry | impulseEvent)) == bodyEntry {
+        index = c.eventBody;
+    }
+    if (transition & (bodyExit | impulseEvent)) == bodyExit {
+        index = moonCount(read w) + 1usize;
+    }
+    c.coast.host = index;
+    if coast && index <= moonCount(read w) {
+        var b: OrbitBody = bodyAt(read w, index);
+        var d: State = bodyRelative(read w, index, c.through, y);
+        c.parked = canPark(b, d);
+        c.arc = conic(b.mass, c.through, d);
+    }
 }
 fn advanceCruise(map: read StarMap, c: mut SolarCursor, deadline: Epoch) -> Result!(
     Batch,
@@ -96,7 +130,9 @@ fn advancePath(map: read StarMap, c: mut SolarCursor, limit: Epoch) -> Result!(B
         return ok!(Batch, Problem)(publishCoast(mut c.coast, c.through));
     }
     if c.parked {
-        let value(state) = parkedState(read w, c.host, read c.coast.step, limit) else error(e) {
+        let value(state) = parkedState(read w, c.coast.host, read c.coast.step, limit) else error(
+            e
+        ) {
             return err!(Batch, Problem)(move e);
         }
         c.relative = state;
@@ -110,6 +146,9 @@ fn advancePath(map: read StarMap, c: mut SolarCursor, limit: Epoch) -> Result!(B
                 earliest: limit
             }
         );
+    }
+    if c.zone != 0usize && c.coast.host <= moonCount(read w) && c.coast.forces.engine.finish.ticks == 0u64 {
+        return advanceLocal(read w, mut c, limit);
     }
     var before: u64 = c.coast.stats.evaluations;
     var batch: Batch = make Batch {
@@ -138,7 +177,7 @@ fn advancePath(map: read StarMap, c: mut SolarCursor, limit: Epoch) -> Result!(B
     c.through = batch.time;
     return ok!(Batch, Problem)(batch);
 }
-fn restartFlight(map: read StarMap, c: mut SolarCursor, engine: Maneuver) -> unit {
+fn restartFlight(map: read StarMap, c: mut SolarCursor, engine: Maneuver, transition: u32) -> unit {
     var r: Region = regionAt(read map, c.zone);
     var w: read PlanetarySystem = systemAt(read map, c.zone);
     var y: State = c.relative;
@@ -150,14 +189,12 @@ fn restartFlight(map: read StarMap, c: mut SolarCursor, engine: Maneuver) -> uni
     var m: CoastMission = inertialCoast(read w, c.through, y);
     c.coast = regionCursor(read m, r, boundary(instant(forever), noChange));
     c.coast.forces.engine = engine;
-    c.parked = false;
-    if engine.finish.ticks == 0u64 {
-        c.host = parkingBody(read map, c.zone, read w, c.through, y);
-        c.parked = c.host <= moonCount(read w);
-    }
+    selectDomain(read map, read w, mut c, y, transition);
 }
 fn changeRegion(map: read StarMap, c: mut SolarCursor, b: Batch) -> unit {
-    if b.changes == systemEntry {
+    if b.changes == bodyEntry || b.changes == bodyExit {
+        c.eventBody = c.coast.end.body;
+    } else if b.changes == systemEntry {
         var index: usize = c.checked.body;
         if c.coast.ended {
             index = c.coast.end.body;
@@ -239,7 +276,7 @@ fn nextSolar(map: read StarMap, plan: read FlightPlan, c: mut SolarCursor, deadl
     if !c.ended {
         applyCommands(read map, read plan, mut c, mut b, mut engine);
         if b.changes != noChange {
-            restartFlight(read map, mut c, engine);
+            restartFlight(read map, mut c, engine, b.changes);
             b.status = batchEvents;
         }
     }

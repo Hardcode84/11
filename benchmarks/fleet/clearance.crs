@@ -1,0 +1,156 @@
+fn relativePoint(w: read PlanetarySystem, f: read Fleet, k: usize, t: Epoch) -> Vec {
+    if k < permanent {
+        return sample(read fleetRow(read f, k).arc, elapsed(instant(0u64), t)).pos;
+    }
+    var c: read SolarCursor = flightAt(read f, k);
+    if c.coast.forces.engine.finish.ticks != 0u64 {
+        return asSI(
+            bodyRelative(read w, 0usize, t, interpolate(read c.coast.step, t))
+        ).pos;
+    }
+    return asSI(conicSample(read c.arc, c.anomaly, conicDuration(read c.arc, t))).pos;
+}
+fn segmentLimit(w: read PlanetarySystem, f: read Fleet, k: usize) -> f64 {
+    if k < permanent {
+        return fleetRow(read f, k).acc;
+    }
+    var c: read SolarCursor = flightAt(read f, k);
+    if c.coast.forces.engine.finish.ticks != 0u64 {
+        var path: PathState = primaryPath(read w, 0usize, moment(c.coast.step.start));
+        return (curveAcceleration(read c.coast.step) + path.bound) * sq(velocityUnit()) / lengthUnit;
+    }
+    var b: OrbitBody = bodyAt(read w, 0usize);
+    return b.mass / sq(b.surface) * sq(velocityUnit()) / lengthUnit;
+}
+fn chordDistance(p: Vec, q: Vec) -> f64 {
+    var d: Vec = sub(q, p);
+    var f: f64 = 0f64;
+    if inner(d, d) > 0f64 {
+        f = -inner(p, d) / inner(d, d);
+    }
+    if f < 0f64 {
+        f = 0f64;
+    }
+    if f > 1f64 {
+        f = 1f64;
+    }
+    return mag(add(p, mul(d, f)));
+}
+
+fn refineBands(w: read PlanetarySystem, f: mut Fleet, n: usize) -> unit {
+    var i: usize = permanent;
+    while i < n {
+        var a: Band = bandAt(read f, i);
+        i = i + 1usize;
+        if a.overlap {
+            continue;
+        }
+        var p: Vec = relativePoint(read w, read f, a.slot, a.start);
+        var q: Vec = relativePoint(read w, read f, a.slot, a.finish);
+        var c: read SolarCursor = flightAt(read f, a.slot);
+        if c.coast.forces.engine.finish.ticks != 0u64 {
+            var gap: f64 = segmentLimit(read w, read f, a.slot) * sq(
+                seconds(elapsed(a.start, a.finish))
+            ) / 8f64;
+            a.low = chordDistance(p, q) - gap;
+            a.high = mag(p) + gap;
+            if mag(q) > mag(p) {
+                a.high = mag(q) + gap;
+            }
+        } else {
+            expect(
+                c.arc.alpha <= 0f64 && c.arc.radial > 0f64,
+                "Require an outbound unbound transfer"
+            );
+            a.low = mag(p);
+            a.high = mag(q);
+        }
+        putBand(mut f, i - 1usize, a);
+    }
+}
+record Clearance {
+    a: usize;
+    b: usize;
+    acc: f64;
+    slope: f64;
+}
+fn gapAt(
+    w: read PlanetarySystem,
+    f: read Fleet,
+    test: Clearance,
+    t: Epoch,
+    stats: mut Totals
+) -> Vec {
+    stats.samples = stats.samples + 2u64;
+    return sub(
+        relativePoint(read w, read f, test.a, t),
+        relativePoint(read w, read f, test.b, t)
+    );
+}
+fn checkChord(
+    w: read PlanetarySystem,
+    f: read Fleet,
+    test: Clearance,
+    left: Epoch,
+    right: Epoch,
+    p: Vec,
+    q: Vec,
+    stats: mut Totals
+) -> unit {
+    var dt: f64 = sq(seconds(elapsed(left, right))) / 8f64;
+    var bound: f64 = test.acc * dt;
+    var k: f64 = test.slope * dt;
+    if k > 0f64 && k < 1f64 {
+        var far: f64 = mag(p);
+        if mag(q) > far {
+            far = mag(q);
+        }
+        var estimate: f64 = far * k / (1f64 - k);
+        if estimate < bound {
+            bound = estimate;
+        }
+    }
+    if chordDistance(p, q) > reachMeters + bound + 1e-6f64 {
+        return;
+    }
+    expect(
+        right.ticks - left.ticks > 1u64,
+        "Transfer clearance unresolved at clock precision"
+    );
+    var mid: Epoch = instant(left.ticks + (right.ticks - left.ticks) / 2u64);
+    var m: Vec = gapAt(read w, read f, test, mid, mut stats);
+    checkChord(read w, read f, test, left, mid, p, m, mut stats);
+    checkChord(read w, read f, test, mid, right, m, q, mut stats);
+}
+fn proveClear(
+    w: read PlanetarySystem,
+    f: read Fleet,
+    a: Band,
+    b: Band,
+    stats: mut Totals,
+    tight: bool
+) -> unit {
+    var left: Epoch = a.start;
+    if b.start.ticks > left.ticks {
+        left = b.start;
+    }
+    var end: Epoch = earlier(a.finish, b.finish);
+    var acc: f64 = segmentLimit(read w, read f, a.slot) + segmentLimit(read w, read f, b.slot);
+    var test: Clearance = make Clearance {
+        a: a.slot,
+        b: b.slot,
+        acc: acc,
+        slope: 0f64
+    };
+    if tight && flightAt(read f, a.slot).coast.forces.engine.finish.ticks == 0u64 && flightAt(
+        read f,
+        b.slot
+    ).coast.forces.engine.finish.ticks == 0u64 {
+        var r: f64 = a.low - 1e-6f64;
+        test.slope = 2f64 * bodyAt(read w, 0usize).mass * massUnit / (r * sq(r));
+    }
+    stats.searches = stats.searches + 1u64;
+    var p: Vec = gapAt(read w, read f, test, left, mut stats);
+    var q: Vec = gapAt(read w, read f, test, end, mut stats);
+    checkChord(read w, read f, test, left, end, p, q, mut stats);
+}

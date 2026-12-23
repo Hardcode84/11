@@ -215,11 +215,30 @@ Surface contact ends the path. At a region crossing, keep the same stellar posit
 | A local orbit passes the parking test | Sample the relative Kepler ellipse from its original epoch. Add the prescribed position and velocity of the central body. |
 | A stellar ellipse clears the star and the radial ranges of all planetary regions | Sample the stellar ellipse directly from its original epoch. |
 | Other stellar coasts | Use the universal anomaly and search for the first crossing of any region or the star. |
-| Other local coasts | Use DOP853 with the moving body paths. |
+| Temporary coast inside an inner sphere | Solve for the first surface contact or exit on a body-relative conic. |
+| Other local coasts | Use DOP853 with the moving body paths. Check the first entry into an inner sphere. |
 
 Test parking at the initial state and after each command or change of region. Use the supplied spherical surface for the hazard radius. Require a negative value of `P` with a margin of 10⁻¹² times the sum of the absolute terms. For stellar parking, check the star and the closest radial limit of each region. If the current radius lies in a planetary range, use the stellar crossing search. The margin is a numerical guard for this experiment. It gives no bound on phase error over many revolutions.
 
 The [flight plan tests](../tests/forecast/plans.crs) use five planets with zero through four moons. Check a polar orbit about the fourth moon at 3 billion seconds. Require zero numerical force evaluations. Check a two-burn sequence against a separate integration with a maximum step of 1 s. Check both directions of a region crossing during a four-second burn. At these crossings the vessel stays within 4 km of the outer limit. The radial weight there rounds to zero. Use a stellar integration with thrust for the reference. Repeat with an observation one clock unit before the crossing.
+
+#### Body boundaries
+
+Read the spatial domain before each call to `nextSolar`. A zero value of `zone` identifies stellar space. For other values, use the system number and `coast.host` together. Host 0 is the planet. Hosts 1 through `moonCount` are moons. The next number identifies the space between the inner spheres and the system boundary.
+
+At `bodyEntry` or `bodyExit`, read `eventBody` for the sphere number. The new domain applies to the next interval. Keep the system frame at both crossings. A craft under thrust and a coasting craft can occupy the same domain. A command can change the calculation method within one domain. Keep a separate interval for each method. Join consecutive partial results up to the next event or deadline.
+
+For a local coast, use the initial body distance as the unit of length. Use the circular speed at that distance as the unit of speed. Let β be the initial radial speed. Set α to 2 minus the square of the initial speed. Let s be the target radius. For universal anomaly x, use the following variable q.
+
+| Condition | q |
+| --- | --- |
+| α > 0 | tan(√α x / 2) / √α |
+| α = 0 | x / 2 |
+| α < 0 | tanh(√(−α) x / 2) / √(−α) |
+
+Solve `(2 − α(1 + s)) q² + 2β q + 1 − s = 0`. Use the inward root for surface contact. Use the outward root for exit. A tangent at the surface counts as contact. A tangent at the outer limit of a local conic keeps the same domain. Select the first positive anomaly. Convert the result to time and round up to a clock unit. Keep this limit across observation requests. An impulse or ignition ends the arc.
+
+The [local tests](../tests/forecast/domains.crs) compare intermediate and final states with the numerical coast. They include radial motion, both sides of escape speed, zero binding energy, tangency and ignition at exit. The separate `--state` and `--lagrange` tests retain numerical integration through the inner spheres.
 
 ### Solar system experiment
 
@@ -231,7 +250,7 @@ Use prescribed circular paths for this test. Store the bodies, their parent fram
 
 | Distance from the center of a pair | Motion during coast |
 | --- | --- |
-| Through 18,000 km | Use a direct conic for a parking orbit. Integrate other local motion, including flight near L1 through L5. |
+| Through 18,000 km | Use a direct conic inside each inner sphere. Integrate other local motion, including flight near L1 through L5. |
 | 18,000 to 60,000 km | Integrate the gradient of the full transition potential. Include the derivative of the radial weight and the stellar tide correction. |
 | Outside all regions | Follow a stellar conic. Search for entry into every region that the ship can reach. |
 
@@ -269,10 +288,73 @@ For each case, use the binary64 initial values as exact inputs. Solve Kepler’s
 
 At this distance, roundoff in the two stellar positions can exceed the motion in one clock unit. The calculated distance crosses the threshold several times during a steady approach. The deadline changes the initial search interval. Use search intervals fixed to the trajectory epoch and retain unfinished work across requests. Bound the numerical error separately from the clock resolution. Refine uncertain crossings with more precise relative states. If the order remains uncertain, report the interval and stop before it. Require the correct first event for both requests before using this search for warp.
 
+#### Local coast cost
+
+Use the five cutoff times above and the inclined flight. The control at revision `36f6a8f` integrates temporary local coasts. Count force evaluations through contact or the second system exit.
+
+| Cutoff | Control | Direct local conic |
+| --- | ---: | ---: |
+| −2 ticks | 9,960 | 9,048 |
+| −1 tick | 9,948 | 9,000 |
+| 84 s | 17,972 | 16,584 |
+| +1 tick | 13,400 | 12,968 |
+| +2 ticks | 9,400 | 8,968 |
+| 84.9 s with two moons | 15,392 | 14,468 |
+
+With cutoff at 84 s, the vessel leaves the inner sphere at 776.874214 s. Both events give 72 force evaluations. The vessel enters the destination inner sphere at 2,421,347.189944 s. It leaves at 2,422,724.274779 s. Both events give 9,304 evaluations. The transition regions still require integration.
+
+#### Fleet experiment
+
+Run `make bench-forecast`. The [Crust experiment](../benchmarks/fleet/run.crs) uses the standalone forecast. It measures CPU time for one worker. The tables give medians for seven runs on one logical CPU of a Threadripper PRO 7995WX. Discard one initial run. Use the same binary for each comparison. The measurements exclude fixture generation, rendering and game physics.
+
+**Test condition.** Increase the number of craft at a fixed deadline. Compare the extra time for the encounter search with the time for independent flights. Check the same ratio when the deadline increases. If the ratio increases with fleet size, find which count increases faster than the number of flight intervals.
+
+**Parked craft.** Give each craft one orbit through 600 s. Use a distance limit of 10 m. Distribute circular orbits across three planets and their moons. Give one pair per 256 craft opposite velocities on the same circle. For the dense case, use one planet. Vary the radius, eccentricity, phase and orbital plane. Include an inclined crossing at 305.123 s.
+
+Sort by system, body and minimum radius. Stop each scan when the next minimum radius exceeds the current maximum plus the distance limit. For overlapping ranges, check the two directions of the line of intersection of the orbit planes. Keep pairs with nearly parallel planes. Use the two-vessel cursor for each remaining pair. Keep these cursors when the deadline increases to 6,000 s.
+
+For the plane test, use unit normals. Let S be the length of their cross product. Let D be the distance limit. If two positions are within D, each position is within D of the other plane. For minimum orbital radius r, the sine of the angle to the nearest node is at most D/(r S). If either bound is at least 1/2, keep the pair. Otherwise both positions must be near the same node. The distance between each unit direction and that node is at most 2D/(r S). Use this allowance in the polar equation `radius × (1 + eccentricity_vector · direction) = semilatus_rectum`. Reject the pair only if both nodes fail the test. The experiment adds 1 µm for roundoff at these scales.
+
+| Layout | Craft | Overlapping ranges | Pair searches | Events | Independent (µs) | Extra (µs) | Extension independent / extra (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Distributed | 512 | 2 | 2 | 4 | 978 | 184 | 386 / 184 |
+| Distributed | 2,048 | 8 | 8 | 16 | 3,882 | 759 | 1,520 / 524 |
+| Distributed | 8,192 | 32 | 32 | 64 | 15,515 | 3,182 | 6,047 / 1,734 |
+| Dense | 128 | 7,527 | 3 | 2 | 206 | 273 | 106 / 97 |
+| Dense | 256 | 30,087 | 19 | 2 | 412 | 969 | 206 / 256 |
+| Dense | 512 | 121,363 | 112 | 2 | 826 | 3,766 | 415 / 1,242 |
+| Dense | 1,024 | 485,807 | 435 | 2 | 1,649 | 14,642 | 825 / 4,580 |
+
+At 512 craft, repeat the first 600 s for every pair in each domain. Check each pair with an event against both filters. Check the event count and the first and last times. Both controls agree. The distributed control took 23,824 µs for 21,592 pairs. The dense control took 117,712 µs for 130,816 pairs.
+
+The distributed search adds 19 to 21 percent to the first forecast. The sort costs O(N log N) for N orbits. The scan also depends on the number of overlapping ranges. In the dense case, this count increases by a factor of four when N doubles. The plane test reduces the number of time searches. The test itself still runs once for each overlapping pair. Reject this index as a general solution for dense fleets.
+
+**Mixed flight.** Use 464 parked craft, 32 pieces of debris on crossing orbits and 16 transfers. Change the initial inclination and cutoff for each transfer as specified in [the fixture](../benchmarks/fleet/mixed.crs). Use the actual events to delimit each stay in a domain. A pair must have a common time interval. A distance limit of 10 m permits an approach across a boundary. Include each temporary local interval in the surrounding region. Include each general planetary interval in the stellar search. The parked orbits in this test have more than 10 m of clearance from each boundary.
+
+| Deadline (s) | Intervals | Permanent pairs | Other pairs in one domain | Pairs across boundaries | Flight and interval collection (µs) | Index only (µs) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 600 | 528 | 16 | 3,013 | 0 | 1,469 | 200 |
+| 100,000 | 560 | 16 | 3,253 | 240 | 50,134 | 225 |
+| 2,600,000 | 600 | 16 | 3,889 | 540 | 125,112 | 263 |
+
+Count each pair of intervals once. Two craft can contribute several pairs. The two longer runs stop at candidate selection. They give no clearance guarantee.
+
+For the first 600 s, retain each accepted thrust step and the subsequent local conic. Run the pair cursor for the debris. For each transfer pair, bound the distance from the relative path to its chord by `A h² / 8`. A bounds relative acceleration. The interval lasts h seconds. Divide an uncertain interval in half. Stop the test with an error if clearance remains uncertain at one clock unit. This test requires all transfers to clear the other craft. Each run must give 16 debris entries and 16 exits.
+
+| Bounds | Interval pairs checked | State samples in pair searches | Extra CPU time (µs) |
+| --- | ---: | ---: | ---: |
+| Full domain and sum of acceleration limits | 6,197 | 35,102 | 11,620 |
+| Radial range of each step and outbound arc | 1,845 | 17,598 | 8,253 |
+| Radial range and relative gravity | 1,845 | 10,614 | 3,778 |
+
+For two coasts about the same body, let r bound both radii from below. The difference in acceleration is at most `2 μ / r³` times separation. This follows by separating the radial and angular terms in the squared difference. Set `k = 2 μ h² / (8 r³)`. Let F be the larger endpoint separation. The maximum separation is at most F plus the chord error. For k below 1, the error is therefore at most `k F / (1 − k)`. Use the smaller of the two error bounds.
+
+The best of these mixed searches still costs 2.6 times the independent flight calculation. To test a cheaper search, first measure how often several pairs request the same state on a retained step. For dense fleets, measure how many pairs a spatial index can reject before the plane test. Require the same controls before integration.
+
 #### Sequence of tests
 
 1. Start at home exit. Check all moving regions, the star, alarms and commands. Exclude a region only if radial bounds or bounds on the swept path prove clearance. Check for a tangent and for two crossings between clear endpoints. Keep the home region eligible for reentry. Ignore the outward crossing already processed. Change the order of the body records and the number of workers. Require the same first event.
-2. At entry, propagate a point mass through the encounter. Search the full interval of each accepted integration step. End the affected path at the first atmosphere or surface limit. For the study, use spherical surfaces without atmospheres. At outward exit, start a new stellar conic from the actual state. Test an unbound exit and a near-parabolic path. The current elliptic solver rejects unbound states.
+2. At entry, propagate a point mass through the encounter. Search the full interval of each accepted integration step. End the affected path at the first atmosphere or surface limit. For the study, use spherical surfaces without atmospheres. At outward exit, start a new stellar conic from the actual state. Test an unbound exit and a near-parabolic path. Use the single-vessel cursor for unbound motion. The two-ellipse preview requires bound states.
 3. Start in the 200 km home orbit with 6,000 kg. Set the initial angle to −1.9 radians in the rotating axes of the home pair. Apply 52 kN of prograde tangential thrust with an exhaust speed of 3,000 m/s. Repeat the five cutoffs. Require the five results above. Compare each final crossing with a finer numerical control for the same field. Use trial limits of 1 m and 1 ms. Repeat with an inclined trajectory and a correction during cruise. Check that changing the correction preserves the path before the command.
 4. After the single flight passes, run independent vessel forecasts in Crust tasks. Search for close approaches over the common intervals of completed paths. Report entry and exit without applying impulses. Compare one worker with the default pool. Measure force evaluations, trajectory samples, CPU time and peak storage for 512 vessels. Use different orbit shapes. The shared shape in the study permits a special search.
 

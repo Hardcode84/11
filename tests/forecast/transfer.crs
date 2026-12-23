@@ -29,6 +29,68 @@ fn checkHandoff(c: read SolarCursor, map: read StarMap) -> unit {
         "Preserve inertial position and velocity"
     );
 }
+fn arrival(
+    map: read StarMap,
+    plan: read FlightPlan,
+    c: mut SolarCursor,
+    t: Epoch,
+    kind: u32,
+    cutoff: Epoch
+) -> Batch {
+    if kind != systemExit || cutoff.ticks == 84u64 * ticksPerSecond {
+        var index: usize = 0usize;
+        if kind == moonSurface {
+            index = 2usize;
+        }
+        var entry: Batch = solarTo(read map, read plan, mut c, t);
+        expect(
+            entry.changes == bodyEntry && c.eventBody == index && c.coast.host == index,
+            "Enter the destination body domain"
+        );
+        var work: u64 = c.evaluations;
+        var end: Batch = solarTo(read map, read plan, mut c, t);
+        expect(c.evaluations == work, "Cross the destination domain without force steps");
+        if kind != systemExit {
+            return end;
+        }
+        expect(
+            end.changes == bodyExit && c.eventBody == index,
+            "Exit the destination body domain"
+        );
+    }
+    return solarTo(read map, read plan, mut c, t);
+}
+fn checkLocalDeparture(
+    map: read StarMap,
+    plan: read FlightPlan,
+    c: mut SolarCursor,
+    t: Epoch,
+    cutoff: Epoch,
+    leave: f64
+) -> unit {
+    var ignition: Batch = solarTo(read map, read plan, mut c, t);
+    expect(
+        ignition.changes == burnStart && ignition.time.ticks == 0u64,
+        "Start the departure burn"
+    );
+    var burn: Batch = solarTo(read map, read plan, mut c, t);
+    expect(
+        burn.time.ticks == cutoff.ticks && burn.changes == burnCutoff && c.coast.step.finish.ticks == cutoff.ticks,
+        "End thrust at cutoff"
+    );
+    var work: u64 = c.evaluations;
+    var exit: Batch = solarTo(read map, read plan, mut c, t);
+    expect(
+        exit.changes == bodyExit && c.eventBody == 0usize && c.evaluations == work,
+        "Depart from the local conic without force steps"
+    );
+    checkFlightTime(solarTo(read map, read plan, mut c, t), systemExit, leave);
+    expect(
+        c.planet == 1usize && inner(c.relative.pos, c.relative.vel) > 0f64,
+        "Leave home"
+    );
+    checkHandoff(read c, read map);
+}
 fn checkFlight(
     w: read PlanetarySystem,
     cutoff: Epoch,
@@ -50,22 +112,7 @@ fn checkFlight(
     }
     var c: SolarCursor = startFlight(read map, read plan);
     var t: Epoch = atSecond(3000000u64);
-    var ignition: Batch = solarTo(read map, read plan, mut c, t);
-    expect(
-        ignition.changes == burnStart && ignition.time.ticks == 0u64,
-        "Start the departure burn"
-    );
-    var burn: Batch = solarTo(read map, read plan, mut c, t);
-    expect(
-        burn.time.ticks == cutoff.ticks && burn.changes == burnCutoff && c.coast.step.finish.ticks == cutoff.ticks,
-        "End thrust at cutoff"
-    );
-    checkFlightTime(solarTo(read map, read plan, mut c, t), systemExit, leave);
-    expect(
-        c.planet == 1usize && inner(c.relative.pos, c.relative.vel) > 0f64,
-        "Leave home"
-    );
-    checkHandoff(read c, read map);
+    checkLocalDeparture(read map, read plan, mut c, t, cutoff, leave);
     var split: SolarCursor = c;
     var entry: Batch = solarTo(read map, read plan, mut c, t);
     checkFlightTime(entry, systemEntry, arrive);
@@ -85,13 +132,13 @@ fn checkFlight(
         near.status == reached && again.changes == systemEntry && again.time.ticks == entry.time.ticks,
         "Retain entry at an observation boundary"
     );
-    var end: Batch = solarTo(read map, read plan, mut c, t);
+    var end: Batch = arrival(read map, read plan, mut c, t, kind, cutoff);
     checkFlightTime(end, kind, finish);
     expect(
         c.planet == 2usize && mag(sub(asSI(c.relative).pos, position)) < 1f64,
         "Final crossing within 1 m"
     );
-    var repeat: Batch = solarTo(read map, read plan, mut split, t);
+    var repeat: Batch = arrival(read map, read plan, mut split, t, kind, cutoff);
     expect(
         repeat.time.ticks == end.time.ticks && exactlyZero(
             sub(c.absoluteState.pos, split.absoluteState.pos)

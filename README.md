@@ -226,6 +226,10 @@ Use `--transfer cutoff` with a cutoff time in seconds after ignition. The [trans
 
 The first flight hits planet 2. One more tick of thrust at 60 Hz gives a flyby. The last flight hits moon 2 of planet 2. Each line gives time since ignition and the relative state in nonrotating axes. Use the system center for cutoff, entry and exit. Use the body center for surface contact. During stellar cruise the origin is the star.
 
+`BodyEntry` and `BodyExit` mark the inner gravity boundary of a planet (`body=0`) or a moon. A coast inside this boundary uses a direct Kepler solution through the first exit, contact or command. With cutoff at 84 s, check that `evaluations` stays at 72 until `BodyExit` at 776.874 s.
+
+Run `make bench-forecast` to repeat the [fleet experiment](docs/flight-design.md#fleet-experiment). It compares independent forecasts with the extra cost of encounter searches.
+
 ### Define a world and a flight plan
 
 Use `--star` to supply a custom world. Add each planet with its own moons. Then give the initial state, the maneuvers and the observation times. Use SI units and radians. All times are absolute seconds from the world epoch.
