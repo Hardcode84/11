@@ -1,0 +1,122 @@
+fn solarResult(map: read StarMap, plan: read FlightPlan, c: mut SolarCursor, end: Epoch) -> Batch {
+    while true {
+        let value(b) = nextSolar(read map, read plan, mut c, end) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        if b.status != batchPending {
+            return b;
+        }
+    }
+}
+fn previewFlight(
+    map: read StarMap,
+    plan: read FlightPlan,
+    split: mut SolarCursor,
+    i: usize
+) -> unit {
+    var end: Epoch = planLimit(i);
+    var t: u64 = cpuTicks();
+    var direct: SolarCursor = startFlight(read map, read plan);
+    var events: u64 = 0u64;
+    while true {
+        var b: Batch = solarResult(read map, read plan, mut direct, end);
+        if b.status == reached {
+            break;
+        }
+        events = events + 1u64;
+    }
+    var cost: u64 = cpuTicks() - t;
+    t = cpuTicks();
+    var before: u64 = split.evaluations;
+    while solarResult(read map, read plan, mut split, end).status != reached {}
+    var extra: u64 = cpuTicks() - t;
+    expect(
+        direct.evaluations == split.evaluations && exactlyZero(
+            sub(direct.absoluteState.pos, split.absoluteState.pos)
+        ) && exactlyZero(sub(direct.absoluteState.vel, split.absoluteState.vel)),
+        "Extension changed the planned state"
+    );
+    textPart("transfer");
+    field(planDay(i));
+    field(events);
+    field(direct.evaluations);
+    field(split.evaluations - before);
+    field(cost);
+    field(extra);
+    line("");
+}
+fn transferPreview(map: read StarMap) -> unit {
+    var plan: FlightPlan = flightPlan(studyStart(systemAt(read map, 1usize)));
+    requireIndex(studyBurn(mut plan, instant(84u64 * ticksPerSecond)));
+    requireIndex(
+        addImpulse(mut plan, instant(150000u64 * ticksPerSecond), vec(0f64, 0f64, 1f64))
+    );
+    line("plan days events evaluations added_evaluations direct_us extend_us");
+    var split: SolarCursor = startFlight(read map, read plan);
+    var direct: SolarCursor = split;
+    var last: Epoch = planLimit(3usize);
+    var next: Batch = solarResult(read map, read plan, mut direct, last);
+    var check: SolarCursor = split;
+    var i: usize = 0usize;
+    while i < 4usize {
+        previewFlight(read map, read plan, mut split, i);
+        while true {
+            var b: Batch = solarResult(read map, read plan, mut check, planLimit(i));
+            if b.status == reached {
+                expect(
+                    next.status == reached || next.time.ticks > b.time.ticks,
+                    "Missing transfer event"
+                );
+                break;
+            }
+            expect(
+                b.changes == next.changes && b.time.ticks == next.time.ticks,
+                "Extension changed the transfer events"
+            );
+            next = solarResult(read map, read plan, mut direct, last);
+        }
+        i = i + 1usize;
+    }
+}
+fn targetOrbit(r: f64, phase: f64) -> Row {
+    var a: Rotation = rotation(phase);
+    var v: f64 = sqrt64(gravityTest / r);
+    var y: State = motionState(
+        vec(r * a.c, r * a.s, 0f64),
+        vec(-v * a.s, v * a.c, 0f64)
+    );
+    let value(arc) = ellipse(gravityTest, y) else error(issue) {
+        diagnose(read issue);
+        trap;
+    }
+    return projected(arc, gravityTest);
+}
+fn targetPreview() -> unit {
+    var a: Row = targetOrbit(1e6f64, 0f64);
+    var n: f64 = sqrt64(gravityTest / 1000005f64) / 1000005f64;
+    var b: Row = targetOrbit(1000005f64, (a.arc.n - n) * 60f64 * 86400f64);
+    var c: Cursor = openPair(read a, read b);
+    line("target days samples events cumulative_us");
+    var i: usize = 0usize;
+    var total: u64 = 0u64;
+    var stats: Totals = totals();
+    while i < 4usize {
+        var t: u64 = cpuTicks();
+        scanEvents(mut c, planLimit(i), mut stats);
+        total = total + (cpuTicks() - t);
+        textPart("approach");
+        field(planDay(i));
+        field(stats.samples);
+        field(stats.events);
+        field(total);
+        line("");
+        i = i + 1usize;
+    }
+    expect(stats.events == 2u64, "Require one complete encounter");
+    textPart("crossings");
+    field(stats.first.ticks);
+    field(stats.last.ticks);
+    line("");
+    comparePair(c);
+}

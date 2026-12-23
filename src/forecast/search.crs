@@ -34,22 +34,80 @@ fn monotone(rel: State, d: f64, v: f64, h: f64, acc: f64) -> bool {
     var dmax: f64 = d + h * vmax;
     return absolute(inner(rel.pos, rel.vel)) > h * (sq(vmax) + dmax * acc);
 }
-fn sweep(pair: read Pair, start: Epoch, end: Epoch, inside: bool, stats: mut SearchStats) -> Result!(
-    Boundary,
-    Problem
-) {
+fn orbitSpin(a: read Ellipse) -> Vec {
+    return mul(normal(wedge(a.initial.pos, a.initial.vel)), a.n);
+}
+fn residualSpeed(a: read Ellipse) -> f64 {
+    return a.n * a.a * (2f64 * a.eccentricity / (1f64 - a.eccentricity) + 1e-14f64);
+}
+fn rangeRateLimit(a: read Ellipse, b: read Ellipse) -> f64 {
+    var radius: f64 = maximumRadius(read a);
+    if maximumRadius(read b) < radius {
+        radius = maximumRadius(read b);
+    }
+    return mag(sub(orbitSpin(read a), orbitSpin(read b))) * radius + residualSpeed(read a) + residualSpeed(
+        read b
+    );
+}
+fn searchSpan(
+    rel: State,
+    d: f64,
+    v: f64,
+    gap: f64,
+    acc: f64,
+    rate: f64,
+    available: u64
+) -> u64 {
+    var h: f64 = gap / rate;
+    if gap > 0f64 {
+        var inertial: f64 = 2f64 * gap / (v + sqrt64(sq(v) + 2f64 * acc * gap));
+        if inertial > h {
+            h = inertial;
+        }
+    }
+    var turn: f64 = absolute(inner(rel.pos, rel.vel)) / (4f64 * sq(v) + 3f64 * d * acc);
+    if turn > h {
+        h = turn;
+    }
+    var ticks: f64 = 0.99f64 * h * ticksPerSecond as f64;
+    if ticks >= available as f64 {
+        return available;
+    }
+    if!(ticks >= 1f64) {
+        return 1u64;
+    }
+    return ticks as u64;
+}
+fn sweep(
+    pair: read Pair,
+    start: Epoch,
+    end: Epoch,
+    inside: bool,
+    rate: f64,
+    stats: mut SearchStats
+) -> Result!(Boundary, Problem) {
     var rel: State = measured(read pair, start, mut stats);
     var d: f64 = mag(rel.pos);
     var v: f64 = mag(rel.vel);
     var gap: f64 = absolute(d - pair.threshold);
-    var span: u64 = end.ticks - start.ticks;
+    var span: u64 = searchSpan(
+        rel,
+        d,
+        v,
+        gap,
+        pair.acceleration,
+        rate,
+        end.ticks - start.ticks
+    );
     while span > 0u64 {
         stats.intervals = stats.intervals + 1u64;
         var right: Epoch = instant(start.ticks + span);
         var h: f64 = seconds(elapsed(start, right));
-        var reach: f64 = h * (v + 0.5f64 * pair.acceleration * h);
-        if gap > reach || monotone(rel, d, v, h, pair.acceleration) {
-            if gap <= reach && crossed(read pair, right, inside, mut stats) {
+        if gap > h * rate || gap > h * (v + 0.5f64 * pair.acceleration * h) {
+            return ok!(Boundary, Problem)(boundary(right, noChange));
+        }
+        if monotone(rel, d, v, h, pair.acceleration) {
+            if crossed(read pair, right, inside, mut stats) {
                 var kind: u32 = encounterBegin;
                 if inside {
                     kind = encounterEnd;
@@ -64,28 +122,34 @@ fn sweep(pair: read Pair, start: Epoch, end: Epoch, inside: bool, stats: mut Sea
     }
     return err!(Boundary, Problem)(problem("Encounter cannot be resolved at clock precision"));
 }
-fn scanPair(
-    pair: read Pair,
-    from: Epoch,
-    until: Epoch,
-    inside: bool,
-    stats: mut SearchStats
-) -> Result!(Boundary, Problem) {
-    if sameCircles(read pair) {
-        stats.intervals = stats.intervals + 1u64;
-        return circularEncounter(read pair, from, until, inside);
+fn scanPair(c: mut Cursor, until: Epoch) -> Result!(Boundary, Problem) {
+    if sameCircles(read c.pair) {
+        c.stats.intervals = c.stats.intervals + 1u64;
+        return circularEncounter(read c.pair, c.through, until, c.inside);
     }
-    var current: Epoch = from;
+    var stop: Epoch = earlier(
+        earlier(c.pair.a.end.time, c.pair.b.end.time),
+        instant(forever - 1u64)
+    );
     var work: u32 = 0u32;
-    while current.ticks < until.ticks && work < 256u32 {
-        let value(part) = sweep(read pair, current, until, inside, mut stats) else error(e) {
+    while c.checked.kind == noChange && c.checked.time.ticks < until.ticks && work < 256u32 {
+        let value(part) = sweep(
+            read c.pair,
+            c.checked.time,
+            stop,
+            c.inside,
+            c.speedLimit,
+            mut c.stats
+        ) else error(e) {
             return err!(Boundary, Problem)(move e);
         }
-        if part.kind != noChange {
-            return ok!(Boundary, Problem)(part);
-        }
-        current = part.time;
+        c.checked = part;
         work = work + 1u32;
     }
-    return ok!(Boundary, Problem)(boundary(current, noChange));
+    if c.checked.time.ticks > until.ticks {
+        return ok!(Boundary, Problem)(boundary(until, noChange));
+    }
+    var b: Boundary = c.checked;
+    c.checked.kind = noChange;
+    return ok!(Boundary, Problem)(b);
 }

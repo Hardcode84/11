@@ -228,7 +228,7 @@ The first flight hits planet 2. One more tick of thrust at 60 Hz gives a flyby. 
 
 `BodyEntry` and `BodyExit` mark the inner gravity boundary of a planet (`body=0`) or a moon. A coast inside this boundary uses a direct Kepler solution through the first exit, contact or command. With cutoff at 84 s, check that `evaluations` stays at 72 until `BodyExit` at 776.874 s.
 
-Run `make bench-forecast` to repeat the [fleet experiment](docs/flight-design.md#fleet-experiment). It compares independent forecasts with the extra cost of encounter searches.
+Run `make bench-forecast` to repeat the [fleet experiment](docs/flight-design.md#fleet-experiment). It compares independent forecasts with the extra cost of encounter searches. Run `make bench-planning` for the [1, 7, 30 and 90 day forecasts](docs/flight-design.md#maneuver-planning-over-days-and-months).
 
 ### Define a world and a flight plan
 

@@ -1,0 +1,187 @@
+fn planDay(i: usize) -> u64 {
+    var days: [u64; 4] = make [u64; 4] {
+        1u64,
+        7u64,
+        30u64,
+        90u64
+    };
+    return days[i];
+}
+fn planLimit(i: usize) -> Epoch {
+    return instant(planDay(i) * 86400u64 * ticksPerSecond);
+}
+fn pairResult(c: mut Cursor, end: Epoch) -> Batch {
+    while true {
+        let value(b) = nextBatch(mut c, end) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        if b.status != batchPending {
+            return b;
+        }
+    }
+}
+fn comparePair(c: Cursor) -> unit {
+    var direct: Cursor = forecast(read c.pair);
+    var split: Cursor = direct;
+    var i: usize = 0usize;
+    var b: Batch = pairResult(mut direct, planLimit(3usize));
+    while i < 4usize {
+        var a: Batch = pairResult(mut split, planLimit(i));
+        if a.status == reached {
+            expect(
+                b.status == reached || b.time.ticks > a.time.ticks,
+                "Missing event at intermediate deadline"
+            );
+            i = i + 1usize;
+        } else {
+            if b.time.ticks != a.time.ticks {
+                textPart("direct split");
+                field(b.time.ticks);
+                field(a.time.ticks);
+                line("");
+            }
+            expect(
+                b.changes == a.changes && b.time.ticks == a.time.ticks,
+                "Pair event differs after extension"
+            );
+            b = pairResult(mut direct, planLimit(3usize));
+        }
+    }
+    expect(b.status == reached, "Incomplete long request");
+}
+fn firstResult(c: mut Cursor, end: Epoch, interleave: bool) -> Batch {
+    if !interleave {
+        return pairResult(mut c, end);
+    }
+    let value(b) = nextBatch(mut c, end) else error(issue) {
+        diagnose(read issue);
+        trap;
+    }
+    return b;
+}
+fn firstPass(f: mut Fleet, n: usize, interleave: bool) -> unit {
+    clearPairs(mut f);
+    var start: u64 = cpuTicks();
+    var active: Band = bandAt(read f, 0usize);
+    var i: usize = 0usize;
+    while active.id != 0usize {
+        i = i + 1usize;
+        active = bandAt(read f, i);
+    }
+    var end: Epoch = planLimit(3usize);
+
+    var samples: u64 = 0u64;
+    i = 0usize;
+    while i < n {
+        var b: Band = bandAt(read f, i);
+        i = i + 1usize;
+        if b.id == active.id || !candidate(active, b) || !candidate(b, active) {
+            continue;
+        }
+        if disjoint(fleetRow(read f, active.id), fleetRow(read f, b.id)) {
+            continue;
+        }
+        var c: Cursor = openPair(fleetRow(read f, active.id), fleetRow(read f, b.id));
+        requireIndex(retainPair(mut f, c));
+    }
+    var pending: bool = true;
+    while pending {
+        pending = false;
+        i = 0usize;
+        while i < pairCount(read f) {
+            var c: Cursor = copyPair(read f, i);
+            if c.through.ticks < end.ticks {
+                var old: u64 = c.stats.samples;
+                var entry: Batch = firstResult(mut c, end, interleave);
+                samples = samples + c.stats.samples - old;
+                if entry.status == batchPending {
+                    pending = true;
+                } else {
+                    end = earlier(end, entry.time);
+                }
+                replacePair(mut f, i, c);
+            }
+            i = i + 1usize;
+        }
+    }
+    var cost: u64 = cpuTicks() - start;
+    var control: Cursor = openPair(fleetRow(read f, 0usize), fleetRow(read f, 1usize));
+    var hit: Batch = pairResult(mut control, planLimit(3usize));
+    expect(
+        hit.changes == encounterBegin && end.ticks == hit.time.ticks,
+        "Find the first approach to craft zero"
+    );
+    if interleave {
+        textPart("interleaved");
+    } else {
+        textPart("serial");
+    }
+    textPart(" first_pass searches samples us");
+    field(pairCount(read f) as u64);
+    field(samples);
+    field(cost);
+    line("");
+}
+fn planningFleet(map: read StarMap, dense: bool) -> unit {
+    var n: usize = 512usize;
+    let value(data) = fleetData(n) else error(issue) {
+        diagnose(read issue);
+        trap;
+    }
+    var f: Fleet = move data;
+    var i: usize = 0usize;
+    while i < n {
+        seedRow(read map, mut f, i, n, dense, i % 256usize < 2usize);
+        i = i + 1usize;
+    }
+    var stats: Totals = totals();
+    var base: u64 = 0u64;
+    var extra: u64 = 0u64;
+    i = 0usize;
+    while i < 4usize {
+        var end: Epoch = planLimit(i);
+        var t: u64 = cpuTicks();
+        if i == 0usize {
+            independent(read map, mut f, n, end);
+        } else {
+            extendParking(read map, mut f, n, end);
+        }
+        base = base + (cpuTicks() - t);
+        t = cpuTicks();
+        if i == 0usize {
+            indexParking(read map, mut f, n);
+            selectPairs(mut f, n, mut stats);
+        }
+        extendPairs(mut f, end, mut stats);
+        extra = extra + (cpuTicks() - t);
+        if dense {
+            textPart("dense");
+        } else {
+            textPart("spread");
+        }
+        field(planDay(i));
+        field(pairCount(read f) as u64);
+        field(stats.samples);
+        field(stats.events);
+        field(base);
+        field(extra);
+        line("");
+        i = i + 1usize;
+    }
+
+    i = 0usize;
+    while i < pairCount(read f) {
+        comparePair(copyPair(read f, i));
+        i = i + 1usize;
+    }
+    firstPass(mut f, n, false);
+    firstPass(mut f, n, true);
+}
+fn planningRuns(map: read StarMap) -> unit {
+    transferPreview(read map);
+    targetPreview();
+    line("layout days pairs samples events base_us extra_us");
+    planningFleet(read map, false);
+    planningFleet(read map, true);
+}

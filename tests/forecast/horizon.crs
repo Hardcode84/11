@@ -1,0 +1,61 @@
+fn checkLongCircle(pair: read Pair) -> unit {
+    var c: Cursor = forecast(read pair);
+    var end: Epoch = atSecond(7776000u64);
+    var count: u64 = 0u64;
+    while true {
+        var split: Cursor = c;
+        var b: Batch = pullUntilReady(mut c, end);
+        if b.status == reached {
+            break;
+        }
+        var before: Batch = pullUntilReady(mut split, instant(b.time.ticks - 1u64));
+        var onTime: Batch = pullUntilReady(mut split, b.time);
+        expect(
+            before.status == reached && onTime.changes == b.changes && onTime.time.ticks == b.time.ticks,
+            "A clock tick before the circular crossing must preserve the event"
+        );
+        count = count + 1u64;
+    }
+    expect(count == 4950u64, "All circular events through day 90");
+}
+fn checkRendezvous(jobs: read Executor) -> unit {
+    var m: Mission = referenceMission();
+    m.body.mu = 3e12f64;
+    var a: f64 = 1e6f64;
+    var b: f64 = a + 5f64;
+    var va: f64 = sqrt64(m.body.mu / a);
+    var vb: f64 = sqrt64(m.body.mu / b);
+    var rate: f64 = va / a - vb / b;
+    var center: f64 = 60f64 * 86400f64;
+    var angle: Rotation = rotation(rate * center);
+    m.first = planarState(a, 0f64, 0f64, va);
+    m.second = planarState(b * angle.c, b * angle.s, -vb * angle.s, vb * angle.c);
+    var pair: Pair = prepare(read jobs, read m);
+    var end: Epoch = atSecond(7776000u64);
+    var c: Cursor = forecast(read pair);
+    var split: Cursor = c;
+    var entry: Batch = pullUntilReady(mut c, end);
+    var exit: Batch = pullUntilReady(mut c, end);
+    var half: f64 = 2f64 * atan2_64(sqrt64(75f64), sqrt64(4f64 * a * b - 75f64)) / rate;
+    checkFlightTime(entry, encounterBegin, center - half);
+    checkFlightTime(exit, encounterEnd, center + half);
+    var month: Batch = pullUntilReady(mut split, atSecond(2592000u64));
+    expect(
+        month.status == reached && split.stats.samples < 10u64,
+        "Skip the first month of relative drift"
+    );
+    var before: Batch = pullUntilReady(mut split, instant(entry.time.ticks - 1u64));
+    expect(before.status == reached, "The encounter is still ahead");
+    expect(setAlarm(mut split, entry.time).ok, "Set an alarm at the retained entry");
+    var both: Batch = pullUntilReady(mut split, entry.time);
+    var again: Batch = pullUntilReady(mut split, end);
+    expect(
+        both.changes == (alarmEvent | encounterBegin) && again.changes == encounterEnd && again.time.ticks == exit.time.ticks,
+        "The alarm and deadlines preserve the crossing sequence"
+    );
+    var completion: Batch = pullUntilReady(mut split, end);
+    expect(
+        completion.status == reached && split.stats.samples < 1000u64,
+        "No extra encounters or per-orbit stepping"
+    );
+}

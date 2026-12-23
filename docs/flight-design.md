@@ -25,7 +25,7 @@ The clock has 3,000,000,000 units per second. A 60 Hz period has exactly 50,000,
 
 For two circular paths of equal radius, write the relative position as `p cos(nt) + q sin(nt)`. Here p is the initial relative position and q is the initial relative velocity divided by the common angular speed n. The squared separation varies with twice the angular speed. Calculate its minimum, maximum and phase to find both crossings directly. At a single tangent touch, deliver entry and exit together.
 
-For other elliptic pairs, bound relative displacement and the change of the derivative of squared separation. Skip a clear interval. On a monotone interval, isolate a crossing by bisection. Subdivide other intervals in time order. After 256 completed intervals, return partial progress if work remains. If the clock cannot resolve a possible crossing, return an error. This client resumes partial searches immediately.
+For other elliptic pairs, bound the rate of change of distance, relative displacement and the change of the derivative of squared separation. Start each search interval at the end of the last checked interval. Limit it to the earlier end of the two paths. Keep a checked interval or a crossing beyond the request time in the cursor. Skip a clear interval. On a monotone interval, isolate a crossing by bisection. Subdivide other intervals in time order. After 256 completed intervals, return partial progress if work remains. If the clock cannot resolve a possible crossing, return an error. This client resumes partial searches immediately.
 
 The reference command reports entry at 1,570.791326795 s and exit at 1,570.801326795 s. Both endpoints of the one-second control interval are clear. The direct search uses no intermediate trajectory samples. The counters exclude the samples for display. After preparation the cursor and the interval search use fixed storage and allocate no heap memory.
 
@@ -282,11 +282,11 @@ Run `make test-forecast`. The [five coast cases](../tests/forecast/solar.crs) st
 | +1 | 2,255,409.677327 | 2,152.285 km clearance |
 | +2 | 2,251,835.748088 | 4,532.490 km clearance |
 
-For each case, use the binary64 initial values as exact inputs. Solve Kepler’s equation for the change in eccentric anomaly on each path. Find the inward root at 60,000 km and round the time up to a clock unit. Calculations with 45 and 85 decimal digits gave the same five reference times after rounding. Check the duration within 10 ns and the separation within 1 mm. A single request for 2,450,000 s used 114 to 118 trajectory samples per case.
+For each case, use the binary64 initial values as exact inputs. Solve Kepler’s equation for the change in eccentric anomaly on each path. Find the inward root at 60,000 km and round the time up to a clock unit. Calculations with 45 and 85 decimal digits gave the same five reference times after rounding. Check the duration within 10 ns and the separation within 1 mm. In the initial experiment, a single request for 2,450,000 s used 114 to 118 trajectory samples per case.
 
 **Stop condition for event order.** The duration check alone is insufficient. In the +2 case, set an alarm at clock unit 6,755,507,244,262,696 after home exit. The reference entry is at unit 6,755,507,244,262,693 after rounding. With the command line client at revision `bbe7bd1`, use the +2 states, `--stop` and `--alarm 2251835.748087565`. Request 2,450,000 s. The alarm comes first. Insert a request at 2251835.748087564 s. Entry comes first.
 
-At this distance, roundoff in the two stellar positions can exceed the motion in one clock unit. The calculated distance crosses the threshold several times during a steady approach. The deadline changes the initial search interval. Use search intervals fixed to the trajectory epoch and retain unfinished work across requests. Bound the numerical error separately from the clock resolution. Refine uncertain crossings with more precise relative states. If the order remains uncertain, report the interval and stop before it. Require the correct first event for both requests before using this search for warp.
+At this distance, roundoff in the two stellar positions can exceed the motion in one clock unit. The calculated distance crosses the threshold several times during a steady approach. The revised search uses the same intervals for both requests. It gives entry at unit 6,755,507,244,262,690 in both cases. This is three units early. The alarm follows entry in both cases. Bound the numerical error separately from the clock resolution. Refine uncertain crossings with more precise relative states. If the order remains uncertain, report the interval and stop before it. An alarm within the time error of the crossing can still occur in the wrong order.
 
 #### Local coast cost
 
@@ -305,7 +305,7 @@ With cutoff at 84 s, the vessel leaves the inner sphere at 776.874214 s. Both ev
 
 #### Fleet experiment
 
-Run `make bench-forecast`. The [Crust experiment](../benchmarks/fleet/run.crs) uses the standalone forecast. It measures CPU time for one worker. The tables give medians for seven runs on one logical CPU of a Threadripper PRO 7995WX. Discard one initial run. Use the same binary for each comparison. The measurements exclude fixture generation, rendering and game physics.
+Run `make bench-forecast`. The [Crust experiment](../benchmarks/fleet/run.crs) uses the standalone forecast. It measures CPU time for one worker. The tables in this section record the control at revision `cda9b38`. They give medians for seven runs on one logical CPU of a Threadripper PRO 7995WX. Discard one initial run. Use the same binary for each comparison. The measurements exclude fixture generation, rendering and game physics.
 
 **Test condition.** Increase the number of craft at a fixed deadline. Compare the extra time for the encounter search with the time for independent flights. Check the same ratio when the deadline increases. If the ratio increases with fleet size, find which count increases faster than the number of flight intervals.
 
@@ -350,6 +350,42 @@ For the first 600 s, retain each accepted thrust step and the subsequent local c
 For two coasts about the same body, let r bound both radii from below. The difference in acceleration is at most `2 μ / r³` times separation. This follows by separating the radial and angular terms in the squared difference. Set `k = 2 μ h² / (8 r³)`. Let F be the larger endpoint separation. The maximum separation is at most F plus the chord error. For k below 1, the error is therefore at most `k F / (1 − k)`. Use the smaller of the two error bounds.
 
 The best of these mixed searches still costs 2.6 times the independent flight calculation. To test a cheaper search, first measure how often several pairs request the same state on a retained step. For dense fleets, measure how many pairs a spatial index can reject before the plane test. Require the same controls before integration.
+
+#### Maneuver planning over days and months
+
+Run `make bench-planning`. Use one day of 86,400 s. Extend each forecast to days 1, 7, 30 and 90. Compare the time and type of each event with one request to day 90. Use the same CPU and measurement procedure as in the fleet experiment. The [planning experiment](../benchmarks/fleet/planning.crs) uses one worker.
+
+**One planned flight.** Use the 84 s burn. At 150,000 s, add 1 m/s along the stellar z axis. Check that the direct and extended forecasts give identical final positions, velocities and force evaluation counts at each deadline.
+
+| Day | Events so far | Force evaluations added | From start (µs) | From preceding deadline (µs) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3 | 4,904 | 2,908 | 2,882 |
+| 7 | 5 | 288 | 3,086 | 204 |
+| 30 | 9 | 9,152 | 8,765 | 5,631 |
+| 90 | 9 | 0 | 8,705 | 18 |
+
+The destination flyby ends before day 30. The remaining 60 days require stellar boundary checks. They require no numerical integration. These times apply to an unchanged plan. An edit invalidates the path after the changed command.
+
+**One selected target.** Start two craft in the same plane and direction at radii of 1,000,000 and 1,000,005 m. Use μ = 3 × 10¹² m³/s². Set the initial phase difference for conjunction on day 60. Require entry and exit at 10 m. The [test](../tests/forecast/horizon.crs) checks both times against circular motion within 1 ms. It also checks an alarm at entry.
+
+The search at revision `cda9b38` used 354,268 state samples. The initial request interval changed the time of entry by 11 clock units. The revised search used 254 samples and 41 µs through day 90. It used two samples through day 30. Both request sequences gave the same entry and exit times.
+
+Use a rotating frame to bound the rate of change of distance. For each orbit, let a be the semimajor axis, e the eccentricity and n the mean motion. Set the angular velocity vector to n times the unit normal. In this frame the residual speed is at most `2 a n e / (1 − e)`. To obtain this bound, write the position in the orbital plane as `a (cos E − e, √(1 − e²) sin E)`. Use `dE/dt = n / (1 − e cos E)`. The change in angular speed contributes at most `a n e / (1 − e)`. The offset and shape contribute at most `a n (e + 1 − √(1 − e²))`. The latter term is also at most `a n e / (1 − e)`.
+
+Use a common frame for the pair. Add the two residual speed limits. Add the magnitude of the difference in angular velocity vectors times the smaller maximum radius. This permits a long step when the craft have almost the same motion. Keep the inertial acceleration bound and the monotonicity test for other encounters.
+
+**Complete lists of encounters.** Use the same two fleets of 512 parked craft. Build the index once. Retain the pair cursors. The table gives cumulative CPU time for all four requests up to each deadline. The search columns include index construction. The comparison with a separate 90-day request runs outside the timing interval.
+
+| Day | Distributed events | Flight / search (µs) | Dense events | Flight / search (µs) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 254 | 1,011 / 2,714 | 96 | 985 / 11,326 |
+| 7 | 1,760 | 1,404 / 17,937 | 668 | 1,413 / 50,366 |
+| 30 | 7,538 | 1,805 / 76,345 | 2,858 | 1,849 / 196,300 |
+| 90 | 22,610 | 2,200 / 228,920 | 8,574 | 2,269 / 576,668 |
+
+**First encounter of the active craft.** Use the stored orbit data and start new pair searches for craft 0. The first encounter occurs near 305 s. Reduce the deadline of all remaining searches when a candidate gives an earlier time. In the dense fleet, three pairs pass the filters. Processing one pair to completion before the next takes 28,146 samples and 5,241 µs. Calling `nextBatch` once per pair in each round takes 1,078 samples and 225 µs. The distributed case has one candidate and uses 54 samples in both runs. These results depend on the time of the first encounter.
+
+For a maneuver preview, calculate the active flight and the requested target encounters first. Keep a cursor for each candidate. Extend the list when the pilot requests later passes. A complete list of all fleet crossings can cost much more than the displayed path. Only a complete search for the required interactions can authorize warp.
 
 #### Sequence of tests
 
