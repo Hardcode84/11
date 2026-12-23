@@ -24,6 +24,10 @@ Section 1 records the requested capabilities and decisions. Sections 2 and 3 pro
 
 ### Prediction and simulation scope
 
+For a maneuver node preview, assume that vessels can pass through each other in space. Report the start and end of each close encounter. Stop the predicted path of each vessel at atmospheric entry or when terrain can first affect it. Show the time, location and cause. Continue predictions for independent vessels.
+
+Full flight retains the collision and damage requirements in F4 and F5. Only full flight can establish clearance for time warp. A maneuver preview can end before the outcome of an encounter is known.
+
 F13 applies to a single position query. A search for the first encounter can require many queries. The form and complexity of the prescribed trajectories remain open. The gravity model for vessels also remains open.
 
 For now, exclude relativistic effects and communication delays from all missions, including interstellar flights.
@@ -87,7 +91,7 @@ Record the initial world, timed commands and observed events. Compare normal spe
 | Separate paired boosters | One clears the core. The other turns back and strikes it. A fragment then hits a second vessel. No contact is lost or applied twice. |
 | Leave a satellite in a parking orbit | Check shape and phase after increasing numbers of revolutions. Repeat with a nearby moon under conditions that qualify for F7. The satellite must stay in orbit without corrections. Compare direct prediction with repeated advances, warp and reloads. |
 | Predict a moving target | Query the same celestial body at dates in a different order each run. Include dates many revolutions apart. Check the positions against the prescribed path. Verify that the bound on work per query stays independent of the prediction interval. Measure the same cost separately for a parked vessel. |
-| Return through the atmosphere | A shallow pass exits the atmosphere. A deeper pass lands or breaks up. The forecast and flight agree on the first event within the declared uncertainty. |
+| Return through the atmosphere | The maneuver preview ends at entry. Full flight reaches entry within the declared uncertainty for the same commands and no intervening collision. A shallow pass exits the atmosphere. A deeper pass lands or breaks up. |
 | Dock after a long coast | Two craft approach with a large shared orbital velocity. The measured closing speed stays continuous through a frame change. Dock, transfer fuel and separate. Check the mass and momentum balances. |
 | Plan a multi-burn flyby | Edit the first burn. The later encounter and alarm change together. Execute the finite burn and compare the closest approach and encounter time with the prediction. |
 | Operate near Lagrange points | Test a correction near L1 and motion around L4 or L5. Compare drift and return times with reference trajectories for the selected gravity model. |

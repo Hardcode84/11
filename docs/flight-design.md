@@ -17,18 +17,18 @@ Design a standalone Crust simulation. Give it a command line client that loads a
 
 ### Incremental forecast
 
-Make the forecast the main interface. Open a cursor on an immutable mission state and a command plan. The cursor owns a predicted state, pending work and the events it has processed. The client calls `next(deadline)` repeatedly. The deadline is an absolute simulation time. A later call can extend it without a restart.
+Make the forecast the main interface. Open a cursor for a maneuver preview or for full flight. Give it an immutable mission state and a command plan. The cursor owns a predicted state, pending work and the events it has processed. The client calls `next(deadline)` repeatedly. The deadline is an absolute simulation time. A later call can extend it without a restart.
 
 | Result | Guarantee | Client action |
 | --- | --- | --- |
-| `Events(time, changes)` | All changes at the earliest event time have been resolved in the forecast. Each change identifies its cause, participants, time bounds and state before and after the change. | Read the batch. Continue, stop, or submit new commands for subsequent motion. |
-| `Reached(deadline)` | All required searches and events through the deadline are complete. | Sample the state or request a later deadline. |
+| `Events(time, changes)` | The earliest batch is complete. Each change gives the cause, participants, time bounds and state at the event. Include the resulting state if motion continues. | Read the batch. Continue, stop, or submit new commands for subsequent motion. |
+| `Reached(deadline)` | All required searches through the deadline or the end of each path are complete. | Sample within each path's valid interval or request a later deadline. |
 | `Pending(through, work)` | The forecast has checked the interval through the indicated time. A worker still has work to do. | Wait for that work or use the checked interval. Resume the same cursor. |
 | `NeedsInput(time, cause)` | A decision at this time prevents further prediction. The batch at this time is still open. | Supply the decision or stop before the unresolved batch. |
 
 Use `Result!` to report failures such as allocation failure or exhausted numerical precision. Report the affected objects and interval. A pending result requires work that can make progress.
 
-Include events at the deadline. Deliver them before `Reached`. Resolve initial contacts and commands at the starting time once. Thereafter search the interval open at the last completed time and closed at the deadline. If a time bound straddles the deadline, refine it before reporting clearance. A call that yields while waiting preserves the pending batch.
+Include events at the deadline. Deliver them before `Reached`. Check the initial conditions for the selected forecast once. Thereafter search the interval open at the last completed time and closed at the deadline. If a time bound straddles the deadline, refine it before reporting clearance. A call that yields while waiting preserves the pending batch.
 
 Use the same cursor interface for a preview and for flight. A preview owns its changes and has no external effects. For flight, the simulation can commit a completed prefix from the cursor if the mission revision and accepted commands still match. Apply the computed state and publish its effects once. Retain the remaining valid predictions. A convenience operation to advance the clock consumes this stream. It stops at a selected event or the deadline.
 
@@ -40,13 +40,30 @@ Give the caller a choice of which events to receive. Include segment ends in a d
 
 Use an epoch and a duration as separate types. Express the initial state of each vessel in meters and meters per second relative to the same body. Start with one prescribed center and two circular orbits. Give the alarm a stable identifier and trigger it once on entry.
 
+### Maneuver preview and full flight
+
+Select the calculations when the cursor opens. An event filter only controls delivery. Both forecasts use the same gravity, finite burns, time units and encounter thresholds.
+
+| Condition | Maneuver preview | Full flight |
+| --- | --- | --- |
+| Two vessels pass within the specified distance | Emit `EncounterBegin` and `EncounterEnd` at the inward and outward crossings. Keep both paths unchanged. | Check swept part geometry when contact is possible. Resolve impacts, damage and capture. |
+| A vessel enters the atmosphere | Emit `AtmosphereEntry` and end its path. | Start atmospheric flight. |
+| A vessel can reach terrain | Emit `TerrainProximity` and end its path. | Check the actual surface and resolve contact if it occurs. |
+| The player accepts a plan | Transfer the accepted commands to full flight. | Calculate the effects from the live state. Only this cursor can commit motion or authorize warp. |
+
+For a preview, calculate independent vessel paths in parallel. Search for encounters over the common interval of each pair. The search reads the paths and applies no impulse. Omit part collision tests, docking and breakup from these encounters. An edit to one burn requires a new search for pairs that use the changed path. Keep independent paths.
+
+For terrain, use a conservative upper bound on the surface height under the swept path. Include the vessel extent and position error. Stop at the first possible overlap. Label the marker as proximity. An impact requires a detailed test. If the initial state already meets a stop condition, report it at the initial time.
+
+End only the affected path. Keep its final state and cause available. Mark later nodes that depend on that state as unevaluated. If a path ends during an encounter, mark the encounter as incomplete. Emit `EncounterEnd` only for an observed outward crossing. Extending the deadline cannot restore a path that ended at a physical boundary.
+
 ### Example of consumption
 
-Open the forecast for the reference mission below. Request alarm events with a deadline of 2,000 s. The first completed batch contains the entry alarm. A preview client can inspect the relative velocity and ask for the next event. A flight client can commit through the alarm and pause for the pilot. With the same commands and no other events, the next completed result is `Reached(2000 s)`. An avoidance burn changes the remaining prediction.
+Open a maneuver preview for the reference mission below. Request encounters at 10 m with a deadline of 2,000 s. The cursor delivers entry, exit and then `Reached(2000 s)`. In full flight, set an alarm at entry and pause for the pilot. The centers would coincide if the original motion continued. The pilot can command an avoidance burn. Full flight must check for contact before it can predict an exit.
 
 ### Reference mission
 
-Set the gravitational parameter to 10¹² m³/s². Set the hazard radius to 500,000 m and the outer limit of exact motion to 2,000,000 m. Use nonrotating axes. Both vessels have an orbital radius of 1,000,000 m. Set an alarm at a center separation of 10 m. End the trial at the alarm, before contact.
+Set the gravitational parameter to 10¹² m³/s². Set the hazard radius to 500,000 m and the outer limit of exact motion to 2,000,000 m. Use nonrotating axes. Both vessels have an orbital radius of 1,000,000 m. Set an alarm at a center separation of 10 m. End the first full flight trial at the alarm, before contact.
 
 | Vessel | Initial position (m) | Initial velocity (m/s) |
 | --- | --- | --- |
@@ -71,7 +88,7 @@ At 1,570 s the separation is 1,592.65 m. At 1,571 s it is 407.35 m. A search tha
 | No approach | Reverse B's velocity. Both vessels stay on opposite sides. Advance reaches 2,000 s without an alarm. |
 | Observation order | Sample future and past times in different orders. Repeat the forecast. The committed state, clock and pending alarm stay unchanged. |
 | Time warp | Compare one request, one-second requests and irregular requests. Include a request that ends just before entry. Require the same first alarm and the same state within the trial limits. |
-| Event ownership | Continue after the alarm to 2,000 s. No second delivery occurs. Add an earlier alarm on a separate run. The earlier alarm must stop the clock first. |
+| Event ownership | Resume the preview after entry. Require one exit and no second entry through 2,000 s. Add an earlier alarm on a separate full flight run. The earlier alarm must stop the clock first. |
 | Reference frame | Translate the system by a large constant offset and give the center a constant velocity. Use the same relative initial data. Require the same separation, relative velocity and alarm time. |
 
 Record the number of trajectory evaluations, intervals examined and bytes allocated. Compare the search with the two endpoint checks above. Reject any design that needs display updates to detect the encounter. These limits apply to this experiment only.
@@ -157,7 +174,7 @@ Limit the step by the next possible change of command, tank depletion, engine li
 
 A small thrust alone gives no accuracy guarantee. Start by increasing the step while retaining the same equations. Omit a physical effect only if its contribution stays within the assigned error budget and cannot change the first event. For example, an unbalanced engine can rotate the vehicle during a long burn. If the pointing error cannot be bounded, solve the rotation. A rough preview that lacks these bounds must stay separate from the results that can advance the clock.
 
-### Enter and leave detailed motion
+### Enter and leave detailed motion in full flight
 
 Use conservative bounds on relative motion and the extent of rotating parts to find the earliest possible interaction. Start the detailed search from a time that is still clear. Evaluate both states at that time in one local frame. Test the actual swept parts. Two passing craft can need detailed geometry while their centers continue on the original conics. Apply an impulse only at contact.
 
@@ -171,7 +188,7 @@ Choose steps from physical state, tolerances and command times. Preserve a segme
 
 Give each trajectory, scheduled action and possible interaction a source of events. Include the search for new candidate pairs. Include command times, callbacks, resource limits and warning times. Each source supplies its earliest candidate with a time bound or a time through which it has excluded events. A task in progress retains its previous bound. An empty queue of completed results gives no assurance of clearance.
 
-1. Prepare segments for independent vessels in parallel. Search each pair over the common interval of its two segments. Include all retained debris, regardless of focus. Exclude disjoint orbit shells and disjoint swept bounds.
+1. Prepare segments for independent vessels in parallel. Search each pair over the common interval of its two segments. In full flight include all retained debris, regardless of focus. Exclude disjoint orbit shells and disjoint swept bounds after allowing for the search distance.
 2. Select the earliest candidate. Before releasing a batch at time t, require every relevant source to exclude an earlier event and account for any event at t. Refine overlapping time bounds. An overlap alone cannot establish simultaneity.
 3. Resolve the batch in the order below. Process disjoint groups in parallel. Include new consequences at the same time until the batch is complete. Detect repeated processing without a state change and report the cause.
 4. Publish one ordered batch. Preserve predictions for unaffected objects. When a path changes, invalidate its unused segments, searches involving that path and dependent results. Search for new pairs on the changed path. Reject late worker results that used superseded inputs.
@@ -191,7 +208,7 @@ For repeated approaches on two fixed ellipses, test a faster search only if pair
 
 ### Events at one time
 
-Use this order for the trial. Complete fuel use and resolve incoming impacts on the assembly that reached the event. Apply damage and failures. Deliver the resulting events at the next scheduled script boundary. Evaluate commands against surviving parts. Apply accepted releases together, then steering and throttle. Check the new contacts at the same time before further motion.
+Use this order for full flight. Complete fuel use and resolve incoming impacts on the assembly that reached the event. Apply damage and failures. Deliver the resulting events at the next scheduled script boundary. Evaluate commands against surviving parts. Apply accepted releases together, then steering and throttle. Check the new contacts at the same time before further motion.
 
 Keep the [controller order and conflict rules](flight-controllers.md#timing-and-pilot-control). A split inside a tick adds no callback. A pending action that loses its target must report the cause. Track which contacts, alarms and commands have already fired. Keep stable identifiers and the event order through a save.
 
@@ -232,7 +249,7 @@ Use these trial limits to compare designs. The maximum warp, prediction horizon,
 1. **Time and events.** Run the reference mission in section 1. Add exact boundary times, a tangent approach and a search that cannot establish clearance. Check that the clock stops before an unresolved interval.
 2. **Parking and time.** Query 1, 100,000 and 100 million periods plus 0.37 period from one cutoff. Compare with a higher precision solution from identical inputs. Try 1 m as the phase position error limit. Count operations and measure time per query. Repeat after a save, a focus change and intermediate queries. Test equality and adjacent states at both radial limits. Reject any false parking verdict.
 3. **Powered flight.** Apply a pure torque in vacuum. Require identical center motion and a change of attitude. Compare a finite burn in zero gravity with the rocket equation. Split the burn at fuel depletion between command times. Verify continuity at cutoff and start a new coast from the measured state.
-4. **Lunar flight.** Edit the departure burn, preview a pass or impact, brake into orbit and meet a station. Repeat with an inclined approach. Compare against finer integration. Try 1 m and 1 ms at entry and closest approach. Require the same first event. Test one tick early and late. Include a tangent pass and two crossings inside a single step.
+4. **Lunar flight.** Edit the departure burn and preview a pass or terrain proximity. Use full flight to check for impact. On a clear path, brake into orbit and meet a station. Repeat with an inclined approach. Compare against finer integration. Try 1 m and 1 ms at entry and closest approach. Require the same first event for each forecast and its reference. Test one tick early and late. Include a tangent pass and two crossings inside a single step.
 5. **Contact and breakup.** Run the release, impact and docking tests in the vehicle model. Check momentum, mount loads, the identity of the struck part and the first motion of every fragment. Test a rolling wheel, sustained support and loss of support on a rotating surface.
 6. **Shared clock.** Set an alarm on the station and put a second probe on an impact course. Repeat with a crossing debris track and an enabled script. Require the same event order at normal speed and warp, including after reload. Repeat the booster and landing flights in the requirements. Reject a missed contact or a repeated callback.
 7. **Cost.** Measure a fleet of 512 parked craft, then replace 16 with transfers and 32 with debris on crossing paths. Also run a dense encounter. Record the part count, candidate pairs, completed searches, worker waits, memory, time to the first displayed path after an edit and actual warp. Compare one and two prepared events per vessel. Report the slowest group and the cause of each interruption.
@@ -249,7 +266,9 @@ Use the public cursor for all tests. Compare the sequence of completed events an
 | Parallel order | Complete the 40 s cutoff calculation before the 15 s impact search. Repeat with the probe involved and with a separate pair. Only a valid cutoff can appear. Repeat with one worker and several workers. |
 | Same time | Combine fuel depletion, an impact and a release command at one epoch. Change task completion order. Require one batch with the same surviving parts and resource totals. |
 | Event selection | Compare a detailed trace with a cursor that requests only alarms. Require equal state and equal alarm times. Check that the detailed trace includes every required tick. |
-| Preview isolation | Abandon a forecast after an alarm. The live mission stays unchanged. Edit a burn while a worker still uses the old plan. Reject a commit from the old plan. |
+| Preview isolation | Verify that only full flight offers a commit operation. Abandon a preview after an alarm. The live mission stays unchanged. Edit a burn while a worker still uses the old plan. Discard its stale results. |
+| Crossing paths | Give each reference vessel a solid sphere of radius 1 m. The preview reports both 10 m crossings and performs zero part contact tests. Full flight detects contact at 2 m, approximately 1,570.795326795 s after the start. |
+| End of one path | End one path at atmospheric entry after encounter entry and before the expected exit. Set the first deadline at atmospheric entry. Repeat with an airless moon and a terrain bound. Require one terminal event, no false exit, no later samples on that path and a later burn on an independent vessel. Extend the deadline and check again. |
 | Mixed motion | Run an atmospheric entry, a distant low thrust burn and a parked station together. Compare with separate runs until interaction. Count physical ticks per vessel. The station must retain its orbit epoch. |
 | Close pass | Use two cases with overlapping swept bounds. The parts miss in one case and touch in the other. Check the original orbits after the miss and the first impulse after the hit. |
 
