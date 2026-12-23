@@ -191,6 +191,32 @@ The first two flights start 1,200 m from L1 and L4. Compare their positions afte
 
 The client gives the position relative to the center of mass of the pair and the velocity in the rotating axes. A surface crossing or an exit at 18,000 km from the center ends the forecast. Use `--stop` before `--lagrange` to stop at an earlier alarm. The last line gives the counts of accepted steps, rejected steps and force evaluations.
 
+### Receive a drift event
+
+Use the standalone client to measure the distance from the selected Lagrange point. The first command stops when the distance reaches 2,000 m. The second runs a [Crust correction script](examples/forecast/station.crs) for one day.
+
+```sh
+./build/forecast --stop --lagrange 1 1200 0 0 0 0 0 --drift 2000 86400
+./build/forecast --lagrange 1 1200 0 0 0 0 0 --script examples/forecast/station.crs 86400
+```
+
+Select either `--drift meters` for one notification or `--script path` for a controller. Put an optional `--alarm time` after that option. For the two commands above, the first `DriftLimit` event occurs at approximately 7,699.9733 s. The script applies a velocity change at that time. The vessel returns inside 1,000 m before the next notification.
+
+The standalone client compiles one Crust script at startup. Register one handler with `onDrift(limit, reset, handler)` at global scope. Give the handler the type `fn(*DriftEvent) -> unit`. Set both distances in meters. Use a positive limit and a smaller positive reset distance to get repeated notifications. Use zero for the reset distance to get only one notification.
+
+The client sends the first event when the vessel reaches or exceeds the limit, including at the initial time. For repeated notifications, the vessel must return to the reset distance or closer before another outward crossing can trigger the handler. A surface crossing or system exit ends the flight and takes priority over a correction at the same time.
+
+| `DriftEvent` fields | Value before correction |
+| --- | --- |
+| `point` | Lagrange point number, 1 through 5 |
+| `ticks`, `time` | Absolute time in clock units and seconds |
+| `limit`, `distance` | Selected limit and actual distance in meters |
+| `dx`, `dy`, `dz` | Offset from the point in rotating axes, in meters |
+| `vx`, `vy`, `vz` | Relative velocity in rotating axes, in m/s |
+| `radialSpeed` | Rate of change of distance in m/s, positive for outward motion |
+
+Call `impulse(x, y, z)` at most once per callback. Give the change in rotating velocity in m/s. The client applies the change only after the handler returns successfully. A script error stops the run and discards the command. This experiment uses instantaneous impulses without fuel consumption. The game uses a separate flight controller interface.
+
 ## Simulation
 
 The [flight and mission requirements](docs/flight-requirements.md) describe proposed capabilities and acceptance flights. The [flight design](docs/flight-design.md) proposes a gravity model and a common clock for all missions. This section describes the current game.

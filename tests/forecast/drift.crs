@@ -1,0 +1,163 @@
+fn driftMission(point: u32, dx: f64, vz: f64) -> BinaryMission {
+    var w: Binary = studyBinary();
+    var offset: State = motionState(vec(dx, 0f64, 0f64), vec(0f64, 0f64, vz));
+    let value(m) = prepareLagrange(read w, instant(0u64), point, offset) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return m;
+}
+fn monitored(m: read BinaryMission, radius: f64, reset: f64) -> CoastCursor {
+    var c: CoastCursor = coastForecast(read m);
+    let value(watch) = watchDrift(read m, radius, reset) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    c.drift = watch;
+    return c;
+}
+fn checkDeparture(point: u32, expected: f64, radial: f64) -> unit {
+    var m: BinaryMission = driftMission(point, 1200f64, 0f64);
+    var c: CoastCursor = monitored(read m, 2000f64, 0f64);
+    var split: CoastCursor = c;
+    var limit: Epoch = atSecond(20000u64);
+    var b: Batch = coastTo(mut c, limit);
+    expect(b.changes == driftLimit && !c.ended, "A drift event leaves the path open");
+    var d: DriftEvent = driftEvent(read c);
+    expect(
+        d.point == point && d.ticks == b.time.ticks && absolute(d.time - expected) < 1e-5f64,
+        "First outward crossing time"
+    );
+    expect(
+        absolute(d.distance - 2000f64) < 1e-5f64 && absolute(d.radialSpeed - radial) < 1e-7f64,
+        "Drift distance and outward velocity"
+    );
+    split.alarm = b.time;
+    var before: Batch = coastTo(mut split, instant(b.time.ticks - 1u64));
+    expect(before.status == reached, "Wait for the drift deadline");
+    var both: Batch = coastTo(mut split, b.time);
+    expect(both.changes == (driftLimit | alarmEvent), "Drift and alarm in the same batch");
+    var after: Batch = coastTo(mut split, limit);
+    expect(after.status == reached, "One event while outside");
+    var control: CoastCursor = coastForecast(read m);
+    var end: Batch = coastTo(mut control, limit);
+    var y: State = coastState(read split, limit);
+    var z: State = coastState(read control, end.time);
+    expect(
+        exactlyZero(sub(y.pos, z.pos)) && exactlyZero(sub(y.vel, z.vel)),
+        "A passive watch leaves the coast unchanged"
+    );
+}
+fn scriptCoast(m: read BinaryMission, loaded: Result!(DriftWatch, Problem)) -> CoastCursor {
+    if !loaded.ok {
+        diagnose(read loaded.data.error);
+        trap;
+    }
+    var c: CoastCursor = coastForecast(read m);
+    c.drift = loaded.data.value;
+    return c;
+}
+fn correctDrift(script: mut DriftScript, c: mut CoastCursor) -> bool {
+    let value(delta) = reactDrift(mut script, driftEvent(read c)) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    let value(applied) = applyImpulse(mut c, delta) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return applied;
+}
+fn checkStation() -> unit {
+    var m: BinaryMission = driftMission(1u32, 1200f64, 0f64);
+    var script: DriftScript = driftScript();
+    var c: CoastCursor = scriptCoast(
+        read m,
+        loadDriftScript(mut script, read m, "examples/forecast/station.crs")
+    );
+    c.alarm = atSecond(9500u64);
+    var b: Batch = coastTo(mut c, atSecond(86400u64));
+    expect(b.changes == driftLimit, "Drift before the scheduled alarm");
+    var before: State = coastState(read c, b.time);
+    expect(correctDrift(mut script, mut c), "The station script corrects its velocity");
+    var after: State = coastState(read c, b.time);
+    expect(
+        exactlyZero(sub(before.pos, after.pos)) && after.vel.x < 0f64,
+        "Change velocity at the event"
+    );
+    var alarm: Batch = coastTo(mut c, atSecond(86400u64));
+    expect(
+        alarm.changes == alarmEvent && alarm.time.ticks == atSecond(9500u64).ticks,
+        "Preserve the alarm after correction"
+    );
+    var y: State = coastState(read c, alarm.time);
+    expect(
+        mag(sub(y.pos, mul(c.drift.center, c.world.length))) < 1000f64,
+        "Return inside the reset radius"
+    );
+    var next: Batch = coastTo(mut c, atSecond(86400u64));
+    expect(
+        next.changes == driftLimit && next.time.ticks > alarm.time.ticks,
+        "Rearm and report the next departure"
+    );
+}
+fn checkRapidReturn() -> unit {
+    var m: BinaryMission = driftMission(1u32, 0f64, 10f64);
+    var script: DriftScript = driftScript();
+    var c: CoastCursor = scriptCoast(
+        read m,
+        loadDriftScript(mut script, read m, "tests/forecast/scripts/reverse.crs")
+    );
+    var a: Batch = coastTo(mut c, atSecond(5u64));
+    expect(
+        a.changes == driftLimit && correctDrift(mut script, mut c),
+        "Reverse the vertical drift"
+    );
+    var b: Batch = coastTo(mut c, atSecond(5u64));
+    expect(
+        b.changes == driftLimit && c.stats.accepted == 2u64,
+        "Return and escape in one step"
+    );
+    expect(!correctDrift(mut script, mut c), "Second callback leaves the motion unchanged");
+    var end: Batch = coastTo(mut c, atSecond(5u64));
+    expect(end.status == reached, "No repeated callback after the second departure");
+}
+fn checkDriftLimits() -> unit {
+    var m: BinaryMission = driftMission(2u32, 2000f64, 0f64);
+    var invalid: Result!(DriftWatch, Problem) = watchDrift(read m, 2000f64, 2000f64);
+    expect(!invalid.ok, "Reject an overlapping reset radius");
+    var c: CoastCursor = monitored(read m, 2000f64, 1000f64);
+    var initial: Batch = coastTo(mut c, atSecond(20u64));
+    expect(
+        initial.changes == driftLimit && initial.time.ticks == 0u64,
+        "At the initial limit"
+    );
+    var wait: Batch = coastTo(mut c, atSecond(20u64));
+    expect(wait.status == reached, "The initial event is delivered once");
+    var fixed: BinaryMission = driftMission(3u32, 0f64, 0f64);
+    var hold: CoastCursor = monitored(read fixed, 1f64, 0f64);
+    var week: Batch = coastTo(mut hold, atSecond(604800u64));
+    expect(
+        week.status == reached && hold.stats.accepted == 0u64,
+        "Exact equilibrium stays quiet"
+    );
+    var script: DriftScript = driftScript();
+    var failed: CoastCursor = scriptCoast(
+        read m,
+        loadDriftScript(mut script, read m, "tests/forecast/scripts/reject.crs")
+    );
+    var event: Batch = coastTo(mut failed, atSecond(1u64));
+    var rejected: Result!(Vec, Problem) = reactDrift(mut script, driftEvent(read failed));
+    expect(
+        event.changes == driftLimit && !rejected.ok,
+        "Discard the entire command from a failed callback"
+    );
+}
+fn checkDriftEvents() -> unit {
+    checkDeparture(1u32, 7699.973298808484f64, 0.224611374815f64);
+    checkDeparture(2u32, 9965.96554656981f64, 0.171591108834f64);
+    checkDeparture(3u32, 15729.003354077695f64, 0.104201479733f64);
+    checkStation();
+    checkRapidReturn();
+    checkDriftLimits();
+}

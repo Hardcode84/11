@@ -1,0 +1,171 @@
+extern fn openSource(path: *u8, mode: *u8) -> *u8 = "fopen";
+extern fn readSource(dst: *u8, size: usize, n: usize, file: *u8) -> usize = "fread";
+extern fn sourceError(file: *u8) -> i32 = "ferror";
+extern fn closeSource(file: *u8) -> i32 = "fclose";
+extern fn allocateScript(count: usize, bytes: usize) -> *u8 = "calloc";
+extern fn freeScript(p: *u8) -> unit = "free";
+extern fn copyScalar(dst: *u8, src: *u8, n: usize) -> *u8 = "memcpy";
+record DriftRuntime {
+    code: ScriptModule;
+    input: CrustScriptInput;
+    handler: u64;
+    registering: bool;
+    limit: f64;
+    reset: f64;
+    requested: bool;
+    delta: [f64; 3];
+    source: [u8; 65537];
+}
+fn asDouble(bits: *u64) -> f64 {
+    var v: f64 = uninit;
+    copyScalar(&v as *u8, bits as *u8, sizeof(f64));
+    return v;
+}
+fn registerDrift(user: *u8, view: *u8, args: *u64, count: usize, out: *u64) -> bool {
+    var rt: *DriftRuntime = user as *DriftRuntime;
+    if !rt -> registering || rt -> handler != 0u64 || args[2usize] == 0u64 {
+        rt -> code.problem = "Register one drift handler during initialization";
+        return false;
+    }
+    rt -> limit = asDouble(args);
+    rt -> reset = asDouble(&args[1usize]);
+    rt -> handler = args[2usize];
+    return true;
+}
+fn requestImpulse(user: *u8, view: *u8, args: *u64, count: usize, out: *u64) -> bool {
+    var rt: *DriftRuntime = user as *DriftRuntime;
+    if rt -> registering || rt -> requested {
+        rt -> code.problem = "Only one impulse per drift callback is permitted";
+        return false;
+    }
+    rt -> delta[0usize] = asDouble(args);
+    rt -> delta[1usize] = asDouble(&args[1usize]);
+    rt -> delta[2usize] = asDouble(&args[2usize]);
+    rt -> requested = true;
+    return true;
+}
+fn createDriftInstance(rt: *DriftRuntime) -> *u8 {
+    if !crust_script_has_initializer(rt -> code.program) {
+        return "Expected onDrift during initialization";
+    }
+    if !crust_script_input(rt -> code.program, "incoming", &rt -> input) || rt -> input.size != sizeof(
+        DriftEvent
+    ) || rt -> input.alignment != alignof(DriftEvent) {
+        trap;
+    }
+    var bindings: [CrustScriptBinding; 2] = make [CrustScriptBinding; 2] {
+        make CrustScriptBinding {
+            name: "onDrift",
+            call: registerDrift,
+            user: rt as *u8
+        },
+        make CrustScriptBinding {
+            name: "impulse",
+            call: requestImpulse,
+            user: rt as *u8
+        }
+    };
+    rt -> code.instance = crust_script_create(
+        rt -> code.program,
+        crust_script_data_start(rt -> code.program),
+        64usize,
+        &bindings[0usize],
+        2usize,
+        &rt -> code.error
+    );
+    if rt -> code.instance == null(*u8) {
+        return &rt -> code.error.message[0usize];
+    }
+    if !crust_script_set_poll(rt -> code.instance, poll, &rt -> code as *u8) {
+        trap;
+    }
+    rt -> code.budget = 8192u32;
+    rt -> registering = true;
+    var result: CrustScriptResult = uninit;
+    var status: u32 = crust_script_initialize(rt -> code.instance, &result);
+    rt -> registering = false;
+    if status != CRUST_SCRIPT_DONE {
+        return outcome(&rt -> code, status, &result, "INIT");
+    }
+    if rt -> handler == 0u64 {
+        return "Missing onDrift subscription";
+    }
+    return null(*u8);
+}
+fn driftClose(rt: *DriftRuntime) -> bool {
+    if !releaseModule(&rt -> code) {
+        return false;
+    }
+    freeScript(rt as *u8);
+    return true;
+}
+fn driftOpen(slot: **DriftRuntime, path: *u8, limit: *f64, reset: *f64) -> *u8 {
+    var rt: *DriftRuntime = allocateScript(1usize, sizeof(DriftRuntime)) as *DriftRuntime;
+    if rt == null(*DriftRuntime) {
+        return "Cannot allocate the script runtime";
+    }
+    * slot = rt;
+    var i: usize = 0usize;
+    while path[i] != 0u8 {
+        if i >= scriptCapacity - 1usize {
+            return "Coast script path too long";
+        }
+        rt -> code.name.bytes[i] = path[i];
+        i = i + 1usize;
+    }
+    var file: *u8 = openSource(path, "rb");
+    if file == null(*u8) {
+        return "Cannot open coast script";
+    }
+    var n: usize = readSource(&rt -> source[0usize], 1usize, 65537usize, file);
+    var failed: bool = sourceError(file) != 0i32;
+    if closeSource(file) != 0i32 || failed {
+        return "Cannot read or close coast script";
+    }
+    if n > 65536usize {
+        return "Coast script exceeds 64 KiB";
+    }
+    var issue: *u8 = compileModule(
+        &rt -> code,
+        &rt -> source[0usize],
+        n,
+        &rt -> code.name,
+        coastInterface
+    );
+    if issue == null(*u8) {
+        issue = createDriftInstance(rt);
+    }
+    if issue != null(*u8) {
+        return issue;
+    }
+    * limit = rt -> limit;
+    *reset = rt -> reset;
+    return null(*u8);
+}
+fn driftCall(rt: *DriftRuntime, event: *DriftEvent, delta: *f64) -> *u8 {
+    if !crust_script_write(
+        rt -> code.instance,
+        rt -> input.offset,
+        event as *u8,
+        sizeof(DriftEvent)
+    ) {
+        trap;
+    }
+    rt -> code.budget = 2048u32;
+    rt -> requested = false;
+    var result: CrustScriptResult = uninit;
+    var status: u32 = crust_script_start(
+        rt -> code.instance,
+        "dispatchDrift",
+        &rt -> handler,
+        1usize,
+        &result
+    );
+    if status != CRUST_SCRIPT_DONE {
+        return outcome(&rt -> code, status, &result, "DRIFT");
+    }
+    if rt -> requested {
+        copyScalar(delta as *u8, &rt -> delta[0usize] as *u8, 3usize * sizeof(f64));
+    }
+    return null(*u8);
+}

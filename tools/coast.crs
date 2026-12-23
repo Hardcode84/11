@@ -37,7 +37,7 @@ fn readLagrange(argv: Arguments, id: usize) -> Result!(BinaryMission, Problem) {
     }
     return prepareLagrange(read w, instant(0u64), index as u32, offset);
 }
-fn displayCoast(b: Batch, y: State) -> unit {
+fn displayCoast(c: read CoastCursor, b: Batch, y: State) -> unit {
     textPart("t=");
     printReal(seconds(elapsed(instant(0u64), b.time)));
     if b.status == reached {
@@ -55,13 +55,39 @@ fn displayCoast(b: Batch, y: State) -> unit {
     if (b.changes & alarmEvent) != 0u32 {
         textPart(" Alarm");
     }
+    if (b.changes & driftLimit) != 0u32 {
+        var d: DriftEvent = driftEvent(read c);
+        textPart(" DriftLimit L");
+        digits(d.point as u64, 1u32);
+        textPart(" distance_m=");
+        printReal(d.distance);
+        textPart(" radial_m_s=");
+        printReal(d.radialSpeed);
+    }
     textPart(" position_m=");
     printVector(y.pos);
     textPart(" velocity_m_s=");
     printVector(y.vel);
     line("");
 }
-fn driveCoast(c: mut CoastCursor, deadline: Epoch, stop: bool) -> Result!(bool, Problem) {
+fn handleDrift(c: mut CoastCursor, script: mut DriftScript) -> Result!(bool, Problem) {
+    let value(delta) = reactDrift(mut script, driftEvent(read c)) else error(e) {
+        return err!(bool, Problem)(move e);
+    }
+    let value(applied) = applyImpulse(mut c, delta) else error(e) {
+        return err!(bool, Problem)(move e);
+    }
+    if applied {
+        textPart("Impulse delta_v_m_s=");
+        printVector(delta);
+        line("");
+    }
+    return ok!(bool, Problem)(applied);
+}
+fn driveCoast(c: mut CoastCursor, script: mut DriftScript, deadline: Epoch, stop: bool) -> Result!(
+    bool,
+    Problem
+) {
     while true {
         let value(b) = nextCoast(mut c, deadline) else error(e) {
             return err!(bool, Problem)(move e);
@@ -70,7 +96,12 @@ fn driveCoast(c: mut CoastCursor, deadline: Epoch, stop: bool) -> Result!(bool, 
             let value(y) = sampleCoast(read c, b.time) else error(e) {
                 return err!(bool, Problem)(move e);
             }
-            displayCoast(b, y);
+            displayCoast(read c, b, y);
+            if (b.changes & driftLimit) != 0u32 && !c.ended {
+                let value(applied) = handleDrift(mut c, mut script) else error(e) {
+                    return err!(bool, Problem)(move e);
+                }
+            }
             if b.status == reached {
                 return ok!(bool, Problem)(false);
             }
@@ -90,7 +121,20 @@ fn runLagrange(argv: Arguments, id: usize, count: usize, stop: bool) -> i32 {
         return 1i32;
     }
     var c: CoastCursor = coastForecast(read mission);
+    var script: DriftScript = driftScript();
     id = id + 8usize;
+    if id < count && (matches(argv, id, "--drift") || matches(argv, id, "--script")) {
+        if id + 1usize == count {
+            line("Expected a drift radius or a coast script path");
+            return 1i32;
+        }
+        let value(watch) = driftOption(mut script, read mission, argv, id) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        c.drift = watch;
+        id = id + 2usize;
+    }
     if id < count && matches(argv, id, "--alarm") {
         let value(alarm) = readAlarm(argv, id, count) else error(e) {
             diagnose(read e);
@@ -99,10 +143,11 @@ fn runLagrange(argv: Arguments, id: usize, count: usize, stop: bool) -> i32 {
         c.alarm = alarm;
         id = id + 2usize;
     }
-    return coastDeadlines(mut c, argv, id, count, stop);
+    return coastDeadlines(mut c, mut script, argv, id, count, stop);
 }
 fn coastDeadlines(
     c: mut CoastCursor,
+    script: mut DriftScript,
     argv: Arguments,
     id: usize,
     count: usize,
@@ -113,7 +158,7 @@ fn coastDeadlines(
             diagnose(read e);
             return 1i32;
         }
-        let value(stopped) = driveCoast(mut c, until, stop) else error(e) {
+        let value(stopped) = driveCoast(mut c, mut script, until, stop) else error(e) {
             diagnose(read e);
             return 1i32;
         }

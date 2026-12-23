@@ -2,7 +2,8 @@ record BinaryMission {
     world: Binary;
     start: Epoch;
     initial: State;
-    atEquilibrium: bool;
+    point: u32;
+    offset: f64;
 }
 record CoastCursor {
     world: Binary;
@@ -13,6 +14,7 @@ record CoastCursor {
     end: Boundary;
     alarm: Epoch;
     ended: bool;
+    drift: DriftWatch;
 }
 // Supply position in meters and velocity in m/s in rotating barycentric axes.
 fn prepareCoast(w: read Binary, start: Epoch, initial: State) -> Result!(BinaryMission, Problem) {
@@ -23,7 +25,8 @@ fn prepareCoast(w: read Binary, start: Epoch, initial: State) -> Result!(BinaryM
         make BinaryMission {
             world: w,
             start: start,
-            atEquilibrium: false,
+            point: 0u32,
+            offset: 0f64,
             initial: motionState(
                 mul(initial.pos, 1f64 / w.length),
                 mul(initial.vel, 1f64 / w.speed)
@@ -47,10 +50,11 @@ fn prepareLagrange(w: read Binary, start: Epoch, point: u32, offset: State) -> R
         return err!(BinaryMission, Problem)(move e);
     }
     var m: BinaryMission = seed;
-    m.atEquilibrium = exactlyZero(offset.pos) && exactlyZero(offset.vel);
-    if !m.atEquilibrium && exactlyZero(
+    m.point = point;
+    m.offset = mag(offset.pos);
+    if !exactlyZero(offset.pos) && exactlyZero(
         sub(m.initial.pos, mul(origin, 1f64 / w.length))
-    ) && exactlyZero(m.initial.vel) {
+    ) {
         return err!(BinaryMission, Problem)(problem("Offset below rotating frame precision"));
     }
     return ok!(BinaryMission, Problem)(m);
@@ -69,7 +73,7 @@ fn initialLimit(w: read Binary, p: Vec, start: Epoch) -> Boundary {
 }
 fn coastForecast(m: read BinaryMission) -> CoastCursor {
     var finish: Epoch = m.start;
-    if m.atEquilibrium {
+    if m.point != 0u32 && m.offset == 0f64 && exactlyZero(m.initial.vel) {
         finish = instant(forever);
     }
     return make CoastCursor {
@@ -99,6 +103,7 @@ fn coastForecast(m: read BinaryMission) -> CoastCursor {
         through: m.start,
         end: initialLimit(read m.world, m.initial.pos, m.start),
         alarm: instant(forever),
+        drift: noDrift(m.start),
         ended: false
     };
 }
@@ -145,6 +150,17 @@ fn publishCoast(c: mut CoastCursor, t: Epoch) -> Batch {
             earliest = instant(t.ticks - 1u64);
         }
     }
+    if t.ticks == c.drift.pending.ticks {
+        bits = bits | driftLimit;
+        if t.ticks > c.step.start.ticks {
+            earliest = instant(t.ticks - 1u64);
+        }
+        c.drift.pending = instant(forever);
+        c.drift.phase = noChange;
+        if c.drift.reset > 0f64 {
+            c.drift.phase = driftReturn;
+        }
+    }
     if t.ticks == c.alarm.ticks {
         bits = bits | alarmEvent;
         c.alarm = instant(forever);
@@ -168,7 +184,13 @@ fn nextCoast(c: mut CoastCursor, deadline: Epoch) -> Result!(Batch, Problem) {
             problem("Invalid binary coast deadline or path already ended")
         );
     }
-    var limit: Epoch = earlier(earlier(deadline, c.alarm), c.end.time);
+    let value(drift) = scanDrift(mut c) else error(e) {
+        return err!(Batch, Problem)(move e);
+    }
+    var limit: Epoch = earlier(
+        earlier(deadline, c.alarm),
+        earlier(c.end.time, drift)
+    );
     if c.step.finish.ticks >= limit.ticks {
         return ok!(Batch, Problem)(publishCoast(mut c, limit));
     }
@@ -189,7 +211,10 @@ fn nextCoast(c: mut CoastCursor, deadline: Epoch) -> Result!(Batch, Problem) {
         let value(next) = extendCoast(read table, mut c) else error(e) {
             return err!(Batch, Problem)(move e);
         }
-        limit = earlier(limit, c.end.time);
+        let value(crossing) = scanDrift(mut c) else error(e) {
+            return err!(Batch, Problem)(move e);
+        }
+        limit = earlier(limit, earlier(c.end.time, crossing));
         c.through = earlier(limit, next.time);
         work = work + 1u32;
     }

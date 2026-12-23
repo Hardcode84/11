@@ -22,10 +22,10 @@ LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/scripts.
 
 crust-toolchain: | build
 	@test -f crust/Makefile || git submodule update --init crust
-	$(MAKE) -C crust all
+	$(MAKE) -C crust all build/libcrust0.a
 
 bootstrap: | crust-toolchain
-	$(MAKE) -C crust build/libcrust0.a build/libcrust0_host.a
+	$(MAKE) -C crust build/libcrust0_host.a
 	@test -f SDL/CMakeLists.txt || git submodule update --init SDL
 	cmake -S SDL -B build/sdl -GNinja -DCMAKE_BUILD_TYPE=Release -DSDL_TEST_LIBRARY=OFF -DSDL_X11_XTEST=OFF -DSDL_WAYLAND_LIBDECOR=OFF > build/sdl-config.log || { cat build/sdl-config.log; exit 1; }
 	cmake --build build/sdl --parallel $(JOBS)
@@ -43,10 +43,10 @@ build/shaders/%.spv: shaders/%.spv | build
 	mkdir -p build/shaders
 	cp $< $@
 
-crust/lib/result.crs: | crust-toolchain
+crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/build/libcrust0.a: | crust-toolchain
 	test -f $@
 
-crust/stages/script/api.crs crust/Makefile crust/build/libcrust0_host.a $(filter crust/%,$(HIGHLIGHT)) crust/build/libcrust0.a: | bootstrap
+crust/build/libcrust0_host.a $(filter crust/%,$(HIGHLIGHT)): | bootstrap
 	test -f $@
 
 .PHONY: build/tests/parts
@@ -87,7 +87,7 @@ build/vim.o: tools/vim.crs build/manual.crs $(wildcard crust/lib/vim/*.crs src/v
 build/scripts.o: $(SCRIPT_SOURCES) build/script-interface.crs Makefile crust/stages/script/api.crs | bootstrap
 	crust/build/crust crust/stages/build/run.crs stages/c/tool.crs --library --object $(addprefix --export ,$(EXPORTS)) -o $@ crust/stages/script/api.crs $(SCRIPT_SOURCES) build/script-interface.crs
 
-crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | bootstrap
+crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | crust-toolchain
 	$(MAKE) -C crust script
 
 build/apsides: build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
@@ -139,7 +139,7 @@ smoke: all
 
 clean:
 	if test -L build/controllers; then unlink build/controllers; fi
-	rm -f build/forecast build/forecast-tests build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
+	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all
@@ -160,7 +160,17 @@ bundle: all
 
 FORECAST := crust/lib/result.crs $(wildcard src/math/*.crs src/forecast/*.crs)
 FORECAST_DRIVER := compile.crs tools/forecast.crs tools/driver.crs tools/package.crs src/native/jobs.crs $(wildcard crust/lib/tasks/*.crs)
-FORECAST_LIBS := --ldflag=-latomic --ldflag=-pthread --ldflag=-lm
+FORECAST_DRIVER += tools/forecast/script.crs build/coast-script.o $(SCRIPT_LIBS)
+COAST_SCRIPT := src/sim/script_path.crs $(wildcard src/script/*.crs) src/forecast/drift_event.crs tools/forecast/runtime.crs build/coast-interface.crs
+FORECAST_LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/coast-script.o $(SCRIPT_LIBS)) --ldflag=-lm
+
+build/coast-script.o: $(COAST_SCRIPT) Makefile crust/stages/script/api.crs | crust-toolchain
+	crust/build/crust crust/stages/build/run.crs stages/c/tool.crs --library --object --export driftOpen --export driftCall --export driftClose -o $@ crust/stages/script/api.crs $(COAST_SCRIPT)
+
+build/coast-interface.crs: tools/forecast/interface.crs tools/forecast/api.crs tools/embed.crs src/forecast/drift_event.crs | crust-toolchain
+	crust/build/crust $< > $@.tmp
+	mv $@.tmp $@
+
 .PHONY: crust-toolchain forecast test-forecast
 
 FORECAST_CLIENT := tools/mission.crs tools/coast.crs

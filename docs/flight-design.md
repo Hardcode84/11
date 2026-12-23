@@ -164,6 +164,14 @@ Search the complete curve before the next step. Bound the second derivative of s
 
 The [regression tests](../tests/forecast/coast.crs) also include a vertical departure from L4. Its control uses a separate three-dimensional Runge–Kutta calculation with a 50 s step limit. For a shallow pass, start 4 m above the planet with an inward speed of 10 m/s and an inertial tangential speed of 3,500 m/s relative to the planet. The two-body hyperbola crosses the surface at 0.676504 and 0.978644 s. Both ends of the first numerical step are clear. Require the first crossing and repeat 1 m higher to check a clear pass.
 
+#### Drift from an equilibrium
+
+The [drift controller experiment](../README.md#receive-a-drift-event) uses the three-dimensional distance from the selected point in rotating axes. The forecast searches each accepted step through the first physical boundary. It retains a crossing beyond the current deadline. An earlier alarm can interrupt the coast. If the alarm and crossing have the same clock time, the client receives one batch with both causes.
+
+Read the event before applying an impulse. Keep the position, event time and pending alarm. Discard the remainder of the predicted step and calculate a new path from the corrected velocity. If the controller gives no command, keep the step. Check the return to the smaller radius and the next departure even if both occur in one step.
+
+For the [drift tests](../tests/forecast/drift.crs), start 1,200 m along the positive x axis with zero rotating velocity. Use a limit of 2,000 m. The fine coast calculation in the orbital study gives first crossings at 7,699.973299 s for L1, 9,965.965547 s for L2 and 15,729.003354 s for L3. Require agreement within 10 µs. A separate test starts at L1 with 10 m/s along the positive z axis. Reverse the velocity at 10 m. The vessel returns inside 5 m and reaches 10 m on the opposite side approximately 2 s later.
+
 ### Admission to a parking orbit
 
 Use the actual relative position and velocity at cutoff. Let R include the maximum terrain height, structures, atmosphere and clearance for the vessel in every orientation. Let A be the inner limit of the transition. Guarantee that these bounds apply at all phases of the body paths. Set `r = |d|` and let v be the relative velocity in nonrotating axes.

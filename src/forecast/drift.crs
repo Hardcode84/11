@@ -1,0 +1,128 @@
+const driftLimit: u32 = 1024u32;
+const driftReturn: u32 = 2048u32;
+record DriftWatch {
+    point: u32;
+    center: Vec;
+    limit: f64;
+    reset: f64;
+    phase: u32;
+    checked: Epoch;
+    pending: Epoch;
+}
+fn noDrift(start: Epoch) -> DriftWatch {
+    return make DriftWatch {
+        point: 0u32,
+        center: zero(),
+        limit: 0f64,
+        reset: 0f64,
+        phase: noChange,
+        checked: start,
+        pending: instant(forever)
+    };
+}
+// Select distances in meters. A zero reset distance requests a single event.
+fn watchDrift(m: read BinaryMission, limit: f64, reset: f64) -> Result!(DriftWatch, Problem) {
+    if!(limit > 0f64 && finite(limit) && reset >= 0f64 && reset < limit) {
+        return err!(DriftWatch, Problem)(
+            problem("Expected 0 <= reset < drift limit in meters")
+        );
+    }
+    var outer: f64 = sq(limit / m.world.length);
+    var innerRadius: f64 = sq(reset / m.world.length);
+    if !finite(outer) || outer <= innerRadius || (reset > 0f64 && innerRadius == 0f64) {
+        return err!(DriftWatch, Problem)(
+            problem("Cannot resolve drift radii in the rotating frame")
+        );
+    }
+    let value(center) = equilibrium(read m.world, m.point) else error(e) {
+        return err!(DriftWatch, Problem)(move e);
+    }
+    var watch: DriftWatch = noDrift(m.start);
+    watch.point = m.point;
+    watch.center = mul(center, 1f64 / m.world.length);
+    watch.limit = limit;
+    watch.reset = reset;
+    watch.phase = driftLimit;
+    if m.offset >= limit {
+        watch.pending = m.start;
+    }
+    return ok!(DriftWatch, Problem)(watch);
+}
+fn scanDrift(c: mut CoastCursor) -> Result!(Epoch, Problem) {
+    var until: Epoch = earlier(c.step.finish, c.end.time);
+    var watch: mut DriftWatch = mut c.drift;
+    if watch.phase == noChange || watch.pending.ticks != forever || watch.checked.ticks >= until.ticks || c.step.finish.ticks == forever {
+        return ok!(Epoch, Problem)(watch.pending);
+    }
+    var acc: f64 = curveAcceleration(read c.step);
+    var a: Boundary = boundary(until, noChange);
+    if watch.phase == driftReturn {
+        var innerShell: Shell = make Shell {
+            center: watch.center,
+            radius: watch.reset / c.world.length,
+            kind: driftReturn
+        };
+        let value(back) = firstShell(read c.step, innerShell, acc, watch.checked, a) else error(e) {
+            return err!(Epoch, Problem)(move e);
+        }
+        watch.checked = back.time;
+        if back.kind == noChange {
+            return ok!(Epoch, Problem)(watch.pending);
+        }
+        watch.phase = driftLimit;
+    }
+    var outerShell: Shell = make Shell {
+        center: watch.center,
+        radius: watch.limit / c.world.length,
+        kind: driftLimit
+    };
+    let value(crossing) = firstShell(read c.step, outerShell, acc, watch.checked, a) else error(e) {
+        return err!(Epoch, Problem)(move e);
+    }
+    watch.checked = crossing.time;
+    if crossing.kind == driftLimit {
+        watch.pending = crossing.time;
+    }
+    return ok!(Epoch, Problem)(watch.pending);
+}
+// Read a delivered drift event before advancing or applying a correction.
+fn driftEvent(c: read CoastCursor) -> DriftEvent {
+    var y: State = interpolate(read c.step, c.through);
+    var d: Vec = mul(sub(y.pos, c.drift.center), c.world.length);
+    var v: Vec = mul(y.vel, c.world.speed);
+    var r: f64 = mag(d);
+    return make DriftEvent {
+        point: c.drift.point,
+        ticks: c.through.ticks,
+        time: seconds(elapsed(instant(0u64), c.through)),
+        limit: c.drift.limit,
+        distance: r,
+        radialSpeed: inner(d, v) / r,
+        dx: d.x,
+        dy: d.y,
+        dz: d.z,
+        vx: v.x,
+        vy: v.y,
+        vz: v.z
+    };
+}
+// Apply a change in rotating velocity at a drift event. Keep the pending alarm.
+fn applyImpulse(c: mut CoastCursor, delta: Vec) -> Result!(bool, Problem) {
+    if c.ended || !finite(mag(delta)) {
+        return err!(bool, Problem)(problem("Invalid impulse or coast already ended"));
+    }
+    if exactlyZero(delta) {
+        return ok!(bool, Problem)(false);
+    }
+    var y: State = interpolate(read c.step, c.through);
+    y.vel = add(y.vel, mul(delta, 1f64 / c.world.speed));
+    c.step.from = y;
+    c.step.to = y;
+    c.step.start = c.through;
+    c.step.finish = c.through;
+    c.proposed = 600f64;
+    c.end = boundary(instant(forever), noChange);
+    c.drift.checked = c.through;
+    c.drift.pending = instant(forever);
+    return ok!(bool, Problem)(true);
+}
