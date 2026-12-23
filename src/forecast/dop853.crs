@@ -1,0 +1,240 @@
+record Stages {
+    k: [State; 16];
+}
+record CoastStep {
+    start: Epoch;
+    finish: Epoch;
+    from: State;
+    to: State;
+    h: f64;
+    coefficients: [Vec; 7];
+}
+record CoastStats {
+    accepted: u64;
+    rejected: u64;
+    evaluations: u64;
+}
+fn statePlus(a: State, b: State, factor: f64) -> State {
+    return motionState(
+        add(a.pos, mul(b.pos, factor)),
+        add(a.vel, mul(b.vel, factor))
+    );
+}
+fn stageValue(table: read Tableau, k: read Stages, y: State, h: f64, row: usize) -> State {
+    var base: usize = row * (row - 1usize) / 2usize;
+    var sum: State = motionState(zero(), zero());
+    var i: usize = 0usize;
+    while i < row {
+        sum = statePlus(sum, k.k[i], table.a[base + i]);
+        i = i + 1usize;
+    }
+    return statePlus(y, sum, h);
+}
+fn errorScale(a: f64, b: f64) -> f64 {
+    var size: f64 = absolute(a);
+    if absolute(b) > size {
+        size = absolute(b);
+    }
+    return 5e-14f64 + 5e-12f64 * size;
+}
+fn scaledSquare(e: Vec, a: Vec, b: Vec) -> f64 {
+    return sq(e.x / errorScale(a.x, b.x)) + sq(e.y / errorScale(a.y, b.y)) + sq(
+        e.z / errorScale(a.z, b.z)
+    );
+}
+fn scaledError(e: State, a: State, b: State) -> f64 {
+    return scaledSquare(e.pos, a.pos, b.pos) + scaledSquare(e.vel, a.vel, b.vel);
+}
+fn stepError(table: read Tableau, k: read Stages, a: State, b: State, h: f64) -> f64 {
+    var third: State = motionState(zero(), zero());
+    var fifth: State = third;
+    var i: usize = 0usize;
+    while i < 13usize {
+        third = statePlus(third, k.k[i], table.e3[i]);
+        fifth = statePlus(fifth, k.k[i], table.e5[i]);
+        i = i + 1usize;
+    }
+    var e3: f64 = scaledError(third, a, b);
+    var e5: f64 = scaledError(fifth, a, b);
+    if e3 == 0f64 && e5 == 0f64 {
+        return 0f64;
+    }
+    return h * e5 / sqrt64(6f64 * (e5 + 0.01f64 * e3));
+}
+fn stepFactor(errorNorm: f64) -> f64 {
+    if errorNorm < 1e-8f64 {
+        return 5f64;
+    }
+    var scale: f64 = 0.9f64 / sqrt64(sqrt64(sqrt64(errorNorm)));
+    if scale < 0.2f64 {
+        return 0.2f64;
+    }
+    if scale > 5f64 {
+        return 5f64;
+    }
+    return scale;
+}
+fn denseStep(table: read Tableau, w: read Binary, k: mut Stages, step: mut CoastStep) -> unit {
+    var i: usize = 13usize;
+    while i < 16usize {
+        var y: State = stageValue(read table, read k, step.from, step.h, i);
+        k.k[i] = binaryFlow(read w, y);
+        i = i + 1usize;
+    }
+    var delta: Vec = sub(step.to.pos, step.from.pos);
+    step.coefficients[0usize] = delta;
+    step.coefficients[1usize] = sub(mul(step.from.vel, step.h), delta);
+    step.coefficients[2usize] = sub(
+        mul(delta, 2f64),
+        mul(add(step.from.vel, step.to.vel), step.h)
+    );
+    var row: usize = 0usize;
+    while row < 4usize {
+        var sum: Vec = zero();
+        i = 0usize;
+        while i < 16usize {
+            sum = add(sum, mul(k.k[i].pos, table.d[row * 16usize + i]));
+            i = i + 1usize;
+        }
+        step.coefficients[3usize + row] = mul(sum, step.h);
+        row = row + 1usize;
+    }
+}
+fn interpolate(step: read CoastStep, t: Epoch) -> State {
+    if t.ticks == step.start.ticks || step.finish.ticks == forever {
+        return step.from;
+    }
+    if t.ticks == step.finish.ticks {
+        return step.to;
+    }
+    var u: f64 = (t.ticks - step.start.ticks) as f64 / (
+        step.finish.ticks - step.start.ticks
+    ) as f64;
+    var p: Vec = zero();
+    var dp: Vec = zero();
+    var i: usize = 7usize;
+    while i > 0usize {
+        i = i - 1usize;
+        var factor: f64 = u;
+        var sign: f64 = 1f64;
+        if i % 2usize != 0usize {
+            factor = 1f64 - u;
+            sign = -1f64;
+        }
+        p = add(p, step.coefficients[i]);
+        dp = add(mul(dp, factor), mul(p, sign));
+        p = mul(p, factor);
+    }
+    return motionState(add(step.from.pos, p), mul(dp, 1f64 / step.h));
+}
+fn blendDistance(r: f64, lo: f64, hi: f64) -> f64 {
+    var gap: f64 = 0f64;
+    if r < lo {
+        gap = lo - r;
+    }
+    if r > hi {
+        gap = r - hi;
+    }
+    return 0.6f64 * gap + (hi - lo) / 16f64;
+}
+fn travelLimit(body: read Primary, pos: Vec) -> f64 {
+    var r: f64 = mag(sub(pos, body.center));
+    var width: f64 = 2f64 * blendWidth / body.innerRadius;
+    var a: f64 = body.innerRadius;
+    var b: f64 = body.outerRadius;
+    var first: f64 = blendDistance(r, a, a / (1f64 - width * a));
+    var last: f64 = blendDistance(r, b / (1f64 + width * b), b);
+    var distance: f64 = 0.1f64 * r;
+    if first < distance {
+        distance = first;
+    }
+    if last < distance {
+        distance = last;
+    }
+    return distance;
+}
+fn stepLimit(w: read Binary, y: State) -> f64 {
+    var distance: f64 = travelLimit(read w.planet, y.pos);
+    var moon: f64 = travelLimit(read w.moon, y.pos);
+    if moon < distance {
+        distance = moon;
+    }
+    var secondsLimit: f64 = distance * w.length / (w.speed * (mag(y.vel) + 0.15f64));
+    if secondsLimit > 600f64 {
+        return 600f64;
+    }
+    return secondsLimit;
+}
+fn integrateCoast(
+    table: read Tableau,
+    w: read Binary,
+    step: mut CoastStep,
+    proposed: f64,
+    stats: mut CoastStats
+) -> Result!(f64, Problem) {
+    var y: State = step.to;
+    var start: Epoch = step.finish;
+    var limit: f64 = stepLimit(read w, y);
+    if proposed < limit {
+        limit = proposed;
+    }
+    var ticks: u64 = (limit * ticksPerSecond as f64) as u64;
+    if ticks >= forever - start.ticks {
+        ticks = forever - start.ticks - 1u64;
+    }
+    var empty: State = motionState(zero(), zero());
+    var k: Stages = make Stages {
+        k: make [State; 16] {
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty,
+            empty
+        }
+    };
+    k.k[0usize] = binaryFlow(read w, y);
+    stats.evaluations = stats.evaluations + 1u64;
+    while ticks > 0u64 {
+        var finish: Epoch = instant(start.ticks + ticks);
+        var dt: f64 = seconds(elapsed(start, finish));
+        var h: f64 = dt * w.speed / w.length;
+        var i: usize = 1usize;
+        var next: State = y;
+        while i <= 12usize {
+            next = stageValue(read table, read k, y, h, i);
+            k.k[i] = binaryFlow(read w, next);
+            i = i + 1usize;
+        }
+        stats.evaluations = stats.evaluations + 12u64;
+        var estimate: f64 = stepError(read table, read k, y, next, h);
+        if !finite(estimate) {
+            return err!(f64, Problem)(problem("Nonfinite error in binary integration"));
+        }
+        proposed = dt * stepFactor(estimate);
+        if estimate <= 1f64 {
+            step.start = start;
+            step.finish = finish;
+            step.from = y;
+            step.to = next;
+            step.h = h;
+            denseStep(read table, read w, mut k, mut step);
+            stats.evaluations = stats.evaluations + 3u64;
+            stats.accepted = stats.accepted + 1u64;
+            return ok!(f64, Problem)(proposed);
+        }
+        stats.rejected = stats.rejected + 1u64;
+        ticks = (proposed * ticksPerSecond as f64) as u64;
+    }
+    return err!(f64, Problem)(problem("Integration needs a smaller clock unit"));
+}

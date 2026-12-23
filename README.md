@@ -176,6 +176,21 @@ Use `--help` for the order of the arguments. Give `--pair` the gravitational par
 
 The client reports the position and velocity of B relative to A. Vessels pass through each other. Each path ends at the first radial boundary. The hazard radius represents the upper limit of terrain or atmosphere, including vessel clearance. The outer radius limits the two-body solution. This experiment supplies no clearance for game time warp.
 
+### Coast near a Lagrange point
+
+Use `--lagrange point dx dy dz vx vy vz` to fly one vessel in the [planet and moon experiment](docs/flight-design.md#adaptive-coast-test). Select a point from 1 to 5. Give the position offset from that point in meters and the velocity in m/s. Both vectors use axes that turn with the pair. The positive x axis points from the planet to the moon. The positive z axis follows the orbital angular momentum.
+
+```sh
+./build/forecast --lagrange 1 1200 0 0 0 0 0 0 86400
+./build/forecast --lagrange 4 1200 0 0 0 0 0 0 86400
+./build/forecast --lagrange 4 0 0 0 0 0 3 --alarm 3600 86400
+./build/forecast --lagrange 1 0 0 0 500 90 0 86400
+```
+
+The first two flights start 1,200 m from L1 and L4. Compare their positions after one day. The third flight starts at L4 with a velocity of 3 m/s out of the orbital plane. The last flight reaches the moon after approximately 3,418.895 s.
+
+The client gives the position relative to the center of mass of the pair and the velocity in the rotating axes. A surface crossing or an exit at 18,000 km from the center ends the forecast. Use `--stop` before `--lagrange` to stop at an earlier alarm. The last line gives the counts of accepted steps, rejected steps and force evaluations.
+
 ## Simulation
 
 The [flight and mission requirements](docs/flight-requirements.md) describe proposed capabilities and acceptance flights. The [flight design](docs/flight-design.md) proposes a gravity model and a common clock for all missions. This section describes the current game.
@@ -202,6 +217,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/vim/` | Connect CrVim to the script file and the display. |
 | `src/game/` | Schedule flight callbacks. Apply commands. Manage the design, undo history, flight modes and mission clock. |
 | `src/sim/` | Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
+| `src/forecast/` | Calculate independent orbit and planet–moon forecasts for the command line client. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
 | `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |

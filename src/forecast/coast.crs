@@ -1,0 +1,197 @@
+record BinaryMission {
+    world: Binary;
+    start: Epoch;
+    initial: State;
+    atEquilibrium: bool;
+}
+record CoastCursor {
+    world: Binary;
+    step: CoastStep;
+    proposed: f64;
+    stats: CoastStats;
+    through: Epoch;
+    end: Boundary;
+    alarm: Epoch;
+    ended: bool;
+}
+// Supply position in meters and velocity in m/s in rotating barycentric axes.
+fn prepareCoast(w: read Binary, start: Epoch, initial: State) -> Result!(BinaryMission, Problem) {
+    if start.ticks == forever || !finite(mag(initial.pos)) || !finite(mag(initial.vel)) {
+        return err!(BinaryMission, Problem)(problem("Invalid binary coast epoch or state"));
+    }
+    return ok!(BinaryMission, Problem)(
+        make BinaryMission {
+            world: w,
+            start: start,
+            atEquilibrium: false,
+            initial: motionState(
+                mul(initial.pos, 1f64 / w.length),
+                mul(initial.vel, 1f64 / w.speed)
+            )
+        }
+    );
+}
+fn exactlyZero(v: Vec) -> bool {
+    return v.x == 0f64 && v.y == 0f64 && v.z == 0f64;
+}
+// Zero offset and zero rotating velocity specify the exact equilibrium solution.
+fn prepareLagrange(w: read Binary, start: Epoch, point: u32, offset: State) -> Result!(
+    BinaryMission,
+    Problem
+) {
+    let value(origin) = equilibrium(read w, point) else error(e) {
+        return err!(BinaryMission, Problem)(move e);
+    }
+    var y: State = motionState(add(origin, offset.pos), offset.vel);
+    let value(seed) = prepareCoast(read w, start, y) else error(e) {
+        return err!(BinaryMission, Problem)(move e);
+    }
+    var m: BinaryMission = seed;
+    m.atEquilibrium = exactlyZero(offset.pos) && exactlyZero(offset.vel);
+    if !m.atEquilibrium && exactlyZero(
+        sub(m.initial.pos, mul(origin, 1f64 / w.length))
+    ) && exactlyZero(m.initial.vel) {
+        return err!(BinaryMission, Problem)(problem("Offset below rotating frame precision"));
+    }
+    return ok!(BinaryMission, Problem)(m);
+}
+fn initialLimit(w: read Binary, p: Vec, start: Epoch) -> Boundary {
+    if reachedShell(surface(read w.planet, planetSurface), p) {
+        return boundary(start, planetSurface);
+    }
+    if reachedShell(surface(read w.moon, moonSurface), p) {
+        return boundary(start, moonSurface);
+    }
+    if inner(p, p) >= sq(w.extent) {
+        return boundary(start, systemExit);
+    }
+    return boundary(instant(forever), noChange);
+}
+fn coastForecast(m: read BinaryMission) -> CoastCursor {
+    var finish: Epoch = m.start;
+    if m.atEquilibrium {
+        finish = instant(forever);
+    }
+    return make CoastCursor {
+        world: m.world,
+        step: make CoastStep {
+            start: m.start,
+            finish: finish,
+            from: m.initial,
+            to: m.initial,
+            h: 0f64,
+            coefficients: make [Vec; 7] {
+                zero(),
+                zero(),
+                zero(),
+                zero(),
+                zero(),
+                zero(),
+                zero()
+            }
+        },
+        proposed: 600f64,
+        stats: make CoastStats {
+            accepted: 0u64,
+            rejected: 0u64,
+            evaluations: 0u64
+        },
+        through: m.start,
+        end: initialLimit(read m.world, m.initial.pos, m.start),
+        alarm: instant(forever),
+        ended: false
+    };
+}
+// Sample the retained step through the most recent published time.
+fn sampleCoast(c: read CoastCursor, t: Epoch) -> Result!(State, Problem) {
+    if t.ticks < c.step.start.ticks || t.ticks > c.through.ticks {
+        return err!(State, Problem)(
+            problem("Sample outside the retained binary coast interval")
+        );
+    }
+    var y: State = interpolate(read c.step, t);
+    return ok!(State, Problem)(
+        motionState(mul(y.pos, c.world.length), mul(y.vel, c.world.speed))
+    );
+}
+fn extendCoast(table: read Tableau, c: mut CoastCursor) -> Result!(Boundary, Problem) {
+    var step: CoastStep = c.step;
+    let value(proposed) = integrateCoast(
+        read table,
+        read c.world,
+        mut step,
+        c.proposed,
+        mut c.stats
+    ) else error(e) {
+        return err!(Boundary, Problem)(move e);
+    }
+    let value(limit) = coastBoundary(read c.world, read step) else error(e) {
+        return err!(Boundary, Problem)(move e);
+    }
+    c.step = step;
+    c.proposed = proposed;
+    if limit.kind != noChange {
+        c.end = limit;
+    }
+    return ok!(Boundary, Problem)(limit);
+}
+fn publishCoast(c: mut CoastCursor, t: Epoch) -> Batch {
+    var bits: u32 = noChange;
+    var earliest: Epoch = t;
+    if t.ticks == c.end.time.ticks {
+        c.ended = true;
+        bits = c.end.kind;
+        if t.ticks > c.step.start.ticks {
+            earliest = instant(t.ticks - 1u64);
+        }
+    }
+    if t.ticks == c.alarm.ticks {
+        bits = bits | alarmEvent;
+        c.alarm = instant(forever);
+    }
+    c.through = t;
+    var status: u32 = reached;
+    if bits != noChange {
+        status = batchEvents;
+    }
+    return make Batch {
+        status: status,
+        changes: bits,
+        earliest: earliest,
+        time: t
+    };
+}
+// Resume from the last result. A surface or system exit ends the path.
+fn nextCoast(c: mut CoastCursor, deadline: Epoch) -> Result!(Batch, Problem) {
+    if c.ended || deadline.ticks == forever || deadline.ticks < c.through.ticks {
+        return err!(Batch, Problem)(
+            problem("Invalid binary coast deadline or path already ended")
+        );
+    }
+    var limit: Epoch = earlier(earlier(deadline, c.alarm), c.end.time);
+    if c.step.finish.ticks >= limit.ticks {
+        return ok!(Batch, Problem)(publishCoast(mut c, limit));
+    }
+    var table: Tableau = dop853();
+    var work: u32 = 0u32;
+    while c.step.finish.ticks < limit.ticks {
+        if work == 64u32 {
+            c.through = c.step.finish;
+            return ok!(Batch, Problem)(
+                make Batch {
+                    status: batchPending,
+                    changes: noChange,
+                    earliest: c.through,
+                    time: c.through
+                }
+            );
+        }
+        let value(next) = extendCoast(read table, mut c) else error(e) {
+            return err!(Batch, Problem)(move e);
+        }
+        limit = earlier(limit, c.end.time);
+        c.through = earlier(limit, next.time);
+        work = work + 1u32;
+    }
+    return ok!(Batch, Problem)(publishCoast(mut c, limit));
+}

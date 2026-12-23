@@ -163,8 +163,10 @@ FORECAST_DRIVER := compile.crs tools/forecast.crs tools/driver.crs tools/package
 FORECAST_LIBS := --ldflag=-latomic --ldflag=-pthread --ldflag=-lm
 .PHONY: crust-toolchain forecast test-forecast
 
-build/forecast: $(FORECAST) $(FORECAST_DRIVER) Makefile | crust-toolchain
-	$(CRUST) --forecast -o $@ $(FORECAST_LIBS) $(FORECAST) tools/mission.crs
+FORECAST_CLIENT := tools/mission.crs tools/coast.crs
+
+build/forecast: $(FORECAST) $(FORECAST_DRIVER) $(FORECAST_CLIENT) Makefile | crust-toolchain
+	$(CRUST) --forecast -o $@ $(FORECAST_LIBS) $(FORECAST) $(FORECAST_CLIENT)
 
 forecast: build/forecast
 	./build/forecast

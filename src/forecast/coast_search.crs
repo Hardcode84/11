@@ -1,0 +1,107 @@
+const planetSurface: u32 = 128u32;
+const moonSurface: u32 = 256u32;
+const systemExit: u32 = 512u32;
+record Shell {
+    center: Vec;
+    radius: f64;
+    kind: u32;
+}
+fn surface(body: read Primary, kind: u32) -> Shell {
+    return make Shell {
+        center: body.center,
+        radius: body.surface,
+        kind: kind
+    };
+}
+fn reachedShell(shell: Shell, p: Vec) -> bool {
+    var d: Vec = sub(p, shell.center);
+    if shell.kind == systemExit {
+        return inner(d, d) >= sq(shell.radius);
+    }
+    return inner(d, d) <= sq(shell.radius);
+}
+fn shellCrossing(step: read CoastStep, shell: Shell, lo: Epoch, hi: Epoch) -> Epoch {
+    while hi.ticks - lo.ticks > 1u64 {
+        var mid: Epoch = instant(lo.ticks + (hi.ticks - lo.ticks) / 2u64);
+        var y: State = interpolate(read step, mid);
+        if reachedShell(shell, y.pos) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return hi;
+}
+// Each term of degree n has n linear factors bounded by one on the step.
+// Its second derivative has at most n(n-1) products of the remaining factors.
+fn curveAcceleration(step: read CoastStep) -> f64 {
+    var sum: f64 = 0f64;
+    var i: usize = 1usize;
+    while i < 7usize {
+        sum = sum + (i * (i + 1usize)) as f64 * mag(step.coefficients[i]);
+        i = i + 1usize;
+    }
+    return sum / sq(step.h);
+}
+fn firstShell(step: read CoastStep, shell: Shell, acc: f64, best: Boundary) -> Result!(
+    Boundary,
+    Problem
+) {
+    var left: Epoch = step.start;
+    while left.ticks < best.time.ticks {
+        var y: State = interpolate(read step, left);
+        var d: Vec = sub(y.pos, shell.center);
+        var gap: f64 = absolute(inner(d, d) - sq(shell.radius));
+        var rate: f64 = absolute(inner(d, y.vel));
+        var span: u64 = best.time.ticks - left.ticks;
+        while span > 0u64 {
+            var h: f64 = step.h * (
+                span as f64 / (step.finish.ticks - step.start.ticks) as f64
+            );
+            var vmax: f64 = mag(y.vel) + h * acc;
+            var bound: f64 = sq(vmax) + (mag(d) + h * vmax) * acc;
+            var right: Epoch = instant(left.ticks + span);
+            if gap > h * (2f64 * rate + h * bound) {
+                left = right;
+                break;
+            }
+            if rate > h * bound {
+                var endpoint: State = interpolate(read step, right);
+                if reachedShell(shell, endpoint.pos) {
+                    var t: Epoch = shellCrossing(read step, shell, left, right);
+                    return ok!(Boundary, Problem)(boundary(t, shell.kind));
+                }
+                left = right;
+                break;
+            }
+            span = span / 2u64;
+        }
+        if span == 0u64 {
+            return err!(Boundary, Problem)(
+                problem("Unresolved grazing crossing on the binary coast")
+            );
+        }
+    }
+    return ok!(Boundary, Problem)(best);
+}
+fn coastBoundary(w: read Binary, step: read CoastStep) -> Result!(Boundary, Problem) {
+    var acc: f64 = curveAcceleration(read step);
+    var limit: Boundary = boundary(step.finish, noChange);
+    let value(a) = firstShell(
+        read step,
+        surface(read w.planet, planetSurface),
+        acc,
+        limit
+    ) else error(e) {
+        return err!(Boundary, Problem)(move e);
+    }
+    let value(b) = firstShell(read step, surface(read w.moon, moonSurface), acc, a) else error(e) {
+        return err!(Boundary, Problem)(move e);
+    }
+    var edge: Shell = make Shell {
+        center: zero(),
+        radius: w.extent,
+        kind: systemExit
+    };
+    return firstShell(read step, edge, acc, b);
+}

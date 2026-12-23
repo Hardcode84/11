@@ -17,7 +17,7 @@ Design a standalone Crust simulation. Give it a command line client that loads a
 
 ### Standalone experiment
 
-The [command line client](../README.md#standalone-orbit-forecast) implements the two-vessel preview. It can stop at an alarm. The remaining sections describe the proposed system. Full flight, applied thrust and gravity outside the exact region require separate experiments.
+The [command line client](../README.md#standalone-orbit-forecast) implements the two-vessel preview and a separate [adaptive coast test](#adaptive-coast-test) for one vessel. Both can stop at an alarm. Full flight, applied thrust and transfer between planetary systems require separate experiments.
 
 Use `preparePair` to prepare both elliptic arcs in independent Crust tasks. Use `forecast` to open a cursor and `nextBatch` to read it. The cursor supports one pending time alarm. Use `sampleTrack` to read a state at an absolute time within a path. Copying a cursor gives an independent forecast. All times refer to the original mission epoch.
 
@@ -147,6 +147,22 @@ In the transition, use the inverse radius profile in sections 1 and 2 of `potent
 Keep the five equilibrium points of the trial pair outside the corrections. Show the effective potential, the points and the ship's motion in the rotating frame. Test departure near L1 and both oscillations near L4 and L5. A station near L1 can require fuel to hold position. Offer Lagrange points only for pairs whose actual field supports those solutions.
 
 **Cost of this choice.** The study used a separation of 12,000 km and a planet to moon mass ratio of 50 to 1. The inner and outer radii from the centers were 1,560 and 3,480 km for the planet and 630 and 1,620 km for the moon. All eight tested departures qualified for parking. One Newtonian impact became a pass with 3,696 m of clearance. The change comes from the force law. Decide whether this difference is acceptable before selecting world data. Test inclined paths separately from the planar results.
+
+### Adaptive coast test
+
+Use the [Lagrange point commands](../README.md#coast-near-a-lagrange-point). The planet and moon follow prescribed circles with a separation of 12,000 km. Their gravitational parameters are 3 × 10¹² and 6 × 10¹⁰ m³/s². Their surface radii are 600 and 200 km. Use the larger lunar correction in the trial above. Keep the two surfaces and the 18,000 km outer boundary fixed in rotating axes.
+
+Use `prepareLagrange` to specify a displacement from an equilibrium or `prepareCoast` to supply a state relative to the center of mass. Only an explicit zero displacement with zero rotating velocity in `prepareLagrange` selects the constant solution. Near L1, a small error in the starting state can grow until the vessel leaves the region. The test with a 10 µm displacement checks that the solver integrates small departures.
+
+Open a cursor with `coastForecast`. Call `nextCoast` with an absolute deadline. It returns an event, the requested time or partial progress after 64 accepted steps. Use `sampleCoast` to read the retained step through the reported time. Each new step replaces the previous one. The client can resume after an alarm. A surface or exit event ends the path.
+
+The test uses DOP853 for the complete numerical coast, including passages through the inner regions. Each step lasts at most 600 s. The error estimate and the distance to each gravity transition can reduce the step. The solver uses the same step sequence for different observation times. A polynomial of degree seven gives the position inside the step. Its derivative gives the velocity.
+
+Search the complete curve before the next step. Bound the second derivative of squared distance to each center. Discard clear intervals. Isolate a crossing on a monotone interval. Subdivide the remaining intervals in time order. Report an error if the clock cannot resolve a possible grazing event. The clock interval describes the root on the computed curve. Integration error can move the physical crossing outside that interval.
+
+**Control flights.** Start 1,200 m along the positive x axis from each point with zero rotating velocity. Run for 86,400 s. Compare with the orbital study at revision `342fcfe`, using `experiments/mission/flight.py`, the fine coast calculation and a 60 s step limit. Sample every 137 s and at the deadline. The largest sampled position difference across the five flights was 0.072 mm, rounded up. L1 required 619 accepted steps and 10,228 force evaluations. L4 required 144 accepted steps and 2,304 evaluations. These measurements apply to the five commands.
+
+The [regression tests](../tests/forecast/coast.crs) also include a vertical departure from L4. Its control uses a separate three-dimensional Runge–Kutta calculation with a 50 s step limit. For a shallow pass, start 4 m above the planet with an inward speed of 10 m/s and an inertial tangential speed of 3,500 m/s relative to the planet. The two-body hyperbola crosses the surface at 0.676504 and 0.978644 s. Both ends of the first numerical step are clear. Require the first crossing and repeat 1 m higher to check a clear pass.
 
 ### Admission to a parking orbit
 
