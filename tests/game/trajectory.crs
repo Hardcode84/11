@@ -1,0 +1,256 @@
+fn predictedPath(w: read World) -> LyraPath {
+    let value(prediction) = mapPreview(read w) else error(e) {
+        trap;
+    }
+    if !prediction.visible {
+        trap;
+    }
+    return prediction.data.path;
+}
+fn checkLyraBoundaries(w: mut World) -> unit {
+    var b: mut Body = mut w.bodies[0usize];
+    b.pos = vec(210000f64, 0f64, 0f64);
+    b.vel = vec(0f64, 1082.853373532829f64, 0f64);
+    var path: LyraPath = predictedPath(read w);
+    expect(
+        path.end.kind == airEntry && near(
+            path.end.time.ticks as f64 / ticksPerSecond as f64,
+            319.942395631f64,
+            1e-9f64
+        ),
+        "Lyra atmospheric entry time"
+    );
+    expect(
+        near(mag(pathPoint(read path, 1f64)), 198000f64, 1e-8f64),
+        "Stop at 18 km above Lyra"
+    );
+    w.bodies[0usize].vel = vec(0f64, sqrt64(mu() / 210000f64), 0f64);
+    path = predictedPath(read w);
+    expect(
+        path.end.kind == noChange && mag(
+            sub(pathPoint(read path, 1f64), w.bodies[0usize].pos)
+        ) < 1e-8f64,
+        "Close a circular path"
+    );
+    w.bodies[0usize].vel = zero();
+    path = predictedPath(read w);
+    expect(
+        path.end.kind == airEntry && near(
+            pathPoint(read path, 1f64).x,
+            198000f64,
+            1e-8f64
+        ),
+        "Fall from rest"
+    );
+    w.bodies[0usize].vel = vec(1800f64, 0f64, 0f64);
+    path = predictedPath(read w);
+    expect(
+        path.end.kind == mapExtent && near(
+            pathPoint(read path, 1f64).x,
+            128f64 * 210000f64,
+            1e-5f64
+        ),
+        "Radial escape"
+    );
+    w.bodies[0usize].vel = vec(-1800f64, 0f64, 0f64);
+    path = predictedPath(read w);
+    expect(
+        path.end.kind == airEntry && near(
+            pathPoint(read path, 1f64).x,
+            198000f64,
+            1e-8f64
+        ),
+        "Incoming hyperbola"
+    );
+    w.bodies[0usize].pos = vec(1e12f64, 0f64, 0f64);
+    w.bodies[0usize].vel = zero();
+    path = predictedPath(read w);
+    var last: Vec = pathPoint(read path, 1f64);
+    expect(
+        path.end.kind == timeExtent && last.x > 9e11f64 && last.x < 1e12f64,
+        "Limit a fall beyond the forecast clock"
+    );
+}
+fn singleTick(jobs: read Executor, w: mut World) -> unit {
+    let value(n) = advanceBatch(read jobs, mut w, 1i32) else error(e) {
+        trap;
+    }
+    expect(n == 1i32, "Single coast tick");
+}
+fn compareCoast(path: read LyraPath, w: read World, dt: f64) -> unit {
+    var a: read Conic = read path.arc;
+    var state: State = universalSample(read a, dt * a.speed / a.radius);
+    var b: read Body = read w.bodies[0usize];
+    var distance: f64 = mag(sub(state.pos, b.pos));
+    report("Map coast error in micrometres", (distance * 1e6f64) as f32, 3i32);
+    expect(
+        distance < 0.0001f64 && mag(sub(state.vel, b.vel)) < 1e-6f64,
+        "Map and flight state at equal times"
+    );
+}
+fn checkHeldCoast(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: read InputState
+) -> unit {
+    var path: LyraPath = predictedPath(read game.w);
+    expect(path.end.kind == noChange, "Stable upper stage");
+    requireSuccess(simulate(read jobs, mut game, 108000i32));
+    compareCoast(read path, read game.w, 1800f64);
+    path = predictedPath(read game.w);
+    var unassisted: World = game.w;
+    handleKey(read jobs, mut game, mut view, read h, keyT);
+    expect(
+        unassisted.ticks == 115500u64 && assist(read unassisted) == 0i32 && assist(read game.w) == stability,
+        "Start attitude hold at cutoff plus 1800 s"
+    );
+    var i: i32 = 0i32;
+    while i < 216000i32 {
+        singleTick(read jobs, mut game.w);
+        singleTick(read jobs, mut unassisted);
+        var a: read Body = read game.w.bodies[0usize];
+        var b: read Body = read unassisted.bodies[0usize];
+        expect(
+            mag(sub(a.pos, b.pos)) == 0f64 && mag(sub(a.vel, b.vel)) == 0f64,
+            "Pure torque preserves center motion on every tick"
+        );
+        i = i + 1i32;
+    }
+    expect(
+        game.w.ticks == 331500u64 && unassisted.ticks == game.w.ticks && near(
+            unassisted.elapsed,
+            game.w.elapsed,
+            1e-8f64
+        ),
+        "Coast clocks"
+    );
+    expect(
+        mag(game.w.bodies[0usize].spin) < mag(unassisted.bodies[0usize].spin) * 0.01f64,
+        "Attitude hold damps rotation"
+    );
+    compareCoast(read path, read game.w, 3600f64);
+    checkLyraBoundaries(mut unassisted);
+}
+fn renderMap(
+    jobs: read Executor,
+    lists: mut DrawLists,
+    game: read Game,
+    view: read ViewState,
+    h: read InputState
+) -> unit {
+    expect(game.mode == inOrbit, "Open the map");
+    var cloud: Exhaust = emptyExhaust();
+    let value(drawn) = display(
+        read jobs,
+        mut lists,
+        read game,
+        read view,
+        read h,
+        read cloud
+    ) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+}
+fn checkAirMarker(
+    lists: read DrawLists,
+    w: read World,
+    view: read ViewState,
+    h: read InputState,
+    path: read LyraPath
+) -> unit {
+    var b: read Body = read w.bodies[0usize];
+    var o: Orbit = elements(read b);
+    var m: Camera = mapCamera(read b, read o, read view);
+    var endpoint: Vec = mapPoint(read m, pathPoint(read path, 1f64));
+    var x: f32 = clipX(h.area, centered(), endpoint.x as f32);
+    var y: f32 = clipY(h.area, centered(), endpoint.y as f32);
+    var layer: usize = w.nb as usize;
+    var i: usize = 0usize;
+    while layerVertex(read lists, layer, i).color != amber {
+        i = i + 1usize;
+    }
+    var marker: Vertex = layerVertex(read lists, layer, i);
+    expect(marker.x == x && marker.y == y, "Draw AIR at the forecast endpoint");
+    var left: Vertex = layerVertex(read lists, layer, i - 3usize);
+    var right: Vertex = layerVertex(read lists, layer, i - 1usize);
+    expect(
+        ab(left.x + right.x - 2f32 * x) < 1e-6f32 && ab(left.y + right.y - 2f32 * y) < 1e-6f32,
+        "Last segment stops at AIR"
+    );
+}
+fn checkEntry(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: read InputState,
+    lists: mut DrawLists
+) -> unit {
+    var path: LyraPath = predictedPath(read game.w);
+    expect(path.end.kind == airEntry, "Retrograde burn predicts reentry");
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    checkAirMarker(read lists, read game.w, read view, read h, read path);
+    view.mapPitch = view.mapPitch + 0.5f32;
+    view.mapYaw = view.mapYaw + 1f32;
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    checkAirMarker(read lists, read game.w, read view, read h, read path);
+    var t: i32 = (path.end.time.ticks / (ticksPerSecond / tickRate as u64)) as i32;
+    requireSuccess(simulate(read jobs, mut game, t));
+    expect(
+        altitude(read game.w.bodies[0usize]) >= airTop,
+        "Vacuum up to the entry tick"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        altitude(read game.w.bodies[0usize]) < airTop,
+        "Enter the atmosphere on the predicted tick"
+    );
+    requireSuccess(simulate(read jobs, mut game, 108000i32 - t - 1i32));
+}
+fn checkDeorbit(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: read InputState
+) -> unit {
+    clickAt(read jobs, mut game, mut view, 1119f32, 761f32);
+    requireSuccess(simulate(read jobs, mut game, 1200i32));
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    var before: LyraPath = predictedPath(read game.w);
+    expect(
+        before.end.kind == noChange && assist(read game.w) == -1i32,
+        "Retrograde hold preserves the orbit"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyZ);
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    var burning: LyraPath = predictedPath(read game.w);
+    expect(
+        burning.arc.alpha > before.arc.alpha && game.w.throttle > 0f32,
+        "Update the map during thrust"
+    );
+    requireSuccess(simulate(read jobs, mut game, 600i32));
+    handleKey(read jobs, mut game, mut view, read h, keyX);
+    var after: Orbit = elements(read game.w.bodies[0usize]);
+    expect(after.peri < airTop, "Retrograde deorbit burn");
+    clickAt(read jobs, mut game, mut view, 1119f32, 761f32);
+    checkEntry(read jobs, mut game, mut view, read h, mut lists);
+    expect(
+        game.w.crashed && game.w.impact >= 0i32,
+        "Warp across atmosphere must register impact"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyR);
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        game.w.phase == padReady && game.w.ticks == 0u64 && game.auto.slots[0usize].status == scriptOn,
+        "Retry starts the preset on the pad"
+    );
+    expect(
+        layerVertex(read lists, game.w.nb as usize, 0usize).color == ink,
+        "Retry clears the previous path"
+    );
+}

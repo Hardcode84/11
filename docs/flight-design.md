@@ -290,7 +290,7 @@ At this distance, roundoff in the two stellar positions can exceed the motion in
 
 For an elliptic pair, refine the separation near a crossing with [two binary64 components per scalar](../src/forecast/precision.crs). Use the original positions, velocities, gravity parameter and integer clock time. Check the sign of the squared distance error on each side of the crossing. Report an error if the phase calculation fails to converge. The [five reference cases](../tests/forecast/solar.crs) now require the exact rounded clock unit. An alarm one unit before entry must be first. An alarm three units after entry must follow it.
 
-Use the same [radial equation](../src/forecast/local_conic.crs) for the surfaces of the star, planets and moons and for the two radial limits in the pair test. For a normalized radius s, treat a discriminant with absolute value at most `8 × 10⁻¹⁵ (β² + |s − 1| (2 + |α| (1 + s)))` as a tangent. Contact with either limit ends a pair test track. A tangent at the outer edge of a local gravity domain keeps the current domain. At a stationary start on a system boundary, use the relative acceleration to select the side.
+Use the same [radial equation](../src/forecast/core/radial.crs) for the surfaces of the star, planets and moons and for the two radial limits in the pair test. For a normalized radius s, treat a discriminant with absolute value at most `8 × 10⁻¹⁵ (β² + |s − 1| (2 + |α| (1 + s)))` as a tangent. Contact with either limit ends a pair test track. A tangent at the outer edge of a local gravity domain keeps the current domain. At a stationary start on a system boundary, use the relative acceleration to select the side.
 
 Keep the stellar conic epoch until a command or a change of domain. Use the speed in rotating axes to bound the change of distance for close co-orbits. The client gives the number of stellar search intervals separately from force evaluations. The [co-orbit test](../tests/forecast/regressions.crs) checks 90 days with 1 m clearance against the same flight around an isolated star.
 
@@ -591,7 +591,31 @@ Connect the game to the public simulation operations after the standalone trials
 
 **Stock flight.** Repeat the control flight below. Require the same center position and velocity at equal times in both runs on the same build. Check that the attitude changes correctly. Compare the map with the actual position after one hour. Vary batch size and worker count. Execute the retrograde burn from `checkReplay`. Require the orbit to change at thrust and the entry to appear on the map. Stop here if the map or the vehicle uses a different path.
 
-### Control flight from the demo
+### Active vehicle on the map
+
+The [map adapter](../src/game/trajectory.crs) reads the active body once for each map frame. The origin is the center of Lyra. Use nonrotating axes, metres and seconds. Time zero is the instant of the snapshot. A forecast has no access to the flight clock, commands or scripts. The drawing tasks read the same forecast until the end of the frame.
+
+The map and the command line client use the [same conic solution](../src/forecast/core/conic.crs) and [radial crossing test](../src/forecast/core/radial.crs). Use the current velocity even during thrust. Assume immediate cutoff. Start the line only above 198,000 m from the center. Stop at the first contact with that sphere. Include a tangent contact. Put **AIR** at the contact point. Round the event time up to a forecast clock unit.
+
+Show one revolution for a closed orbit. Limit the line to 128 times the initial distance from the center. This limit keeps an escape path finite at all zoom settings. If a crossing is beyond the range of the forecast clock, stop the line at the clock limit. The map uses 720 equal intervals of universal anomaly for the line. The crossing calculation is independent of this count. The dashed paths of released stages still use the vehicle orbital elements.
+
+Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Both worker settings gave these results.
+
+| Check | Result |
+| --- | --- |
+| Flight with time acceleration for 1,800 s | The forecast position error was 0.007 µm. |
+| Attitude hold for 216,000 single steps | The position and velocity of the center were equal to the control values at each step. The spin decreased. |
+| Forecast from the start of attitude hold | The position error after 3,600 s was 0.383 µm. |
+| Retrograde burn | The path changed during thrust. The last line segment ended at the entry marker in both camera positions. Flight crossed the air boundary on the predicted step. |
+| Retry | The script started on the pad with the clock at zero. The old path was absent. |
+
+For a separate entry check, use a position of (210000, 0, 0) m and a velocity of (0, 1082.853373532829, 0) m/s. Set the gravitational parameter to 259200000000 m³/s². The map test and the command below give 319.942395631 s. The command uses the air boundary as the surface of an isolated central body.
+
+```sh
+./build/forecast --star 259200000000 198000 --ship 0 0 1000 210000 0 0 0 1082.853373532829 0 400
+```
+
+### Control flight before integration
 
 Use the preset ascent at game revision `063809e` with Crust `8fb5a3c`. Follow `checkReplay` through three calls to `simulate`. Request 3,600 ticks, then 3,900 ticks, then 108,000 ticks. Copy the world at tick 115,500. Press **T** in one run to enable attitude hold. Keep the engines off. Call `advanceBatch` with one tick per call in both runs. Compare the positions of the upper stage at the same tick.
 
@@ -602,6 +626,6 @@ Use the preset ascent at game revision `063809e` with Crust `8fb5a3c`. Follow `c
 | 1,200 s | 7.369871 m |
 | 3,600 s | 20.867860 m |
 
-The default pool and one worker gave the same displayed distances. In `src/sim/step.crs`, `underControl` makes `freeArc` reject attitude hold. The center then advances by semi-implicit Euler. The control flight uses the Kepler solution in `src/sim/orbit.crs`. A pure torque changes the choice of translation solver. The map draws an ellipse from the current state in either case.
+The default pool and one worker gave the same displayed distances. At this revision, `underControl` made `freeArc` reject attitude hold. The solver then used semi-implicit Euler for the center. The control flight used the Kepler solution. The [flight step](../src/sim/step.crs) now checks the force on the center separately from the need for attitude control. The solver calculates the torque and the mount loads during attitude hold. It uses the same Kepler solution for both centers during a safe coast.
 
 In a separate run, keep attitude hold off. Request one tick per call in one copy and 600 in the other. The latter took 11,431 batches to advance 86,400 s. The centers differed by 0.050 mm. Each batch starts a new calculation from the previous result. The small error in this test gives no bound on a long mission.

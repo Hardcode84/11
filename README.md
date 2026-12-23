@@ -35,7 +35,9 @@ Vulkan uses vertical synchronization (FIFO). The game limits the frame rate to t
 7. Press **Esc** to pause. Rotate the map to compare the orbit with the equator. Press **Esc** again to continue.
 8. Press **/** for normal speed. Press **M** to see the rocket.
 
-The cyan line shows the predicted path with gravity alone. Thrust and drag change this path. The blue dashed lines show the paths of released parts. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
+Above 18 km, the cyan line shows the coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** if the vehicle will enter the atmosphere. **AIR IN S** gives the time to entry in seconds. The line disappears at entry.
+
+The blue dashed lines show the paths of released parts. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
 ## Assign flight scripts
 
@@ -162,7 +164,7 @@ For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Keep m
 
 ## Standalone orbit forecast
 
-Run `make forecast` to build the Crust command line client and run the [two-vessel mission](docs/flight-design.md#reference-mission). This experiment runs independently of the game. It requires the Crust toolchain. It runs without a display, SDL or Vulkan. Run `make test-forecast` to check the simulation with one and two workers.
+Run `make forecast` to build the Crust command line client and run the [two-vessel mission](docs/flight-design.md#reference-mission). The client and the orbital map share the two-body forecast code. The client requires the Crust toolchain. It runs without a display, SDL or Vulkan. Run `make test-forecast` to check the simulation with one and two workers.
 
 ```sh
 ./build/forecast 1570 1571 2000
@@ -320,7 +322,7 @@ The [vehicle design](docs/vehicle-physics.md) specifies the equations. Flight ha
 
 The active step is 1/60 s. Fuel depletion and ground contact can divide a step. At separation, each new center gets the local rigid velocity. The ejectors apply opposite impulses at a common point. Ground contact ends the flight of each body. Released bodies pass through each other. The demo has no docking, hinges or braces.
 
-Lyra has a radius of 180 km and a surface acceleration of 8 m/s². The atmosphere is stationary. Free flight above the atmosphere uses a two-body solution with universal variables. The solver limits each coast interval before atmospheric entry.
+Lyra has a radius of 180 km and a surface acceleration of 8 m/s². The atmosphere is stationary. Free flight above the atmosphere uses a two-body solution with universal variables. The solver limits each coast interval before atmospheric entry. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
 
 The flight state and the orbital solver use the native Crust `f64` type. The attitude commands use vehicle axes and `f64` values. The throttle, display values and shaders use `f32`. The build uses the standard Crust C backend.
 
@@ -338,7 +340,9 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/vim/` | Connect CrVim to the script file and the display. |
 | `src/game/` | Schedule flight callbacks. Apply commands. Manage the design, undo history, flight modes and mission clock. |
 | `src/sim/` | Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
-| `src/forecast/` | Calculate orbit, drift and interplanetary flight forecasts for the command line client. |
+| `src/forecast/core/` | Calculate conic paths and radial crossings for the map and the command line client. |
+| `src/forecast/host/` | Manage forecast storage and worker tasks. |
+| `src/forecast/` | Calculate drift, transfers, encounters and interplanetary flight for the command line client. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
 | `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |
@@ -387,7 +391,7 @@ Crust generates resource cleanup for the trusted adapters. The adapters must kee
 
 Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](docs/task-scheduling.md) for the test conditions and results.
 
-Run `make test` without a display. It runs the flight checks with the default pool and with the host alone. Use the supplied ascent program. The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+Run `make test` without a display. It runs the flight checks with the default pool and with the host alone. The [map replay](docs/flight-design.md#active-vehicle-on-the-map) checks the preset ascent, one hour of attitude hold, a retrograde burn and the displayed point of entry. The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
 Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 

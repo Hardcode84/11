@@ -1,0 +1,107 @@
+extern fn inverseTanh(x: f64) -> f64 foreign(scalar) = "atanh";
+
+// The requested radius is in units of the initial separation. A negative
+// result means the indicated crossing is absent on the forward branch.
+fn radialAnomaly(a: read Conic, s: f64, outward: bool, touch: bool) -> f64 {
+    var k: f64 = 2f64 - a.alpha * (1f64 + s);
+    var disc: f64 = fused(k, s - 1f64, sq(a.radial));
+    var uncertainty: f64 = 8e-15f64 * (
+        sq(a.radial) + absolute(s - 1f64) * (2f64 + absolute(a.alpha) * (1f64 + s))
+    );
+    if absolute(disc) <= uncertainty {
+        disc = 0f64;
+    }
+    if disc < 0f64 || (disc == 0f64 && !touch) {
+        return -1f64;
+    }
+    var rate: f64 = sqrt64(disc);
+    if !outward {
+        rate = -rate;
+    }
+    var numerator: f64 = rate - a.radial;
+    var den: f64 = k;
+    if rate == 0f64 || rate * a.radial > 0f64 {
+        numerator = s - 1f64;
+        den = rate + a.radial;
+    }
+    return forwardAnomaly(a.alpha, numerator, den);
+}
+fn forwardAnomaly(alpha: f64, numerator: f64, den: f64) -> f64 {
+    if alpha > 0f64 {
+        var scale: f64 = sqrt64(alpha);
+        if den < 0f64 {
+            den = -den;
+            numerator = -numerator;
+        }
+        var angle: f64 = 2f64 * atan2_64(scale * numerator, den);
+        if angle <= 0f64 {
+            angle = angle + fullCircle;
+        }
+        return angle / scale;
+    }
+    var q: f64 = numerator / den;
+    if q <= 0f64 {
+        return -1f64;
+    }
+    if alpha == 0f64 {
+        return 2f64 * q;
+    }
+    var scale: f64 = sqrt64(-alpha);
+    if q * scale >= 1f64 {
+        return -1f64;
+    }
+    return 2f64 * inverseTanh(q * scale) / scale;
+}
+fn radialBoundary(a: read Conic, x: f64, kind: u32, scale: f64) -> Result!(Boundary, Problem) {
+    var h: f64 = conicTime(read a, x, conicTerms(a.alpha, x));
+    var ticks: f64 = ceiling(h * a.radius / a.speed * scale * ticksPerSecond as f64);
+    if!(x > 0f64 && ticks > 0f64 && finite(ticks)) {
+        return err!(Boundary, Problem)(crossingFailure());
+    }
+    if ticks >= (forever - a.start.ticks) as f64 {
+        return ok!(Boundary, Problem)(boundary(instant(forever), noChange));
+    }
+    return ok!(Boundary, Problem)(
+        boundary(instant(a.start.ticks + ticks as u64), kind)
+    );
+}
+record Passage {
+    end: Boundary;
+    anomaly: f64;
+}
+// Use a conic that starts inside the outer radius and above the lower radius.
+// The inner boundary includes tangency. The outer boundary requires an exit.
+fn radialPassage(
+    a: read Conic,
+    lower: f64,
+    upper: f64,
+    lowerKind: u32,
+    upperKind: u32,
+    scale: f64
+) -> Result!(Passage, Problem) {
+    var impact: f64 = radialAnomaly(read a, lower / a.radius, false, true);
+    var escape: f64 = radialAnomaly(read a, upper / a.radius, true, false);
+    var x: f64 = escape;
+    var kind: u32 = upperKind;
+    if impact > 0f64 && (escape < 0f64 || impact < escape) {
+        kind = lowerKind;
+        x = impact;
+    }
+    if x < 0f64 && a.alpha > 0f64 {
+        return ok!(Passage, Problem)(
+            make Passage {
+                end: boundary(instant(forever), noChange),
+                anomaly: -1f64
+            }
+        );
+    }
+    let value(hit) = radialBoundary(read a, x, kind, scale) else error(e) {
+        return err!(Passage, Problem)(move e);
+    }
+    return ok!(Passage, Problem)(
+        make Passage {
+            end: hit,
+            anomaly: x
+        }
+    );
+}
