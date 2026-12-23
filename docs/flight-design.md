@@ -9,22 +9,55 @@ Use one gravity field for all spacecraft. Give each vessel a trajectory that the
 
 For example, a station can show **Parked** and **Debris approach in 12 min** at the same time. If the debris hits the station, calculate new trajectories from the impact.
 
-## 1. Start with a flight that fails today
+## 1. First experiment — two coasting vessels and one alarm
 
-Use the preset ascent at game revision `063809e` with Crust `8fb5a3c`. Follow `checkReplay` through three calls to `simulate`. Request 3,600 ticks, then 3,900 ticks, then 108,000 ticks. Copy the world at tick 115,500. Press **T** in one run to enable attitude hold. Keep the engines off. Call `advanceBatch` with one tick per call in both runs. Compare the positions of the upper stage at the same tick.
+Design a standalone Crust simulation. Give it a command line client that loads a mission, requests a forecast and advances the clock. Print the actual stop time, cause, vessel identifiers and relative state. Use the same public operations in the test suite. Keep the game, graphics, operating system adapters and script runtime outside this experiment.
 
-| Time after the command | Distance between the two centers |
-| ---: | ---: |
-| 1 s | 0.045636 m |
-| 300 s | 19.488576 m |
-| 1,200 s | 7.369871 m |
-| 3,600 s | 20.867860 m |
+**Question.** Can the simulation predict and stop at the first approach when both vessels have permanent parking orbits and the complete encounter fits between two observations?
 
-The default pool and one worker gave the same displayed distances. In `src/sim/step.crs`, `underControl` makes `freeArc` reject attitude hold. The center then advances by semi-implicit Euler. The control flight uses the Kepler solution in `src/sim/orbit.crs`. A pure torque changes the choice of translation solver. The map draws an ellipse from the current state in either case.
+### Public operations
 
-In a separate run, keep attitude hold off. Request one tick per call in one copy and 600 in the other. The latter took 11,431 batches to advance 86,400 s. The centers differed by 0.050 mm. Each batch starts a new calculation from the previous result. The small error in this test gives no bound on a long mission.
+The simulation owns the committed state and clock. The client supplies an initial mission and absolute times. A request to advance by one hour can finish early.
 
-**First experiment.** Retain one orbit from engine cutoff. Evaluate its center directly at each requested time. Run attitude control, structural checks and script callbacks on their own schedules. Keep the same orbit through a pure torque. End it at the first event that changes translation. Supply the orbit to the flight display and map. Section 8 gives the decision criteria.
+| Operation | Result | Effect on the mission |
+| --- | --- | --- |
+| Sample a trajectory at a time | Position and velocity in a specified frame, within the validity of the trajectory | None |
+| Forecast to a time | First event with a time interval, or clearance to the requested time. If the search is incomplete, report the last clear time and cause. | None |
+| Advance to a time | Time reached, states at that time and the reason for stopping | Commit only the checked interval. Deliver each event once. |
+
+Use an epoch and a duration as separate types. Express the initial state of each vessel in meters and meters per second relative to the same body. Start with one prescribed center and two circular orbits. Keep the original orbit epochs when the client samples a path or advances the clock. Give the alarm a stable identifier and trigger it once on entry.
+
+### Reference mission
+
+Set the gravitational parameter to 10¹² m³/s². Set the hazard radius to 500,000 m and the outer limit of exact motion to 2,000,000 m. Use nonrotating axes. Both vessels have an orbital radius of 1,000,000 m. Set an alarm at a center separation of 10 m. End the trial at the alarm, before contact.
+
+| Vessel | Initial position (m) | Initial velocity (m/s) |
+| --- | --- | --- |
+| A | (1,000,000, 0, 0) | (0, 1,000, 0) |
+| B | (−1,000,000, 0, 0) | (0, 1,000, 0) |
+
+The two vessels move in opposite directions around the body. The angular speed is 0.001 rad/s. Use this independent solution in the tests only.
+
+```text
+separation(t) = 2,000,000 |cos(0.001 t)| m
+entry         = 1,000 acos(10 / 2,000,000) s
+exit          = 1,000 π s − entry
+```
+
+At 1,570 s the separation is 1,592.65 m. At 1,571 s it is 407.35 m. A search that checks only these endpoints misses the entire 10 ms encounter. The forecast must find entry at approximately 1,570.791326795 s. Exit at approximately 1,570.801326795 s assumes uninterrupted motion.
+
+### Tests required before a second experiment
+
+| Test | Pass condition |
+| --- | --- |
+| First entry | Request 2,000 s from time zero. The forecast interval contains the reference entry and is at most 1 µs wide. Advance stops within 1 µs of entry. The separation error is at most 2 mm. |
+| No approach | Reverse B's velocity. Both vessels stay on opposite sides. Advance reaches 2,000 s without an alarm. |
+| Observation order | Sample future and past times in different orders. Repeat the forecast. The committed state, clock and pending alarm stay unchanged. |
+| Time warp | Compare one request, one-second requests and irregular requests. Include a request that ends just before entry. Require the same first alarm and the same state within the trial limits. |
+| Event ownership | Continue after the alarm to 2,000 s. No second delivery occurs. Add an earlier alarm on a separate run. The earlier alarm must stop the clock first. |
+| Reference frame | Translate the system by a large constant offset and give the center a constant velocity. Use the same relative initial data. Require the same separation, relative velocity and alarm time. |
+
+Record the number of trajectory evaluations, intervals examined and bytes allocated. Compare the search with the two endpoint checks above. Reject any design that needs display updates to detect the encounter. These limits apply to this experiment only.
 
 ## 2. State and ownership
 
@@ -36,11 +69,11 @@ In a separate run, keep attitude hold off. Request one tick per call in one copy
 | Trajectory | Reference frame, starting state and time, valid interval, position and velocity as functions of time | Supply motion to flight, the map and event searches. Keep attitude and internal motion on the same clock. |
 | Forecast | State and plan revisions, assumed commands, path segments, event intervals and last checked time | Calculate a proposed flight without changing the mission. Discard results if an input changes. |
 
-Keep these responsibilities in Crust. Put equations and interval queries in the simulation layer. Let the game layer own command arbitration and the clock. The interface reads completed results. Native adapters submit work to the Crust task pool.
+Keep these responsibilities in Crust. Put equations and interval queries in the simulation layer. The simulation owns the clock, the order of events and the application of accepted commands. The client supplies command requests and reads completed results. Keep task scheduling separate from the equations.
 
 ### Time and coordinates
 
-Use an integer tick count and an integer count of subdivisions within the tick. Keep the 60 Hz script schedule exact. Specify the fractional resolution with the event tolerances. Represent a planned cutoff between ticks directly. Keep each vessel's launch time and script tick origin separate from world time.
+Use integer time units. Choose units that can represent the 60 Hz script schedule exactly. The script period places no limit on the duration of a coast or the size of an integration step. Specify the fractional resolution with the event tolerances. Represent a planned cutoff between ticks directly. Keep each vessel's launch time and script tick origin separate from world time.
 
 Use a hierarchy of reference frames. Store the position and velocity relative to a named origin, with axes and epoch. Form differences at the nearest common frame before conversion to local `f64` coordinates. For docking, keep both ports in the same local frame. Subtract the camera origin before conversion to `f32`. Test orbit lines as well as meshes.
 
@@ -50,7 +83,7 @@ Require bounded work for a celestial position query at any supported date. Bound
 
 ### Trial with a planet and a moon
 
-Start with two prescribed circular paths about a common center. Use the mass ratio and separation of the orbital study in section 9 for comparison. Keep the demo planet as a separate regression case. Select the final system dimensions after the flight tests.
+For the first transfer test, use two prescribed circular paths about a common center. Use the mass ratio and separation of the orbital study in section 9 for comparison. Keep the demo planet as a separate regression case. Select the final system dimensions after the flight tests.
 
 Use the positive potential convention. Acceleration is the gradient of the potential. Outside two disjoint regions, add the two ordinary point mass potentials. Inside the region of body B, let `d = x − B(t)`. Let `U` be the potential from the companion. Subtract this correction in the inner region.
 
@@ -153,17 +186,19 @@ Save the world version, clock, initial orbit data, physical state, topology, scr
 
 Use independent Crust tasks for forecasts, pair searches, separate contact groups and separate scripts. Give each task a read-only input and its own output. Keep inputs alive until completion. Commit results in time and identifier order. A contact group owns all interacting bodies during the solve. Avoid a copy of the complete world for each body. Batch small queries and measure the cost of each wait with the [scheduling tests](task-scheduling.md).
 
-## 8. Decide with playable flights
+## 8. Test the simulation before integration
 
 Use these trial limits to compare designs. The maximum warp, prediction horizon, final tolerances and mix of active vessels remain open.
 
-1. **Stock flight.** Repeat section 1. Require the same center position and velocity at equal times in both runs on the same build. Check that the attitude changes correctly. Compare the map with the actual position after one hour. Vary batch size and worker count. Execute the retrograde burn from `checkReplay`. Require the orbit to change at thrust and the entry to appear on the map. Stop here if the map or the vehicle uses a different path.
+1. **Time and events.** Run the reference mission in section 1. Add exact boundary times, a tangent approach and a search that cannot establish clearance. Check that the clock stops before an unresolved interval.
 2. **Parking and time.** Query 1, 100,000 and 100 million periods plus 0.37 period from one cutoff. Compare with a higher precision solution from identical inputs. Try 1 m as the phase position error limit. Count operations and measure time per query. Repeat after a save, a focus change and intermediate queries. Test equality and adjacent states at both radial limits. Reject any false parking verdict.
-3. **Lunar flight.** Edit the departure burn, preview a pass or impact, brake into orbit and meet a station. Repeat with an inclined approach. Compare against finer integration. Try 1 m and 1 ms at entry and closest approach. Require the same first event. Test one tick early and late. Include a tangent pass and two crossings inside a single step.
-4. **Shared clock.** Set an alarm on the station and put a second probe on an impact course. Repeat with a crossing debris track and an enabled script. Require the same event order at normal speed and warp, including after reload. Repeat the booster and landing flights in the requirements. Reject a missed contact or a repeated callback.
-5. **Cost.** Measure a fleet of 512 parked craft, then replace 16 with transfers and 32 with debris on crossing paths. Also run a dense encounter. Record the part count, candidate pairs, completed searches, worker waits, memory, time to the first displayed path after an edit and actual warp. Compare one and two prepared events per vessel. Report the slowest group and the cause of each interruption.
+3. **Powered flight.** Apply a pure torque in vacuum. Require identical center motion and a change of attitude. Compare a finite burn in zero gravity with the rocket equation. Split the burn at fuel depletion between command times. Verify continuity at cutoff and start a new coast from the measured state.
+4. **Lunar flight.** Edit the departure burn, preview a pass or impact, brake into orbit and meet a station. Repeat with an inclined approach. Compare against finer integration. Try 1 m and 1 ms at entry and closest approach. Require the same first event. Test one tick early and late. Include a tangent pass and two crossings inside a single step.
+5. **Contact and breakup.** Run the release, impact and docking tests in the vehicle model. Check momentum, mount loads, the identity of the struck part and the first motion of every fragment. Test a rolling wheel, sustained support and loss of support on a rotating surface.
+6. **Shared clock.** Set an alarm on the station and put a second probe on an impact course. Repeat with a crossing debris track and an enabled script. Require the same event order at normal speed and warp, including after reload. Repeat the booster and landing flights in the requirements. Reject a missed contact or a repeated callback.
+7. **Cost.** Measure a fleet of 512 parked craft, then replace 16 with transfers and 32 with debris on crossing paths. Also run a dense encounter. Record the part count, candidate pairs, completed searches, worker waits, memory, time to the first displayed path after an edit and actual warp. Compare one and two prepared events per vessel. Report the slowest group and the cause of each interruption.
 
-Proceed to the next experiment only after the previous one passes in the game. Compare errors and cost on the same flight. A good result for a single position query cannot establish the cost of a fleet.
+Use the standalone client to compare errors and cost on the same missions. Record initial states, timed commands, expected events and tolerances before each experiment. A good result for a single position query cannot establish the cost of a fleet.
 
 ## 9. Evidence for the proposal
 
@@ -188,3 +223,25 @@ The following developer reports describe particular builds. Use them to select t
 - The [interstellar addendum](https://ahwoo.com/news/5910536/kitten-space-agency/ksa-goes-interstellar-addendum) describes larger integration steps and control updates triggered by pointing error. In Apsides, a scheduled script call always limits the next step.
 - The [life support report](https://ahwoo.com/news/7617813/kitten-space-agency/life-support) describes direct calculation of linear consumption up to a warning or depletion. The 121-vessel measurement covers that subsystem.
 - The [mission planner report](https://ahwoo.com/news/7212363/kitten-space-agency/the-mission-planner) describes finite burns, rejection of stale plans and new predictions after actual burns. It also distinguishes player edits from commands that the planner can replace.
+
+
+## 10. Integration after the standalone tests
+
+Connect the game to the public simulation operations after the standalone trials. Replay the same missions through the game. Compare event records and states with the command line results. Check the displayed trajectory, stop reason and active controls. Vary display rate, focus and worker count. Require the first playable flight to pass before replacing other game systems.
+
+**Stock flight.** Repeat the control flight below. Require the same center position and velocity at equal times in both runs on the same build. Check that the attitude changes correctly. Compare the map with the actual position after one hour. Vary batch size and worker count. Execute the retrograde burn from `checkReplay`. Require the orbit to change at thrust and the entry to appear on the map. Stop here if the map or the vehicle uses a different path.
+
+### Control flight from the demo
+
+Use the preset ascent at game revision `063809e` with Crust `8fb5a3c`. Follow `checkReplay` through three calls to `simulate`. Request 3,600 ticks, then 3,900 ticks, then 108,000 ticks. Copy the world at tick 115,500. Press **T** in one run to enable attitude hold. Keep the engines off. Call `advanceBatch` with one tick per call in both runs. Compare the positions of the upper stage at the same tick.
+
+| Time after the command | Distance between the two centers |
+| ---: | ---: |
+| 1 s | 0.045636 m |
+| 300 s | 19.488576 m |
+| 1,200 s | 7.369871 m |
+| 3,600 s | 20.867860 m |
+
+The default pool and one worker gave the same displayed distances. In `src/sim/step.crs`, `underControl` makes `freeArc` reject attitude hold. The center then advances by semi-implicit Euler. The control flight uses the Kepler solution in `src/sim/orbit.crs`. A pure torque changes the choice of translation solver. The map draws an ellipse from the current state in either case.
+
+In a separate run, keep attitude hold off. Request one tick per call in one copy and 600 in the other. The latter took 11,431 batches to advance 86,400 s. The centers differed by 0.050 mm. Each batch starts a new calculation from the previous result. The small error in this test gives no bound on a long mission.
