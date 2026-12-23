@@ -15,12 +15,13 @@ SOURCES := $(RENDER) $(filter-out src/input/events.crs,$(wildcard src/app/*.crs 
 SCRIPT_LIBS := crust/build/libcrust_script.a crust/build/libcrust0.a
 SCRIPT_SOURCES := src/sim/features.crs src/sim/blueprint.crs src/sim/definition.crs $(wildcard src/controller/*.crs src/script/*.crs src/parts/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
 EXPORTS := loadDefinitions ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall
+HIGHLIGHT := crust/api/crust0.crs crust/api/crust0_host.crs crust/stages/ascii.crs crust/stages/reader/model.crs crust/stages/reader/lex.crs crust/stages/highlight/model.crs crust/stages/highlight/scan.crs crust/stages/highlight/conditional.crs src/vim/highlight.crs
 VIM_EXPORTS := codeOpen codeDestroy codeKey codeQuit codeSaved codeFlush codePaste codeCanClose codePoint codeFrame
-LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/scripts.o build/vim.o $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
+LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
 bootstrap: | build
 	@test -f crust/Makefile || git submodule update --init crust
-	$(MAKE) -C crust all build/libcrust0.a
+	$(MAKE) -C crust all build/libcrust0.a build/libcrust0_host.a
 	@test -f SDL/CMakeLists.txt || git submodule update --init SDL
 	cmake -S SDL -B build/sdl -GNinja -DCMAKE_BUILD_TYPE=Release -DSDL_TEST_LIBRARY=OFF -DSDL_X11_XTEST=OFF -DSDL_WAYLAND_LIBDECOR=OFF > build/sdl-config.log || { cat build/sdl-config.log; exit 1; }
 	cmake --build build/sdl --parallel $(JOBS)
@@ -38,7 +39,7 @@ build/shaders/%.spv: shaders/%.spv | build
 	mkdir -p build/shaders
 	cp $< $@
 
-crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/build/libcrust0.a: | bootstrap
+crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/build/libcrust0_host.a $(filter crust/%,$(HIGHLIGHT)) crust/build/libcrust0.a: | bootstrap
 	test -f $@
 
 .PHONY: build/tests/parts
@@ -62,11 +63,18 @@ build/tests/controllers/%.crs: tests/controllers/%.crs | build
 	mkdir -p $(@D)
 	cp $< $@
 
-build/script-interface.crs: tools/interface.crs tools/parts-api.crs src/sim/features.crs src/sim/blueprint.crs src/sim/actions.crs src/game/telemetry.crs tools/flight-api.crs | bootstrap
+build/script-interface.crs: tools/interface.crs tools/embed.crs tools/parts-api.crs src/sim/features.crs src/sim/blueprint.crs src/sim/actions.crs src/game/telemetry.crs tools/flight-api.crs | bootstrap
 	crust/build/crust $< > $@.tmp
 	mv $@.tmp $@
 
-build/vim.o: tools/vim.crs $(wildcard crust/lib/vim/*.crs src/vim/*.crs) Makefile | bootstrap
+build/highlight.o: $(HIGHLIGHT) Makefile | bootstrap
+	crust/build/crust crust/stages/build/run.crs stages/c/tool.crs --library --object --export codeHighlight -o $@ $(HIGHLIGHT)
+
+build/manual.crs: tools/manual.crs tools/embed.crs docs/manual/vim.txt docs/manual/crust.txt docs/manual/flight.txt | bootstrap
+	crust/build/crust $< > $@.tmp
+	mv $@.tmp $@
+
+build/vim.o: tools/vim.crs build/manual.crs $(wildcard crust/lib/vim/*.crs src/vim/*.crs) Makefile | bootstrap
 	crust/build/crust $< --library --object $(addprefix --export=,$(VIM_EXPORTS)) -o $@ src/vim/interaction.crs
 
 build/scripts.o: $(SCRIPT_SOURCES) build/script-interface.crs Makefile crust/stages/script/api.crs | bootstrap
@@ -75,7 +83,7 @@ build/scripts.o: $(SCRIPT_SOURCES) build/script-interface.crs Makefile crust/sta
 crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | bootstrap
 	$(MAKE) -C crust script
 
-build/apsides: build/scripts.o build/vim.o $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
+build/apsides: build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) $(SOURCES) Makefile .gitmodules | bootstrap build
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all
@@ -124,7 +132,7 @@ smoke: all
 
 clean:
 	if test -L build/controllers; then unlink build/controllers; fi
-	rm -f build/apsides build/scheduling-bench build/shaders/vert.spv build/shaders/frag.spv build/scripts.o build/vim.o build/script-interface.crs $(addprefix build/,$(FIXTURES))
+	rm -f build/apsides build/scheduling-bench build/shaders/vert.spv build/shaders/frag.spv build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all

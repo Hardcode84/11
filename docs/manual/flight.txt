@@ -1,0 +1,92 @@
+NAME
+    Flight API           Read the vehicle state and request controls from a Crust script.
+SYNOPSIS
+    Register callbacks at pad entry. Read flight in a callback. Send commands for this step.
+    Use :help throttle or :help flight.altitude to find an entry. Press G for the example.
+
+REGISTRATION
+    eachNthTick(period: u32, handler: fn() -> unit) -> unit
+        Call handler on steps period, 2 * period and so on. The period must be positive.
+    onEvent(kind: u32, handler: fn(*FlightEvent) -> unit) -> unit
+        Register a handler for FUEL_EMPTY. Use the event pointer only during the call.
+    Register 1 to 32 unique subscriptions at global scope. Send controls only from callbacks.
+    The pilot initiates the first stage. Each simulation step takes 1/60 s. Pause stops the clock.
+    Events run before periodic calls. Events with the same time run in part index order.
+    Within each script, handlers for the same trigger run in registration order.
+
+CONTROLS
+    stage() -> unit      Request the next group. Check flight.canStage. An unsafe call traps.
+    steer(tilt: f32)     Request an angle from vertical toward the course, in radians (-pi to pi).
+    throttle(power: f32) Set liquid engine power from 0 to 1. The setting persists until changed.
+    cutoff() -> unit     Set throttle to zero and stop this script.
+    disengage() -> unit  Stop this script and keep the current throttle.
+    All controls return unit. Use steer and throttle only in periodic callbacks.
+    Request each control at most once per step. Use a stop command alone. It ends dispatch.
+    After stage(), later handlers in this script see the predicted state after separation.
+
+FUNCTIONS
+    sqrt(x: f32) -> f32                 Square root.
+    atan2(y: f32, x: f32) -> f32        Angle in radians.
+    pointing_error(tilt: f32) -> f32    Angle between the nose and target in radians.
+
+FLIGHT   Read the global record flight in a callback.
+    step          u64    Simulation step. Zero at initialization. Step 1 follows the first stage.
+    elapsed       f64    Mission time in seconds from liftoff.
+    duration      f64    Simulation step duration in seconds.
+    altitude      f32    Height above the surface in metres.
+    radius        f32    Distance from the planet centre in metres.
+    vertical      f32    Outward speed in m/s.
+    horizontal    f32    Speed along the selected course in m/s.
+    circular      f32    Circular orbit speed at the current radius in m/s.
+    mass          f32    Active vehicle mass in kg.
+    thrust        f32    Total available thrust of the active liquid engines in N.
+    periapsis     f32    Lowest orbit height in metres.
+    apoapsis      f32    Highest orbit height in metres. An open trajectory gives -1.
+    engine        i32    Active liquid engine index. Prefer the centre stack. -1 means none.
+    hasFuel       bool   At least one active liquid engine has fuel.
+    stage         u32    Last activated stage. Stages start at 1. Zero means none.
+    next          u32    Next stage with attached parts. Zero means none.
+    actions       u32    Next stage mask. Test actionIgnite, actionRelease and actionDeploy.
+    canStage      bool   A next stage exists and meets the parachute deployment limits.
+    partCount     i32    Part count at launch. Indices stay fixed after separation.
+    parts                [PartInfo; 48] indexed from zero. Read only the first partCount entries.
+
+FLIGHTEVENT   Read e -> field in an event callback.
+    kind          u32    FUEL_EMPTY occurs once for each source that runs out of fuel.
+    stage         u32    Stage at the time of the event. Compare this with flight.stage.
+    part          i32    Index of the empty fuel source in flight.parts.
+    engine        i32    Index of its engine. A solid motor supplies its own fuel.
+    Before separation, check all attached sources in the same release group for remaining fuel.
+
+PARTINFO   Read flight.parts[i] for each part, including each copy in a symmetry group.
+    kind          i32    Catalog index. Use features to identify capabilities of custom parts.
+    row           i32    Assembly row, starting at zero.
+    engine        i32    Index of the consumer. -1 means none.
+    activation    u32    Ignition or deployment stage. Zero means none.
+    release       u32    First stage that disconnects this part from the pod. Zero means none.
+    features      i32    Bit mask. (p.features & storesFuel) != 0i32 tests for a tank.
+    fuel          f64    Remaining fuel mass in kg.
+    lit           bool   The engine has ignited.
+    attached      bool   The part belongs to the controlled vehicle.
+
+CONSTANTS
+    Feature flags        commandModule storesFuel liquidDrive separates solidDrive recovery
+                         stabilizer sideMount noseMount
+    Stock indices        pod tank motor ring solid chute fins longTank vacuum cargo sideCoupler
+
+CONTROL ORDER AND ERRORS
+    Scripts run independently. Equal requests agree. The game activates a stage only once.
+    Conflicting requests disable all involved scripts and cancel all their commands for the step.
+    Press 1 to 8 in flight to switch individual scripts on or off. Missed calls stay skipped.
+    A trap disables the script for this flight. Retry creates fresh instances.
+    Each script has 64 KiB, 64 call frames, 8192 polls at startup and 2048 polls per step.
+
+EXAMPLE
+    fn tick() -> unit { throttle(0.75f32); }
+    fn empty(e: *FlightEvent) -> unit {
+        if e -> stage != flight.stage { return; }
+        var p: PartInfo = flight.parts[e -> part as usize];
+        if p.attached && p.release != 0u32 && p.release == flight.next { disengage(); }
+    }
+    eachNthTick(1u32, tick);
+    onEvent(FUEL_EMPTY, empty);

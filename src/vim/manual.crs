@@ -1,0 +1,226 @@
+record Manual {
+    host: VimHost;
+    editor: Editor;
+    view: VimView;
+    page: u8;
+}
+opaque;
+
+fn readManual(user: *u8, path: *u8, data: *u8, cap: usize) -> isize {
+    var content: *u8 = vimManual;
+    if same(path, "FLIGHT(3)") {
+        content = flightManual;
+    } else if same(path, "CRUST(2)") {
+        content = crustManual;
+    } else if !same(path, "CRVIM(1)") {
+        return -1isize;
+    }
+    var n: usize = vim_len(content);
+    if n >= cap {
+        return -1isize;
+    }
+    vim_copy(data, content, n);
+    return n as isize;
+}
+fn denyManualWrite(
+    user: *u8,
+    path: *u8,
+    data: *u8,
+    n: usize,
+    replace: bool,
+    append: bool
+) -> bool {
+    return false;
+}
+fn closeManual(w: *Workspace) -> unit {
+    var m: *Manual = w -> manual;
+    drop m -> editor;
+    if !host_ok(read m -> host) {
+        trap;
+    }
+    drop m -> host;
+    w -> file.release(m as *u8);
+    w -> manual = null(*Manual);
+}
+fn createManual(w: *Workspace) -> bool {
+    var m: *Manual = w -> file.allocate(1usize, sizeof(Manual)) as *Manual;
+    if m == null(*Manual) {
+        return editor_error(mut w -> editor, "Cannot allocate manual");
+    }
+    w -> manual = m;
+    vim_host_init(
+        &m -> host,
+        w as *u8,
+        allocateCode,
+        releaseCode,
+        readManual,
+        denyManualWrite
+    );
+    var slot: *Editor = &m -> editor;
+    *slot = editor_open(
+        mut m -> host,
+        1usize + vim_len(vimManual) + vim_len(crustManual) + vim_len(flightManual)
+    );
+    if !editor_ready(read m -> editor) {
+        closeManual(w);
+        return editor_error(mut w -> editor, "Cannot open manual");
+    }
+    return true;
+}
+fn showPage(w: *Workspace, page: u8) -> bool {
+    if w -> manual == null(*Manual) && !createManual(w) {
+        return false;
+    }
+    var m: *Manual = w -> manual;
+    var name: *u8 = "CRVIM(1)";
+    if page == pageCrust {
+        name = "CRUST(2)";
+    } else if page == pageFlight {
+        name = "FLIGHT(3)";
+    }
+    if !editor_load(mut m -> editor, name, false) {
+        closeManual(w);
+        return editor_error(mut w -> editor, "Cannot load manual page");
+    }
+    m -> page = page;
+    m -> view.top = 0usize;
+    return true;
+}
+fn helpTopic(v: *Vim, key: usize) -> *u8 {
+    if v -> mode != *":" || v -> quoted || (key != 13usize && key != 10usize) {
+        return null(*u8);
+    }
+    v -> command[v -> command_size] = 0u8;
+    var cmd: *u8 = skip(&v -> command[0usize]);
+    if prefix(cmd, "help") {
+        cmd = cmd + 4isize;
+    } else if *cmd == *"h" {
+        cmd = cmd + 1isize;
+    } else {
+        return null(*u8);
+    }
+    if *cmd != 0u8 && !vim_space(*cmd) {
+        return null(*u8);
+    }
+    v -> mode = 0u8;
+    return skip(cmd);
+}
+fn helpPage(w: *Workspace, topic: *u8) -> bool {
+    if *topic == 0u8 || same(topic, "vim") {
+        return showPage(w, pageVim);
+    }
+    if same(topic, "crust") {
+        return showPage(w, pageCrust);
+    }
+    if !showPage(w, pageFlight) {
+        return false;
+    }
+    if same(topic, "flight") || same(topic, "api") {
+        return true;
+    }
+    if prefix(topic, "flight.") && topic[7usize] != 0u8 {
+        topic = topic + 7isize;
+    }
+    var a: *VimSession = w -> manual -> editor.session;
+    var start: usize = manualEntry(read a -> v.text, topic);
+    if start != MISS {
+        a -> v.text.cursor = start - 1usize;
+    }
+    return find_text(a, topic, false, false);
+}
+fn manualPrompt(w: *Workspace, key: usize) -> bool {
+    var m: *Manual = w -> manual;
+    var v: *Vim = &m -> editor.session -> v;
+    if v -> mode == *":" && (key == 13usize || key == 10usize) {
+        v -> command[v -> command_size] = 0u8;
+        var cmd: *u8 = skip(&v -> command[0usize]);
+        if same(cmd, "q") || same(cmd, "quit") {
+            closeManual(w);
+            return true;
+        }
+        v -> mode = 0u8;
+        return editor_error(mut m -> editor, "Read-only manual. Press q to return.");
+    }
+    return editor_send(mut m -> editor, key);
+}
+fn manualKey(w: *Workspace, key: usize) -> bool {
+    var m: *Manual = w -> manual;
+    var a: *VimSession = m -> editor.session;
+    if key == helpKey {
+        closeManual(w);
+        return true;
+    }
+    if a -> v.mode != 0u8 {
+        return manualPrompt(w, key);
+    }
+    if key == 27usize || key == 113usize {
+        closeManual(w);
+        return true;
+    }
+    if key >= 49usize && key <= 51usize {
+        return showPage(w, (key - 48usize) as u8);
+    }
+    if key == 103usize || key == VIM_HOME {
+        a -> v.text.cursor = 0usize;
+        vim_clear(mut a -> v);
+        return true;
+    }
+    if key == VIM_END {
+        key = 71usize;
+    }
+    if key == 32usize {
+        key = PAGE_DOWN;
+    }
+    return manualMotion(m, key);
+}
+fn manualMotion(m: *Manual, key: usize) -> bool {
+    var a: *VimSession = m -> editor.session;
+    if key == PAGE_DOWN || key == PAGE_UP || key == 6usize || key == 2usize {
+        var down: bool = key == PAGE_DOWN || key == 6usize;
+        m -> view.top = vim_vertical_at(
+            read a -> v.text,
+            m -> view.top,
+            0usize,
+            down,
+            codeRows - 2usize
+        );
+        a -> v.text.cursor = m -> view.top;
+        vim_clear(mut a -> v);
+        return true;
+    }
+    if key == VIM_UP || key == VIM_DOWN || (key < 256usize && vim_has("jkG/?nN:", key as u8)) {
+        return editor_send(mut m -> editor, key);
+    }
+    return editor_error(mut m -> editor, "Read-only manual. Press q to return.");
+}
+fn manualPoint(m: *Manual, row: usize, column: usize, wheel: i32) -> bool {
+    var a: *VimSession = m -> editor.session;
+    if a -> v.mode != 0u8 {
+        return editor_error(mut m -> editor, "Finish the search first");
+    }
+    if wheel != 0i32 {
+        scrollCode(mut a -> v.text, mut m -> view, codeRows, wheel);
+    } else {
+        placeCode(mut a -> v, read m -> view, row, column);
+    }
+    return true;
+}
+fn manualEntry(b: read VimBuffer, topic: *u8) -> usize {
+    var n: usize = vim_len(topic);
+    var pos: usize = 0usize;
+    while pos < b.size {
+        var end: usize = vim_end(read b, pos);
+        var name: usize = pos + 4usize;
+        if name + n <= end && prefix(&b.bytes.data[pos], "    ") && prefix(
+            &b.bytes.data[name],
+            topic
+        ) {
+            var next: u8 = b.bytes.data[name + n];
+            if vim_has("( \n", next) {
+                return name;
+            }
+        }
+        pos = end + 1usize;
+    }
+    return MISS;
+}

@@ -48,6 +48,8 @@ If scripts request different values for one control in the same step, the game r
 
 To edit a script, highlight it in the picker and press **E** or click **Edit**. In CrVim, press **i** to insert text and **Esc** to return to Normal mode. Type `:wq` and press **Enter** to save and return to the picker. Use `:q!` to discard unsaved changes.
 
+CrVim highlights Crust syntax as you type. Press **F1** or enter `:help` for the [editor manual](docs/flight-controllers.md#edit-a-script-in-the-bay). Press **1** for Vim controls, **2** for Crust syntax or **3** for the flight API. Press **q** to return to your script.
+
 The game reloads an assigned script when you close CrVim after a save. If you use an external editor, return to the bay to load changes. Retry starts fresh instances of the same revisions. See the [flight controller guide](docs/flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
 
 ## Save files

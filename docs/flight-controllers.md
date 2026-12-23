@@ -31,6 +31,12 @@ Press **G**, highlight a file and press **E** or click **Edit**. CrVim opens the
 | `:q`, **Enter** | Return to the picker if all changes are saved. |
 | `:q!`, **Enter** | Discard changes since the last save and return to the picker. |
 
+CrVim uses the Crust syntax highlighter on the visible lines, including unsaved edits. Red tokens indicate invalid spelling. The compiler checks the complete script when the game loads it.
+
+Press **F1** in the editor or type `:help` in Normal mode and press **Enter**. Use **1** for Vim controls, **2** for Crust syntax or **3** for the flight API. You can also click a page title. Type `:help flight.altitude` or `:help throttle` to find a specific entry.
+
+Use **Space** and **Page Up** to change the visible lines. Use **/** and **Enter** to search the current page. Press **n** or **N** to repeat the search. Press **q** to return to the script. The read-only manual has its own cursor and search history.
+
 The editor can read and write only the selected file. Keep the file smaller than 1 MiB. The display uses printable ASCII characters. A question mark represents each other Unicode character.
 
 When you leave the editor after a save, the game reloads the file if the vehicle uses it. Check the log if the compiler reports an error. To correct the error, press **E** again. If you cancel the draft list, the saved file stays on disk.

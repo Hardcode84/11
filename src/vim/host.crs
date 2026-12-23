@@ -1,5 +1,6 @@
 record Workspace {
     file: CodeFile;
+    manual: *Manual;
     name: [u8; 224];
     host: VimHost;
     editor: Editor;
@@ -39,6 +40,9 @@ fn writeCode(user: *u8, path: *u8, data: *u8, n: usize, replace: bool, append: b
     return result == saveComplete;
 }
 fn codeDestroy(w: *Workspace) -> unit {
+    if w -> manual != null(*Manual) {
+        closeManual(w);
+    }
     drop w -> editor;
     if !host_ok(read w -> host) {
         trap;
@@ -71,6 +75,21 @@ fn codeSaved(w: *Workspace) -> u32 {
 }
 fn codeKey(w: *Workspace, key: usize) -> bool {
     var a: *VimSession = w -> editor.session;
+    if w -> manual != null(*Manual) {
+        a = w -> manual -> editor.session;
+    }
+    var topic: *u8 = helpTopic(&a -> v, key);
+    if topic != null(*u8) {
+        var query: [u8; 1024] = uninit;
+        vim_copy(&query[0usize], topic, vim_len(topic) + 1usize);
+        return helpPage(w, &query[0usize]);
+    }
+    if w -> manual != null(*Manual) {
+        return manualKey(w, key);
+    }
+    if key == helpKey {
+        return showPage(w, pageVim);
+    }
     if a -> split {
         return page_key(mut * a, key, codeRows / 2usize);
     }
@@ -80,17 +99,26 @@ fn codeFlush(w: *Workspace) -> bool {
     return editor_flush(mut w -> editor);
 }
 fn codePaste(w: *Workspace, data: *u8) -> bool {
+    if w -> manual != null(*Manual) {
+        return editor_error(mut w -> manual -> editor, "Read-only manual. Press q to return.");
+    }
     return editor_paste(mut w -> editor, data);
 }
 fn codeCanClose(w: *Workspace) -> bool {
     var a: *VimSession = w -> editor.session;
     if editor_dirty(read w -> editor) || (a -> split && a -> other.dirty) {
+        if w -> manual != null(*Manual) {
+            closeManual(w);
+        }
         return editor_error(mut w -> editor, "Unsaved edits. Use :wq to save or :q! to discard.");
     }
     return true;
 }
 fn codePoint(w: *Workspace, row: usize, column: usize, wheel: i32) -> bool {
     var a: *VimSession = w -> editor.session;
+    if w -> manual != null(*Manual) {
+        return manualPoint(w -> manual, row, column, wheel);
+    }
     var lower: bool = a -> lower;
     var height: usize = codeRows;
     if a -> split {
@@ -139,6 +167,28 @@ fn codeCells(out: *u8, data: *u8, n: usize, cols: usize) -> unit {
     }
     out[x] = 0u8;
 }
+extern fn codeHighlight(data: *u8, n: usize, styles: *u8) -> bool = "codeHighlight";
+
+fn mapStyles(
+    b: read VimBuffer,
+    line: mut CodeLine,
+    pos: usize,
+    left: usize,
+    styles: *u8
+) -> unit {
+    var x: usize = 0usize;
+    while vim_byte(read b, pos) != 10u8 && x < left + codeCols {
+        if vim_byte(read b, pos) == 9u8 {
+            x = x + b.tabstop as usize - x % (b.tabstop as usize);
+        } else {
+            if x >= left {
+                line.styles[x - left] = styles[pos];
+            }
+            x = x + 1usize;
+        }
+        pos = vim_next(read b, pos);
+    }
+}
 fn codeWindow(
     a: *VimSession,
     screen: *CodeScreen,
@@ -154,6 +204,13 @@ fn codeWindow(
     vim_view(read * b, mut * view, rows, codeCols);
     var pos: usize = view -> top;
     var first: usize = line_number(read * b, pos);
+    if screen -> page == 0u8 {
+        var last: usize = vim_vertical_at(read * b, pos, 0usize, true, rows - 1usize);
+        var end: usize = vim_end(read * b, last) + 1usize;
+        if !codeHighlight(&b -> bytes.data[pos], end - pos, &a -> scratch[pos]) {
+            screen -> highlightFailed = true;
+        }
+    }
     if active {
         screen -> cursor = view -> column;
         screen -> row = offset + view -> row;
@@ -164,7 +221,11 @@ fn codeWindow(
     while i < rows {
         var line: *CodeLine = &screen -> lines[offset + i];
         line -> number = MISS;
+        line -> styles[0usize] = 1u8;
         if pos < b -> size {
+            if screen -> page == 0u8 && !screen -> highlightFailed {
+                mapStyles(read * b, mut * line, pos, view -> left, a -> scratch);
+            }
             line -> number = gutterNumber(read a -> v, first, i, view -> row);
         }
         var lo: usize = 0usize;
@@ -181,15 +242,24 @@ fn codeWindow(
 }
 fn codeFrame(w: *Workspace) -> *CodeScreen {
     var screen: *CodeScreen = &w -> screen;
+    screen -> highlightFailed = false;
     var a: *VimSession = w -> editor.session;
-    var v: *Vim = &a -> v;
-    if a -> split {
+    screen -> page = 0u8;
+    if w -> manual != null(*Manual) {
+        var m: *Manual = w -> manual;
+        a = m -> editor.session;
+        screen -> page = m -> page;
+        screen -> total = line_number(read a -> v.text, a -> v.text.size - 1usize);
+        fitManual(read a -> v.text, mut m -> view);
+        codeWindow(a, screen, &m -> view, 0usize, codeRows, true);
+    } else if a -> split {
         var half: usize = codeRows / 2usize;
         codeWindow(a, screen, &w -> upper, 0usize, half, !a -> lower);
         codeWindow(a, screen, &w -> lower, half, half, a -> lower);
     } else {
         codeWindow(a, screen, &w -> upper, 0usize, codeRows, true);
     }
+    var v: *Vim = &a -> v;
     screen -> split = a -> split;
     screen -> dirty = v -> text.dirty;
     screen -> mode = v -> mode;
@@ -221,7 +291,7 @@ fn codeFrame(w: *Workspace) -> *CodeScreen {
             codeCols - 1usize
         );
         screen -> cursor = 1usize + lead;
-    } else if w -> saved == saveUncertain {
+    } else if screen -> page == 0u8 && w -> saved == saveUncertain {
         var warning: *u8 = "File replaced. Directory sync failed. Retry :w";
         codeCells(status, warning, vim_len(warning), codeCols);
     } else {
