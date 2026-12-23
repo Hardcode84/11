@@ -2,22 +2,41 @@ fn simulateFlight(jobs: read Executor, game: mut Game, cloud: mut Exhaust, ticks
     bool,
     Label
 ) {
-    if game.w.ticks == 0u64 || ticks > plumeHistoryTicks {
+    let value(advanced) = runFlight(read jobs, mut game, mut cloud, ticks, 0u64) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    return ok!(bool, Label)(true);
+}
+fn flightActive(game: read Game) -> bool {
+    return game.w.phase != padReady && !game.paused && !game.w.landed && !game.w.crashed;
+}
+fn frameComplete(game: read Game, deadline: u64, wasCoasting: bool) -> bool {
+    if deadline == 0u64 {
+        return false;
+    }
+    return clockUs() >= deadline || (wasCoasting && !fastCoast(read game));
+}
+// A zero deadline requests the entire replay. Interactive deadlines use the host clock in microseconds.
+fn runFlight(
+    jobs: read Executor,
+    game: mut Game,
+    cloud: mut Exhaust,
+    ticks: i32,
+    deadline: u64
+) -> Result!(i32, Label) {
+    var interactive: bool = deadline != 0u64;
+    if game.w.ticks == 0u64 || (!interactive && ticks > plumeHistoryTicks) {
         cloud.count = 0usize;
     }
-    if ticks == 0i32 || game.w.phase == padReady {
-        return ok!(bool, Label)(true);
-    }
+    var highWarp: bool = interactive && game.warp >= highWarpIndex;
     var left: i32 = ticks;
-    while left > 0i32 && !game.paused && !game.w.landed && !game.w.crashed {
+    while left > 0i32 && flightActive(read game) {
+        var wasCoasting: bool = highWarp && fastCoast(read game);
         let value(batch) = flightBatch(read jobs, mut game, left) else error(e) {
-            return err!(bool, Label)(move e);
-        }
-        if game.paused {
-            break;
+            return err!(i32, Label)(move e);
         }
         left = left - batch;
-        if left < plumeHistoryTicks {
+        if interactive || left < plumeHistoryTicks {
             let value(updated) = updateExhaust(
                 read jobs,
                 mut cloud,
@@ -25,18 +44,22 @@ fn simulateFlight(jobs: read Executor, game: mut Game, cloud: mut Exhaust, ticks
                 batch as f32 / tickRate as f32,
                 batch == 1i32
             ) else error(e) {
-                return err!(bool, Label)(move e);
+                return err!(i32, Label)(move e);
             }
         }
+        if left > 0i32 && frameComplete(read game, deadline, wasCoasting) {
+            break;
+        }
     }
-    return ok!(bool, Label)(true);
+    return ok!(i32, Label)(ticks - left);
 }
 fn update(
     jobs: read Executor,
     game: mut Game,
     cloud: mut Exhaust,
     controls: PilotInput,
-    us: u64
+    us: u64,
+    deadline: u64
 ) -> Result!(bool, Label) {
     var ticks: i32 = ticksDue(mut game, controls, us);
     if game.w.landed || game.w.crashed {
@@ -48,20 +71,11 @@ fn update(
             false
         );
     }
-    if game.warp > physicsWarpIndex && ticks > 0i32 {
-        let value(advanced) = fastFrame(read jobs, mut game, ticks, us) else error(e) {
-            return err!(bool, Label)(move e);
-        }
-        if advanced > plumeHistoryTicks {
-            cloud.count = 0usize;
-        }
-        return updateExhaust(
-            read jobs,
-            mut cloud,
-            read game.w,
-            advanced as f32 / tickRate as f32,
-            game.w.bodies[0usize].track.mode == localMotion
-        );
+    let value(advanced) = runFlight(read jobs, mut game, mut cloud, ticks, deadline) else error(e) {
+        return err!(bool, Label)(move e);
     }
-    return simulateFlight(read jobs, mut game, mut cloud, ticks);
+    if advanced < ticks && flightActive(read game) {
+        recordSlowFrame(mut game, advanced, us);
+    }
+    return ok!(bool, Label)(true);
 }

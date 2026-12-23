@@ -39,7 +39,11 @@ Above 18 km, the cyan line shows the coast from the current position and velocit
 
 The blue dashed lines show the coast paths of released stages. A small amber dot marks the first contact with the atmosphere. In the atmosphere, only the stage marker stays on the map. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
-For a long coast, cut thrust and release attitude hold. Each released stage must be on a free coast or on the ground. Press **.** to select 1,000×, 10,000×, 100,000× or 1,000,000×. Each body in flight must turn freely about a principal axis or have equal transverse moments of inertia. Keep the active vehicle at low spin. The game returns to 1× when thrust, steering or atmospheric entry requires individual steps for any body. Frequent script calls can reduce the actual rate.
+Press **.** to increase the time multiplier and **,** to decrease it. Press **/** to return to 1×. At 2×, the game requests 120 physics ticks per second. Each tick still advances the simulation by 1/60 s. The same rule applies if only a released stage needs physics.
+
+A **red multiplier** shows the rate achieved when the last update fell short. The selected rate stays in effect. The game tries to reach it again on the next frame. Pause to check the selected rate.
+
+For a long coast, cut thrust and release attitude hold. Keep the active vehicle at low spin. The game can advance directly along the orbits when all bodies in flight can coast and turn freely. At 1,000× and above, the first tick that needs detailed physics ends the current update. The next update uses the same selected rate. Reduce the rate before a maneuver or landing.
 
 ## Assign flight scripts
 
@@ -150,7 +154,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | M | Switch between the vehicle and the orbital map |
 | Hold Tab | Show flight data and key controls. On the map, also show the color key. |
 | Right drag or mouse wheel | Rotate the view or change the zoom |
-| , or . | Change the rate up to 200× during powered flight or 1,000,000× during a free coast |
+| , or . | Select a time multiplier from 1× to 1,000,000× |
 | / | Return to normal speed |
 | Esc | Pause or resume |
 | R or B while paused or after touchdown | Return to the pad with full tanks or return to the bay |

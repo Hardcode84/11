@@ -625,7 +625,11 @@ Keep a separate epoch for free rotation. For rotation about a principal axis, th
 
 The [controller scheduler](../src/game/controller.crs) checks the periods of all active scripts. A callback for step K limits the current coast to step K − 1. Collect and apply commands before step K. Pending fuel events require delivery on the next step. After each callback, check the new conditions before continuing.
 
-The [interactive clock](../src/game/time.crs) permits rates above 200× when all bodies in flight are on free coasts. At these rates, process up to 600 batches per frame. Show the rate achieved. Return to normal speed if flight requires detailed simulation. Discard excess requested time at this transition. Use a maximum rate of 200× while any body needs individual steps.
+The [interactive clock](../src/game/time.crs) uses the time between frame starts and the selected multiplier. At 2×, request 120 ticks per second. Keep the fraction of a tick in millionths. If any body needs detailed physics, advance one tick at a time. Keep the tick duration at 1/60 s. A body on a free coast keeps its orbit during these ticks.
+
+Give the [flight update](../src/app/flight.crs) one display interval. Check the host clock after each complete batch, including the exhaust update. A single tick can take more than this interval. At 1,000× and above, also end the update when a free coast changes to detailed flight. If the update ends early, discard the unprocessed whole ticks. Keep the fraction of a tick and the selected multiplier. Show the rate achieved in red. Use the selected rate again on the next frame.
+
+Run the [physical warp tests](../tests/game/physical_warp.crs). Alternate 7 ms and 18 ms frames for one second at 2×. Compare the motion and fuel with 120 individual ticks. Use a deadline at the start of the next update. Check that the first tick completes and that the multiplier is red. Give the next update sufficient time. Check the normal color and the tick count.
 
 Run the [clock tests](../tests/game/clock.crs) from the preset at tick 115,500. Advance 466,560,000 ticks in one request. Repeat with 486 updates of 16 ms at 1,000,000×. Require equal position, velocity, attitude, spin and time after 90 days. Compare with the Kepler solution before phase reduction. Require position agreement within 0.1 mm. Test a long escape, tangent contact and one day of free precession.
 
@@ -633,9 +637,9 @@ In the control build at `d8e356f`, the 90-day request took 1,027,395 batches. Re
 
 Run the [stage tests](../tests/game/stage_clock.crs) with the axial stack of the preset vehicle. Set the radius to 210 km after lift-off. Use the stage command to separate the two sections in a circular orbit. Compare one 90-day request with 486 updates at maximum speed. Require equal position, velocity, attitude and spin for both sections. Repeat with a short burn of the upper stage. Require the same final state for the lower stage.
 
-For the entry test, set the periapsis at the top of the atmosphere before separation. The impulse puts the lower stage on a path into air. Check the last dashed line segment and the amber dot against the predicted point. Require a return to 1× on the predicted step. Repeat that step with the upper engine on. Change only the lower stage to a circular orbit. Require equal upper stage motion in both cases.
+For the entry test, set the periapsis at the top of the atmosphere before separation. The impulse puts the lower stage on a path into air. Check the last dashed line segment and the amber dot against the predicted point. Require the update to end on the predicted step. Keep the selected rate. At 2×, compare the next 50 ms with six individual steps for both bodies. Repeat that step with the upper engine on. Change only the lower stage to a circular orbit. Require equal upper stage motion in both cases.
 
-For a scheduled burn, request callbacks at steps 200,000, 400,000 and 600,000. Apply thrust on the third call and cut the engine on step 600,001. Check the fuel, the return to normal speed and the new orbit epoch. In the retrograde flight, compare normal and accelerated entry on the same tick.
+For a scheduled burn, request callbacks at steps 200,000, 400,000 and 600,000. Apply thrust on the third call and cut the engine on step 600,001. Check the fuel, the selected rate and the new orbit epoch. Require the next frame to reach the selected rate after cutoff. In the retrograde flight, compare normal and accelerated entry on the same tick.
 
 ### Control flight before integration
 

@@ -1,0 +1,106 @@
+fn checkWarpColor(jobs: read Executor, game: read Game, expected: u32) -> unit {
+    var lists: DrawLists = newDrawLists();
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    var layer: usize = lists.count - 2usize;
+    var x: f32 = clipX(h.area, topCenter(h.area), 750.5f32);
+    var y: f32 = clipY(h.area, topCenter(h.area), 32.5f32);
+    var i: usize = 0usize;
+    while true {
+        var v: Vertex = layerVertex(read lists, layer, i);
+        if v.x == x && v.y == y && (v.color & 0x8000000u32) != 0u32 {
+            expect(
+                v.color == (expected | 0x8000000u32) && layerVertex(
+                    read lists,
+                    layer,
+                    i - 6usize
+                ).color == v.color,
+                "The rate and X use the color of the last completed update"
+            );
+            return;
+        }
+        i = i + 1usize;
+    }
+}
+fn checkPhysicalWarp(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var cloud: Exhaust = emptyExhaust();
+    dispatch(read jobs, mut game, press(actManual));
+    dispatch(read jobs, mut game, press(actGoToPad));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 60i32));
+    dispatch(read jobs, mut game, press(actFaster));
+    dispatch(read jobs, mut game, press(actMap));
+    var reference: World = game.w;
+    var i: i32 = 0i32;
+    while i < 40i32 {
+        requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 7000u64));
+        requireSuccess(
+            replayFrame(read jobs, mut game, mut cloud, idlePilot(), 18000u64)
+        );
+        i = i + 1i32;
+    }
+    expect(
+        game.w.ticks == reference.ticks + 120u64 && game.tickFraction == 0u64 && game.actual == 2f32 && !game.limited,
+        "One second of uneven frames at double speed runs 120 ticks"
+    );
+    i = 0i32;
+    while i < 120i32 {
+        singleTick(read jobs, mut reference);
+        i = i + 1i32;
+    }
+    sameCoast(read game.w.bodies[0usize], read reference.bodies[0usize]);
+    expect(
+        fuelLeft(read game.w) == fuelLeft(read reference),
+        "Physical warp preserves fuel consumption"
+    );
+    checkWarpRecovery(read jobs, mut game, mut cloud);
+}
+fn checkWarpRecovery(jobs: read Executor, game: mut Game, cloud: mut Exhaust) -> unit {
+    var before: u64 = game.w.ticks;
+    requireSuccess(
+        update(read jobs, mut game, mut cloud, idlePilot(), 100001u64, clockUs())
+    );
+    expect(
+        game.w.ticks == before + 1u64 && game.warp == 1i32 && game.limited && game.tickFraction == 120u64 && game.actual > 0.16f32 && game.actual < 0.17f32,
+        "An exhausted budget completes one whole tick with only fractional time carried forward"
+    );
+    checkWarpColor(read jobs, read game, red);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 25000u64));
+    expect(
+        game.w.ticks == before + 4u64 && game.actual == 2f32 && !game.limited && game.warp == 1i32,
+        "Resume double speed without a catch-up burst"
+    );
+    checkWarpColor(read jobs, read game, aqua);
+    checkHighPhysicalWarp(read jobs, mut game, mut cloud);
+}
+fn checkHighPhysicalWarp(jobs: read Executor, game: mut Game, cloud: mut Exhaust) -> unit {
+    var before: u64 = game.w.ticks;
+    var i: i32 = 0i32;
+    while i < 4i32 {
+        dispatch(read jobs, mut game, press(actFaster));
+        i = i + 1i32;
+    }
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 100000u64));
+    expect(
+        game.w.ticks == before + 1200u64 && game.actual == 200f32 && !game.limited,
+        "A long frame can run all 1200 requested physics ticks"
+    );
+    before = game.w.ticks;
+    selectFastWarp(read jobs, mut game);
+    requireSuccess(
+        update(read jobs, mut game, mut cloud, idlePilot(), 16000u64, clockUs())
+    );
+    expect(
+        game.w.ticks == before + 1u64 && game.warp == maxWarpIndex && game.limited && cloud.count > 0usize,
+        "A large physical request preserves the selection and live plume"
+    );
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 2000000u64));
+    expect(
+        !game.limited && game.warp == maxWarpIndex && game.w.ticks == before + 1u64,
+        "Pause clears the warning and preserves the selected rate"
+    );
+    checkWarpColor(read jobs, read game, aqua);
+}
