@@ -39,11 +39,15 @@ Above 18 km, the cyan line shows the coast from the current position and velocit
 
 The blue dashed lines show the coast paths of released stages. A small amber dot marks the first contact with the atmosphere. In the atmosphere, only the stage marker stays on the map. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
+A coral ring marked **CA** shows the closest approach for the next pair of coasting bodies. **CLOSE PASS** shows the body numbers. Body 0 is the active vehicle. The numbers beside the stage markers identify the other bodies. Read the times to entry, closest approach and exit in seconds. **MIN M** gives the minimum distance between the centers of mass in meters.
+
+The search covers up to two hours of coast above the atmosphere. The warning distance is at least 25 m. It increases for large vehicles. The clock uses individual physics ticks throughout a close pass. The bodies can pass through each other without damage.
+
 Press **.** to increase the time multiplier and **,** to decrease it. Press **/** to return to 1×. At 2×, the game requests 120 physics ticks per second. Each tick still advances the simulation by 1/60 s. The same rule applies if only a released stage needs physics.
 
 A **red multiplier** shows the rate achieved when the last update fell short. The selected rate stays in effect. The game tries to reach it again on the next frame. Pause to check the selected rate.
 
-For a long coast, cut thrust and release attitude hold. Keep the active vehicle at low spin. The game can advance directly along the orbits when all bodies in flight can coast and turn freely. At 1,000× and above, the first tick that needs detailed physics ends the current update. The next update uses the same selected rate. Reduce the rate before a maneuver or landing.
+For a long coast, cut thrust and release attitude hold. Keep the active vehicle at low spin. The game can advance directly along the orbits when all bodies in flight can coast and turn freely. At 1,000× and above, the update ends when a coast changes to detailed flight. For a predicted close pass, it ends just before entry. The next update uses the same selected rate. Reduce the rate before a maneuver or landing.
 
 ## Assign flight scripts
 

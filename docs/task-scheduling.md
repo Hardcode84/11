@@ -292,6 +292,12 @@ Use the [two-stage flight](../tests/game/stage_clock.crs) with a circular orbit 
 | `a4102df` | 8,640 batches in 8.99 ms | 8,655 batches in 8.64 ms | 0.62 µm |
 | Independent orbits | 1 batch in 0.010 ms | 8,655 batches in 42.08 ms | 0 µm |
 
-These measurements used the default pool. Each short request starts two orbit tasks and waits for both results. With one worker, the 8,655 batches took 13.53 ms. Use the full interval to the next event when the caller only needs the final state. A caller that needs each intermediate state must include the cost of each task group.
+These measurements used the default pool before the flight clock checked for close passes. In that test, each short request starts two orbit tasks and waits for both results. With one worker, the 8,655 batches took 13.53 ms. Use the full interval to the next event when the caller only needs the final state. A caller that needs each intermediate state must include the cost of each task group.
 
 For the preset ascent with one script and one worker, the median time for 7,500 ticks was 43.66 ms at `a4102df`. The world size increased from 39,832 to 50,360 bytes with one orbit per body. A trial with a full copy for each detached body took 55.90 ms. The final test took 40.30 ms. Each task receives the body and its parts. Keep the original part indices for the parent joints. Apply the results in body and part order after the tasks finish.
+
+### Close passes during flight
+
+The [encounter tasks](../src/native/encounters.crs) read the same set of orbits. For two bodies, search the pair on the calling worker. For three or more bodies, give each task a different first body. Check only second bodies with a higher number. Each task writes to a separate result. Wait for all tasks before the flight clock can change the orbits. Read the results in body order. Keep the earliest entry and the earliest time for a new search.
+
+In a single-worker test, place two separated stages 20 m apart on one circular orbit of radius 210 km. Measure one forecast update and the first flight step. Force a new search on each of four calls. With acceleration bounds alone, the median time was 56 ms. With the additional bound on the rate of change of distance, the median time was 3 µs. The minimum distance was 20 m in both tests. These times apply to this formation only.

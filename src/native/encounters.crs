@@ -1,0 +1,70 @@
+record WatchBatch {
+    world: *World;
+    bands: [FlightBand; 48];
+    count: usize;
+    results: [Result!(EncounterWatch, Problem); 48];
+}
+opaque;
+fn scanApproaches(batch: read WatchBatch, first: usize) -> Result!(EncounterWatch, Problem) {
+    var best: EncounterWatch = make EncounterWatch {
+        origin: batch.world -> ticks,
+        through: forever,
+        pass: noApproach()
+    };
+    var i: usize = first + 1usize;
+    while i < batch.count {
+        let value(other) = watchPair(
+            read batch.world[0usize],
+            batch.bands[first],
+            batch.bands[i]
+        ) else error(e) {
+            return err!(EncounterWatch, Problem)(move e);
+        }
+        mergeWatch(mut best, read other);
+        i = i + 1usize;
+    }
+    return ok!(EncounterWatch, Problem)(best);
+}
+fn watchLane(data: *u8, index: usize) -> unit {
+    var batch: *WatchBatch = data as *WatchBatch;
+    batch -> results[index] = scanApproaches(read batch[0usize], index);
+}
+fn refreshWatch(jobs: read Executor, w: mut World) -> Result!(bool, Label) {
+    if w.watch.through > w.ticks {
+        return ok!(bool, Label)(true);
+    }
+    var batch: WatchBatch = uninit;
+    batch.count = 0usize;
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        if w.bodies[i].track.mode != localMotion {
+            batch.bands[batch.count] = flightBand(read w, i);
+            batch.count = batch.count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    batch.world = &w;
+    if batch.count == 2usize {
+        batch.results[0usize] = scanApproaches(read batch, 0usize);
+    } else if batch.count > 2usize {
+        if runBatch(read jobs, batch.count - 1usize, &batch as *u8, watchLane) != TASK_OK {
+            return err!(bool, Label)(caption("ENCOUNTER TASK FAILED"));
+        }
+    }
+    var best: EncounterWatch = make EncounterWatch {
+        origin: w.ticks,
+        through: forever,
+        pass: noApproach()
+    };
+    i = 0usize;
+    while i + 1usize < batch.count {
+        var result: Result!(EncounterWatch, Problem) = batch.results[i];
+        if !result.ok {
+            return err!(bool, Label)(caption(result.data.error.message));
+        }
+        mergeWatch(mut best, read result.data.value);
+        i = i + 1usize;
+    }
+    w.watch = best;
+    return ok!(bool, Label)(true);
+}

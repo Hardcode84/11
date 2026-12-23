@@ -635,11 +635,27 @@ Run the [clock tests](../tests/game/clock.crs) from the preset at tick 115,500. 
 
 In the control build at `d8e356f`, the 90-day request took 1,027,395 batches. Requests of up to 599 ticks took 1,027,905 batches. The final positions differed by 1.016 mm. With the retained orbit, the first case took one batch. The second took 778,899 batches and gave the same final position.
 
-Run the [stage tests](../tests/game/stage_clock.crs) with the axial stack of the preset vehicle. Set the radius to 210 km after lift-off. Use the stage command to separate the two sections in a circular orbit. Compare one 90-day request with 486 updates at maximum speed. Require equal position, velocity, attitude and spin for both sections. Repeat with a short burn of the upper stage. Require the same final state for the lower stage.
+Run the [stage tests](../tests/game/stage_clock.crs) with the axial stack of the preset vehicle. Set the radius to 210 km after lift-off. Use the stage command to separate the two sections in a circular orbit. After the two sections move apart, compare one 90-day request with 16 ms updates at maximum speed. Stop both runs on the same tick. Require equal position, velocity, attitude and spin for both sections. Repeat with a short burn of the upper stage. Require the same final state for the lower stage.
 
 For the entry test, set the periapsis at the top of the atmosphere before separation. The impulse puts the lower stage on a path into air. Check the last dashed line segment and the amber dot against the predicted point. Require the update to end on the predicted step. Keep the selected rate. At 2×, compare the next 50 ms with six individual steps for both bodies. Repeat that step with the upper engine on. Change only the lower stage to a circular orbit. Require equal upper stage motion in both cases.
 
 For a scheduled burn, request callbacks at steps 200,000, 400,000 and 600,000. Apply thrust on the third call and cut the engine on step 600,001. Check the fuel, the selected rate and the new orbit epoch. Require the next frame to reach the selected rate after cutoff. In the retrograde flight, compare normal and accelerated entry on the same tick.
+
+### Close passes above Lyra
+
+The [flight forecast](../src/sim/encounters.crs) uses the retained orbits of the active vehicle and all released stages. Include a body under pure torque. Exclude a body during thrust or flight in air. These conditions already require individual physics steps. Start a new search after separation or a change to the set of orbits.
+
+Use a sphere about the center of mass of each body. Include the most distant point of each part for all attitudes. For each pair, add the two radii and 1 m. Use 25 m if this sum is smaller. Reject the pair if the gap between the two orbital radius intervals exceeds this distance. Three separate circular paths at radii of 200, 210 and 220 km permit one 90-day step.
+
+Search the next two hours or to the first entry into air, whichever comes first. The [interval search](../src/forecast/core/sweep.crs) is common to the fleet forecast and the flight clock. Use bounds on relative acceleration and the change in distance to exclude intervals. Divide the other intervals until the distance changes in one direction. Find each crossing to one forecast clock unit. Stop the search for that pair at the first exit. Report an error if the clock cannot resolve a grazing contact.
+
+Use the same bounds to find the minimum distance in the interval. Use a distance tolerance of 1 µm. If the pair stays in range at the end of the search, show the minimum for the available interval. Show one pair on the map. Select the earliest entry. For equal times, select the lowest pair of body numbers in order.
+
+Keep times relative to the flight tick at the start of the search. Stop orbital warp at the last tick before entry. Use individual steps through the tick that contains the exit. Keep each orbit and the selected multiplier. If a pair has no predicted exit, check it again after one hour. Repeat the search at the earliest applicable time for all pairs. The clock checks the entire interval even if both crossings occur in one tick. Contact forces and damage between vehicles are outside this calculation.
+
+Run the [encounter tests](../tests/game/encounters.crs). Point the axial stack normal to the orbital plane and separate the stages. At revision `698660c`, one request advanced 110,000 ticks across the return. The smallest distance in the 60 Hz samples was 0.179223 m at tick 35,324. Require the map to show the pass. At 1,000,000×, stop at tick 33,996. Use individual steps through tick 36,652. Check the same forecast times with alternate 7 ms and 18 ms frames at 2×. Apply thrust and check that the old warning clears.
+
+For two released stages on opposite circular paths of radius R, the distance at time t is 2R times the absolute cosine of the orbital angle from the initial positions. Start at opposite ends of a diameter. Compare the entry, minimum and exit times with this solution. Then set the relative speed to 6 km/s. Check both crossings between two consecutive ticks.
 
 ### Control flight before integration
 

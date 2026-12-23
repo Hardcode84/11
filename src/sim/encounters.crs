@@ -1,0 +1,299 @@
+fn unitsPerTick() -> u64 {
+    return ticksPerSecond / tickRate as u64;
+}
+fn lookaheadTicks() -> u64 {
+    return 3600u64 * tickRate as u64;
+}
+const rangeTolerance: f64 = 1e-6f64;
+const approachDistance: f64 = 25f64;
+
+record Approach {
+    first: usize;
+    second: usize;
+    enter: Epoch;
+    leave: Epoch;
+    closest: Epoch;
+    distance: f64;
+    position: Vec;
+}
+record EncounterWatch {
+    origin: u64;
+    through: u64;
+    pass: Approach;
+}
+fn noApproach() -> Approach {
+    return make Approach {
+        first: 0usize,
+        second: 0usize,
+        enter: instant(forever),
+        leave: instant(forever),
+        closest: instant(forever),
+        distance: 0f64,
+        position: zero()
+    };
+}
+fn orbitAt(c: read FlightCoast, origin: u64, t: Epoch) -> State {
+    var whole: u64 = origin - c.epoch + t.ticks / unitsPerTick();
+    var extra: f64 = (t.ticks % unitsPerTick()) as f64 / ticksPerSecond as f64;
+    return stateAtTerms(read c.arc, coastRoot(read c.arc, whole, extra).terms);
+}
+fn relativeOrbit(origin: read u64, a: read FlightCoast, b: read FlightCoast, t: Epoch) -> SweepPoint {
+    return sweepPoint(
+        t,
+        relativeState(orbitAt(read a, origin, t), orbitAt(read b, origin, t))
+    );
+}
+fn markCrossing(pass: mut Approach, w: PairWindow, t: Epoch, kind: u32) -> Result!(bool, Problem) {
+    if kind == encounterBegin {
+        pass.enter = t;
+        return ok!(bool, Problem)(true);
+    }
+    pass.leave = t;
+    return ok!(bool, Problem)(false);
+}
+fn closerPoint(a: SweepPoint, b: SweepPoint) -> SweepPoint {
+    if a.range < b.range || (a.range == b.range && a.time.ticks < b.time.ticks) {
+        return a;
+    }
+    return b;
+}
+fn bracketMinimum(
+    origin: read u64,
+    a: read FlightCoast,
+    b: read FlightCoast,
+    p: SweepPoint,
+    r: SweepPoint
+) -> SweepPoint {
+    if inner(p.state.pos, p.state.vel) >= 0f64 || inner(r.state.pos, r.state.vel) <= 0f64 {
+        return closerPoint(p, r);
+    }
+    while r.time.ticks - p.time.ticks > 1u64 {
+        var t: Epoch = instant(p.time.ticks + (r.time.ticks - p.time.ticks) / 2u64);
+        var s: SweepPoint = relativeOrbit(read origin, read a, read b, t);
+        if inner(s.state.pos, s.state.vel) < 0f64 {
+            p = s;
+        } else {
+            r = s;
+        }
+    }
+    return closerPoint(p, r);
+}
+fn nearestPoint(
+    origin: read u64,
+    a: read FlightCoast,
+    b: read FlightCoast,
+    limit: MotionBound,
+    p: SweepPoint,
+    r: SweepPoint,
+    best: SweepPoint
+) -> SweepPoint {
+    var gap: u64 = r.time.ticks - p.time.ticks;
+    var h: f64 = gap as f64 / ticksPerSecond as f64;
+    if limit.rangeRate > 0f64 && p.range - h * limit.rangeRate >= best.range - rangeTolerance {
+        return best;
+    }
+    var errorM: f64 = chordError(p, r, h, limit);
+    if gap <= 1u64 || chordMinimum(p.state.pos, r.state.pos) - errorM >= best.range - rangeTolerance {
+        return best;
+    }
+    var mid: Epoch = instant(p.time.ticks + gap / 2u64);
+    var s: SweepPoint = relativeOrbit(read origin, read a, read b, mid);
+    best = closerPoint(s, best);
+    best = nearestPoint(read origin, read a, read b, limit, p, s, best);
+    return nearestPoint(read origin, read a, read b, limit, s, r, best);
+}
+fn firstApproach(
+    origin: u64,
+    a: read FlightCoast,
+    b: read FlightCoast,
+    w: PairWindow,
+    rate: f64
+) -> Result!(Approach, Problem) {
+    var pass: Approach = noApproach();
+    var p: SweepPoint = relativeOrbit(read origin, read a, read b, w.start);
+    var r: SweepPoint = relativeOrbit(read origin, read a, read b, w.finish);
+    var floorRadius: f64 = (radius + airTop) as f64;
+    var acc: f64 = 2f64 * mu() / sq(floorRadius);
+    var limit: MotionBound = make MotionBound {
+        rangeRate: rate,
+        acc: acc,
+        gradient: acc / floorRadius
+    };
+    if inRange(p, w.meters) {
+        pass.enter = w.start;
+    }
+    var samples: u64 = 4u64;
+    let value(scanned) = sweptPiece!(u64, FlightCoast, Approach)(
+        read origin,
+        read a,
+        read b,
+        w,
+        limit,
+        p,
+        r,
+        mut pass,
+        relativeOrbit,
+        markCrossing,
+        mut samples
+    ) else error(e) {
+        return err!(Approach, Problem)(move e);
+    }
+    if pass.enter.ticks != forever {
+        pass.first = w.first;
+        pass.second = w.second;
+        if pass.leave.ticks != forever {
+            r = relativeOrbit(read origin, read a, read b, pass.leave);
+        }
+        p = relativeOrbit(read origin, read a, read b, pass.enter);
+        var seed: SweepPoint = p;
+        if rate == 0f64 || rate * (
+            (r.time.ticks - p.time.ticks) as f64 / ticksPerSecond as f64
+        ) > rangeTolerance {
+            seed = closerPoint(
+                bracketMinimum(read origin, read a, read b, p, r),
+                closerPoint(p, r)
+            );
+        }
+        var best: SweepPoint = nearestPoint(read origin, read a, read b, limit, p, r, seed);
+        pass.closest = best.time;
+        pass.distance = best.range;
+        pass.position = orbitAt(read a, origin, best.time).pos;
+    }
+    return ok!(Approach, Problem)(pass);
+}
+fn guardTick(watch: read EncounterWatch) -> u64 {
+    var entry: u64 = watch.pass.enter.ticks;
+    if entry == 0u64 {
+        return watch.origin;
+    }
+    return watch.origin + (entry - 1u64) / unitsPerTick();
+}
+fn hasApproach(w: read World) -> bool {
+    return w.ticks < w.watch.through && w.watch.pass.enter.ticks != forever;
+}
+fn closeFlight(w: read World) -> bool {
+    return hasApproach(read w) && w.ticks >= guardTick(read w.watch);
+}
+fn encounterSpan(w: read World, n: i32) -> i32 {
+    var end: u64 = w.watch.through;
+    if hasApproach(read w) && guardTick(read w.watch) < end {
+        end = guardTick(read w.watch);
+    }
+    if end - w.ticks < n as u64 {
+        return (end - w.ticks) as i32;
+    }
+    return n;
+}
+record FlightBand {
+    id: usize;
+    low: f64;
+    high: f64;
+    rate: OrbitRate;
+    extent: f64;
+    end: Epoch;
+}
+fn flightBand(w: read World, id: usize) -> FlightBand {
+    var c: read FlightCoast = read w.bodies[id].track;
+    var a: read Conic = read c.arc;
+    var low: f64 = (radius + airTop) as f64;
+    var high: f64 = 1e300f64;
+    var rate: OrbitRate = make OrbitRate {
+        spin: zero(),
+        residual: 0f64,
+        apo: 0f64
+    };
+    if a.alpha > 0f64 {
+        var e: f64 = sqrt64(sq(1f64 - a.alpha) + a.alpha * sq(a.radial));
+        var h: Vec = wedge(a.initial.pos, a.initial.vel);
+        low = inner(h, h) / (mu() * (1f64 + e));
+        high = a.radius * (1f64 + e) / a.alpha;
+        if e < 1f64 && low > 0f64 {
+            var axis: f64 = a.radius / a.alpha;
+            rate = orbitRate(h, sqrt64(mu() / axis) / axis, axis, e);
+        }
+    }
+    var extent: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = read w.parts[i];
+        if p.body == id as i32 {
+            var reach: f64 = mag(sub(boundsCenter(read p), w.bodies[id].center)) + norm(
+                p.half,
+                p.width
+            );
+            if reach > extent {
+                extent = reach;
+            }
+        }
+        i = i + 1usize;
+    }
+    var span: u64 = lookaheadTicks() * 2u64;
+    var end: Epoch = instant(span * unitsPerTick());
+    if c.airStep >= 0f64 {
+        var remaining: f64 = c.airStep - (w.ticks - c.epoch) as f64;
+        if remaining < span as f64 {
+            end = instant(ceiling(remaining * unitsPerTick() as f64) as u64);
+        }
+    }
+    return make FlightBand {
+        id: id,
+        low: low,
+        high: high,
+        rate: rate,
+        extent: extent,
+        end: end
+    };
+}
+fn watchPair(w: read World, a: FlightBand, b: FlightBand) -> Result!(EncounterWatch, Problem) {
+    var watch: EncounterWatch = make EncounterWatch {
+        origin: w.ticks,
+        through: forever,
+        pass: noApproach()
+    };
+    var meters: f64 = a.extent + b.extent + 1f64;
+    if meters < approachDistance {
+        meters = approachDistance;
+    }
+    if a.low > b.high + meters + rangeTolerance || b.low > a.high + meters + rangeTolerance {
+        return ok!(EncounterWatch, Problem)(watch);
+    }
+    var finish: Epoch = a.end;
+    if b.end.ticks < finish.ticks {
+        finish = b.end;
+    }
+    var window: PairWindow = make PairWindow {
+        first: a.id,
+        second: b.id,
+        start: instant(0u64),
+        finish: finish,
+        initial: true,
+        meters: meters
+    };
+    var speedBound: f64 = 0f64;
+    if a.rate.apo > 0f64 && b.rate.apo > 0f64 {
+        speedBound = separationRate(a.rate, b.rate);
+    }
+    let value(pass) = firstApproach(
+        w.ticks,
+        read w.bodies[a.id].track,
+        read w.bodies[b.id].track,
+        window,
+        speedBound
+    ) else error(e) {
+        return err!(EncounterWatch, Problem)(move e);
+    }
+    watch.pass = pass;
+    watch.through = w.ticks + lookaheadTicks();
+    if pass.leave.ticks != forever {
+        watch.through = w.ticks + (pass.leave.ticks + unitsPerTick() - 1u64) / unitsPerTick();
+    }
+    return ok!(EncounterWatch, Problem)(watch);
+}
+fn mergeWatch(best: mut EncounterWatch, other: read EncounterWatch) -> unit {
+    if other.through < best.through {
+        best.through = other.through;
+    }
+    if other.pass.enter.ticks < best.pass.enter.ticks {
+        best.pass = other.pass;
+    }
+}

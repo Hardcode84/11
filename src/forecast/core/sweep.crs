@@ -1,0 +1,197 @@
+const encounterBegin: u32 = 16u32;
+const encounterEnd: u32 = 32u32;
+record PairWindow {
+    first: usize;
+    second: usize;
+    start: Epoch;
+    finish: Epoch;
+    initial: bool;
+    meters: f64;
+}
+record SweepPoint {
+    time: Epoch;
+    state: State;
+    range: f64;
+}
+fn sweepPoint(t: Epoch, y: State) -> SweepPoint {
+    return make SweepPoint {
+        time: t,
+        state: y,
+        range: mag(y.pos)
+    };
+}
+fn inRange(s: SweepPoint, meters: f64) -> bool {
+    return s.range < meters || (
+        s.range == meters && inner(s.state.pos, s.state.vel) <= 0f64
+    );
+}
+fn chordMinimum(p: Vec, r: Vec) -> f64 {
+    var d: Vec = sub(r, p);
+    var k: f64 = inner(d, d);
+    if k == 0f64 {
+        return mag(p);
+    }
+    var u: f64 = -inner(p, d) / k;
+    if u <= 0f64 {
+        return mag(p);
+    }
+    if u >= 1f64 {
+        return mag(r);
+    }
+    return mag(add(p, mul(d, u)));
+}
+record OrbitRate {
+    spin: Vec;
+    residual: f64;
+    apo: f64;
+}
+fn orbitRate(h: Vec, n: f64, a: f64, e: f64) -> OrbitRate {
+    return make OrbitRate {
+        spin: mul(normal(h), n),
+        residual: n * a * (2f64 * e / (1f64 - e) + 1e-14f64),
+        apo: a * (1f64 + e)
+    };
+}
+fn separationRate(a: OrbitRate, b: OrbitRate) -> f64 {
+    var r: f64 = a.apo;
+    if b.apo < r {
+        r = b.apo;
+    }
+    return mag(sub(a.spin, b.spin)) * r + a.residual + b.residual;
+}
+record MotionBound {
+    rangeRate: f64;
+    acc: f64;
+    gradient: f64;
+}
+fn chordError(p: SweepPoint, r: SweepPoint, h: f64, limit: MotionBound) -> f64 {
+    var far: f64 = p.range;
+    if r.range > far {
+        far = r.range;
+    }
+    var width: f64 = sq(h) / 8f64;
+    var bound: f64 = limit.acc * width;
+    var k: f64 = limit.gradient * width;
+    if k > 0f64 && k < 1f64 && far * k < (1f64 - k) * bound {
+        bound = far * k / (1f64 - k);
+    }
+    return bound;
+}
+fn clearChord(p: SweepPoint, r: SweepPoint, h: f64, limit: MotionBound, meters: f64) -> bool {
+    if limit.rangeRate > 0f64 && absolute(p.range - meters) > h * limit.rangeRate {
+        return true;
+    }
+    var bound: f64 = chordError(p, r, h, limit);
+    return (p.range + bound < meters && r.range + bound < meters) || chordMinimum(
+        p.state.pos,
+        r.state.pos
+    ) > meters + bound;
+}
+// For h seconds, the change in dot(position, velocity) is at most
+// h * (maximum speed squared + maximum distance * maximum acceleration).
+fn monotone(rel: State, d: f64, v: f64, h: f64, acc: f64) -> bool {
+    var vmax: f64 = v + h * acc;
+    var dmax: f64 = d + h * vmax;
+    return absolute(inner(rel.pos, rel.vel)) > h * (sq(vmax) + dmax * acc);
+}
+fn movingRoot!(M, A)(
+    map: read M,
+    a: read A,
+    b: read A,
+    w: PairWindow,
+    p: SweepPoint,
+    r: SweepPoint,
+    at: fn(read M, read A, read A, Epoch) -> SweepPoint,
+    samples: mut u64
+) -> Epoch {
+    var within: bool = inRange(p, w.meters);
+    var left: Epoch = p.time;
+    var right: Epoch = r.time;
+    while right.ticks - left.ticks > 1u64 {
+        var mid: Epoch = instant(left.ticks + (right.ticks - left.ticks) / 2u64);
+        var y: SweepPoint = readSweep!(M, A)(read map, read a, read b, mid, at);
+        samples = samples + 2u64;
+        if inRange(y, w.meters) == within {
+            left = mid;
+        } else {
+            right = mid;
+        }
+    }
+    return right;
+}
+
+fn sweptPiece!(M, A, Q)(
+    map: read M,
+    a: read A,
+    b: read A,
+    w: PairWindow,
+    limit: MotionBound,
+    p: SweepPoint,
+    r: SweepPoint,
+    q: mut Q,
+    at: fn(read M, read A, read A, Epoch) -> SweepPoint,
+    emit: fn(mut Q, PairWindow, Epoch, u32) -> Result!(bool, Problem),
+    samples: mut u64
+) -> Result!(bool, Problem) {
+    var h: f64 = (r.time.ticks - p.time.ticks) as f64 / ticksPerSecond as f64;
+    if clearChord(p, r, h, limit, w.meters) {
+        return ok!(bool, Problem)(true);
+    }
+    if monotone(p.state, p.range, mag(p.state.vel), h, limit.acc) {
+        if inRange(p, w.meters) == inRange(r, w.meters) {
+            return ok!(bool, Problem)(true);
+        }
+        var kind: u32 = encounterBegin;
+        if inRange(p, w.meters) {
+            kind = encounterEnd;
+        }
+        var t: Epoch = movingRoot!(M, A)(
+            read map,
+            read a,
+            read b,
+            w,
+            p,
+            r,
+            at,
+            mut samples
+        );
+        return sendSweep!(Q)(mut q, w, t, kind, emit);
+    }
+    if r.time.ticks - p.time.ticks <= 1u64 {
+        return err!(bool, Problem)(sweepFailure());
+    }
+    var mid: Epoch = instant(p.time.ticks + (r.time.ticks - p.time.ticks) / 2u64);
+    var s: SweepPoint = readSweep!(M, A)(read map, read a, read b, mid, at);
+    samples = samples + 2u64;
+    let value(more) = sweptPiece!(M, A, Q)(
+        read map,
+        read a,
+        read b,
+        w,
+        limit,
+        p,
+        s,
+        mut q,
+        at,
+        emit,
+        mut samples
+    ) else error(e) {
+        return err!(bool, Problem)(move e);
+    }
+    if !more {
+        return ok!(bool, Problem)(false);
+    }
+    return sweptPiece!(M, A, Q)(
+        read map,
+        read a,
+        read b,
+        w,
+        limit,
+        s,
+        r,
+        mut q,
+        at,
+        emit,
+        mut samples
+    );
+}

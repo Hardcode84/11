@@ -1,0 +1,208 @@
+fn checkPassMap(jobs: read Executor, game: read Game) -> unit {
+    var lists: DrawLists = newDrawLists();
+    var h: InputState = newInput();
+    var view: ViewState = startViews();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    var w: read World = read game.w;
+    var b: read Body = read w.bodies[0usize];
+    var o: Orbit = elements(read b);
+    var m: Camera = mapCamera(read b, read o, read view);
+    var p: Vec = mapPoint(read m, w.watch.pass.position);
+    var i: usize = 0usize;
+    var layer: usize = w.nb as usize;
+    while layerVertex(read lists, layer, i).color != passColor {
+        i = i + 1usize;
+    }
+    var marker: Vertex = layerVertex(read lists, layer, i);
+    expect(
+        marker.x == clipX(h.area, centered(), p.x as f32) && marker.y == clipY(
+            h.area,
+            centered(),
+            p.y as f32
+        ),
+        "Map marker at closest approach"
+    );
+    layer = lists.count - 2usize;
+    i = 0usize;
+    while layerVertex(read lists, layer, i).color != (passColor | 0x8000000u32) {
+        i = i + 1usize;
+    }
+    var v: Vertex = layerVertex(read lists, layer, i);
+    expect(
+        v.light == (fontTiles()[35usize] & 0xfffffu64) as f32,
+        "Show the close pass in the map HUD"
+    );
+}
+fn separationMeters(w: read World) -> f64 {
+    return mag(sub(w.bodies[0usize].pos, w.bodies[1usize].pos));
+}
+fn checkPassClock(jobs: read Executor, game: mut Game) -> unit {
+    var cloud: Exhaust = emptyExhaust();
+    selectFastWarp(read jobs, mut game);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+    expect(
+        game.w.ticks == 33996u64 && game.limited && game.warp == maxWarpIndex && !fastCoast(
+            read game
+        ),
+        "Stop a million-fold frame before entry"
+    );
+    expect(separationMeters(read game.w) > 25f64, "Outside at the guard tick");
+    while game.w.ticks < 36652u64 {
+        var n: i32 = scheduledAdvance(read jobs, mut game, 110000i32);
+        expect(n == 1i32, "Use full physics for every tick of an encounter");
+        var d: f64 = separationMeters(read game.w);
+        expect(
+            (d <= 25f64) == (game.w.ticks < 36652u64),
+            "Sample both sides of the forecast boundary"
+        );
+        if game.w.ticks == 35324u64 {
+            expect(
+                near(d, 0.179223f64, 1e-6f64) && mag(
+                    sub(game.w.bodies[0usize].pos, game.w.watch.pass.position)
+                ) < 1f64,
+                "Return to the predicted location"
+            );
+        }
+    }
+    expect(
+        fastCoast(read game) && !hasApproach(read game.w),
+        "Expire the completed pass"
+    );
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 100u64));
+    expect(
+        game.w.ticks == 42652u64 && game.warp == maxWarpIndex && !game.limited,
+        "Resume the selected rate after the pass"
+    );
+}
+fn checkStageReturn(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    separateAlong(
+        read jobs,
+        mut game,
+        210000f64,
+        axes(
+            vec(1f64, 0f64, 0f64),
+            vec(0f64, 0f64, 1f64),
+            vec(0f64, -1f64, 0f64)
+        )
+    );
+    dispatch(read jobs, mut game, press(actMap));
+    var released: World = game.w;
+    requireSuccess(simulate(read jobs, mut game, 2000i32));
+    var watch: EncounterWatch = game.w.watch;
+    expect(
+        hasApproach(read game.w) && watch.pass.first == 0usize && watch.pass.second == 1usize && watch.through == 36652u64,
+        "Predict the return of both stages"
+    );
+    expect(
+        near(watch.pass.distance, 0.179223f64, 1e-6f64) && near(
+            watch.origin as f64 + watch.pass.closest.ticks as f64 / unitsPerTick() as f64,
+            35324f64,
+            0.05f64
+        ),
+        "Resolve the minimum between ticks"
+    );
+    checkPassMap(read jobs, read game);
+    checkPassClock(read jobs, mut game);
+    game.w = released;
+    dispatch(read jobs, mut game, press(actResetWarp));
+    dispatch(read jobs, mut game, press(actFaster));
+    var cloud: Exhaust = emptyExhaust();
+    while game.w.ticks < 2062u64 {
+        requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 7000u64));
+        requireSuccess(
+            replayFrame(read jobs, mut game, mut cloud, idlePilot(), 18000u64)
+        );
+    }
+    expect(
+        game.w.watch.origin == watch.origin && game.w.watch.pass.enter.ticks == watch.pass.enter.ticks && game.w.watch.pass.closest.ticks == watch.pass.closest.ticks && game.w.watch.pass.leave.ticks == watch.pass.leave.ticks,
+        "Uneven double-speed frames preserve exact encounter times"
+    );
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        !hasApproach(read game.w) && !fastCoast(read game),
+        "Cancel the old prediction on ignition"
+    );
+}
+fn circularStage(b: mut Body, x: f64) -> unit {
+    b.pos = vec(x, 0f64, 0f64);
+    b.vel = vec(0f64, sqrt64(mu() / absolute(x)), 0f64);
+    b.spin = zero();
+    b.track.mode = localMotion;
+}
+fn checkFormation(jobs: read Executor, game: mut Game) -> unit {
+    var r: f64 = 210000f64;
+    var a: Rotation = rotation(20f64 / r);
+    var v: f64 = sqrt64(mu() / r);
+    circularStage(mut game.w.bodies[0usize], r);
+    circularStage(mut game.w.bodies[1usize], r);
+    circularStage(mut game.w.bodies[2usize], r);
+    game.w.bodies[1usize].pos = vec(r * a.c, r * a.s, 0f64);
+    game.w.bodies[1usize].vel = vec(-v * a.s, v * a.c, 0f64);
+    game.w.bodies[2usize].pos = vec(r * a.c, -r * a.s, 0f64);
+    game.w.bodies[2usize].vel = vec(v * a.s, v * a.c, 0f64);
+    var n: i32 = scheduledAdvance(read jobs, mut game, 1000i32);
+    var p: Approach = game.w.watch.pass;
+    expect(
+        n == 1i32 && closeFlight(read game.w) && p.first == 0usize && p.second == 1usize,
+        "Break simultaneous entry ties in body order"
+    );
+    expect(
+        p.enter.ticks == 0u64 && p.leave.ticks == forever && near(p.distance, 20f64, 1e-6f64),
+        "Keep formation flight in detailed physics"
+    );
+}
+fn checkStagePairs(jobs: read Executor, game: mut Game) -> unit {
+    dispatch(read jobs, mut game, press(actCut));
+    circularStage(mut game.w.bodies[0usize], 220000f64);
+    circularStage(mut game.w.bodies[1usize], 210000f64);
+    circularStage(mut game.w.bodies[2usize], 200000f64);
+    expect(
+        scheduledAdvance(read jobs, mut game, ninetyDayTicks) == ninetyDayTicks && !hasApproach(
+            read game.w
+        ),
+        "Coast three disjoint orbits for 90 days in one batch"
+    );
+    var r: f64 = 210000f64;
+    circularStage(mut game.w.bodies[1usize], r);
+    circularStage(mut game.w.bodies[2usize], -r);
+    var origin: u64 = game.w.ticks;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var p: Approach = game.w.watch.pass;
+    var scale: f64 = r / sqrt64(mu() / r);
+    var closest: f64 = 0.25f64 * fullCircle * scale;
+    var half: f64 = atan2_64(25f64, sqrt64(sq(2f64 * r) - 625f64)) * scale;
+    expect(
+        game.w.watch.origin == origin && p.first == 1usize && p.second == 2usize,
+        "Predict a pass between two detached stages"
+    );
+    expect(
+        near(p.enter.ticks as f64 / ticksPerSecond as f64, closest - half, 1e-8f64) && near(
+            p.leave.ticks as f64 / ticksPerSecond as f64,
+            closest + half,
+            1e-8f64
+        ) && near(p.closest.ticks as f64 / ticksPerSecond as f64, closest, 1e-8f64),
+        "Opposite circular paths agree with both analytic roots"
+    );
+    game.w.bodies[1usize].track.mode = localMotion;
+    game.w.bodies[2usize].track.mode = localMotion;
+    game.w.bodies[1usize].pos = vec(75f64, r, 0f64);
+    game.w.bodies[2usize].pos = vec(-75f64, r, 0f64);
+    game.w.bodies[1usize].vel = vec(-3000f64, 0f64, 0f64);
+    game.w.bodies[2usize].vel = vec(3000f64, 0f64, 0f64);
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000i32) == 1i32 && closeFlight(read game.w),
+        "Reach a pass shorter than one tick"
+    );
+    p = game.w.watch.pass;
+    expect(
+        p.enter.ticks > unitsPerTick() && p.leave.ticks < 2u64 * unitsPerTick() && p.distance < 1e-5f64,
+        "Detect both boundaries between successive ticks"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000i32) == 1i32 && fastCoast(read game),
+        "Run the one tick that contains both boundaries"
+    );
+    checkFormation(read jobs, mut game);
+}
