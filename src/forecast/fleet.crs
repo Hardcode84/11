@@ -1,0 +1,236 @@
+record FleetEvent {
+    batch: Batch;
+    first: usize;
+    second: usize;
+    zone: usize;
+    body: usize;
+}
+record FleetClock {
+    start: Epoch;
+    through: Epoch;
+    horizon: Epoch;
+    window: u64;
+    initial: bool;
+    meters: f64;
+    searches: u64;
+    samples: u64;
+}
+fn fleetClock(start: Epoch, meters: f64) -> FleetClock {
+    return make FleetClock {
+        start: start,
+        through: start,
+        horizon: start,
+        window: 600u64 * ticksPerSecond,
+        initial: true,
+        meters: meters,
+        searches: 0u64,
+        samples: 0u64
+    };
+}
+fn vesselEvent(p: read PathPiece, id: usize) -> FleetEvent {
+    return make FleetEvent {
+        batch: p.event,
+        first: id,
+        second: id,
+        zone: p.zone,
+        body: p.body
+    };
+}
+fn priorEvent(a: FleetEvent, b: FleetEvent) -> bool {
+    if a.batch.time.ticks != b.batch.time.ticks {
+        return a.batch.time.ticks < b.batch.time.ticks;
+    }
+    if a.first != b.first {
+        return a.first < b.first;
+    }
+    if a.second != b.second {
+        return a.second < b.second;
+    }
+    return a.batch.changes < b.batch.changes;
+}
+fn priorKey(a: PieceKey, b: PieceKey) -> bool {
+    if a.shared != b.shared {
+        return !a.shared;
+    }
+    if !a.shared {
+        if a.zone != b.zone {
+            return a.zone < b.zone;
+        }
+        if a.host != b.host {
+            return a.host < b.host;
+        }
+        if !a.temporal {
+            return a.low < b.low;
+        }
+    }
+    return a.start.ticks < b.start.ticks;
+}
+fn fleetProgressEvent(time: Epoch, deadline: Epoch) -> FleetEvent {
+    var status: u32 = batchPending;
+    if time.ticks == deadline.ticks {
+        status = reached;
+    }
+    return make FleetEvent {
+        batch: make Batch {
+            time: time,
+            earliest: time,
+            status: status,
+            changes: noChange
+        },
+        first: 0usize,
+        second: 0usize,
+        zone: 0usize,
+        body: 0usize
+    };
+}
+fn pastKey(a: PieceKey, b: PieceKey, meters: f64) -> bool {
+    if a.shared != b.shared {
+        return true;
+    }
+    if !a.shared && (a.zone != b.zone || a.host != b.host) {
+        return true;
+    }
+    if a.shared || a.temporal {
+        return b.start.ticks > a.finish.ticks;
+    }
+    return b.low > a.high + meters + 1e-5f64;
+}
+fn overlapKey(a: PieceKey, b: PieceKey, initial: bool) -> bool {
+    if a.id == b.id || (a.shared && a.zone == b.zone && a.host == b.host) {
+        return false;
+    }
+    if initial && a.start.ticks == b.start.ticks && a.finish.ticks == a.start.ticks && b.finish.ticks == b.start.ticks {
+        return true;
+    }
+    return a.start.ticks < b.finish.ticks && b.start.ticks < a.finish.ticks;
+}
+record PairWindow {
+    first: usize;
+    second: usize;
+    start: Epoch;
+    finish: Epoch;
+    initial: bool;
+    meters: f64;
+}
+fn pairWindow(a: PieceKey, b: PieceKey, clock: read FleetClock) -> PairWindow {
+    var first: usize = a.id;
+    var second: usize = b.id;
+    if first > second {
+        first = b.id;
+        second = a.id;
+    }
+    var start: Epoch = a.start;
+    if b.start.ticks > start.ticks {
+        start = b.start;
+    }
+    return make PairWindow {
+        first: first,
+        second: second,
+        start: start,
+        finish: earlier(a.finish, b.finish),
+        initial: clock.initial && start.ticks == clock.start.ticks,
+        meters: clock.meters
+    };
+}
+fn recordEncounter(q: mut Buffer!(FleetEvent), w: PairWindow, b: Batch) -> bool {
+    return appendValue!(FleetEvent)(
+        mut q,
+        make FleetEvent {
+            batch: b,
+            first: w.first,
+            second: w.second,
+            zone: 0usize,
+            body: 0usize
+        }
+    );
+}
+fn parkedPair(a: Ellipse, b: Ellipse, start: Epoch, w: PairWindow) -> Cursor {
+    var never: Boundary = boundary(instant(forever), noChange);
+    var pair: Pair = make Pair {
+        start: start,
+        threshold: w.meters,
+        acceleration: a.mu / sq(minimumRadius(read a)) + b.mu / sq(minimumRadius(read b)),
+        a: make Track {
+            start: start,
+            arc: a,
+            end: never
+        },
+        b: make Track {
+            start: start,
+            arc: b,
+            end: never
+        }
+    };
+    return forecast(read pair);
+}
+fn scanParking(
+    a: read OrbitBand,
+    b: read OrbitBand,
+    epoch: Epoch,
+    w: PairWindow,
+    q: mut Buffer!(FleetEvent)
+) -> Result!(u64, Problem) {
+    if disjoint(read a, read b, w.meters) {
+        return ok!(u64, Problem)(0u64);
+    }
+    var c: Cursor = parkedPair(a.arc, b.arc, epoch, w);
+    if !w.initial {
+        c.initial = false;
+        c.through = w.start;
+        c.checked = boundary(w.start, noChange);
+        var p: SweepPoint = sweepPoint(
+            w.start,
+            measured(read c.pair, w.start, mut c.stats)
+        );
+        c.inside = inRange(p, w.meters);
+        if !sameCircles(read c.pair) && absolute(p.range - w.meters) < 1e-3f64 {
+            c.stats.samples = c.stats.samples + 2u64;
+            let value(gap) = preciseGap(read c.pair, w.start) else error(e) {
+                return err!(u64, Problem)(move e);
+            }
+            c.inside = gap <= 0f64;
+        }
+    }
+    while true {
+        let value(batch) = nextBatch(mut c, w.finish) else error(e) {
+            return err!(u64, Problem)(move e);
+        }
+        if batch.status == reached {
+            break;
+        }
+        if batch.status == batchEvents && !recordEncounter(mut q, w, batch) {
+            return err!(u64, Problem)(problem("Cannot queue a parked encounter"));
+        }
+    }
+    return ok!(u64, Problem)(c.stats.samples);
+}
+fn scanPieces(
+    map: read StarMap,
+    a: read PathPiece,
+    b: read PathPiece,
+    ka: PieceKey,
+    kb: PieceKey,
+    q: mut Buffer!(FleetEvent),
+    clock: mut FleetClock
+) -> Result!(usize, Problem) {
+    var w: PairWindow = pairWindow(ka, kb, read clock);
+    clock.searches = clock.searches + 1u64;
+    if !ka.shared && a.shape.parked && b.shape.parked && a.step.start.ticks == b.step.start.ticks {
+        let value(samples) = scanParking(
+            read a.shape.data.bound,
+            read b.shape.data.bound,
+            a.step.start,
+            w,
+            mut q
+        ) else error(e) {
+            return err!(usize, Problem)(move e);
+        }
+        clock.samples = clock.samples + samples;
+    } else {
+        let value(samples) = scanMoving(read map, read a, read b, w, mut q) else error(e) {
+            return err!(usize, Problem)(move e);
+        }
+        clock.samples = clock.samples + samples;
+    }
+    return ok!(usize, Problem)(1usize);
+}

@@ -1,0 +1,449 @@
+extern fn resizeForecast(data: *u8, bytes: usize) -> *u8 = "realloc";
+record Buffer!(T) {
+    items: *T;
+    count: usize;
+    capacity: usize;
+}
+opaque;
+fn emptyBuffer!(T)() -> Buffer!(T) {
+    return make Buffer!(T) {
+        items: null(*T),
+        count: 0usize,
+        capacity: 0usize
+    };
+}
+fn appendValue!(T)(a: mut Buffer!(T), item: T) -> bool {
+    if a.count == a.capacity {
+        var n: usize = 2usize * (a.count + 1usize);
+        if n > 18446744073709551615usize / sizeof(T) {
+            return false;
+        }
+        var p: *T = resizeForecast(a.items as *u8, n * sizeof(T)) as *T;
+        if p == null(*T) {
+            return false;
+        }
+        a.items = p;
+        a.capacity = n;
+    }
+    a.items[a.count] = item;
+    a.count = a.count + 1usize;
+    return true;
+}
+record Pieces {
+    items: *PathPiece;
+    count: usize;
+    capacity: usize;
+}
+opaque;
+resource VesselPath {
+    plan: FlightPlan;
+    cursor: SolarCursor;
+    pieces: Pieces;
+    outcome: Result!(usize, Problem);
+}
+opaque drop dropVessel;
+fn dropVessel(v: mut VesselPath) -> unit {
+    dropPlan(mut v.plan);
+    freeBodies(v.pieces.items as *u8);
+}
+record PairLane {
+    events: Buffer!(FleetEvent);
+    result: Result!(usize, Problem);
+    searches: u64;
+    samples: u64;
+}
+opaque;
+resource FleetForecast {
+    lanes: *PairLane;
+    vessels: *VesselPath;
+    count: usize;
+    capacity: usize;
+    timeline: Buffer!(FleetEvent);
+    keys: Buffer!(PieceKey);
+    clock: FleetClock;
+}
+opaque drop dropForecast;
+fn dropForecast(f: mut FleetForecast) -> unit {
+    var i: usize = 0usize;
+    while i < f.count {
+        dropVessel(mut f.vessels[i]);
+        freeBodies(f.lanes[i].events.items as *u8);
+        i = i + 1usize;
+    }
+    freeBodies(f.vessels as *u8);
+    freeBodies(f.lanes as *u8);
+    freeBodies(f.timeline.items as *u8);
+    freeBodies(f.keys.items as *u8);
+}
+fn fleetForecast(n: usize, start: Epoch, meters: f64) -> Result!(FleetForecast, Problem) {
+    if n == 0usize || start.ticks == forever ||!(meters > 0f64 && finite(meters)) {
+        return err!(FleetForecast, Problem)(
+            problem("Expected vessels, a valid epoch and a positive encounter range")
+        );
+    }
+    var vessels: *VesselPath = allocateBodies(n, sizeof(VesselPath)) as *VesselPath;
+    var lanes: *PairLane = allocateBodies(n, sizeof(PairLane)) as *PairLane;
+    if vessels == null(*VesselPath) || lanes == null(*PairLane) {
+        freeBodies(lanes as *u8);
+        freeBodies(vessels as *u8);
+        return err!(FleetForecast, Problem)(problem("Cannot allocate the fleet cursors"));
+    }
+    return ok!(FleetForecast, Problem)(
+        make FleetForecast {
+            vessels: vessels,
+            lanes: lanes,
+            count: 0usize,
+            capacity: n,
+            timeline: emptyBuffer!(FleetEvent)(),
+            keys: emptyBuffer!(PieceKey)(),
+            clock: fleetClock(start, meters)
+        }
+    );
+}
+fn joinFleet(map: read StarMap, f: mut FleetForecast, plan: FlightPlan) -> Result!(
+    usize,
+    Problem
+) {
+    if f.count == f.capacity || flightStart(read plan).time.ticks != f.clock.start.ticks {
+        return err!(usize, Problem)(
+            problem("Expected an open vessel slot and a common start time")
+        );
+    }
+    var id: usize = f.count;
+    var c: SolarCursor = startFlight(read map, read plan);
+    f.vessels[id] = make VesselPath {
+        plan: move plan,
+        cursor: c,
+        pieces: make Pieces {
+            items: null(*PathPiece),
+            count: 0usize,
+            capacity: 0usize
+        },
+        outcome: ok!(usize, Problem)(0usize)
+    };
+    f.lanes[id] = make PairLane {
+        events: emptyBuffer!(FleetEvent)(),
+        result: ok!(usize, Problem)(0usize),
+        searches: 0u64,
+        samples: 0u64
+    };
+    f.count = id + 1usize;
+    return ok!(usize, Problem)(id);
+}
+fn addPiece(v: mut VesselPath, p: PathPiece) -> bool {
+    if v.pieces.count == v.pieces.capacity {
+        var n: usize = 2usize * (v.pieces.count + 1usize);
+        if n > 18446744073709551615usize / sizeof(PathPiece) {
+            return false;
+        }
+        var data: *PathPiece = resizeForecast(
+            v.pieces.items as *u8,
+            n * sizeof(PathPiece)
+        ) as *PathPiece;
+        if data == null(*PathPiece) {
+            return false;
+        }
+        v.pieces.items = data;
+        v.pieces.capacity = n;
+    }
+    v.pieces.items[v.pieces.count] = p;
+    v.pieces.count = v.pieces.count + 1usize;
+    return true;
+}
+record FlightWork {
+    map: *StarMap;
+    vessels: *VesselPath;
+    end: Epoch;
+}
+opaque;
+fn flightWorker(data: *u8, id: usize) -> unit {
+    var work: *FlightWork = data as *FlightWork;
+    var result: Result!(usize, Problem) = collectPieces(
+        read * work -> map,
+        mut work -> vessels[id],
+        work -> end
+    );
+    work -> vessels[id].outcome = result;
+}
+fn propagateFleet(jobs: read Executor, map: read StarMap, f: mut FleetForecast, end: Epoch) -> Result!(
+    usize,
+    Problem
+) {
+    var work: FlightWork = make FlightWork {
+        map: &map,
+        vessels: f.vessels,
+        end: end
+    };
+    if runBatch(read jobs, f.count, &work as *u8, flightWorker) != TASK_OK {
+        return err!(usize, Problem)(problem("Failed to run fleet trajectories"));
+    }
+    f.keys.count = 0usize;
+    var i: usize = 0usize;
+    while i < f.count {
+        var result: Result!(usize, Problem) = f.vessels[i].outcome;
+        if !result.ok {
+            return err!(usize, Problem)(result.data.error);
+        }
+        var j: usize = 0usize;
+        while j < result.data.value {
+            var p: read PathPiece = read f.vessels[i].pieces.items[j];
+            if p.event.changes != noChange && !queueEvent(
+                mut f.timeline,
+                vesselEvent(read p, i)
+            ) {
+                return err!(usize, Problem)(problem("Cannot queue a flight event"));
+            }
+            if p.start.ticks < p.event.time.ticks || (
+                f.clock.initial && p.event.status == reached
+            ) {
+                var k: PieceKey = pieceKey(read map, read p, i, j, f.clock.meters);
+                if !appendValue!(PieceKey)(mut f.keys, k) {
+                    return err!(usize, Problem)(problem("Cannot index a flight interval"));
+                }
+                if k.edge {
+                    k.shared = true;
+                    if !appendValue!(PieceKey)(mut f.keys, k) {
+                        return err!(usize, Problem)(problem("Cannot index a gravity boundary"));
+                    }
+                }
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return ok!(usize, Problem)(f.keys.count);
+}
+fn collectPieces(map: read StarMap, v: mut VesselPath, end: Epoch) -> Result!(usize, Problem) {
+    v.pieces.count = 0usize;
+    while !v.cursor.ended {
+        var start: Epoch = v.cursor.through;
+        let value(batch) = piecePath(read map, read v.plan, mut v.cursor, end) else error(e) {
+            return err!(usize, Problem)(move e);
+        }
+        let value(shape) = pathShape(read map, read v.cursor) else error(e) {
+            return err!(usize, Problem)(move e);
+        }
+        var p: PathPiece = finishPiece(
+            read map,
+            read v.plan,
+            mut v.cursor,
+            start,
+            batch,
+            shape
+        );
+        if !addPiece(mut v, p) {
+            return err!(usize, Problem)(problem("Cannot retain a fleet trajectory"));
+        }
+        if p.event.time.ticks == end.ticks && p.event.status != batchEvents {
+            break;
+        }
+        if p.event.time.ticks == end.ticks && p.start.ticks < end.ticks {
+            break;
+        }
+    }
+    return ok!(usize, Problem)(v.pieces.count);
+}
+fn queueEvent(q: mut Buffer!(FleetEvent), e: FleetEvent) -> bool {
+    var i: usize = q.count;
+    if !appendValue!(FleetEvent)(mut q, e) {
+        return false;
+    }
+    while i != 0usize {
+        var parent: usize = (i - 1usize) / 2usize;
+        if !priorEvent(e, q.items[parent]) {
+            break;
+        }
+        q.items[i] = q.items[parent];
+        i = parent;
+    }
+    q.items[i] = e;
+    return true;
+}
+fn popEvent(q: mut Buffer!(FleetEvent)) -> FleetEvent {
+    var top: FleetEvent = q.items[0usize];
+    q.count = q.count - 1usize;
+    var tail: FleetEvent = q.items[q.count];
+    var i: usize = 0usize;
+    while i * 2usize + 1usize < q.count {
+        var j: usize = i * 2usize + 1usize;
+        if j + 1usize < q.count && priorEvent(q.items[j + 1usize], q.items[j]) {
+            j = j + 1usize;
+        }
+        if !priorEvent(q.items[j], tail) {
+            break;
+        }
+        q.items[i] = q.items[j];
+        i = j;
+    }
+    q.items[i] = tail;
+    return top;
+}
+fn siftKey(keys: mut Buffer!(PieceKey), i: usize, n: usize) -> unit {
+    var item: PieceKey = keys.items[i];
+    while i * 2usize + 1usize < n {
+        var j: usize = i * 2usize + 1usize;
+        if j + 1usize < n && priorKey(keys.items[j], keys.items[j + 1usize]) {
+            j = j + 1usize;
+        }
+        if !priorKey(item, keys.items[j]) {
+            break;
+        }
+        keys.items[i] = keys.items[j];
+        i = j;
+    }
+    keys.items[i] = item;
+}
+fn orderKeys(keys: mut Buffer!(PieceKey)) -> unit {
+    var n: usize = keys.count;
+    var i: usize = n / 2usize;
+    while i > 0usize {
+        i = i - 1usize;
+        siftKey(mut keys, i, n);
+    }
+    while n > 1usize {
+        n = n - 1usize;
+        var last: PieceKey = keys.items[n];
+        keys.items[n] = keys.items[0usize];
+        keys.items[0usize] = last;
+        siftKey(mut keys, 0usize, n);
+    }
+}
+fn fleetProgress(f: read FleetForecast) -> FleetClock {
+    return f.clock;
+}
+record PairWork {
+    map: *StarMap;
+    vessels: *VesselPath;
+    keys: Buffer!(PieceKey);
+    lanes: *PairLane;
+    stride: usize;
+    clock: FleetClock;
+}
+opaque;
+fn scanLane(
+    work: read PairWork,
+    i: usize,
+    q: mut Buffer!(FleetEvent),
+    clock: mut FleetClock
+) -> Result!(usize, Problem) {
+    q.count = 0usize;
+    while i < work.keys.count {
+        var a: PieceKey = work.keys.items[i];
+        var j: usize = i + 1usize;
+        while j < work.keys.count {
+            var b: PieceKey = work.keys.items[j];
+            if pastKey(a, b, clock.meters) {
+                break;
+            }
+            j = j + 1usize;
+            if !overlapKey(a, b, clock.initial) {
+                continue;
+            }
+            let value(count) = scanPieces(
+                read * work.map,
+                read work.vessels[a.id].pieces.items[a.slot],
+                read work.vessels[b.id].pieces.items[b.slot],
+                a,
+                b,
+                mut q,
+                mut clock
+            ) else error(e) {
+                return err!(usize, Problem)(move e);
+            }
+        }
+        i = i + work.stride;
+    }
+    return ok!(usize, Problem)(q.count);
+}
+fn pairWorker(data: *u8, id: usize) -> unit {
+    var work: *PairWork = data as *PairWork;
+    var clock: FleetClock = work -> clock;
+    clock.searches = 0u64;
+    clock.samples = 0u64;
+    var lane: *PairLane = &work -> lanes[id];
+    var result: Result!(usize, Problem) = scanLane(
+        read * work,
+        id,
+        mut lane -> events,
+        mut clock
+    );
+    lane -> result = result;
+    lane -> searches = clock.searches;
+    lane -> samples = clock.samples;
+}
+fn scanWindow(jobs: read Executor, map: read StarMap, f: mut FleetForecast) -> Result!(
+    usize,
+    Problem
+) {
+    orderKeys(mut f.keys);
+    var n: usize = f.count;
+    if f.keys.count < n {
+        n = f.keys.count;
+    }
+    var work: PairWork = make PairWork {
+        map: &map,
+        vessels: f.vessels,
+        keys: f.keys,
+        lanes: f.lanes,
+        stride: n,
+        clock: f.clock
+    };
+    if runBatch(read jobs, n, &work as *u8, pairWorker) != TASK_OK {
+        return err!(usize, Problem)(problem("Failed to run fleet encounter searches"));
+    }
+    var i: usize = 0usize;
+    while i < n {
+        var lane: read PairLane = read f.lanes[i];
+        if !lane.result.ok {
+            return err!(usize, Problem)(lane.result.data.error);
+        }
+        f.clock.samples = f.clock.samples + lane.samples;
+        f.clock.searches = f.clock.searches + lane.searches;
+        var j: usize = 0usize;
+        while j < lane.events.count {
+            if !queueEvent(mut f.timeline, lane.events.items[j]) {
+                return err!(usize, Problem)(problem("Cannot merge fleet events"));
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return ok!(usize, Problem)(f.timeline.count);
+}
+// Add all plans before the first call. Keep the map fixed. Discard the cursor after a search error.
+fn nextFleet(jobs: read Executor, map: read StarMap, f: mut FleetForecast, deadline: Epoch) -> Result!(
+    FleetEvent,
+    Problem
+) {
+    if f.count != f.capacity || deadline.ticks == forever || deadline.ticks < f.clock.through.ticks {
+        return err!(FleetEvent, Problem)(
+            problem("Expected a complete fleet and a nondecreasing deadline")
+        );
+    }
+    if f.clock.initial || (
+        f.timeline.count == 0usize && deadline.ticks > f.clock.horizon.ticks
+    ) {
+        var end: Epoch = deadline;
+        if deadline.ticks - f.clock.horizon.ticks > f.clock.window {
+            end = instant(f.clock.horizon.ticks + f.clock.window);
+        }
+        let value(n) = propagateFleet(read jobs, read map, mut f, end) else error(e) {
+            return err!(FleetEvent, Problem)(move e);
+        }
+        let value(events) = scanWindow(read jobs, read map, mut f) else error(e) {
+            return err!(FleetEvent, Problem)(move e);
+        }
+        f.clock.initial = false;
+        f.clock.horizon = end;
+        if f.clock.window < 43200u64 * ticksPerSecond {
+            f.clock.window = f.clock.window * 2u64;
+        }
+    }
+    if f.timeline.count > 0usize && f.timeline.items[0usize].batch.time.ticks <= deadline.ticks {
+        var event: FleetEvent = popEvent(mut f.timeline);
+        f.clock.through = event.batch.time;
+        return ok!(FleetEvent, Problem)(event);
+    }
+    f.clock.through = earlier(deadline, f.clock.horizon);
+    return ok!(FleetEvent, Problem)(fleetProgressEvent(f.clock.through, deadline));
+}

@@ -1,0 +1,241 @@
+fn testStream(n: usize) -> FleetForecast {
+    let value(f) = fleetForecast(n, instant(0u64), 10f64) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return move f;
+}
+fn fleetTo(jobs: read Executor, map: read StarMap, f: mut FleetForecast, end: Epoch) -> FleetEvent {
+    while true {
+        let value(e) = nextFleet(read jobs, read map, mut f, end) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        if e.batch.status != batchPending {
+            return e;
+        }
+    }
+}
+fn crossingPlan(map: read StarMap, id: usize) -> FlightPlan {
+    var zone: usize = 1usize;
+    var y: State = planarState(1559980f64, 0f64, 10f64, 0f64);
+    if id == 1usize {
+        y = planarState(1560020f64, 0f64, -10f64, 0f64);
+    }
+    if id == 2usize {
+        y = planarState(59999980f64, 0f64, 10f64, 0f64);
+    }
+    if id == 3usize {
+        zone = 0usize;
+        y = planarState(3660000020f64, 0f64, -10f64, 2915.47594742265f64);
+    }
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, instant(0u64), zone, y, 1000f64)
+    );
+    if id == 0usize {
+        accepted(
+            addBurn(
+                mut plan,
+                atSecond(1u64),
+                atSecond(3u64),
+                vec(0f64, 0f64, 10f64),
+                3000f64
+            )
+        );
+    }
+    if id == 3usize {
+        accepted(addImpulse(mut plan, atSecond(2u64), vec(0f64, 0f64, 0.1f64)));
+    }
+    return move plan;
+}
+fn crossingFleet(map: read StarMap) -> FleetForecast {
+    var f: FleetForecast = testStream(4usize);
+    var i: usize = 0usize;
+    while i < 4usize {
+        accepted(joinFleet(read map, mut f, crossingPlan(read map, i)));
+        i = i + 1usize;
+    }
+    return move f;
+}
+fn crossingPosition(map: read StarMap, id: usize, t: Epoch) -> Vec {
+    var plan: FlightPlan = crossingPlan(read map, id);
+    var c: SolarCursor = startFlight(read map, read plan);
+    while c.through.ticks < t.ticks {
+        solarTo(read map, read plan, mut c, t);
+    }
+    return asSI(c.absoluteState).pos;
+}
+fn controlRange(map: read StarMap, e: FleetEvent, t: Epoch) -> f64 {
+    return mag(
+        sub(
+            crossingPosition(read map, e.first, t),
+            crossingPosition(read map, e.second, t)
+        )
+    );
+}
+fn verifyFleetHit(map: read StarMap, e: FleetEvent) -> unit {
+    var t: Epoch = e.batch.time;
+    var before: f64 = controlRange(read map, e, instant(t.ticks - 3000u64));
+    var after: f64 = controlRange(read map, e, instant(t.ticks + 3000u64));
+    var entry: bool = e.batch.changes == encounterBegin;
+    expect(
+        (before > 10f64) == entry && (after < 10f64) == entry,
+        "Single-craft samples bracket the fleet contact within a microsecond"
+    );
+}
+fn checkBoundaryStream(jobs: read Executor) -> unit {
+    var map: StarMap = edgeMap(3e12f64, 0f64);
+    var direct: FleetForecast = crossingFleet(read map);
+    var split: FleetForecast = crossingFleet(read map);
+    var end: Epoch = atSecond(5u64);
+    var ids: [usize; 11] = make [usize; 11] {
+        0usize,
+        2usize,
+        0usize,
+        1usize,
+        2usize,
+        3usize,
+        3usize,
+        0usize,
+        2usize,
+        0usize,
+        0usize
+    };
+    var kinds: [u32; 11] = make [u32; 11] {
+        burnStart,
+        encounterBegin,
+        encounterBegin,
+        bodyEntry,
+        systemExit,
+        impulseEvent,
+        systemEntry,
+        bodyExit,
+        encounterEnd,
+        encounterEnd,
+        burnCutoff
+    };
+    var i: usize = 0usize;
+    var previous: Epoch = instant(0u64);
+    while i < 11usize {
+        var e: FleetEvent = fleetTo(read jobs, read map, mut direct, end);
+        expect(
+            e.batch.changes == kinds[i] && e.first == ids[i] && e.batch.time.ticks > previous.ticks,
+            "All changes in chronological order"
+        );
+        previous = e.batch.time;
+        if e.batch.changes == encounterBegin || e.batch.changes == encounterEnd {
+            expect(e.second == e.first + 1usize, "Identify both crossing vehicles");
+            verifyFleetHit(read map, e);
+        } else {
+            expect(e.first == e.second, "Single vehicle change");
+        }
+        var before: FleetEvent = fleetTo(
+            read jobs,
+            read map,
+            mut split,
+            instant(e.batch.time.ticks - 1u64)
+        );
+        expect(before.batch.status == reached, "The split deadline precedes the next change");
+        var on: FleetEvent = fleetTo(read jobs, read map, mut split, e.batch.time);
+        expect(
+            on.batch.changes == e.batch.changes && on.first == e.first && on.second == e.second && on.batch.time.ticks == e.batch.time.ticks,
+            "A split preserves ordering and identity"
+        );
+        i = i + 1usize;
+    }
+    expect(
+        fleetTo(read jobs, read map, mut direct, end).batch.status == reached && fleetTo(
+            read jobs,
+            read map,
+            mut split,
+            end
+        ).batch.status == reached,
+        "No duplicate boundary contacts"
+    );
+}
+fn checkLateStream(jobs: read Executor) -> unit {
+    var map: StarMap = emptyMap();
+    var mu: f64 = 3e12f64;
+    accepted(addStar(mut map, mu, 500000f64));
+    var f: FleetForecast = testStream(3usize);
+    var i: usize = 0usize;
+    var r: f64 = 1e6f64;
+    var n: f64 = sqrt64(mu / r) / r;
+    while i < 3usize {
+        var v: f64 = sqrt64(mu / r);
+        var a: Rotation = rotation((n - v / r) * 5184000f64);
+        var y: State = planarState(r * a.c, r * a.s, -v * a.s, v * a.c);
+        accepted(
+            joinFleet(
+                read map,
+                mut f,
+                flightPlan(planSeed(read map, instant(0u64), 0usize, y, 1000f64))
+            )
+        );
+        r = r + 5f64;
+        if i == 1usize {
+            r = r + 1000f64;
+        }
+        i = i + 1usize;
+    }
+    var end: Epoch = atSecond(7776000u64);
+    expect(
+        fleetTo(read jobs, read map, mut f, atSecond(2592000u64)).batch.status == reached,
+        "No early encounters"
+    );
+    var entry: FleetEvent = fleetTo(read jobs, read map, mut f, end);
+    var exit: FleetEvent = fleetTo(read jobs, read map, mut f, end);
+    expect(
+        entry.first == 0usize && entry.second == 1usize && exit.first == 0usize && exit.second == 1usize,
+        "Late rendezvous and no hit for the third ship"
+    );
+    checkFlightTime(entry.batch, encounterBegin, 5183333.331244f64);
+    checkFlightTime(exit.batch, encounterEnd, 5184666.669577f64);
+    expect(
+        fleetTo(read jobs, read map, mut f, end).batch.status == reached,
+        "All 90 days checked"
+    );
+}
+fn checkFleetTies(jobs: read Executor) -> unit {
+    var map: StarMap = emptyMap();
+    accepted(addStar(mut map, 1e12f64, 500000f64));
+    var f: FleetForecast = testStream(3usize);
+    var start: Epoch = instant(0u64);
+    var y: State = planarState(1e6f64, 0f64, 0f64, 1000f64);
+    var missing: Result!(FleetEvent, Problem) = nextFleet(read jobs, read map, mut f, start);
+    expect(!missing.ok, "Reject an incomplete fleet");
+    var i: usize = 0usize;
+    while i < 3usize {
+        var plan: FlightPlan = flightPlan(planSeed(read map, start, 0usize, y, 1000f64));
+        accepted(addImpulse(mut plan, start, vec(1f64, 0f64, 0f64)));
+        accepted(joinFleet(read map, mut f, move plan));
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < 3usize {
+        var j: usize = i;
+        while j < 3usize {
+            var next: FleetEvent = fleetTo(read jobs, read map, mut f, start);
+            var expected: u32 = encounterBegin;
+            if i == j {
+                expected = impulseEvent;
+            }
+            expect(
+                next.first == i && next.second == j && next.batch.changes == expected && next.batch.time.ticks == 0u64,
+                "Order simultaneous commands and encounters by ID"
+            );
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    expect(
+        fleetTo(read jobs, read map, mut f, start).batch.status == reached,
+        "Drain the initial batch"
+    );
+    expect(
+        fleetTo(read jobs, read map, mut f, atSecond(3600u64)).batch.status == reached,
+        "Continuous encounter across search windows"
+    );
+    var backwards: Result!(FleetEvent, Problem) = nextFleet(read jobs, read map, mut f, start);
+    expect(!backwards.ok, "Reject a deadline in the past");
+}

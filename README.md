@@ -269,6 +269,22 @@ You can also add commands to the study flight after the departure burn. This cor
 
 See the [Crust forecast API](docs/flight-design.md#single-vessel-forecast-api) for the event order and the rules for switching propagation methods.
 
+### Forecast a fleet
+
+Put `--fleet meters` after the world data. Give one `--ship` for each vessel. Put the maneuvers for each ship after its initial state. Use the same initial time for all ships. Give the deadlines after the last ship.
+
+```sh
+./build/forecast --star 3.06e16 1000000 \
+  --planet 3.6e9 0 0 0 3e12 600000 1560000 3480000 60000000 \
+  --fleet 10 \
+  --ship 0 1 1000 1559980 0 0 10 0 0 --burn 1 3 0 0 10 3000 \
+  --ship 0 1 1000 1560020 0 0 -10 0 0 2 5
+```
+
+The two ships start 40 m apart on opposite sides of the planet's inner boundary. The first ship starts its burn at 1 s. The ships come within 10 m at approximately 1.5 s. Each ship changes gravity domain during the encounter. Separation increases to 10 m at approximately 2.5 s. The burn ends at 3 s.
+
+Read the events in time order. Ship IDs start at 0 in input order. A pair event gives both IDs. A flight event gives the frame before the change. Use `--stop` before `--star` to stop at the first event. A surface contact ends the path of that ship. Other ships continue to the deadline. The [fleet cursor](docs/flight-design.md#fleet-forecast-api) reports approaches without changing the flight plans.
+
 ### Receive a drift event
 
 Use the standalone client to measure the distance from the selected Lagrange point. The first command stops when the distance reaches 2,000 m. The second runs a [Crust correction script](examples/forecast/station.crs) for one day.

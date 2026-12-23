@@ -1,0 +1,166 @@
+fn mixedFleet(map: read StarMap) -> FleetForecast {
+    let value(data) = fleetData(permanent) else error(issue) {
+        diagnose(read issue);
+        trap;
+    }
+    var rows: Fleet = move data;
+    let value(cursor) = fleetForecast(permanent + 16usize, instant(0u64), reachMeters) else error(
+        issue
+    ) {
+        diagnose(read issue);
+        trap;
+    }
+    var f: FleetForecast = move cursor;
+    var i: usize = 0usize;
+    while i < permanent {
+        seedRow(read map, mut rows, i, permanent, false, i >= 464usize);
+        var seed: FlightStart = seedOrbit(
+            read map,
+            bandAt(read rows, i),
+            fleetRow(read rows, i)
+        );
+        requireIndex(joinFleet(read map, mut f, flightPlan(seed)));
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < 16usize {
+        requireIndex(joinFleet(read map, mut f, transferPlan(read map, i)));
+        i = i + 1usize;
+    }
+    return move f;
+}
+fn fullStream(jobs: read Executor, map: read StarMap, days: u64) -> unit {
+    var f: FleetForecast = mixedFleet(read map);
+    var end: Epoch = instant(days * 86400u64 * ticksPerSecond);
+    var t: u64 = cpuTicks();
+    var previous: Epoch = instant(0u64);
+    var encounters: u64 = 0u64;
+    var changes: u64 = 0u64;
+    var moving: u64 = 0u64;
+    while true {
+        let value(event) = nextFleet(read jobs, read map, mut f, end) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        expect(
+            event.batch.time.ticks >= previous.ticks && event.batch.time.ticks <= end.ticks,
+            "Chronological fleet stream"
+        );
+        previous = event.batch.time;
+        if event.batch.status == reached {
+            break;
+        }
+        if event.batch.status == batchPending {
+            continue;
+        }
+        if event.first == event.second {
+            changes = changes + 1u64;
+        } else {
+            encounters = encounters + 1u64;
+            if event.second >= permanent {
+                moving = moving + 1u64;
+            }
+        }
+    }
+    var duration: u64 = cpuTicks() - t;
+    var clock: FleetClock = fleetProgress(read f);
+    expect(
+        changes >= 48u64 && encounters >= 32u64 && moving == 70u64,
+        "All launches, cutoffs, gravity exits and parked encounters"
+    );
+    textPart("complete");
+    field(days);
+    field(clock.searches);
+    field(clock.samples);
+    field(changes);
+    field(encounters);
+    field(moving);
+    field(duration);
+    line("");
+}
+fn nextChange(jobs: read Executor, map: read StarMap, f: mut FleetForecast, end: Epoch) -> FleetEvent {
+    while true {
+        let value(e) = nextFleet(read jobs, read map, mut f, end) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+        if e.batch.status != batchPending {
+            return e;
+        }
+    }
+}
+fn transferPosition(map: read StarMap, id: usize, t: Epoch) -> Vec {
+    var plan: FlightPlan = transferPlan(read map, id - permanent);
+    var c: SolarCursor = startFlight(read map, read plan);
+    while c.through.ticks < t.ticks {
+        let value(b) = nextSolar(read map, read plan, mut c, t) else error(issue) {
+            diagnose(read issue);
+            trap;
+        }
+    }
+    return asSI(c.absoluteState).pos;
+}
+fn transferRange(map: read StarMap, e: FleetEvent, t: Epoch) -> f64 {
+    return mag(
+        sub(
+            transferPosition(read map, e.first, t),
+            transferPosition(read map, e.second, t)
+        )
+    );
+}
+fn compareMixed(jobs: read Executor, map: read StarMap) -> unit {
+    var long: FleetForecast = mixedFleet(read map);
+    var split: FleetForecast = mixedFleet(read map);
+    var day: u64 = 86400u64 * ticksPerSecond;
+    var stops: [u64; 5] = make [u64; 5] {
+        1050u64 * ticksPerSecond,
+        day,
+        7u64 * day,
+        30u64 * day,
+        90u64 * day
+    };
+    var i: usize = 0usize;
+    var count: u64 = 0u64;
+    var hits: u64 = 0u64;
+    var end: Epoch = instant(90u64 * day);
+    while i < 5usize {
+        var b: FleetEvent = nextChange(read jobs, read map, mut split, instant(stops[i]));
+        if b.batch.status == reached {
+            i = i + 1usize;
+            continue;
+        }
+        var a: FleetEvent = nextChange(read jobs, read map, mut long, end);
+        expect(
+            a.first == b.first && a.second == b.second && a.batch.changes == b.batch.changes && a.batch.time.ticks == b.batch.time.ticks && a.zone == b.zone && a.body == b.body,
+            "Compare the complete mixed stream across deadline splits"
+        );
+        count = count + 1u64;
+        if a.first != a.second && a.second >= permanent {
+            expect(a.first >= permanent, "The transfer encounters are between departing ships");
+            var before: f64 = transferRange(
+                read map,
+                a,
+                instant(a.batch.time.ticks - 3000000u64)
+            );
+            var after: f64 = transferRange(
+                read map,
+                a,
+                instant(a.batch.time.ticks + 3000000u64)
+            );
+            expect(
+                (before > reachMeters) == (a.batch.changes == encounterBegin) && (
+                    after > reachMeters
+                ) == (a.batch.changes == encounterEnd),
+                "Single-flight samples must bracket each crossing within 1 ms"
+            );
+            hits = hits + 1u64;
+        }
+    }
+    expect(
+        nextChange(read jobs, read map, mut long, end).batch.status == reached && hits == 70u64,
+        "Complete direct and split streams"
+    );
+    textPart("verified events");
+    field(count);
+    line("");
+}

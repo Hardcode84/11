@@ -1,0 +1,189 @@
+record SweepPoint {
+    time: Epoch;
+    state: State;
+    range: f64;
+}
+fn fleetPoint(map: read StarMap, a: read PathPiece, b: read PathPiece, t: Epoch) -> SweepPoint {
+    var p: State = pieceState(read map, read a, t);
+    var r: State = pieceState(read map, read b, t);
+    if a.zone != b.zone {
+        var zone: Region = regionAt(read map, a.zone);
+        p = stellarState(read zone, t, p);
+        zone = regionAt(read map, b.zone);
+        r = stellarState(read zone, t, r);
+    }
+    return sweepPoint(t, asSI(relativeState(p, r)));
+}
+fn sweepPoint(t: Epoch, y: State) -> SweepPoint {
+    return make SweepPoint {
+        time: t,
+        state: y,
+        range: mag(y.pos)
+    };
+}
+fn inRange(s: SweepPoint, meters: f64) -> bool {
+    return s.range < meters || (
+        s.range == meters && inner(s.state.pos, s.state.vel) <= 0f64
+    );
+}
+fn movingEvent(q: mut Buffer!(FleetEvent), w: PairWindow, t: Epoch, changes: u32) -> bool {
+    var earliest: Epoch = t;
+    if t.ticks > w.start.ticks {
+        earliest = instant(t.ticks - 1u64);
+    }
+    return recordEncounter(
+        mut q,
+        w,
+        make Batch {
+            time: t,
+            earliest: earliest,
+            changes: changes,
+            status: batchEvents
+        }
+    );
+}
+fn movingRoot(
+    map: read StarMap,
+    a: read PathPiece,
+    b: read PathPiece,
+    w: PairWindow,
+    p: SweepPoint,
+    r: SweepPoint,
+    q: mut Buffer!(FleetEvent)
+) -> Result!(u64, Problem) {
+    var inside: bool = inRange(p, w.meters);
+    var samples: u64 = 0u64;
+    var left: Epoch = p.time;
+    var right: Epoch = r.time;
+    while right.ticks - left.ticks > 1u64 {
+        var mid: Epoch = instant(left.ticks + (right.ticks - left.ticks) / 2u64);
+        var y: SweepPoint = fleetPoint(read map, read a, read b, mid);
+        samples = samples + 2u64;
+        if inRange(y, w.meters) == inside {
+            left = mid;
+        } else {
+            right = mid;
+        }
+    }
+    var kind: u32 = encounterBegin;
+    if inside {
+        kind = encounterEnd;
+    }
+    if !movingEvent(mut q, w, right, kind) {
+        return err!(u64, Problem)(problem("Cannot queue a moving encounter"));
+    }
+    return ok!(u64, Problem)(samples);
+}
+fn chordMinimum(p: Vec, r: Vec) -> f64 {
+    var d: Vec = sub(r, p);
+    var k: f64 = inner(d, d);
+    if k == 0f64 {
+        return mag(p);
+    }
+    var u: f64 = -inner(p, d) / k;
+    if u <= 0f64 {
+        return mag(p);
+    }
+    if u >= 1f64 {
+        return mag(r);
+    }
+    return mag(add(p, mul(d, u)));
+}
+record MotionBound {
+    acc: f64;
+    gradient: f64;
+}
+fn motionBound(map: read StarMap, a: read PathPiece, b: read PathPiece) -> MotionBound {
+    var acc: f64 = pieceAcceleration(read map, read a) + pieceAcceleration(read map, read b);
+    if a.zone != b.zone {
+        var p: Region = regionAt(read map, a.zone);
+        var r: Region = regionAt(read map, b.zone);
+        acc = acc + sq(p.rate) * p.orbit + sq(r.rate) * r.orbit;
+    }
+    var gradient: f64 = 0f64;
+    if a.zone == b.zone && a.host == b.host && !a.integrated && !b.integrated {
+        var body: OrbitBody = bodyAt(systemAt(read map, a.zone), a.host);
+        gradient = 2f64 * body.mass / (sq(body.surface) * body.surface) * sq(
+            velocityUnit() / lengthUnit
+        );
+    }
+    return make MotionBound {
+        acc: acc * sq(velocityUnit()) / lengthUnit,
+        gradient: gradient
+    };
+}
+fn clearChord(p: SweepPoint, r: SweepPoint, h: f64, limit: MotionBound, meters: f64) -> bool {
+    var far: f64 = p.range;
+    if r.range > far {
+        far = r.range;
+    }
+    var width: f64 = sq(h) / 8f64;
+    var bound: f64 = limit.acc * width;
+    var k: f64 = limit.gradient * width;
+    if k > 0f64 && k < 1f64 && far * k < (1f64 - k) * bound {
+        bound = far * k / (1f64 - k);
+    }
+    return far + bound < meters || chordMinimum(p.state.pos, r.state.pos) > meters + bound;
+}
+fn sweptPiece(
+    map: read StarMap,
+    a: read PathPiece,
+    b: read PathPiece,
+    w: PairWindow,
+    limit: MotionBound,
+    p: SweepPoint,
+    r: SweepPoint,
+    q: mut Buffer!(FleetEvent)
+) -> Result!(u64, Problem) {
+    var h: f64 = seconds(elapsed(p.time, r.time));
+    if clearChord(p, r, h, limit, w.meters) {
+        return ok!(u64, Problem)(0u64);
+    }
+    if monotone(p.state, p.range, mag(p.state.vel), h, limit.acc) {
+        if inRange(p, w.meters) != inRange(r, w.meters) {
+            return movingRoot(read map, read a, read b, w, p, r, mut q);
+        }
+        return ok!(u64, Problem)(0u64);
+    }
+    if r.time.ticks - p.time.ticks <= 1u64 {
+        return err!(u64, Problem)(
+            problem("Cannot resolve a grazing fleet encounter at clock precision")
+        );
+    }
+    var mid: Epoch = instant(p.time.ticks + (r.time.ticks - p.time.ticks) / 2u64);
+    var s: SweepPoint = fleetPoint(read map, read a, read b, mid);
+    let value(left) = sweptPiece(read map, read a, read b, w, limit, p, s, mut q) else error(e) {
+        return err!(u64, Problem)(move e);
+    }
+    let value(right) = sweptPiece(read map, read a, read b, w, limit, s, r, mut q) else error(e) {
+        return err!(u64, Problem)(move e);
+    }
+    return ok!(u64, Problem)(2u64 + left + right);
+}
+fn scanMoving(
+    map: read StarMap,
+    a: read PathPiece,
+    b: read PathPiece,
+    w: PairWindow,
+    q: mut Buffer!(FleetEvent)
+) -> Result!(u64, Problem) {
+    var p: SweepPoint = fleetPoint(read map, read a, read b, w.start);
+    if w.initial && p.range <= w.meters {
+        var bits: u32 = encounterBegin;
+        if !inRange(p, w.meters) {
+            bits = bits | encounterEnd;
+        }
+        if !movingEvent(mut q, w, w.start, bits) {
+            return err!(u64, Problem)(problem("Cannot queue initial encounter"));
+        }
+    }
+    if w.start.ticks == w.finish.ticks {
+        return ok!(u64, Problem)(2u64);
+    }
+    var r: SweepPoint = fleetPoint(read map, read a, read b, w.finish);
+    var limit: MotionBound = motionBound(read map, read a, read b);
+    let value(samples) = sweptPiece(read map, read a, read b, w, limit, p, r, mut q) else error(e) {
+        return err!(u64, Problem)(move e);
+    }
+    return ok!(u64, Problem)(4u64 + samples);
+}

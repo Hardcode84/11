@@ -1,0 +1,215 @@
+union OrbitData!(A, B) {
+    bound: A;
+    conicArc: B;
+}
+record PathShape {
+    parked: bool;
+    data: OrbitData!(OrbitBand when parked, Conic when !parked);
+}
+fn pathShape(map: read StarMap, c: read SolarCursor) -> Result!(PathShape, Problem) {
+    if c.parked || c.anomaly < 0f64 {
+        var w: read PlanetarySystem = systemAt(read map, c.zone);
+        var y: State = bodyRelative(
+            read w,
+            c.coast.host,
+            c.coast.step.start,
+            c.coast.step.from
+        );
+        let value(orbit) = ellipse(
+            bodyAt(read w, c.coast.host).mass * massUnit,
+            asSI(y)
+        ) else error(e) {
+            return err!(PathShape, Problem)(move e);
+        }
+        return ok!(PathShape, Problem)(
+            make PathShape {
+                parked: true,
+                data: make OrbitData!(OrbitBand, Conic) {
+                    bound: projected(orbit)
+                }
+            }
+        );
+    }
+    return ok!(PathShape, Problem)(
+        make PathShape {
+            parked: false,
+            data: make OrbitData!(OrbitBand, Conic) {
+                conicArc: c.arc
+            }
+        }
+    );
+}
+record PathPiece {
+    start: Epoch;
+    event: Batch;
+    zone: usize;
+    host: usize;
+    body: usize;
+    shape: PathShape;
+    integrated: bool;
+
+    anomaly: f64;
+    step: CoastStep;
+}
+fn integratedPath(map: read StarMap, c: read SolarCursor) -> bool {
+    return c.coast.forces.engine.finish.ticks != 0u64 || (
+        c.zone != 0usize && c.coast.host > moonCount(systemAt(read map, c.zone))
+    );
+}
+fn piecePath(map: read StarMap, plan: read FlightPlan, c: mut SolarCursor, end: Epoch) -> Result!(
+    Batch,
+    Problem
+) {
+    var start: Epoch = c.through;
+    var limit: Epoch = flightLimit(read plan, read c, end);
+    var dense: bool = integratedPath(read map, read c);
+    if dense && c.coast.step.finish.ticks > start.ticks {
+        limit = earlier(limit, c.coast.step.finish);
+    }
+    return advancePath(read map, mut c, limit, 1u32);
+}
+fn finishPiece(
+    map: read StarMap,
+    plan: read FlightPlan,
+    c: mut SolarCursor,
+    start: Epoch,
+    batch: Batch,
+    shape: PathShape
+) -> PathPiece {
+    var dense: bool = integratedPath(read map, read c);
+    var p: PathPiece = make PathPiece {
+        start: start,
+        event: batch,
+        zone: c.zone,
+        host: c.coast.host,
+        body: c.coast.end.body,
+        shape: shape,
+        integrated: dense,
+
+        anomaly: c.anomaly,
+        step: c.coast.step
+    };
+    p.event = finishPath(read map, read plan, mut c, batch);
+    if (p.event.changes & systemEntry) != 0u32 {
+        p.body = c.zone;
+    }
+    return p;
+}
+fn pieceState(map: read StarMap, p: read PathPiece, t: Epoch) -> State {
+    if p.integrated {
+        return interpolate(read p.step, t);
+    }
+    if p.shape.parked {
+        var orbit: read Ellipse = read p.shape.data.bound.arc;
+        var now: State = fromSI(sample(read orbit, elapsed(p.step.start, t)));
+        var origin: PathState = primaryPath(
+            systemAt(read map, p.zone),
+            p.host,
+            moment(t)
+        );
+        return motionState(add(origin.pos, now.pos), add(origin.vel, now.vel));
+    }
+    if p.zone == 0usize {
+        return stellarSample(read p.shape.data.conicArc, t);
+    }
+    var d: State = conicSample(
+        read p.shape.data.conicArc,
+        p.anomaly,
+        conicDuration(read p.shape.data.conicArc, t)
+    );
+    var center: PathState = primaryPath(
+        systemAt(read map, p.zone),
+        p.host,
+        moment(t)
+    );
+    return motionState(add(d.pos, center.pos), add(d.vel, center.vel));
+}
+fn pieceAcceleration(map: read StarMap, p: read PathPiece) -> f64 {
+    if p.integrated {
+        return curveAcceleration(read p.step);
+    }
+    var w: read PlanetarySystem = systemAt(read map, p.zone);
+    var b: OrbitBody = bodyAt(read w, p.host);
+    if p.shape.parked {
+        return p.shape.data.bound.acc * lengthUnit / sq(velocityUnit()) + primaryPath(
+            read w,
+            p.host,
+            moment(p.start)
+        ).bound;
+    }
+    var h: Vec = wedge(
+        p.shape.data.conicArc.initial.pos,
+        p.shape.data.conicArc.initial.vel
+    );
+    var latus: f64 = inner(h, h) / b.mass;
+    var peri: f64 = latus / (
+        1f64 + sqrt64(
+            absolute(
+                1f64 - p.shape.data.conicArc.alpha * latus / p.shape.data.conicArc.radius
+            )
+        )
+    );
+    if peri < b.surface {
+        peri = b.surface;
+    }
+    return b.mass / sq(peri) + primaryPath(read w, p.host, moment(p.start)).bound;
+}
+record PieceKey {
+    id: usize;
+    slot: usize;
+    zone: usize;
+    host: usize;
+    start: Epoch;
+    finish: Epoch;
+    low: f64;
+    high: f64;
+    shared: bool;
+    edge: bool;
+    temporal: bool;
+}
+fn pieceKey(map: read StarMap, p: read PathPiece, id: usize, slot: usize, meters: f64) -> PieceKey {
+    var w: read PlanetarySystem = systemAt(read map, p.zone);
+    var k: PieceKey = make PieceKey {
+        id: id,
+        slot: slot,
+        zone: p.zone,
+        host: p.host,
+        start: p.start,
+        finish: p.event.time,
+        low: 0f64,
+        high: 1e100f64,
+        shared: false,
+        edge: true,
+        temporal: p.host > moonCount(read w)
+    };
+    if k.temporal {
+        return k;
+    }
+    var b: OrbitBody = bodyAt(read w, p.host);
+    if p.shape.parked {
+        var orbit: read Ellipse = read p.shape.data.bound.arc;
+        k.low = minimumRadius(read orbit);
+        k.high = maximumRadius(read orbit);
+    } else if p.zone != 0usize {
+        k.low = b.surface * lengthUnit;
+        k.high = b.innerRadius * lengthUnit;
+    }
+    if p.zone == 0usize && p.shape.parked {
+        k.edge = false;
+        var index: usize = 1usize;
+        while index < regionCount(read map) {
+            var zone: Region = regionAt(read map, index);
+            if k.low <= (zone.orbit + zone.edge) * lengthUnit + meters + 1e-5f64 && k.high + meters + 1e-5f64 >= (
+                zone.orbit - zone.edge
+            ) * lengthUnit {
+                k.edge = true;
+                break;
+            }
+            index = index + 1usize;
+        }
+    }
+    if p.zone != 0usize {
+        k.edge = k.high + meters + 1e-5f64 >= b.innerRadius * lengthUnit;
+    }
+    return k;
+}

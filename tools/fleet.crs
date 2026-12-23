@@ -1,0 +1,134 @@
+fn displayFleet(e: FleetEvent) -> unit {
+    textPart("t=");
+    printReal(seconds(elapsed(instant(0u64), e.batch.time)));
+    if e.batch.status == reached {
+        line(" Reached");
+        return;
+    }
+    textPart(" ship=");
+    digits(e.first as u64, 1u32);
+    if e.first != e.second {
+        textPart(" other=");
+        digits(e.second as u64, 1u32);
+        if (e.batch.changes & encounterBegin) != 0u32 {
+            textPart(" EncounterBegin");
+        }
+        if (e.batch.changes & encounterEnd) != 0u32 {
+            textPart(" EncounterEnd");
+        }
+    } else {
+        textPart(" frame=");
+        digits(e.zone as u64, 1u32);
+        flightChanges(e.batch, e.body);
+        if (e.batch.changes & systemEntry) != 0u32 {
+            textPart(" system=");
+            digits(e.body as u64, 1u32);
+        }
+    }
+    textPart(" ticks=");
+    digits(e.batch.time.ticks, 1u32);
+    line("");
+}
+fn fleetArgs(
+    map: read StarMap,
+    f: mut FleetForecast,
+    argv: Arguments,
+    id: usize,
+    count: usize
+) -> Result!(usize, Problem) {
+    while id < count && matches(argv, id, "--ship") {
+        let value(seed) = readShip(read map, argv, id, count) else error(e) {
+            return err!(usize, Problem)(move e);
+        }
+        var plan: FlightPlan = flightPlan(seed);
+        id = id + 10usize;
+        while id < count && (
+            matches(argv, id, "--burn") || matches(argv, id, "--impulse")
+        ) {
+            let value(next) = readManeuver(mut plan, argv, id, count) else error(e) {
+                return err!(usize, Problem)(move e);
+            }
+            id = next;
+        }
+        let value(ship) = joinFleet(read map, mut f, move plan) else error(e) {
+            return err!(usize, Problem)(move e);
+        }
+    }
+    return ok!(usize, Problem)(id);
+}
+fn fleetDeadlines(
+    jobs: read Executor,
+    map: read StarMap,
+    f: mut FleetForecast,
+    argv: Arguments,
+    id: usize,
+    count: usize,
+    stop: bool
+) -> i32 {
+    while true {
+        let value(deadline) = deadlineArg(argv, id, count) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        while true {
+            let value(event) = nextFleet(read jobs, read map, mut f, deadline) else error(e) {
+                diagnose(read e);
+                return 1i32;
+            }
+            if event.batch.status == batchPending {
+                continue;
+            }
+            displayFleet(event);
+            if event.batch.status == reached {
+                break;
+            }
+            if stop {
+                return 0i32;
+            }
+        }
+        id = id + 1usize;
+        if id >= count {
+            return 0i32;
+        }
+    }
+}
+fn runFleet(
+    jobs: read Executor,
+    map: read StarMap,
+    argv: Arguments,
+    id: usize,
+    count: usize,
+    stop: bool
+) -> i32 {
+    if id >= count {
+        line("Expected the encounter range in metres");
+        return 1i32;
+    }
+    let value(meters) = realArg(argv, id) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    id = id + 1usize;
+    var n: usize = 0usize;
+    var i: usize = id;
+    while i < count {
+        if matches(argv, i, "--ship") {
+            n = n + 1usize;
+        }
+        i = i + 1usize;
+    }
+    let value(seed) = readShip(read map, argv, id, count) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    let value(cursor) = fleetForecast(n, seed.time, meters) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    var f: FleetForecast = move cursor;
+    let value(next) = fleetArgs(read map, mut f, argv, id, count) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    return fleetDeadlines(read jobs, read map, mut f, argv, next, count, stop);
+}

@@ -16,6 +16,24 @@ fn crossed(pair: read Pair, t: Epoch, inside: bool, stats: mut SearchStats) -> b
     var rel: State = measured(read pair, t, mut stats);
     return (mag(rel.pos) <= pair.threshold) != inside;
 }
+fn correctedTick(
+    probe: Epoch,
+    left: Epoch,
+    right: Epoch,
+    next: Epoch,
+    rel: State,
+    gap: f64
+) -> Epoch {
+    var correction: f64 = ceiling(
+        -gap * ticksPerSecond as f64 / (2f64 * inner(rel.pos, rel.vel))
+    );
+    if correction > 0f64 && correction <= (right.ticks - probe.ticks) as f64 {
+        return instant(probe.ticks + correction as u64);
+    } else if correction < 0f64 && -correction < (probe.ticks - left.ticks) as f64 {
+        return instant(probe.ticks - (-correction) as u64);
+    }
+    return next;
+}
 fn refineCrossing(
     pair: read Pair,
     left: Epoch,
@@ -28,28 +46,18 @@ fn refineCrossing(
     if inside {
         kind = encounterEnd;
     }
-    var gap: f64 = preciseGap(read pair, t);
-    var rel: State = measured(read pair, t, mut stats);
-    stats.samples = stats.samples + 2u64;
-    var correction: f64 = ceiling(
-        -gap * ticksPerSecond as f64 / (2f64 * inner(rel.pos, rel.vel))
-    );
-    if correction > 0f64 && correction <= (right.ticks - t.ticks) as f64 {
-        t = instant(t.ticks + correction as u64);
-    } else if correction < 0f64 && -correction < (t.ticks - left.ticks) as f64 {
-        t = instant(t.ticks - (-correction) as u64);
-    }
     var verified: bool = false;
+    var probes: u32 = 0u32;
     while true {
-        gap = preciseGap(read pair, t);
-        stats.samples = stats.samples + 2u64;
-        if !finite(gap) {
-            return err!(Boundary, Problem)(problem("Insufficient precision at encounter"));
+        let value(gap) = preciseGap(read pair, t) else error(e) {
+            return err!(Boundary, Problem)(move e);
         }
+        stats.samples = stats.samples + 2u64;
+        var probe: Epoch = t;
         if (gap <= 0f64) != inside {
             right = t;
             t = instant(right.ticks - 1u64);
-            if verified {
+            if verified && probes >= 2u32 {
                 t = instant(left.ticks + (right.ticks - left.ticks) / 2u64);
             }
             verified = true;
@@ -58,11 +66,19 @@ fn refineCrossing(
                 return ok!(Boundary, Problem)(boundary(right, noChange));
             }
             left = t;
-            t = instant(left.ticks + (right.ticks - left.ticks + 1u64) / 2u64);
+            t = instant(left.ticks + 1u64);
+            if probes >= 2u32 {
+                t = instant(left.ticks + (right.ticks - left.ticks + 1u64) / 2u64);
+            }
         }
         if verified && right.ticks - left.ticks == 1u64 {
             return ok!(Boundary, Problem)(boundary(right, kind));
         }
+        if probes == 0u32 {
+            var rel: State = measured(read pair, probe, mut stats);
+            t = correctedTick(probe, left, right, t, rel, gap);
+        }
+        probes = probes + 1u32;
     }
 }
 fn isolate(pair: read Pair, lo: Epoch, hi: Epoch, inside: bool, stats: mut SearchStats) -> Epoch {

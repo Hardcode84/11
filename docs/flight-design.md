@@ -286,7 +286,13 @@ For each case, use the binary64 initial values as exact inputs. Solve Kepler’s
 
 **Stop condition for event order.** The duration check alone is insufficient. In the +2 case, set an alarm at clock unit 6,755,507,244,262,696 after home exit. The reference entry is at unit 6,755,507,244,262,693 after rounding. With the command line client at revision `bbe7bd1`, use the +2 states, `--stop` and `--alarm 2251835.748087565`. Request 2,450,000 s. The alarm comes first. Insert a request at 2251835.748087564 s. Entry comes first.
 
-At this distance, roundoff in the two stellar positions can exceed the motion in one clock unit. The calculated distance crosses the threshold several times during a steady approach. The revised search uses the same intervals for both requests. It gives entry at unit 6,755,507,244,262,690 in both cases. This is three units early. The alarm follows entry in both cases. Bound the numerical error separately from the clock resolution. Refine uncertain crossings with more precise relative states. If the order remains uncertain, report the interval and stop before it. An alarm within the time error of the crossing can still occur in the wrong order.
+At this distance, roundoff in the two stellar positions can exceed the motion in one clock unit. At revision `a716123`, both request sequences gave entry at unit 6,755,507,244,262,690. This was three units early.
+
+For an elliptic pair, refine the separation near a crossing with [two binary64 components per scalar](../src/forecast/precision.crs). Use the original positions, velocities, gravity parameter and integer clock time. Check the sign of the squared distance error on each side of the crossing. Report an error if the phase calculation fails to converge. The [five reference cases](../tests/forecast/solar.crs) now require the exact rounded clock unit. An alarm one unit before entry must be first. An alarm three units after entry must follow it.
+
+Use the same [radial equation](../src/forecast/local_conic.crs) for the surfaces of the star, planets and moons and for the two radial limits in the pair test. For a normalized radius s, treat a discriminant with absolute value at most `8 × 10⁻¹⁵ (β² + |s − 1| (2 + |α| (1 + s)))` as a tangent. Contact with either limit ends a pair test track. A tangent at the outer edge of a local gravity domain keeps the current domain. At a stationary start on a system boundary, use the relative acceleration to select the side.
+
+Keep the stellar conic epoch until a command or a change of domain. Use the speed in rotating axes to bound the change of distance for close co-orbits. The client gives the number of stellar search intervals separately from force evaluations. The [co-orbit test](../tests/forecast/regressions.crs) checks 90 days with 1 m clearance against the same flight around an isolated star.
 
 #### Local coast cost
 
@@ -350,6 +356,36 @@ For the first 600 s, retain each accepted thrust step and the subsequent local c
 For two coasts about the same body, let r bound both radii from below. The difference in acceleration is at most `2 μ / r³` times separation. This follows by separating the radial and angular terms in the squared difference. Set `k = 2 μ h² / (8 r³)`. Let F be the larger endpoint separation. The maximum separation is at most F plus the chord error. For k below 1, the error is therefore at most `k F / (1 − k)`. Use the smaller of the two error bounds.
 
 The best of these mixed searches still costs 2.6 times the independent flight calculation. To test a cheaper search, first measure how often several pairs request the same state on a retained step. For dense fleets, measure how many pairs a spatial index can reject before the plane test. Require the same controls before integration.
+
+#### Fleet forecast API
+
+Use `fleetForecast(count, start, meters)` to allocate a cursor for a fixed number of vessels. Transfer each plan to `joinFleet`. Use one map and one initial epoch. Keep the map unchanged. The returned vessel ID is the index in input order. See the [command line example](../README.md#forecast-a-fleet).
+
+Call `nextFleet` with the executor, map, cursor and absolute deadline. Repeat the call after each event or partial result. The deadline must be at or after the last published time. Discard the cursor after a search error.
+
+| Result | Meaning |
+| --- | --- |
+| `batchEvents` | Read one record. Equal IDs identify a flight change. Different IDs identify an encounter. |
+| `batchPending` | The search is complete through the reported time. Call again to continue. |
+| `reached` | The cursor delivered all events through the deadline. A later request extends the forecast. |
+
+Process records at a common time in order of first ID, second ID and event bits. Drain all records at that time before changing a plan. At the initial time, a pair on the threshold and moving apart gives entry and exit together. A surface contact ends only the affected path. An encounter has no effect on motion.
+
+Each flight task keeps the conic or the accepted numerical step up to a change. The first search window covers at most 600 s. Double the window up to 76,800 s. Stop at the requested deadline if it is earlier. Store the intervals and pending events of one window per cursor.
+
+Group the intervals by system and central body. Compare radial ranges and orbital planes for parked paths. Check the common time interval for each candidate. Include paths close to an edge in a separate search across domains. Use a common nonrotating frame for the relative state. Use the chord bound above for moving pairs. Divide uncertain intervals until the distance is monotone or the pair stays on one side of the threshold. Report an error if the clock cannot resolve a possible grazing encounter.
+
+Pair tasks read the same intervals. Each task writes to a separate event list. Merge the lists in time order before publication. Sorting costs O(S log S) for S indexed intervals. The number of overlapping ranges can still grow as S² in a dense group. The cost of the time search also depends on the number of passes.
+
+The [mixed fleet test](../benchmarks/fleet/stream.crs) checks one 90-day request against deadlines at 1,050 s and days 1, 7, 30 and 90. Compare the time, both IDs, event bits, frame and body of every record. The test also samples the two separate flights 1 ms before and after each transfer encounter boundary. The [boundary test](../tests/forecast/fleet.crs) uses four vessels, two gravity boundaries, a finite burn and an impulse. It checks each pair crossing with individual flight samples 1 µs before and after the event.
+
+Run `make bench-forecast` and read the `complete` rows. The table gives one single-worker run with 512 vessels. The CPU time includes trajectory propagation, pair searches and delivery of all events. It excludes the separate checks of the results. An encounter usually gives two records.
+
+| Days | Single-vessel records | Pair records | Pair records with transfer vessels | CPU time (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 48 | 806 | 70 | 110 |
+| 30 | 104 | 21,858 | 70 | 722 |
+| 90 | 104 | 65,410 | 70 | 1,799 |
 
 #### Maneuver planning over days and months
 
