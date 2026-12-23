@@ -1,0 +1,172 @@
+const systemEntry: u32 = 4096u32;
+const starSurface: u32 = 8192u32;
+const burnCutoff: u32 = 16384u32;
+record StarMap {
+    regions: [Region; 4];
+}
+fn studyMap(w: read PlanetarySystem) -> StarMap {
+    var edge: f64 = systemExtent(read w) * 10f64 / 3f64;
+    return make StarMap {
+        regions: make [Region; 4] {
+            region(0f64, 0f64, 0f64, starSurfaceRadius),
+            region(300f64, 0f64, 0f64, edge),
+            region(450f64, 0.5096f64, 1.4f64, edge),
+            region(675f64, -2f64, -1.7f64, edge)
+        }
+    };
+}
+record Conic {
+    start: Epoch;
+    initial: State;
+    radius: f64;
+    speed: f64;
+    radial: f64;
+    alpha: f64;
+}
+fn conic(start: Epoch, y: State) -> Conic {
+    var r: f64 = mag(y.pos);
+    var v: f64 = sqrt64(starMass / r);
+    return make Conic {
+        start: start,
+        initial: y,
+        radius: r,
+        speed: v,
+        radial: inner(y.pos, y.vel) / (r * v),
+        alpha: 2f64 - inner(y.vel, y.vel) / sq(v)
+    };
+}
+record Universal {
+    u1: f64;
+    u2: f64;
+    u3: f64;
+}
+// For |alpha x²| <= 1/2, the first omitted terms are below 1e-21.
+fn universal(alpha: f64, x: f64) -> Universal {
+    var z: f64 = -alpha * sq(x);
+    var c: f64 = 0f64;
+    var s: f64 = 0f64;
+    var k: f64 = 20f64;
+    while k >= 2f64 {
+        c = (1f64 + z * c) / (k * (k - 1f64));
+        s = (1f64 + z * s) / (k * (k + 1f64));
+        k = k - 2f64;
+    }
+    return make Universal {
+        u1: x * (1f64 + z * s),
+        u2: sq(x) * c,
+        u3: sq(x) * x * s
+    };
+}
+fn stellarSample(a: read Conic, t: Epoch) -> State {
+    var dt: f64 = seconds(elapsed(a.start, t)) * velocityUnit() / lengthUnit;
+    var h: f64 = dt * a.speed / a.radius;
+    var lo: f64 = 0f64;
+    var hi: f64 = 2f64 * h;
+    var x: f64 = h;
+    var u: Universal = universal(a.alpha, x);
+    var i: u32 = 0u32;
+    while i < 64u32 {
+        var e: f64 = (x - h) + a.radial * u.u2 + (1f64 - a.alpha) * u.u3;
+        if e == 0f64 {
+            break;
+        }
+        if e < 0f64 {
+            lo = x;
+        } else {
+            hi = x;
+        }
+        var next: f64 = x - e / (1f64 + a.radial * u.u1 + (1f64 - a.alpha) * u.u2);
+        if next == x {
+            break;
+        }
+        if next <= lo || next >= hi || i >= 8u32 {
+            next = 0.5f64 * (lo + hi);
+        }
+        x = next;
+        u = universal(a.alpha, x);
+        i = i + 1u32;
+    }
+    var p: Vec = add(
+        mul(a.initial.pos, 1f64 - u.u2),
+        mul(a.initial.vel, (h - u.u3) * a.radius / a.speed)
+    );
+    var r: f64 = mag(p);
+    var v: Vec = add(
+        mul(a.initial.pos, -a.speed * u.u1 / r),
+        mul(a.initial.vel, 1f64 - a.radius * u.u2 / r)
+    );
+    return motionState(p, v);
+}
+fn regionGap(a: read Conic, r: read Region, t: Epoch) -> f64 {
+    return mag(
+        sub(stellarSample(read a, t).pos, planetCenter(read r, moment(t)).pos)
+    ) - r.edge;
+}
+fn firstEntry(a: read Conic, r: read Region, hi: Epoch) -> Epoch {
+    var lo: Epoch = a.start;
+    while hi.ticks - lo.ticks > 1u64 {
+        var mid: Epoch = instant(lo.ticks + (hi.ticks - lo.ticks) / 2u64);
+        if regionGap(read a, read r, mid) <= 0f64 {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return hi;
+}
+// In units of the initial radius and circular speed, h <= 1/(4+4v).
+// Travel is at most h(v+2h) < 1/2. Thus acceleration stays below 4,
+// the universal anomaly is at most 2h, and |alpha x²| <= 1/2.
+fn stellarSpan(a: read Conic) -> u64 {
+    var dt: f64 = a.radius / (4f64 * (a.speed + mag(a.initial.vel))) * lengthUnit / velocityUnit();
+    if dt * ticksPerSecond as f64 >= (forever - a.start.ticks - 1u64) as f64 {
+        return forever - a.start.ticks - 1u64;
+    }
+    return (dt * ticksPerSecond as f64) as u64;
+}
+fn checkRegion(a: read Conic, r: read Region, index: usize, limit: Boundary) -> Result!(
+    Boundary,
+    Problem
+) {
+    var rel: State = relativeState(planetCenter(read r, moment(a.start)), a.initial);
+    var d: f64 = mag(rel.pos);
+    var v: f64 = mag(rel.vel);
+    var acc: f64 = 4f64 * starMass / sq(a.radius) + sq(r.rate) * r.orbit;
+    var span: u64 = limit.time.ticks - a.start.ticks;
+    while span > 0u64 {
+        var right: Epoch = instant(a.start.ticks + span);
+        var h: f64 = seconds(elapsed(a.start, right)) * velocityUnit() / lengthUnit;
+        var clear: bool = d - r.edge > h * (v + 0.5f64 * acc * h);
+        if clear || monotone(rel, d, v, h, acc) {
+            if !clear && inner(rel.pos, rel.vel) < 0f64 && regionGap(read a, read r, right) <= 0f64 {
+                var hit: Boundary = boundary(firstEntry(read a, read r, right), systemEntry);
+                hit.body = index;
+                if index == 0usize {
+                    hit.kind = starSurface;
+                }
+                return ok!(Boundary, Problem)(hit);
+            }
+            if right.ticks < limit.time.ticks {
+                limit = boundary(right, noChange);
+            }
+            return ok!(Boundary, Problem)(limit);
+        }
+        span = span / 2u64;
+    }
+    return err!(Boundary, Problem)(problem("Unresolved stellar crossing at clock precision"));
+}
+fn stellarBoundary(map: read StarMap, a: read Conic) -> Result!(Boundary, Problem) {
+    var limit: Boundary = boundary(
+        instant(a.start.ticks + stellarSpan(read a)),
+        noChange
+    );
+    var i: usize = 0usize;
+    while i < 4usize {
+        let value(next) = checkRegion(read a, read map.regions[i], i, limit) else error(e) {
+            return err!(Boundary, Problem)(move e);
+        }
+        limit = next;
+        i = i + 1usize;
+    }
+    return ok!(Boundary, Problem)(limit);
+}

@@ -2,29 +2,69 @@ const planetSurface: u32 = 128u32;
 const moonSurface: u32 = 256u32;
 const systemExit: u32 = 512u32;
 record Shell {
-    center: Vec;
+    index: usize;
+    offset: Vec;
     radius: f64;
     kind: u32;
+    initial: PathState;
 }
-fn surface(body: read Primary, kind: u32) -> Shell {
+fn surface(body: read OrbitBody, index: usize, path: PathState) -> Shell {
+    var kind: u32 = moonSurface;
+    if index == 0usize {
+        kind = planetSurface;
+    }
     return make Shell {
-        center: body.center,
+        index: index,
+        offset: zero(),
         radius: body.surface,
-        kind: kind
+        kind: kind,
+        initial: path
     };
 }
-fn reachedShell(shell: Shell, p: Vec) -> bool {
-    var d: Vec = sub(p, shell.center);
+fn targetPath(w: read PlanetarySystem, index: usize, offset: Vec, t: Epoch) -> PathState {
+    var origin: PathState = groupPath(read w, index, moment(t));
+    var body: OrbitBody = bodyAt(read w, index);
+    var basis: Axes = orbitAxes(read body, moment(t));
+    return shiftPath(
+        origin,
+        global(read basis, offset),
+        global(read basis, spinVector(offset, body.rate)),
+        body.rate,
+        1f64
+    );
+}
+fn shellState(w: read PlanetarySystem, step: read CoastStep, shell: read Shell, t: Epoch) -> State {
+    var y: State = interpolate(read step, t);
+    if shell.kind == systemExit {
+        return y;
+    }
+    var path: PathState = shell.initial;
+    if t.ticks != step.start.ticks {
+        if shell.kind == driftLimit || shell.kind == driftReturn {
+            path = targetPath(read w, shell.index, shell.offset, t);
+        } else {
+            path = primaryPath(read w, shell.index, moment(t));
+        }
+    }
+    return motionState(sub(y.pos, path.pos), sub(y.vel, path.vel));
+}
+fn reachedShell(shell: read Shell, d: Vec) -> bool {
     if shell.kind == systemExit || shell.kind == driftLimit {
         return inner(d, d) >= sq(shell.radius);
     }
     return inner(d, d) <= sq(shell.radius);
 }
-fn shellCrossing(step: read CoastStep, shell: Shell, lo: Epoch, hi: Epoch) -> Epoch {
+fn shellCrossing(
+    w: read PlanetarySystem,
+    step: read CoastStep,
+    shell: read Shell,
+    lo: Epoch,
+    hi: Epoch
+) -> Epoch {
     while hi.ticks - lo.ticks > 1u64 {
         var mid: Epoch = instant(lo.ticks + (hi.ticks - lo.ticks) / 2u64);
-        var y: State = interpolate(read step, mid);
-        if reachedShell(shell, y.pos) {
+        var y: State = shellState(read w, read step, read shell, mid);
+        if reachedShell(read shell, y.pos) {
             hi = mid;
         } else {
             lo = mid;
@@ -43,13 +83,18 @@ fn curveAcceleration(step: read CoastStep) -> f64 {
     }
     return sum / sq(step.h);
 }
-fn firstShell(step: read CoastStep, shell: Shell, acc: f64, left: Epoch, best: Boundary) -> Result!(
-    Boundary,
-    Problem
-) {
+fn firstShell(
+    w: read PlanetarySystem,
+    step: read CoastStep,
+    shell: Shell,
+    acc: f64,
+    left: Epoch,
+    best: Boundary
+) -> Result!(Boundary, Problem) {
+    acc = acc + shell.initial.bound;
     while left.ticks < best.time.ticks {
-        var y: State = interpolate(read step, left);
-        var d: Vec = sub(y.pos, shell.center);
+        var y: State = shellState(read w, read step, read shell, left);
+        var d: Vec = y.pos;
         var gap: f64 = absolute(inner(d, d) - sq(shell.radius));
         var rate: f64 = absolute(inner(d, y.vel));
         var span: u64 = best.time.ticks - left.ticks;
@@ -65,10 +110,12 @@ fn firstShell(step: read CoastStep, shell: Shell, acc: f64, left: Epoch, best: B
                 break;
             }
             if rate > h * bound {
-                var endpoint: State = interpolate(read step, right);
-                if reachedShell(shell, endpoint.pos) {
-                    var t: Epoch = shellCrossing(read step, shell, left, right);
-                    return ok!(Boundary, Problem)(boundary(t, shell.kind));
+                var endpoint: State = shellState(read w, read step, read shell, right);
+                if reachedShell(read shell, endpoint.pos) {
+                    var t: Epoch = shellCrossing(read w, read step, read shell, left, right);
+                    var hit: Boundary = boundary(t, shell.kind);
+                    hit.body = shell.index;
+                    return ok!(Boundary, Problem)(hit);
                 }
                 left = right;
                 break;
@@ -76,38 +123,41 @@ fn firstShell(step: read CoastStep, shell: Shell, acc: f64, left: Epoch, best: B
             span = span / 2u64;
         }
         if span == 0u64 {
-            return err!(Boundary, Problem)(
-                problem("Unresolved grazing crossing on the binary coast")
-            );
+            return err!(Boundary, Problem)(problem("Unresolved grazing crossing on the coast"));
         }
     }
     return ok!(Boundary, Problem)(best);
 }
-fn coastBoundary(w: read Binary, step: read CoastStep) -> Result!(Boundary, Problem) {
+fn coastBoundary(w: read PlanetarySystem, step: read CoastStep, radius: f64) -> Result!(
+    Boundary,
+    Problem
+) {
     var acc: f64 = curveAcceleration(read step);
     var limit: Boundary = boundary(step.finish, noChange);
-    let value(a) = firstShell(
-        read step,
-        surface(read w.planet, planetSurface),
-        acc,
-        step.start,
-        limit
-    ) else error(e) {
-        return err!(Boundary, Problem)(move e);
-    }
-    let value(b) = firstShell(
-        read step,
-        surface(read w.moon, moonSurface),
-        acc,
-        step.start,
-        a
-    ) else error(e) {
-        return err!(Boundary, Problem)(move e);
+    var origin: PathState = restPath();
+    var i: usize = moonCount(read w) + 1usize;
+    while i > 0usize {
+        i = i - 1usize;
+        var body: OrbitBody = bodyAt(read w, i);
+        var path: PathState = nextBody(mut origin, read body, moment(step.start));
+        let value(hit) = firstShell(
+            read w,
+            read step,
+            surface(read body, i, path),
+            acc,
+            step.start,
+            limit
+        ) else error(e) {
+            return err!(Boundary, Problem)(move e);
+        }
+        limit = hit;
     }
     var edge: Shell = make Shell {
-        center: zero(),
-        radius: w.extent,
-        kind: systemExit
+        index: 0usize,
+        offset: zero(),
+        radius: radius,
+        kind: systemExit,
+        initial: restPath()
     };
-    return firstShell(read step, edge, acc, step.start, b);
+    return firstShell(read w, read step, edge, acc, step.start, limit);
 }

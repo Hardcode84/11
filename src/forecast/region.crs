@@ -1,0 +1,122 @@
+const starMass: f64 = 10000f64;
+const starSurfaceRadius: f64 = 0.08333333333333333f64;
+record Region {
+    orbit: f64;
+    rate: f64;
+    phase: f64;
+    axes: Axes;
+    edge: f64;
+}
+fn region(r: f64, phase: f64, tilt: f64, edge: f64) -> Region {
+    var a: Rotation = rotation(tilt);
+    var rate: f64 = 0f64;
+    if r > 0f64 {
+        rate = sqrt64(starMass / r) / r;
+    }
+    return make Region {
+        orbit: r,
+        rate: rate,
+        phase: phase,
+        edge: edge,
+        axes: axes(
+            vec(a.c, a.s, 0f64),
+            vec(-a.s, a.c, 0f64),
+            vec(0f64, 0f64, 1f64)
+        )
+    };
+}
+fn planetCenter(r: read Region, t: Moment) -> State {
+    var a: Rotation = rotation(angleAt(r.rate, r.phase, t));
+    var p: Vec = vec(r.orbit * a.c, r.orbit * a.s, 0f64);
+    return motionState(p, spinVector(p, r.rate));
+}
+fn stellarState(r: read Region, t: Epoch, y: State) -> State {
+    var u: State = planetCenter(read r, moment(t));
+    return motionState(
+        add(u.pos, global(read r.axes, y.pos)),
+        add(u.vel, global(read r.axes, y.vel))
+    );
+}
+fn planetaryState(r: read Region, t: Epoch, y: State) -> State {
+    var d: State = relativeState(planetCenter(read r, moment(t)), y);
+    return motionState(local(read r.axes, d.pos), local(read r.axes, d.vel));
+}
+fn taper(r: f64, a: f64, b: f64) -> Ramp {
+    var left: f64 = (b - a) / (r - a);
+    var right: f64 = (b - a) / (b - r);
+    var k: f64 = left - right;
+    var e: f64 = exp64(-absolute(k));
+    var value: f64 = e;
+    if k > 0f64 {
+        value = 1f64;
+    }
+    return make Ramp {
+        value: value / (1f64 + e),
+        slope: -e * (sq(left) + sq(right)) / (sq(1f64 + e) * (b - a))
+    };
+}
+fn multipole(w: read PlanetarySystem, t: Moment, p: Vec, r: f64) -> f64 {
+    var origin: PathState = restPath();
+    var i: usize = moonCount(read w) + 1usize;
+    var delta: f64 = -systemMass(read w) / r;
+    while i > 0usize {
+        i = i - 1usize;
+        var body: OrbitBody = bodyAt(read w, i);
+        var path: PathState = nextBody(mut origin, read body, t);
+        delta = delta + body.mass / mag(sub(p, path.pos));
+    }
+    return delta;
+}
+fn regionGravity(w: read PlanetarySystem, zone: read Region, t: Moment, p: Vec) -> Vec {
+    var r: f64 = mag(p);
+    var a: f64 = systemExtent(read w);
+    if zone.orbit == 0f64 || r <= a {
+        return localGravity(read w, t, p);
+    }
+    var u: Vec = local(read zone.axes, planetCenter(read zone, t).pos);
+    var q: Vec = add(u, p);
+    var g: Vec = attraction(u, zone.orbit, starMass);
+    var tide: Vec = sub(attraction(q, mag(q), starMass), g);
+    if r >= zone.edge {
+        return tide;
+    }
+    var weight: Ramp = taper(r, a, zone.edge);
+    var diff: Vec = sub(localGravity(read w, t, p), tide);
+    var potential: f64 = starMass * (1f64 / mag(q) - 1f64 / zone.orbit) - inner(g, p);
+    var slope: f64 = weight.slope * (multipole(read w, t, p, r) - potential);
+    return add(add(tide, mul(diff, weight.value)), mul(p, slope / r));
+}
+record Forces {
+    zone: Region;
+    cutoff: Epoch;
+}
+const studyThrust: f64 = 52000f64;
+fn burnMass(time: f64) -> f64 {
+    return 6000f64 - studyThrust * time / 3000f64;
+}
+fn systemFlow(
+    w: read PlanetarySystem,
+    forces: read Forces,
+    start: Epoch,
+    offset: f64,
+    y: State
+) -> State {
+    var t: Moment = make Moment {
+        epoch: start,
+        offset: offset
+    };
+    var g: Vec = regionGravity(read w, read forces.zone, t, y.pos);
+    if start.ticks < forces.cutoff.ticks {
+        var time: f64 = seconds(elapsed(instant(0u64), start)) + offset * lengthUnit / velocityUnit();
+        var d: Vec = sub(y.pos, primaryPath(read w, 0usize, t).pos);
+        var tangent: Vec = normal(spinVector(d, 1f64));
+        g = add(
+            g,
+            mul(
+                tangent,
+                studyThrust * lengthUnit / (burnMass(time) * sq(velocityUnit()))
+            )
+        );
+    }
+    return motionState(y.vel, g);
+}

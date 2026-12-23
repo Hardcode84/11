@@ -1,0 +1,157 @@
+fn twoMoons(phase: f64, tilt: f64) -> PlanetarySystem {
+    var w: PlanetarySystem = singleMoon();
+    let value(index) = addMoon(mut w, studyMoon(24e6f64, phase, tilt)) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    expect(index == 2usize, "Second moon in the catalog");
+    return move w;
+}
+fn nominalStart(w: read PlanetarySystem, moon: usize) -> CoastMission {
+    let value(m) = prepareLagrange(
+        read w,
+        instant(0u64),
+        moon,
+        1u32,
+        motionState(zero(), zero())
+    ) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return m;
+}
+fn checkTidalDrift(phase: f64, expected: f64) -> unit {
+    var w: PlanetarySystem = twoMoons(phase, 0f64);
+    var m: CoastMission = nominalStart(read w, 1usize);
+    var c: CoastCursor = monitored(read w, read m, 2000f64, 0f64);
+    var b: Batch = coastTo(read w, mut c, atSecond(86400u64));
+    var event: DriftEvent = driftEvent(read w, read c);
+    expect(
+        b.changes == driftLimit && event.moon == 1u64 && absolute(event.time - expected) < 1e-5f64,
+        "Outer moon forces an L1 departure"
+    );
+    expect(
+        event.radialSpeed > 0f64 && absolute(event.distance - 2000f64) < 1e-5f64,
+        "Outward moving target crossing"
+    );
+}
+fn checkTransfer(w: read PlanetarySystem) -> unit {
+    var c: CoastCursor = openCoast(
+        read w,
+        motionState(vec(11700000f64, 0f64, 0f64), vec(2000f64, 340f64, 70f64))
+    );
+    var split: CoastCursor = c;
+    var b: Batch = coastTo(read w, mut c, atSecond(10000u64));
+    expect(
+        b.changes == moonSurface && c.end.body == 2usize,
+        "Arrive at the inclined outer moon"
+    );
+    expect(
+        absolute(seconds(elapsed(instant(0u64), b.time)) - 6064.19457758f64) < 1e-5f64,
+        "Moon to moon transfer duration"
+    );
+    checkCoastState(
+        coastState(read w, read c, b.time),
+        motionState(
+            vec(23243244.433288f64, 2069175.69416f64, 416667.254659f64),
+            vec(2014.66433219f64, 351.02066698f64, 71.46995820f64)
+        )
+    );
+    var a: Batch = coastTo(read w, mut split, instant(b.time.ticks - 1u64));
+    var second: Batch = coastTo(read w, mut split, b.time);
+    expect(
+        a.status == reached && second.changes == moonSurface && split.end.body == 2usize,
+        "Retain pending moving surface"
+    );
+}
+fn checkMovingFrame(w: read PlanetarySystem) -> unit {
+    var m: CoastMission = nominalStart(read w, 2usize);
+    var script: DriftScript = driftScript();
+    var c: CoastCursor = scriptCoast(
+        read w,
+        read m,
+        loadDriftScript(mut script, read m, "examples/forecast/station.crs")
+    );
+    var b: Batch = coastTo(read w, mut c, atSecond(20000u64));
+    var event: DriftEvent = driftEvent(read w, read c);
+    expect(event.moon == 2u64 && b.changes == driftLimit, "Select the outer reference moon");
+    expect(correctDrift(read w, mut script, mut c), "Apply the correction in inclined axes");
+    var after: State = coastState(read w, read c, b.time);
+    expect(
+        mag(
+            add(
+                after.vel,
+                mul(vec(event.dx, event.dy, event.dz), 1f64 / 3000f64)
+            )
+        ) < 1e-9f64,
+        "Velocity in rotating coordinates"
+    );
+}
+fn checkMoonSystems() -> unit {
+    checkTidalDrift(0f64, 4553.37771055f64);
+    checkTidalDrift(fullCircle / 4f64, 9387.49507742f64);
+    checkTidalDrift(fullCircle / 2f64, 8392.79942202f64);
+    var w: PlanetarySystem = twoMoons(0f64, 0.2f64);
+    checkTransfer(read w);
+    checkLunarOrbit(read w);
+    checkMovingFrame(read w);
+    var invalid: Result!(usize, Problem) = addMoon(mut w, studyMoon(25e6f64, 0f64, 0f64));
+    expect(
+        !invalid.ok && moonCount(read w) == 2usize,
+        "Reject intersecting gravity corrections"
+    );
+    var i: usize = 3usize;
+    while i <= 12usize {
+        let value(index) = addMoon(
+            mut w,
+            studyMoon(12e6f64 * i as f64, 0.2f64 * i as f64, 0.01f64 * i as f64)
+        ) else error(e) {
+            diagnose(read e);
+            trap;
+        }
+        expect(index == i, "Add a prescribed orbit");
+        i = i + 1usize;
+    }
+    var sum: Vec = zero();
+    var momentum: Vec = zero();
+    var acc: Vec = zero();
+    i = 0usize;
+    while i <= moonCount(read w) {
+        var path: PathState = primaryPath(read w, i, moment(atSecond(3000000000u64)));
+        var mass: f64 = bodyAt(read w, i).mass;
+        sum = add(sum, mul(path.pos, mass));
+        momentum = add(momentum, mul(path.vel, mass));
+        acc = add(acc, mul(path.acc, mass));
+        i = i + 1usize;
+    }
+    expect(
+        mag(sum) + mag(momentum) + mag(acc) < 1e-14f64,
+        "Prescribed paths retain the barycenter"
+    );
+}
+fn checkLunarOrbit(w: read PlanetarySystem) -> unit {
+    var start: Epoch = instant(0u64);
+    var finish: Epoch = atSecond(12000u64);
+    var r: f64 = 400000f64;
+    var speed: f64 = sqrt64(6e10f64 / r);
+    var center: PathState = primaryPath(read w, 2usize, moment(start));
+    var base: State = asSI(motionState(center.pos, center.vel));
+    var initial: State = motionState(
+        add(base.pos, vec(r, 0f64, 0f64)),
+        add(base.vel, vec(0f64, 0f64, speed))
+    );
+    var c: CoastCursor = openCoast(read w, initial);
+    var b: Batch = coastTo(read w, mut c, finish);
+    expect(b.status == reached, "Remain in orbit about the outer moon");
+    center = primaryPath(read w, 2usize, moment(finish));
+    base = asSI(motionState(center.pos, center.vel));
+    var y: State = relativeState(base, coastState(read w, read c, finish));
+    var a: Rotation = rotation(speed / r * seconds(elapsed(start, finish)));
+    checkCoastState(
+        y,
+        motionState(
+            vec(r * a.c, 0f64, r * a.s),
+            vec(-speed * a.s, 0f64, speed * a.c)
+        )
+    );
+}

@@ -21,25 +21,25 @@ fn noDrift(start: Epoch) -> DriftWatch {
     };
 }
 // Select distances in meters. A zero reset distance requests a single event.
-fn watchDrift(m: read BinaryMission, limit: f64, reset: f64) -> Result!(DriftWatch, Problem) {
+fn watchDrift(m: read CoastMission, limit: f64, reset: f64) -> Result!(DriftWatch, Problem) {
     if!(limit > 0f64 && finite(limit) && reset >= 0f64 && reset < limit) {
         return err!(DriftWatch, Problem)(
             problem("Expected 0 <= reset < drift limit in meters")
         );
     }
-    var outer: f64 = sq(limit / m.world.length);
-    var innerRadius: f64 = sq(reset / m.world.length);
+    var outer: f64 = sq(limit / lengthUnit);
+    var innerRadius: f64 = sq(reset / lengthUnit);
     if !finite(outer) || outer <= innerRadius || (reset > 0f64 && innerRadius == 0f64) {
         return err!(DriftWatch, Problem)(
             problem("Cannot resolve drift radii in the rotating frame")
         );
     }
-    let value(center) = equilibrium(read m.world, m.point) else error(e) {
-        return err!(DriftWatch, Problem)(move e);
+    if m.point == 0u32 {
+        return err!(DriftWatch, Problem)(problem("A drift watch requires a reference point"));
     }
     var watch: DriftWatch = noDrift(m.start);
     watch.point = m.point;
-    watch.center = mul(center, 1f64 / m.world.length);
+    watch.center = m.nominal;
     watch.limit = limit;
     watch.reset = reset;
     watch.phase = driftLimit;
@@ -48,21 +48,36 @@ fn watchDrift(m: read BinaryMission, limit: f64, reset: f64) -> Result!(DriftWat
     }
     return ok!(DriftWatch, Problem)(watch);
 }
-fn scanDrift(c: mut CoastCursor) -> Result!(Epoch, Problem) {
+fn scanDrift(w: read PlanetarySystem, c: mut CoastCursor) -> Result!(Epoch, Problem) {
     var until: Epoch = earlier(c.step.finish, c.end.time);
     var watch: mut DriftWatch = mut c.drift;
     if watch.phase == noChange || watch.pending.ticks != forever || watch.checked.ticks >= until.ticks || c.step.finish.ticks == forever {
         return ok!(Epoch, Problem)(watch.pending);
     }
+    var path: PathState = targetPath(
+        read w,
+        c.frame.moon,
+        watch.center,
+        c.step.start
+    );
     var acc: f64 = curveAcceleration(read c.step);
     var a: Boundary = boundary(until, noChange);
     if watch.phase == driftReturn {
         var innerShell: Shell = make Shell {
-            center: watch.center,
-            radius: watch.reset / c.world.length,
+            index: c.frame.moon,
+            offset: watch.center,
+            initial: path,
+            radius: watch.reset / lengthUnit,
             kind: driftReturn
         };
-        let value(back) = firstShell(read c.step, innerShell, acc, watch.checked, a) else error(e) {
+        let value(back) = firstShell(
+            read w,
+            read c.step,
+            innerShell,
+            acc,
+            watch.checked,
+            a
+        ) else error(e) {
             return err!(Epoch, Problem)(move e);
         }
         watch.checked = back.time;
@@ -72,11 +87,20 @@ fn scanDrift(c: mut CoastCursor) -> Result!(Epoch, Problem) {
         watch.phase = driftLimit;
     }
     var outerShell: Shell = make Shell {
-        center: watch.center,
-        radius: watch.limit / c.world.length,
+        index: c.frame.moon,
+        offset: watch.center,
+        initial: path,
+        radius: watch.limit / lengthUnit,
         kind: driftLimit
     };
-    let value(crossing) = firstShell(read c.step, outerShell, acc, watch.checked, a) else error(e) {
+    let value(crossing) = firstShell(
+        read w,
+        read c.step,
+        outerShell,
+        acc,
+        watch.checked,
+        a
+    ) else error(e) {
         return err!(Epoch, Problem)(move e);
     }
     watch.checked = crossing.time;
@@ -86,12 +110,18 @@ fn scanDrift(c: mut CoastCursor) -> Result!(Epoch, Problem) {
     return ok!(Epoch, Problem)(watch.pending);
 }
 // Read a delivered drift event before advancing or applying a correction.
-fn driftEvent(c: read CoastCursor) -> DriftEvent {
-    var y: State = interpolate(read c.step, c.through);
-    var d: Vec = mul(sub(y.pos, c.drift.center), c.world.length);
-    var v: Vec = mul(y.vel, c.world.speed);
+fn driftEvent(w: read PlanetarySystem, c: read CoastCursor) -> DriftEvent {
+    var y: State = toRotating(
+        read w,
+        read c.frame,
+        c.through,
+        interpolate(read c.step, c.through)
+    );
+    var d: Vec = mul(sub(y.pos, c.drift.center), lengthUnit);
+    var v: Vec = mul(y.vel, velocityUnit());
     var r: f64 = mag(d);
     return make DriftEvent {
+        moon: c.frame.moon as u64,
         point: c.drift.point,
         ticks: c.through.ticks,
         time: seconds(elapsed(instant(0u64), c.through)),
@@ -115,7 +145,8 @@ fn applyImpulse(c: mut CoastCursor, delta: Vec) -> Result!(bool, Problem) {
         return ok!(bool, Problem)(false);
     }
     var y: State = interpolate(read c.step, c.through);
-    y.vel = add(y.vel, mul(delta, 1f64 / c.world.speed));
+    var basis: Axes = orbitAxes(read c.frame.body, moment(c.through));
+    y.vel = add(y.vel, mul(global(read basis, delta), 1f64 / velocityUnit()));
     c.step.from = y;
     c.step.to = y;
     c.step.start = c.through;

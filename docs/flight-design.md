@@ -17,7 +17,7 @@ Design a standalone Crust simulation. Give it a command line client that loads a
 
 ### Standalone experiment
 
-The [command line client](../README.md#standalone-orbit-forecast) implements the two-vessel preview and a separate [adaptive coast test](#adaptive-coast-test) for one vessel. Both can stop at an alarm. Full flight, applied thrust and transfer between planetary systems require separate experiments.
+The [command line client](../README.md#standalone-orbit-forecast) implements the two-vessel preview, the [adaptive coast test](#adaptive-coast-test) and the [solar system experiment](#solar-system-experiment). The first two modes can stop at an alarm. The transfer mode includes a finite burn.
 
 Use `preparePair` to prepare both elliptic arcs in independent Crust tasks. Use `forecast` to open a cursor and `nextBatch` to read it. The cursor supports one pending time alarm. Use `sampleTrack` to read a state at an absolute time within a path. Copying a cursor gives an independent forecast. All times refer to the original mission epoch.
 
@@ -150,9 +150,9 @@ Keep the five equilibrium points of the trial pair outside the corrections. Show
 
 ### Adaptive coast test
 
-Use the [Lagrange point commands](../README.md#coast-near-a-lagrange-point). The planet and moon follow prescribed circles with a separation of 12,000 km. Their gravitational parameters are 3 × 10¹² and 6 × 10¹⁰ m³/s². Their surface radii are 600 and 200 km. Use the larger lunar correction in the trial above. Keep the two surfaces and the 18,000 km outer boundary fixed in rotating axes.
+Use the [Lagrange point commands](../README.md#coast-near-a-lagrange-point). The planet and moon follow prescribed circles with a separation of 12,000 km. Their gravitational parameters are 3 × 10¹² and 6 × 10¹⁰ m³/s². Their surface radii are 600 and 200 km. Use the larger lunar correction in the trial above. Use moving spheres for the two surfaces. Set the outer boundary at 18,000 km from the center of mass.
 
-Use `prepareLagrange` to specify a displacement from an equilibrium or `prepareCoast` to supply a state relative to the center of mass. Only an explicit zero displacement with zero rotating velocity in `prepareLagrange` selects the constant solution. Near L1, a small error in the starting state can grow until the vessel leaves the region. The test with a 10 µm displacement checks that the solver integrates small departures.
+Use `prepareLagrange` to specify a displacement from an equilibrium or `prepareCoast` to supply a state relative to the center of mass. For a single moon, an explicit zero displacement with zero rotating velocity selects the constant solution if the point is outside both gravity corrections. Near L1, a small error in the starting state can grow until the vessel leaves the region. The test with a 10 µm displacement checks that the solver integrates small departures.
 
 Open a cursor with `coastForecast`. Call `nextCoast` with an absolute deadline. It returns an event, the requested time or partial progress after 64 accepted steps. Use `sampleCoast` to read the retained step through the reported time. Each new step replaces the previous one. The client can resume after an alarm. A surface or exit event ends the path.
 
@@ -160,9 +160,19 @@ The test uses DOP853 for the complete numerical coast, including passages throug
 
 Search the complete curve before the next step. Bound the second derivative of squared distance to each center. Discard clear intervals. Isolate a crossing on a monotone interval. Subdivide the remaining intervals in time order. Report an error if the clock cannot resolve a possible grazing event. The clock interval describes the root on the computed curve. Integration error can move the physical crossing outside that interval.
 
-**Control flights.** Start 1,200 m along the positive x axis from each point with zero rotating velocity. Run for 86,400 s. Compare with the orbital study at revision `342fcfe`, using `experiments/mission/flight.py`, the fine coast calculation and a 60 s step limit. Sample every 137 s and at the deadline. The largest sampled position difference across the five flights was 0.072 mm, rounded up. L1 required 619 accepted steps and 10,228 force evaluations. L4 required 144 accepted steps and 2,304 evaluations. These measurements apply to the five commands.
+**Control flights.** Start 1,200 m along the positive x axis from each point with zero rotating velocity. Run for 86,400 s. Compare with the orbital study at revision `342fcfe`, using `experiments/mission/flight.py`, the fine coast calculation and a 60 s step limit. Check the final position within 1 cm and velocity within 0.01 mm/s. L1 required 1,026 accepted steps and 16,416 force evaluations. L4 required 144 accepted steps and 2,304 evaluations.
 
 The [regression tests](../tests/forecast/coast.crs) also include a vertical departure from L4. Its control uses a separate three-dimensional Runge–Kutta calculation with a 50 s step limit. For a shallow pass, start 4 m above the planet with an inward speed of 10 m/s and an inertial tangential speed of 3,500 m/s relative to the planet. The two-body hyperbola crosses the surface at 0.676504 and 0.978644 s. Both ends of the first numerical step are clear. Require the first crossing and repeat 1 m higher to check a clear pass.
+
+#### Systems with more than one moon
+
+Use [prescribed circular orbits](../README.md#add-moons-to-the-forecast) in Jacobi coordinates. Orbit i gives the position of moon i relative to the center of mass of the interior bodies. Its angular speed is the square root of the total gravitational parameter through i divided by the cube of its radius. Split the displacement between the moon and the interior group in inverse proportion to their masses. Apply the same split to velocity and acceleration. Start with the outer orbit. The work per system query is proportional to the number of moons at any date.
+
+Include the complete outer correction radius of each body in the bounds on the group. Reject an orbit if its correction can intersect these bounds. In the correction for body B, use the sum of all other potentials for `U`. Use the prescribed acceleration of B. This keeps the relative motion in the inner region independent of the other moons.
+
+Use nonrotating axes for integration. Evaluate the body paths at each stage time. Add the bound on the acceleration of each moving center to the bound on the acceleration of the vessel. Apply this rule to surface contact and to drift from the moving reference point. For a selected moon, calculate L1 through L5 for the isolated pair of that moon and its interior group. Use these positions as references. Integrate the actual motion with all moons present.
+
+The [tests](../tests/forecast/moons.crs) add a second moon at 24,000 km. Start at the nominal L1 of the first moon. With outer phases of 0, 90 and 180 degrees in the same plane, the 2 km crossings occur at 4,553.377711, 9,387.495077 and 8,392.799422 s. For an inclination of 0.2 rad, check a transfer to the second moon and a polar orbit about it. Independent integrations with RK45 and DOP853 give first contact at 6,064.194578 s. Also check the script impulse in the inclined rotating axes.
 
 #### Drift from an equilibrium
 
@@ -198,7 +208,7 @@ Use prescribed circular paths for this test. Store the bodies, their parent fram
 
 | Distance from the center of a pair | Motion during coast |
 | --- | --- |
-| Through 18,000 km | Use the local pair equations above. Use a direct conic inside each body’s inner region until the first boundary. Integrate the remaining motion, including flight near L1 through L5. |
+| Through 18,000 km | Use the local pair equations above. Integrate through the inner regions and near L1 through L5. Check inner motion against a relative conic. |
 | 18,000 to 60,000 km | Integrate the gradient of the full transition potential. Include the derivative of the radial weight and the stellar tide correction. |
 | Outside all regions | Follow a stellar conic. Search for entry into every region that the ship can reach. |
 
@@ -206,9 +216,21 @@ Use the same field for prediction, thrust and warp. For the nominal flight, the 
 
 **Cost of the trial gravity.** Start from the same home exit state. With point gravity from all seven bodies, the closest distance to the destination center through day 41.256 is 147,482 km. With the trial gravity, the ship enters the 60,000 km region on day 27.271. The trial also removes the isolated stellar L4 and L5 points. Reject this law if the game requires Newtonian transfer windows or those stellar points. Compare with numerical integration of the same trial field to measure solver error.
 
+#### Continuous flight from ignition
+
+Use [the transfer command](../README.md#fly-between-planets). The study uses one star with a gravitational parameter of 3.06 × 10¹⁶ m³/s² and a radius of 1,000 km. The three systems follow circular paths with radii of 3.6, 5.4 and 8.1 million km. Their initial angles are 0, 0.5096 and −2 rad. The local axes have fixed angles of 0, 1.4 and −1.7 rad about the z axis. Each system uses the same moon catalog. With additional moons, start the stellar transition at 1.5 times the outer orbit radius and end it at 5 times that radius.
+
+Call `prepareTransfer`, then `startTransfer`. Use `nextSolar` to request events through an absolute deadline. The 6,000 kg vessel starts in a circular orbit at a radius of 800 km and an angle of −1.9 rad. Apply 52 kN in the tangential direction with an exhaust speed of 3,000 m/s. End the last powered step at cutoff. At each region crossing, keep position and velocity continuous in stellar axes.
+
+During stellar cruise, use a Kepler arc with a universal anomaly. Search for entry into each moving region and for contact with the star. During each interval, the vessel travels less than half its initial distance from the star. Keep each checked interval until the client reaches its end. An earlier deadline only changes the sample time. Return partial progress after 64 intervals. An entry starts local integration at the crossing time. An exit starts a new stellar arc. Surface contact ends the flight.
+
+The [end-to-end tests](../tests/forecast/transfer.crs) use the five cutoffs below. Compare departure, entry and the last crossing with the orbital study. For the reference, use a 1 s maximum step and the fine tolerances during thrust. Use a step limit of 0.005 study time units during the destination encounter. Require agreement within 1 ms and a final relative position difference below 1 m. Repeat the request one clock unit before entry and at entry. Require identical event times and final positions.
+
+With a second moon at 24,000 km and inclination 0.2 rad, cut thrust at 84.9 s. An independent numerical integration through stellar cruise gives entry at 2,488,389.555624 s and contact with moon 2 at 2,638,847.498555 s. The test also checks the system and moon numbers.
+
 #### First measurement in Crust
 
-Run `make test-forecast`. The [five coast cases](../tests/forecast/solar.crs) start at home exit. The two paths are the vessel and the destination center about the star. The test stops at the inward crossing. The departure and arrival columns below come from `experiments/system/trip.py` at revision `342fcfe` of the orbital study. Only the coast column gives Crust measurements.
+Run `make test-forecast`. The [five coast cases](../tests/forecast/solar.crs) start at home exit. The two paths are the vessel and the destination center about the star. The test stops at the inward crossing. The departure and arrival columns below come from `experiments/system/trip.py` at revision `342fcfe` of the orbital study. The coast column gives the measurements from the two-vessel preview. The continuous flight tests check the results in the last column.
 
 | Cutoff relative to 84 s in 60 Hz ticks | Coast to entry (s) | Result at the second planet |
 | ---: | ---: | --- |

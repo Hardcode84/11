@@ -1,0 +1,175 @@
+const lengthUnit: f64 = 12000000f64;
+const massUnit: f64 = 3.06e12f64;
+fn velocityUnit() -> f64 {
+    return sqrt64(255000f64);
+}
+record OrbitBody {
+    mass: f64;
+    surface: f64;
+    innerRadius: f64;
+    outerRadius: f64;
+    radius: f64;
+    rate: f64;
+    phase: f64;
+    tilt: Rotation;
+    fraction: f64;
+}
+fn studyPlanet() -> OrbitBody {
+    return make OrbitBody {
+        mass: 50f64 / 51f64,
+        surface: 0.05f64,
+        innerRadius: 0.13f64,
+        outerRadius: 0.29f64,
+        radius: 0f64,
+        rate: 0f64,
+        phase: 0f64,
+        tilt: rotation(0f64),
+        fraction: 0f64
+    };
+}
+record MoonOrbit {
+    radius: f64;
+    phase: f64;
+    inclination: f64;
+    mu: f64;
+    surface: f64;
+    innerRadius: f64;
+    outerRadius: f64;
+}
+fn studyMoon(radius: f64, phase: f64, inclination: f64) -> MoonOrbit {
+    return make MoonOrbit {
+        radius: radius,
+        phase: phase,
+        inclination: inclination,
+        mu: 6e10f64,
+        surface: 200000f64,
+        innerRadius: 630000f64,
+        outerRadius: 1620000f64
+    };
+}
+fn validRadii(surfaceRadius: f64, a: f64, b: f64) -> bool {
+    return surfaceRadius > 0f64 && surfaceRadius < a && a < b && a / b < 1f64 - 4f64 * blendWidth;
+}
+// Supply SI units and angles in radians. Add moons from the inside out.
+// Each radius is relative to the center of mass of all interior bodies.
+fn addMoon(w: mut PlanetarySystem, orbit: MoonOrbit) -> Result!(usize, Problem) {
+    var a: f64 = orbit.innerRadius / lengthUnit;
+    var b: f64 = orbit.outerRadius / lengthUnit;
+    var surfaceRadius: f64 = orbit.surface / lengthUnit;
+    var mass: f64 = orbit.mu / massUnit;
+    var radius: f64 = orbit.radius / lengthUnit;
+    if!(
+        validRadii(surfaceRadius, a, b) && mass > 0f64 && radius > 0f64 && finite(orbit.phase) && finite(
+            orbit.inclination
+        )
+    ) {
+        return err!(usize, Problem)(problem("Invalid moon mass, orientation or gravity radii"));
+    }
+    var total: f64 = systemMass(read w) + mass;
+    var fraction: f64 = mass / total;
+    var rate: f64 = sqrt64(total / radius) / radius;
+    if!(
+        radius > groupExtent(read w) + b && rate > 0f64 && finite(rate) && fraction > 0f64 && fraction < 1f64
+    ) {
+        return err!(usize, Problem)(
+            problem("Moon orbit overlaps the inner system or exceeds numerical range")
+        );
+    }
+    var extent: f64 = radius * 1.5f64;
+    var envelope: f64 = groupExtent(read w) + fraction * radius;
+    var far: f64 = b + radius * (1f64 - fraction);
+    if far > envelope {
+        envelope = far;
+    }
+    if!(extent > envelope && finite(extent)) {
+        return err!(usize, Problem)(problem("A gravity correction reaches the system edge"));
+    }
+    var phase: Rotation = rotation(orbit.phase);
+    var body: OrbitBody = make OrbitBody {
+        mass: mass,
+        surface: surfaceRadius,
+        innerRadius: a,
+        outerRadius: b,
+        radius: radius,
+        rate: rate,
+        phase: atan2_64(phase.s, phase.c),
+        tilt: rotation(orbit.inclination),
+        fraction: fraction
+    };
+    return appendOrbit(mut w, body, extent, envelope);
+}
+record Moment {
+    epoch: Epoch;
+    offset: f64;
+}
+fn moment(t: Epoch) -> Moment {
+    return make Moment {
+        epoch: t,
+        offset: 0f64
+    };
+}
+fn angleAt(rate: f64, phase: f64, t: Moment) -> f64 {
+    return phase + meanPhase(
+        rate * velocityUnit() / lengthUnit,
+        elapsed(instant(0u64), t.epoch)
+    ) + rate * t.offset;
+}
+fn orbitAxes(body: read OrbitBody, t: Moment) -> Axes {
+    var r: Rotation = rotation(angleAt(body.rate, body.phase, t));
+    var tilt: Rotation = body.tilt;
+    return axes(
+        vec(r.c, r.s * tilt.c, r.s * tilt.s),
+        vec(-r.s, r.c * tilt.c, r.c * tilt.s),
+        vec(0f64, -tilt.s, tilt.c)
+    );
+}
+record PathState {
+    pos: Vec;
+    vel: Vec;
+    acc: Vec;
+    bound: f64;
+}
+fn restPath() -> PathState {
+    return make PathState {
+        pos: zero(),
+        vel: zero(),
+        acc: zero(),
+        bound: 0f64
+    };
+}
+fn shiftPath(base: PathState, p: Vec, v: Vec, rate: f64, factor: f64) -> PathState {
+    var scale: f64 = factor * sq(rate);
+    return make PathState {
+        pos: add(base.pos, mul(p, factor)),
+        vel: add(base.vel, mul(v, factor)),
+        acc: sub(base.acc, mul(p, scale)),
+        bound: base.bound + absolute(scale) * mag(p)
+    };
+}
+// Visit bodies in descending order. The remaining origin follows the interior group.
+fn nextBody(origin: mut PathState, body: read OrbitBody, t: Moment) -> PathState {
+    if body.radius == 0f64 {
+        return origin;
+    }
+    var basis: Axes = orbitAxes(read body, t);
+    var p: Vec = mul(basis.x, body.radius);
+    var v: Vec = mul(basis.y, body.radius * body.rate);
+    var path: PathState = shiftPath(origin, p, v, body.rate, 1f64 - body.fraction);
+    origin = shiftPath(origin, p, v, body.rate, -body.fraction);
+    return path;
+}
+fn groupPath(w: read PlanetarySystem, index: usize, t: Moment) -> PathState {
+    var origin: PathState = restPath();
+    var i: usize = moonCount(read w);
+    while i > index {
+        var b: OrbitBody = bodyAt(read w, i);
+        nextBody(mut origin, read b, t);
+        i = i - 1usize;
+    }
+    return origin;
+}
+fn primaryPath(w: read PlanetarySystem, index: usize, t: Moment) -> PathState {
+    var origin: PathState = groupPath(read w, index, t);
+    var body: OrbitBody = bodyAt(read w, index);
+    return nextBody(mut origin, read body, t);
+}

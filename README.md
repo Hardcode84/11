@@ -191,6 +191,41 @@ The first two flights start 1,200 m from L1 and L4. Compare their positions afte
 
 The client gives the position relative to the center of mass of the pair and the velocity in the rotating axes. A surface crossing or an exit at 18,000 km from the center ends the forecast. Use `--stop` before `--lagrange` to stop at an earlier alarm. The last line gives the counts of accepted steps, rejected steps and force evaluations.
 
+### Add moons to the forecast
+
+Use `--moon distance phase inclination mu surface inner outer` once for each additional moon. Moon 1 is the original moon at 12,000 km. Add the other moons in order of increasing distance.
+
+| Input | Unit | Meaning |
+| --- | --- | --- |
+| `distance` | m | Radius of the circular orbit about the center of mass of all interior bodies |
+| `phase`, `inclination` | rad | Initial angle in the orbit plane and tilt about the x axis |
+| `mu` | m³/s² | Gravitational parameter of the moon |
+| `surface`, `inner`, `outer` | m | Surface radius and the two limits of the gravity correction |
+
+Keep the three radii in increasing order. The client rejects orbits if the gravity corrections can overlap. Use `--state` for position and velocity in nonrotating axes about the center of mass of the complete system. Use meters and m/s. The outer limit of a local flight is 1.5 times the last orbit radius.
+
+```sh
+./build/forecast --moon 24e6 0 .2 6e10 200000 630000 1620000 --state 11700000 0 0 2000 340 70 10000
+./build/forecast --moon 24e6 0 0 6e10 200000 630000 1620000 --lagrange 1 0 0 0 0 0 0 --drift 2000 5000
+./build/forecast --moon 24e6 0 .2 6e10 200000 630000 1620000 --reference 2 --lagrange 1 0 0 0 0 0 0 --script examples/forecast/station.crs 20000
+```
+
+The first flight reaches moon 2 at 6,064.195 s. The second flight starts at the nominal L1 of moon 1. The outer moon causes a drift of 2 km in 4,553.378 s. The last flight uses the rotating axes of moon 2 for the start, the drift event and the script command.
+
+Use `--reference N` to select the moon for `--lagrange`. The default is 1. Combine the masses of all bodies inside orbit N to calculate the nominal point. The x axis points from their center of mass to moon N. The origin is the center of mass of this group and moon N. Other moons can cause drift even at zero initial offset.
+
+### Fly between planets
+
+Use `--transfer cutoff` with a cutoff time in seconds after ignition. The [transfer experiment](docs/flight-design.md#solar-system-experiment) uses one star and three planets. Each planet has the same moon catalog with a different orientation. The vessel starts 200 km above planet 1. The forecast checks all three systems and the star.
+
+```sh
+./build/forecast --transfer 83.983333333333 2600000
+./build/forecast --transfer 84 100000 2000000 2600000
+./build/forecast --moon 24e6 0 .2 6e10 200000 630000 1620000 --transfer 84.9 3000000
+```
+
+The first flight hits planet 2. One more tick of thrust at 60 Hz gives a flyby. The last flight hits moon 2 of planet 2. Each line gives time since ignition and the relative state in nonrotating axes. Use the system center for cutoff, entry and exit. Use the body center for surface contact. During stellar cruise the origin is the star.
+
 ### Receive a drift event
 
 Use the standalone client to measure the distance from the selected Lagrange point. The first command stops when the distance reaches 2,000 m. The second runs a [Crust correction script](examples/forecast/station.crs) for one day.
@@ -208,6 +243,7 @@ The client sends the first event when the vessel reaches or exceeds the limit, i
 
 | `DriftEvent` fields | Value before correction |
 | --- | --- |
+| `moon` | Reference moon number, starting at 1 |
 | `point` | Lagrange point number, 1 through 5 |
 | `ticks`, `time` | Absolute time in clock units and seconds |
 | `limit`, `distance` | Selected limit and actual distance in meters |
@@ -243,7 +279,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/vim/` | Connect CrVim to the script file and the display. |
 | `src/game/` | Schedule flight callbacks. Apply commands. Manage the design, undo history, flight modes and mission clock. |
 | `src/sim/` | Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
-| `src/forecast/` | Calculate independent orbit and planet–moon forecasts for the command line client. |
+| `src/forecast/` | Calculate orbit, drift and interplanetary flight forecasts for the command line client. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
 | `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |

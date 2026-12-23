@@ -1,0 +1,102 @@
+record Ramp {
+    value: f64;
+    slope: f64;
+}
+fn smoothLift(x: f64, width: f64) -> Ramp {
+    if x <= -width {
+        return make Ramp {
+            value: 0f64,
+            slope: 0f64
+        };
+    }
+    if x >= width {
+        return make Ramp {
+            value: x,
+            slope: 1f64
+        };
+    }
+    var z: f64 = x / width;
+    var w: f64 = 1f64 / (1f64 - z * z);
+    var bump: f64 = exp64(1f64 - w);
+    var s: f64 = sqrt64(sq(z) + bump);
+    return make Ramp {
+        value: width * (z + s) * 0.5f64,
+        slope: (1f64 + z * (1f64 - bump * sq(w)) / s) * 0.5f64
+    };
+}
+const blendWidth: f64 = 0.003f64;
+fn tideCorrection(
+    w: read PlanetarySystem,
+    t: Moment,
+    index: usize,
+    center: PathState,
+    d: Vec,
+    r: f64
+) -> Vec {
+    var body: OrbitBody = bodyAt(read w, index);
+    var e: Vec = mul(d, 1f64 / r);
+    var s: f64 = 1f64 / r;
+    var width: f64 = blendWidth / body.innerRadius;
+    var u: f64 = 1f64 / body.innerRadius - width;
+    var v: f64 = 1f64 / body.outerRadius + width;
+    var lift: Ramp = smoothLift(u - s, width);
+    var rho: f64 = 1f64 / (s + lift.value);
+    var dr: f64 = (1f64 - lift.slope) * sq(rho / r);
+    var weight: f64 = 1f64 - lift.value / (u - v);
+    var slope: f64 = -lift.slope * sq(s) / (u - v);
+    if s < v + width {
+        var tail: Ramp = smoothLift(s - v, width);
+        weight = tail.value / (u - v);
+        slope = -tail.slope * sq(s) / (u - v);
+    }
+    var p: Vec = mul(e, rho);
+    var potential: f64 = -inner(center.acc, p);
+    var gradient: Vec = mul(center.acc, -1f64);
+    var origin: PathState = restPath();
+    var i: usize = moonCount(read w) + 1usize;
+    while i > 0usize {
+        i = i - 1usize;
+        var other: OrbitBody = bodyAt(read w, i);
+        var path: PathState = nextBody(mut origin, read other, t);
+        if i != index {
+            var axis: Vec = sub(center.pos, path.pos);
+            var x: Vec = add(axis, p);
+            var base: f64 = mag(axis);
+            var l: f64 = mag(x);
+            potential = potential - other.mass * (2f64 * inner(axis, p) + sq(rho)) / (
+                base * l * (base + l)
+            );
+            gradient = add(gradient, attraction(x, l, other.mass));
+        }
+    }
+    var radial: f64 = inner(gradient, e);
+    var tangent: Vec = sub(gradient, mul(e, radial));
+    return add(
+        mul(tangent, weight * rho / r),
+        mul(e, weight * dr * radial + slope * potential)
+    );
+}
+fn attraction(d: Vec, r: f64, mass: f64) -> Vec {
+    return mul(d, -mass / (r * r * r));
+}
+fn localGravity(w: read PlanetarySystem, t: Moment, p: Vec) -> Vec {
+    var origin: PathState = restPath();
+    var i: usize = moonCount(read w) + 1usize;
+    var force: Vec = zero();
+    while i > 0usize {
+        i = i - 1usize;
+        var b: OrbitBody = bodyAt(read w, i);
+        var path: PathState = nextBody(mut origin, read b, t);
+        var d: Vec = sub(p, path.pos);
+        var r: f64 = mag(d);
+        var own: Vec = attraction(d, r, b.mass);
+        if r <= b.innerRadius {
+            return add(own, path.acc);
+        }
+        force = add(force, own);
+        if r < b.outerRadius {
+            force = sub(force, tideCorrection(read w, t, i, path, d, r));
+        }
+    }
+    return force;
+}

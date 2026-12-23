@@ -1,26 +1,26 @@
-fn openCoast(w: read Binary, s: State) -> CoastCursor {
+fn openCoast(w: read PlanetarySystem, s: State) -> CoastCursor {
     let value(m) = prepareCoast(read w, instant(0u64), s) else error(e) {
         diagnose(read e);
         trap;
     }
-    return coastForecast(read m);
+    return coastForecast(read w, read m);
 }
-fn displaced(point: u32, offset: Vec, velocity: Vec) -> CoastCursor {
-    var w: Binary = studyBinary();
+fn displaced(w: read PlanetarySystem, point: u32, offset: Vec, velocity: Vec) -> CoastCursor {
     let value(m) = prepareLagrange(
         read w,
         instant(0u64),
+        1usize,
         point,
         motionState(offset, velocity)
     ) else error(e) {
         diagnose(read e);
         trap;
     }
-    return coastForecast(read m);
+    return coastForecast(read w, read m);
 }
-fn coastTo(c: mut CoastCursor, until: Epoch) -> Batch {
+fn coastTo(w: read PlanetarySystem, c: mut CoastCursor, until: Epoch) -> Batch {
     while true {
-        let value(b) = nextCoast(mut c, until) else error(e) {
+        let value(b) = nextCoast(read w, mut c, until) else error(e) {
             diagnose(read e);
             trap;
         }
@@ -33,8 +33,8 @@ fn coastTo(c: mut CoastCursor, until: Epoch) -> Batch {
         );
     }
 }
-fn coastState(c: read CoastCursor, t: Epoch) -> State {
-    let value(y) = sampleCoast(read c, t) else error(e) {
+fn coastState(w: read PlanetarySystem, c: read CoastCursor, t: Epoch) -> State {
+    let value(y) = sampleCoast(read w, read c, t) else error(e) {
         diagnose(read e);
         trap;
     }
@@ -47,28 +47,28 @@ fn checkCoastState(y: State, expected: State) -> unit {
         "Binary velocity within 0.01 mm/s"
     );
 }
-fn checkDrift(point: u32, reference: State) -> unit {
-    var c: CoastCursor = displaced(point, vec(1200f64, 0f64, 0f64), zero());
+fn checkDrift(w: read PlanetarySystem, point: u32, reference: State) -> unit {
+    var c: CoastCursor = displaced(read w, point, vec(1200f64, 0f64, 0f64), zero());
     var split: CoastCursor = c;
     var day: Epoch = atSecond(86400u64);
-    var b: Batch = coastTo(mut c, day);
+    var b: Batch = coastTo(read w, mut c, day);
     expect(
         b.status == reached && b.time.ticks == day.ticks,
         "One day from equilibrium offset"
     );
-    var actual: State = coastState(read c, day);
+    var actual: State = coastState(read w, read c, day);
     checkCoastState(actual, reference);
     expect(c.stats.evaluations < 20000u64, "Bound the work of the one-day reference coast");
     var alarm: Epoch = instant(370350000000u64);
     split.alarm = alarm;
-    var first: Batch = coastTo(mut split, day);
+    var first: Batch = coastTo(read w, mut split, day);
     expect(
         first.changes == alarmEvent && first.time.ticks == alarm.ticks,
         "Alarm within step"
     );
     if point == 1u32 {
         checkCoastState(
-            coastState(read split, alarm),
+            coastState(read w, read split, alarm),
             planarState(
                 9660591.529313318f64,
                 -0.00065977712f64,
@@ -77,18 +77,18 @@ fn checkDrift(point: u32, reference: State) -> unit {
             )
         );
     }
-    var observation: Batch = coastTo(mut split, atSecond(124u64));
+    var observation: Batch = coastTo(read w, mut split, atSecond(124u64));
     expect(
         observation.status == reached && split.stats.accepted == 1u64,
         "Reuse the continuous step"
     );
-    var early: Result!(Batch, Problem) = nextCoast(mut split, alarm);
+    var early: Result!(Batch, Problem) = nextCoast(read w, mut split, alarm);
     expect(
         !early.ok && split.through.ticks == observation.time.ticks,
         "Reject a backwards deadline"
     );
-    var finalBatch: Batch = coastTo(mut split, day);
-    var again: State = coastState(read split, finalBatch.time);
+    var finalBatch: Batch = coastTo(read w, mut split, day);
+    var again: State = coastState(read w, read split, finalBatch.time);
     expect(
         mag(sub(actual.pos, again.pos)) == 0f64 && mag(sub(actual.vel, again.vel)) == 0f64,
         "Same state across deadlines"
@@ -98,93 +98,114 @@ fn checkDrift(point: u32, reference: State) -> unit {
         "Sampling keeps the integration schedule"
     );
 }
-fn checkBinaryExit(point: u32, velocity: Vec, kind: u32, expected: f64) -> unit {
-    var c: CoastCursor = displaced(point, zero(), velocity);
+fn checkBinaryExit(
+    w: read PlanetarySystem,
+    point: u32,
+    velocity: Vec,
+    kind: u32,
+    expected: f64
+) -> unit {
+    var c: CoastCursor = displaced(read w, point, zero(), velocity);
     var repeat: CoastCursor = c;
-    var b: Batch = coastTo(mut c, atSecond(86400u64));
+    var b: Batch = coastTo(read w, mut c, atSecond(86400u64));
     expect(c.ended && b.changes == kind, "First binary boundary");
     expect(
         absolute(seconds(elapsed(instant(0u64), b.time)) - expected) < 0.00001f64,
         "Boundary time within 10 microseconds"
     );
-    var after: Result!(Batch, Problem) = nextCoast(mut c, atSecond(86400u64));
+    var after: Result!(Batch, Problem) = nextCoast(read w, mut c, atSecond(86400u64));
     expect(!after.ok, "Ended path rejects an extension");
     repeat.alarm = b.time;
-    var before: Batch = coastTo(mut repeat, instant(b.time.ticks - 1u64));
+    var before: Batch = coastTo(read w, mut repeat, instant(b.time.ticks - 1u64));
     expect(before.status == reached, "Stop one clock unit before the boundary");
-    var both: Batch = coastTo(mut repeat, b.time);
+    var both: Batch = coastTo(read w, mut repeat, b.time);
     expect(
         both.changes == (kind | alarmEvent),
         "Group simultaneous alarm and surface or exit"
     );
 }
-fn checkShallowPass(height: f64) -> unit {
-    var w: Binary = studyBinary();
+fn checkShallowPass(w: read PlanetarySystem, height: f64) -> unit {
     var r: f64 = 600000f64 + height;
-    var p: Vec = add(mul(w.planet.center, w.length), vec(r, 0f64, 0f64));
-    var v: Vec = vec(-10f64, 3500f64 - r * w.speed / w.length, 0f64);
+    var planet: PathState = primaryPath(read w, 0usize, moment(instant(0u64)));
+    var p: Vec = add(mul(planet.pos, lengthUnit), vec(r, 0f64, 0f64));
+    var v: Vec = vec(-10f64, 3500f64 + planet.vel.y * velocityUnit(), 0f64);
     var c: CoastCursor = openCoast(read w, motionState(p, v));
-    var b: Batch = coastTo(mut c, atSecond(2u64));
+    var b: Batch = coastTo(read w, mut c, atSecond(2u64));
     if height == 4f64 {
         expect(b.changes == planetSurface, "Detect a full passage inside one step");
         expect(
-            mag(sub(c.step.to.pos, w.planet.center)) > w.planet.surface,
+            mag(
+                sub(
+                    c.step.to.pos,
+                    primaryPath(read w, 0usize, moment(c.step.finish)).pos
+                )
+            ) > studyPlanet().surface,
             "Step ends above the surface"
         );
         expect(
             absolute(seconds(elapsed(instant(0u64), b.time)) - 0.6765039054136923f64) < 1e-6f64,
             "Hyperbolic entry at the first root"
         );
-        var past: Result!(State, Problem) = sampleCoast(read c, atSecond(1u64));
+        var past: Result!(State, Problem) = sampleCoast(read w, read c, atSecond(1u64));
         expect(!past.ok, "The rest of the step is invalid after entry");
     } else {
         expect(b.status == reached, "The higher pass clears the surface");
     }
 }
-fn checkEquilibria() -> unit {
-    var w: Binary = studyBinary();
+fn checkEquilibria(w: read PlanetarySystem) -> unit {
+    var frame: ReferenceFrame = pairFrame(read w, 1usize);
     var i: u32 = 1u32;
     while i <= 5u32 {
-        let value(p) = equilibrium(read w, i) else error(e) {
+        let value(p) = equilibrium(read frame, i) else error(e) {
             diagnose(read e);
             trap;
         }
         expect(
-            mag(rotatingForce(read w, mul(p, 1f64 / w.length))) < 1e-13f64,
+            mag(add(localGravity(read w, moment(instant(0u64)), p), p)) < 1e-13f64,
             "Zero rotating acceleration"
         );
-        var c: CoastCursor = displaced(i, zero(), zero());
-        var week: Batch = coastTo(mut c, atSecond(604800u64));
-        var stationary: State = coastState(read c, week.time);
+        var c: CoastCursor = displaced(read w, i, zero(), zero());
+        var week: Batch = coastTo(read w, mut c, atSecond(604800u64));
+        var stationary: State = coastState(read w, read c, week.time);
         expect(
-            c.stats.evaluations == 0u64 && mag(sub(p, stationary.pos)) < 1e-8f64 && exactlyZero(
+            c.stats.evaluations == 0u64 && mag(sub(mul(p, lengthUnit), stationary.pos)) < 1e-8f64 && exactlyZero(
                 stationary.vel
             ),
             "Hold the exact rotating equilibrium"
         );
         i = i + 1u32;
     }
-    var small: CoastCursor = displaced(1u32, vec(0.00001f64, 0f64, 0f64), zero());
-    var day: Batch = coastTo(mut small, atSecond(86400u64));
+    var small: CoastCursor = displaced(
+        read w,
+        1u32,
+        vec(0.00001f64, 0f64, 0f64),
+        zero()
+    );
+    var day: Batch = coastTo(read w, mut small, atSecond(86400u64));
     expect(
         day.status == reached && small.stats.evaluations > 0u64,
         "Integrate even a small departure"
     );
-    var invalid: Result!(Vec, Problem) = equilibrium(read w, 6u32);
+    var invalid: Result!(Vec, Problem) = equilibrium(read frame, 6u32);
     expect(!invalid.ok, "Reject an invalid equilibrium number");
     var surfaceStart: CoastCursor = openCoast(
         read w,
-        motionState(mul(w.moon.center, w.length), zero())
+        motionState(
+            mul(primaryPath(read w, 1usize, moment(instant(0u64))).pos, lengthUnit),
+            zero()
+        )
     );
-    var b: Batch = coastTo(mut surfaceStart, atSecond(1u64));
+    var b: Batch = coastTo(read w, mut surfaceStart, atSecond(1u64));
     expect(
         b.changes == moonSurface && b.time.ticks == 0u64 && surfaceStart.stats.evaluations == 0u64,
         "Stop before evaluating singular gravity"
     );
 }
 fn checkBinaryCoasts() -> unit {
-    checkEquilibria();
+    var w: PlanetarySystem = singleMoon();
+    checkEquilibria(read w);
     checkDrift(
+        read w,
         1u32,
         planarState(
             12111109.85347691f64,
@@ -194,6 +215,7 @@ fn checkBinaryCoasts() -> unit {
         )
     );
     checkDrift(
+        read w,
         2u32,
         planarState(
             15368113.550757607f64,
@@ -203,6 +225,7 @@ fn checkBinaryCoasts() -> unit {
         )
     );
     checkDrift(
+        read w,
         3u32,
         planarState(
             -12089093.279839898f64,
@@ -212,6 +235,7 @@ fn checkBinaryCoasts() -> unit {
         )
     );
     checkDrift(
+        read w,
         4u32,
         planarState(
             5778505.060501729f64,
@@ -221,6 +245,7 @@ fn checkBinaryCoasts() -> unit {
         )
     );
     checkDrift(
+        read w,
         5u32,
         planarState(
             5754774.281699341f64,
@@ -229,23 +254,44 @@ fn checkBinaryCoasts() -> unit {
             -0.070768780f64
         )
     );
-    var vertical: CoastCursor = displaced(4u32, zero(), vec(0f64, 0f64, 3f64));
-    var b: Batch = coastTo(mut vertical, atSecond(86400u64));
+    var vertical: CoastCursor = displaced(read w, 4u32, zero(), vec(0f64, 0f64, 3f64));
+    var b: Batch = coastTo(read w, mut vertical, atSecond(86400u64));
     checkCoastState(
-        coastState(read vertical, b.time),
+        coastState(read w, read vertical, b.time),
         motionState(
             vec(5767422.183242051f64, 10391521.562433148f64, -33804.676721288f64),
             vec(0.041314712f64, -0.048107067f64, -2.641120654f64)
         )
     );
-    checkBinaryExit(1u32, vec(500f64, 90f64, 0f64), moonSurface, 3418.894622555f64);
     checkBinaryExit(
+        read w,
+        1u32,
+        vec(500f64, 90f64, 0f64),
+        moonSurface,
+        3418.894622555f64
+    );
+    checkBinaryExit(
+        read w,
         1u32,
         vec(-2000f64, -400f64, 0f64),
         planetSurface,
         4197.781629456f64
     );
-    checkBinaryExit(2u32, vec(2000f64, 0f64, 0f64), systemExit, 1923.667584989f64);
-    checkShallowPass(4f64);
-    checkShallowPass(5f64);
+    checkBinaryExit(
+        read w,
+        2u32,
+        vec(2000f64, 0f64, 0f64),
+        systemExit,
+        1923.667584989f64
+    );
+    checkShallowPass(read w, 4f64);
+    checkShallowPass(read w, 5f64);
+}
+fn singleMoon() -> PlanetarySystem {
+    var w: PlanetarySystem = newSystem(studyPlanet());
+    let value(first) = addMoon(mut w, studyMoon(lengthUnit, 0f64, 0f64)) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return move w;
 }

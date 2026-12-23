@@ -1,12 +1,16 @@
-record BinaryMission {
-    world: Binary;
+record CoastMission {
+    frame: ReferenceFrame;
+    nominal: Vec;
     start: Epoch;
     initial: State;
     point: u32;
     offset: f64;
+    stationary: bool;
 }
 record CoastCursor {
-    world: Binary;
+    forces: Forces;
+    frame: ReferenceFrame;
+    nominal: Vec;
     step: CoastStep;
     proposed: f64;
     stats: CoastStats;
@@ -16,68 +20,115 @@ record CoastCursor {
     ended: bool;
     drift: DriftWatch;
 }
-// Supply position in meters and velocity in m/s in rotating barycentric axes.
-fn prepareCoast(w: read Binary, start: Epoch, initial: State) -> Result!(BinaryMission, Problem) {
+// Supply a state in SI units in nonrotating axes about the system barycenter.
+fn prepareCoast(w: read PlanetarySystem, start: Epoch, initial: State) -> Result!(
+    CoastMission,
+    Problem
+) {
     if start.ticks == forever || !finite(mag(initial.pos)) || !finite(mag(initial.vel)) {
-        return err!(BinaryMission, Problem)(problem("Invalid binary coast epoch or state"));
+        return err!(CoastMission, Problem)(problem("Invalid coast epoch or state"));
     }
-    return ok!(BinaryMission, Problem)(
-        make BinaryMission {
-            world: w,
-            start: start,
-            point: 0u32,
-            offset: 0f64,
-            initial: motionState(
-                mul(initial.pos, 1f64 / w.length),
-                mul(initial.vel, 1f64 / w.speed)
-            )
-        }
+    var y: State = motionState(
+        mul(initial.pos, 1f64 / lengthUnit),
+        mul(initial.vel, 1f64 / velocityUnit())
     );
+    return ok!(CoastMission, Problem)(inertialCoast(read w, start, y));
+}
+fn inertialCoast(w: read PlanetarySystem, start: Epoch, y: State) -> CoastMission {
+    return make CoastMission {
+        frame: pairFrame(read w, 0usize),
+        nominal: zero(),
+        point: 0u32,
+        offset: 0f64,
+        stationary: false,
+        start: start,
+        initial: y
+    };
 }
 fn exactlyZero(v: Vec) -> bool {
     return v.x == 0f64 && v.y == 0f64 && v.z == 0f64;
 }
-// Zero offset and zero rotating velocity specify the exact equilibrium solution.
-fn prepareLagrange(w: read Binary, start: Epoch, point: u32, offset: State) -> Result!(
-    BinaryMission,
-    Problem
-) {
-    let value(origin) = equilibrium(read w, point) else error(e) {
-        return err!(BinaryMission, Problem)(move e);
+// The offset and velocity are relative to the nominal point in the rotating frame.
+fn prepareLagrange(
+    w: read PlanetarySystem,
+    start: Epoch,
+    moon: usize,
+    point: u32,
+    offset: State
+) -> Result!(CoastMission, Problem) {
+    if moon == 0usize || moon > moonCount(read w) {
+        return err!(CoastMission, Problem)(problem("Unknown reference moon"));
     }
-    var y: State = motionState(add(origin, offset.pos), offset.vel);
-    let value(seed) = prepareCoast(read w, start, y) else error(e) {
-        return err!(BinaryMission, Problem)(move e);
+    var f: ReferenceFrame = pairFrame(read w, moon);
+    let value(center) = equilibrium(read f, point) else error(e) {
+        return err!(CoastMission, Problem)(move e);
     }
-    var m: BinaryMission = seed;
+    let value(seed) = prepareCoast(read w, start, offset) else error(e) {
+        return err!(CoastMission, Problem)(move e);
+    }
+    var m: CoastMission = seed;
+    m.frame = f;
+    m.nominal = center;
     m.point = point;
     m.offset = mag(offset.pos);
-    if !exactlyZero(offset.pos) && exactlyZero(
-        sub(m.initial.pos, mul(origin, 1f64 / w.length))
-    ) {
-        return err!(BinaryMission, Problem)(problem("Offset below rotating frame precision"));
+    m.initial.pos = add(center, m.initial.pos);
+    if !exactlyZero(offset.pos) && exactlyZero(sub(m.initial.pos, center)) {
+        return err!(CoastMission, Problem)(problem("Offset below rotating frame precision"));
     }
-    return ok!(BinaryMission, Problem)(m);
+    m.initial = toInertial(read w, read f, start, m.initial);
+    if moonCount(read w) == 1usize && exactlyZero(offset.pos) && exactlyZero(offset.vel) {
+        var planet: OrbitBody = bodyAt(read w, 0usize);
+        var d: Vec = sub(
+            m.initial.pos,
+            primaryPath(read w, 0usize, moment(start)).pos
+        );
+        var q: Vec = sub(
+            m.initial.pos,
+            primaryPath(read w, moon, moment(start)).pos
+        );
+        m.stationary = mag(d) >= planet.outerRadius && mag(q) >= f.body.outerRadius;
+    }
+    return ok!(CoastMission, Problem)(m);
 }
-fn initialLimit(w: read Binary, p: Vec, start: Epoch) -> Boundary {
-    if reachedShell(surface(read w.planet, planetSurface), p) {
-        return boundary(start, planetSurface);
+fn initialLimit(w: read PlanetarySystem, p: Vec, start: Epoch, edge: f64) -> Boundary {
+    var origin: PathState = restPath();
+    var i: usize = moonCount(read w) + 1usize;
+    while i > 0usize {
+        i = i - 1usize;
+        var b: OrbitBody = bodyAt(read w, i);
+        var path: PathState = nextBody(mut origin, read b, moment(start));
+        var shell: Shell = surface(read b, i, path);
+        if reachedShell(read shell, sub(p, path.pos)) {
+            var hit: Boundary = boundary(start, shell.kind);
+            hit.body = i;
+            return hit;
+        }
     }
-    if reachedShell(surface(read w.moon, moonSurface), p) {
-        return boundary(start, moonSurface);
-    }
-    if inner(p, p) >= sq(w.extent) {
+    if mag(p) >= edge {
         return boundary(start, systemExit);
     }
     return boundary(instant(forever), noChange);
 }
-fn coastForecast(m: read BinaryMission) -> CoastCursor {
+fn coastForecast(w: read PlanetarySystem, m: read CoastMission) -> CoastCursor {
+    var zone: Region = region(0f64, 0f64, 0f64, systemExtent(read w));
+    return regionCursor(
+        read m,
+        zone,
+        initialLimit(read w, m.initial.pos, m.start, zone.edge)
+    );
+}
+fn regionCursor(m: read CoastMission, zone: Region, end: Boundary) -> CoastCursor {
     var finish: Epoch = m.start;
-    if m.point != 0u32 && m.offset == 0f64 && exactlyZero(m.initial.vel) {
+    if m.stationary {
         finish = instant(forever);
     }
     return make CoastCursor {
-        world: m.world,
+        forces: make Forces {
+            zone: zone,
+            cutoff: instant(0u64)
+        },
+        frame: m.frame,
+        nominal: m.nominal,
         step: make CoastStep {
             start: m.start,
             finish: finish,
@@ -101,36 +152,41 @@ fn coastForecast(m: read BinaryMission) -> CoastCursor {
             evaluations: 0u64
         },
         through: m.start,
-        end: initialLimit(read m.world, m.initial.pos, m.start),
+        end: end,
         alarm: instant(forever),
         drift: noDrift(m.start),
         ended: false
     };
 }
 // Sample the retained step through the most recent published time.
-fn sampleCoast(c: read CoastCursor, t: Epoch) -> Result!(State, Problem) {
+fn sampleCoast(w: read PlanetarySystem, c: read CoastCursor, t: Epoch) -> Result!(State, Problem) {
     if t.ticks < c.step.start.ticks || t.ticks > c.through.ticks {
         return err!(State, Problem)(
-            problem("Sample outside the retained binary coast interval")
+            problem("Sample outside the retained planetary coast interval")
         );
     }
-    var y: State = interpolate(read c.step, t);
-    return ok!(State, Problem)(
-        motionState(mul(y.pos, c.world.length), mul(y.vel, c.world.speed))
-    );
+    if c.step.finish.ticks == forever {
+        return ok!(State, Problem)(motionState(mul(c.nominal, lengthUnit), zero()));
+    }
+    var y: State = toRotating(read w, read c.frame, t, interpolate(read c.step, t));
+    return ok!(State, Problem)(asSI(y));
 }
-fn extendCoast(table: read Tableau, c: mut CoastCursor) -> Result!(Boundary, Problem) {
+fn extendCoast(w: read PlanetarySystem, table: read Tableau, c: mut CoastCursor) -> Result!(
+    Boundary,
+    Problem
+) {
     var step: CoastStep = c.step;
     let value(proposed) = integrateCoast(
         read table,
-        read c.world,
+        read w,
+        read c.forces,
         mut step,
         c.proposed,
         mut c.stats
     ) else error(e) {
         return err!(Boundary, Problem)(move e);
     }
-    let value(limit) = coastBoundary(read c.world, read step) else error(e) {
+    let value(limit) = coastBoundary(read w, read step, c.forces.zone.edge) else error(e) {
         return err!(Boundary, Problem)(move e);
     }
     c.step = step;
@@ -178,13 +234,16 @@ fn publishCoast(c: mut CoastCursor, t: Epoch) -> Batch {
     };
 }
 // Resume from the last result. A surface or system exit ends the path.
-fn nextCoast(c: mut CoastCursor, deadline: Epoch) -> Result!(Batch, Problem) {
+fn nextCoast(w: read PlanetarySystem, c: mut CoastCursor, deadline: Epoch) -> Result!(
+    Batch,
+    Problem
+) {
     if c.ended || deadline.ticks == forever || deadline.ticks < c.through.ticks {
         return err!(Batch, Problem)(
-            problem("Invalid binary coast deadline or path already ended")
+            problem("Invalid planetary coast deadline or path already ended")
         );
     }
-    let value(drift) = scanDrift(mut c) else error(e) {
+    let value(drift) = scanDrift(read w, mut c) else error(e) {
         return err!(Batch, Problem)(move e);
     }
     var limit: Epoch = earlier(
@@ -208,10 +267,10 @@ fn nextCoast(c: mut CoastCursor, deadline: Epoch) -> Result!(Batch, Problem) {
                 }
             );
         }
-        let value(next) = extendCoast(read table, mut c) else error(e) {
+        let value(next) = extendCoast(read w, read table, mut c) else error(e) {
             return err!(Batch, Problem)(move e);
         }
-        let value(crossing) = scanDrift(mut c) else error(e) {
+        let value(crossing) = scanDrift(read w, mut c) else error(e) {
             return err!(Batch, Problem)(move e);
         }
         limit = earlier(limit, earlier(c.end.time, crossing));

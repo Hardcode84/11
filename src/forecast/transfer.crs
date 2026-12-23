@@ -1,0 +1,167 @@
+record SolarCursor {
+    planet: usize;
+    coast: CoastCursor;
+    arc: Conic;
+    checked: Boundary;
+    through: Epoch;
+    absoluteState: State;
+    relative: State;
+    ended: bool;
+}
+fn asSI(y: State) -> State {
+    return motionState(mul(y.pos, lengthUnit), mul(y.vel, velocityUnit()));
+}
+fn departure(w: read PlanetarySystem) -> State {
+    var planet: PathState = primaryPath(read w, 0usize, moment(instant(0u64)));
+    var r: f64 = 800000f64 / lengthUnit;
+    var a: Rotation = rotation(-1.9f64);
+    var p: Vec = vec(a.c, a.s, 0f64);
+    var speed: f64 = sqrt64(bodyAt(read w, 0usize).mass / r);
+    return motionState(
+        add(planet.pos, mul(p, r)),
+        add(planet.vel, spinVector(p, speed))
+    );
+}
+record Transfer {
+    initial: State;
+    cutoff: Epoch;
+}
+fn prepareTransfer(w: read PlanetarySystem, map: read StarMap, cutoff: Epoch) -> Result!(
+    Transfer,
+    Problem
+) {
+    var start: Epoch = instant(0u64);
+    if burnMass(seconds(elapsed(start, cutoff))) <= 0f64 {
+        return err!(Transfer, Problem)(problem("Thrust duration consumes all vehicle mass"));
+    }
+    var i: usize = 1usize;
+    while i < 4usize {
+        var a: Region = map.regions[i - 1usize];
+        var b: Region = map.regions[i];
+        if b.orbit - a.orbit <= a.edge + b.edge {
+            return err!(Transfer, Problem)(problem("Planetary regions overlap"));
+        }
+        i = i + 1usize;
+    }
+    return ok!(Transfer, Problem)(
+        make Transfer {
+            initial: departure(read w),
+            cutoff: cutoff
+        }
+    );
+}
+fn startTransfer(w: read PlanetarySystem, map: read StarMap, flight: Transfer) -> SolarCursor {
+    var start: Epoch = instant(0u64);
+    var y: State = flight.initial;
+    var cutoff: Epoch = flight.cutoff;
+    var m: CoastMission = inertialCoast(read w, start, y);
+    var zone: Region = map.regions[1usize];
+    var c: CoastCursor = regionCursor(
+        read m,
+        zone,
+        initialLimit(read w, y.pos, start, zone.edge)
+    );
+    c.forces.cutoff = cutoff;
+    c.alarm = cutoff;
+    var state: State = stellarState(read c.forces.zone, start, y);
+    return make SolarCursor {
+        planet: 1usize,
+        coast: c,
+        through: start,
+        absoluteState: state,
+        relative: y,
+        arc: conic(start, state),
+        checked: boundary(start, noChange),
+        ended: false
+    };
+}
+fn advanceRegion(w: read PlanetarySystem, c: mut SolarCursor, deadline: Epoch) -> Result!(
+    Batch,
+    Problem
+) {
+    let value(batch) = nextCoast(read w, mut c.coast, deadline) else error(e) {
+        return err!(Batch, Problem)(move e);
+    }
+    var b: Batch = batch;
+    var y: State = interpolate(read c.coast.step, b.time);
+    c.absoluteState = stellarState(read c.coast.forces.zone, b.time, y);
+    c.relative = y;
+    c.through = b.time;
+    if (b.changes & alarmEvent) != 0u32 {
+        b.changes = (b.changes ^ alarmEvent) | burnCutoff;
+    }
+    if (b.changes & systemExit) != 0u32 {
+        if b.time.ticks < c.coast.forces.cutoff.ticks {
+            return err!(Batch, Problem)(problem("Burn extends beyond the departure region"));
+        }
+        c.arc = conic(b.time, c.absoluteState);
+        c.checked = boundary(b.time, noChange);
+    } else if (b.changes & (planetSurface | moonSurface)) != 0u32 {
+        var body: PathState = primaryPath(read w, c.coast.end.body, moment(b.time));
+        c.relative = relativeState(motionState(body.pos, body.vel), y);
+        c.ended = true;
+    }
+    return ok!(Batch, Problem)(b);
+}
+fn advanceCruise(
+    w: read PlanetarySystem,
+    map: read StarMap,
+    c: mut SolarCursor,
+    deadline: Epoch
+) -> Result!(Batch, Problem) {
+    var work: u32 = 0u32;
+    while c.checked.kind == noChange && c.checked.time.ticks < deadline.ticks && work < 64u32 {
+        var t: Epoch = c.checked.time;
+        c.arc = conic(t, stellarSample(read c.arc, t));
+        let value(next) = stellarBoundary(read map, read c.arc) else error(e) {
+            return err!(Batch, Problem)(move e);
+        }
+        c.checked = next;
+        work = work + 1u32;
+    }
+    var time: Epoch = earlier(deadline, c.checked.time);
+    c.through = time;
+    c.absoluteState = stellarSample(read c.arc, time);
+    c.relative = c.absoluteState;
+    var b: Batch = make Batch {
+        status: reached,
+        changes: noChange,
+        time: time,
+        earliest: time
+    };
+    if time.ticks == c.checked.time.ticks && c.checked.kind != noChange {
+        b.status = batchEvents;
+        b.changes = c.checked.kind;
+        b.earliest = instant(time.ticks - 1u64);
+        c.planet = c.checked.body;
+        if c.checked.kind == starSurface {
+            c.ended = true;
+        } else {
+            var r: Region = map.regions[c.planet];
+            c.relative = planetaryState(read r, time, c.absoluteState);
+            var m: CoastMission = inertialCoast(read w, time, c.relative);
+            c.coast = regionCursor(read m, r, boundary(instant(forever), noChange));
+        }
+    } else if time.ticks < deadline.ticks {
+        b.status = batchPending;
+    }
+    return ok!(Batch, Problem)(b);
+}
+// Use the same map and moon catalog for all requests on this cursor.
+// End the flight on the first surface crossing. Continue after a region exit.
+fn nextSolar(
+    w: read PlanetarySystem,
+    map: read StarMap,
+    c: mut SolarCursor,
+    deadline: Epoch
+) -> Result!(Batch, Problem) {
+    if deadline.ticks < c.through.ticks || deadline.ticks == forever || c.ended {
+        return err!(Batch, Problem)(
+            problem("Invalid transfer deadline or flight already ended")
+        );
+    }
+    if c.coast.ended {
+        return advanceCruise(read w, read map, mut c, deadline);
+    }
+    return advanceRegion(read w, mut c, deadline);
+}

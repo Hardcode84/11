@@ -160,7 +160,7 @@ bundle: all
 
 FORECAST := crust/lib/result.crs $(wildcard src/math/*.crs src/forecast/*.crs)
 FORECAST_DRIVER := compile.crs tools/forecast.crs tools/driver.crs tools/package.crs src/native/jobs.crs $(wildcard crust/lib/tasks/*.crs)
-FORECAST_DRIVER += tools/forecast/script.crs build/coast-script.o $(SCRIPT_LIBS)
+FORECAST_DRIVER += tools/forecast/catalog.crs tools/forecast/script.crs build/coast-script.o $(SCRIPT_LIBS)
 COAST_SCRIPT := src/sim/script_path.crs $(wildcard src/script/*.crs) src/forecast/drift_event.crs tools/forecast/runtime.crs build/coast-interface.crs
 FORECAST_LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/coast-script.o $(SCRIPT_LIBS)) --ldflag=-lm
 
@@ -173,7 +173,7 @@ build/coast-interface.crs: tools/forecast/interface.crs tools/forecast/api.crs t
 
 .PHONY: crust-toolchain forecast test-forecast
 
-FORECAST_CLIENT := tools/mission.crs tools/coast.crs
+FORECAST_CLIENT := tools/mission.crs tools/coast.crs tools/transfer.crs
 
 build/forecast: $(FORECAST) $(FORECAST_DRIVER) $(FORECAST_CLIENT) Makefile | crust-toolchain
 	$(CRUST) --forecast -o $@ $(FORECAST_LIBS) $(FORECAST) $(FORECAST_CLIENT)

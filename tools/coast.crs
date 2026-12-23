@@ -22,22 +22,24 @@ fn readOffset(argv: Arguments, id: usize) -> Result!(State, Problem) {
         )
     );
 }
-fn readLagrange(argv: Arguments, id: usize) -> Result!(BinaryMission, Problem) {
-    var w: Binary = studyBinary();
+fn readLagrange(w: read PlanetarySystem, moon: usize, argv: Arguments, id: usize) -> Result!(
+    CoastMission,
+    Problem
+) {
     let value(index) = realArg(argv, id) else error(e) {
-        return err!(BinaryMission, Problem)(move e);
+        return err!(CoastMission, Problem)(move e);
     }
     if index < 1f64 || index > 5f64 || index != ceiling(index) {
-        return err!(BinaryMission, Problem)(
+        return err!(CoastMission, Problem)(
             problem("Expected a Lagrange point number from 1 to 5")
         );
     }
     let value(offset) = readOffset(argv, id + 1usize) else error(e) {
-        return err!(BinaryMission, Problem)(move e);
+        return err!(CoastMission, Problem)(move e);
     }
-    return prepareLagrange(read w, instant(0u64), index as u32, offset);
+    return prepareLagrange(read w, instant(0u64), moon, index as u32, offset);
 }
-fn displayCoast(c: read CoastCursor, b: Batch, y: State) -> unit {
+fn displayCoast(w: read PlanetarySystem, c: read CoastCursor, b: Batch, y: State) -> unit {
     textPart("t=");
     printReal(seconds(elapsed(instant(0u64), b.time)));
     if b.status == reached {
@@ -47,7 +49,8 @@ fn displayCoast(c: read CoastCursor, b: Batch, y: State) -> unit {
         textPart(" PlanetSurface");
     }
     if (b.changes & moonSurface) != 0u32 {
-        textPart(" MoonSurface");
+        textPart(" MoonSurface moon=");
+        digits(c.end.body as u64, 1u32);
     }
     if (b.changes & systemExit) != 0u32 {
         textPart(" SystemExit");
@@ -56,9 +59,11 @@ fn displayCoast(c: read CoastCursor, b: Batch, y: State) -> unit {
         textPart(" Alarm");
     }
     if (b.changes & driftLimit) != 0u32 {
-        var d: DriftEvent = driftEvent(read c);
+        var d: DriftEvent = driftEvent(read w, read c);
         textPart(" DriftLimit L");
         digits(d.point as u64, 1u32);
+        textPart(" moon=");
+        digits(d.moon, 1u32);
         textPart(" distance_m=");
         printReal(d.distance);
         textPart(" radial_m_s=");
@@ -70,8 +75,11 @@ fn displayCoast(c: read CoastCursor, b: Batch, y: State) -> unit {
     printVector(y.vel);
     line("");
 }
-fn handleDrift(c: mut CoastCursor, script: mut DriftScript) -> Result!(bool, Problem) {
-    let value(delta) = reactDrift(mut script, driftEvent(read c)) else error(e) {
+fn handleDrift(w: read PlanetarySystem, c: mut CoastCursor, script: mut DriftScript) -> Result!(
+    bool,
+    Problem
+) {
+    let value(delta) = reactDrift(mut script, driftEvent(read w, read c)) else error(e) {
         return err!(bool, Problem)(move e);
     }
     let value(applied) = applyImpulse(mut c, delta) else error(e) {
@@ -84,21 +92,24 @@ fn handleDrift(c: mut CoastCursor, script: mut DriftScript) -> Result!(bool, Pro
     }
     return ok!(bool, Problem)(applied);
 }
-fn driveCoast(c: mut CoastCursor, script: mut DriftScript, deadline: Epoch, stop: bool) -> Result!(
-    bool,
-    Problem
-) {
+fn driveCoast(
+    w: read PlanetarySystem,
+    c: mut CoastCursor,
+    script: mut DriftScript,
+    deadline: Epoch,
+    stop: bool
+) -> Result!(bool, Problem) {
     while true {
-        let value(b) = nextCoast(mut c, deadline) else error(e) {
+        let value(b) = nextCoast(read w, mut c, deadline) else error(e) {
             return err!(bool, Problem)(move e);
         }
         if b.status != batchPending {
-            let value(y) = sampleCoast(read c, b.time) else error(e) {
+            let value(y) = sampleCoast(read w, read c, b.time) else error(e) {
                 return err!(bool, Problem)(move e);
             }
-            displayCoast(read c, b, y);
+            displayCoast(read w, read c, b, y);
             if (b.changes & driftLimit) != 0u32 && !c.ended {
-                let value(applied) = handleDrift(mut c, mut script) else error(e) {
+                let value(applied) = handleDrift(read w, mut c, mut script) else error(e) {
                     return err!(bool, Problem)(move e);
                 }
             }
@@ -111,18 +122,116 @@ fn driveCoast(c: mut CoastCursor, script: mut DriftScript, deadline: Epoch, stop
         }
     }
 }
-fn runLagrange(argv: Arguments, id: usize, count: usize, stop: bool) -> i32 {
-    if count - id < 8usize {
-        line("Expected --lagrange point dx dy dz vx vy vz");
-        return 1i32;
+fn readMoon(argv: Arguments, id: usize) -> Result!(MoonOrbit, Problem) {
+    var values: [f64; 7] = make [f64; 7] {
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64
+    };
+    var i: usize = 0usize;
+    while i < 7usize {
+        let value(x) = realArg(argv, id + i) else error(e) {
+            return err!(MoonOrbit, Problem)(move e);
+        }
+        values[i] = x;
+        i = i + 1usize;
     }
-    let value(mission) = readLagrange(argv, id + 1usize) else error(e) {
+    return ok!(MoonOrbit, Problem)(
+        make MoonOrbit {
+            radius: values[0usize],
+            phase: values[1usize],
+            inclination: values[2usize],
+            mu: values[3usize],
+            surface: values[4usize],
+            innerRadius: values[5usize],
+            outerRadius: values[6usize]
+        }
+    );
+}
+fn runPlanetary(argv: Arguments, id: usize, count: usize, stop: bool) -> i32 {
+    var w: PlanetarySystem = newSystem(studyPlanet());
+    let value(first) = addMoon(mut w, studyMoon(lengthUnit, 0f64, 0f64)) else error(e) {
         diagnose(read e);
         return 1i32;
     }
-    var c: CoastCursor = coastForecast(read mission);
+    while id < count && matches(argv, id, "--moon") {
+        if count - id < 8usize {
+            line("Expected --moon distance phase inclination mu surface inner outer");
+            return 1i32;
+        }
+        let value(orbit) = readMoon(argv, id + 1usize) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        let value(added) = addMoon(mut w, orbit) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        id = id + 8usize;
+    }
+    if id < count && matches(argv, id, "--transfer") {
+        return runTransfer(read w, argv, id + 1usize, count, stop);
+    }
+    return runOrbit(read w, argv, id, count, stop);
+}
+fn runOrbit(
+    w: read PlanetarySystem,
+    argv: Arguments,
+    id: usize,
+    count: usize,
+    stop: bool
+) -> i32 {
+    var moon: usize = 1usize;
+    if id < count && matches(argv, id, "--reference") {
+        if count - id < 2usize {
+            line("Expected a moon number");
+            return 1i32;
+        }
+        let value(number) = realArg(argv, id + 1usize) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        if number < 1f64 || number > moonCount(read w) as f64 || number != ceiling(number) {
+            line("Unknown reference moon");
+            return 1i32;
+        }
+        moon = number as usize;
+        id = id + 2usize;
+    } else if count - id >= 7usize && matches(argv, id, "--state") {
+        let value(y) = readOffset(argv, id + 1usize) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        let value(seed) = prepareCoast(read w, instant(0u64), y) else error(e) {
+            diagnose(read e);
+            return 1i32;
+        }
+        return runCoast(read w, read seed, argv, id + 7usize, count, stop);
+    }
+    if count - id < 8usize || !matches(argv, id, "--lagrange") {
+        line("Expected --lagrange point dx dy dz vx vy vz or --state x y z vx vy vz");
+        return 1i32;
+    }
+    let value(mission) = readLagrange(read w, moon, argv, id + 1usize) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    return runCoast(read w, read mission, argv, id + 8usize, count, stop);
+}
+fn runCoast(
+    w: read PlanetarySystem,
+    mission: read CoastMission,
+    argv: Arguments,
+    id: usize,
+    count: usize,
+    stop: bool
+) -> i32 {
+    var c: CoastCursor = coastForecast(read w, read mission);
     var script: DriftScript = driftScript();
-    id = id + 8usize;
     if id < count && (matches(argv, id, "--drift") || matches(argv, id, "--script")) {
         if id + 1usize == count {
             line("Expected a drift radius or a coast script path");
@@ -143,9 +252,10 @@ fn runLagrange(argv: Arguments, id: usize, count: usize, stop: bool) -> i32 {
         c.alarm = alarm;
         id = id + 2usize;
     }
-    return coastDeadlines(mut c, mut script, argv, id, count, stop);
+    return coastDeadlines(read w, mut c, mut script, argv, id, count, stop);
 }
 fn coastDeadlines(
+    w: read PlanetarySystem,
     c: mut CoastCursor,
     script: mut DriftScript,
     argv: Arguments,
@@ -158,7 +268,7 @@ fn coastDeadlines(
             diagnose(read e);
             return 1i32;
         }
-        let value(stopped) = driveCoast(mut c, mut script, until, stop) else error(e) {
+        let value(stopped) = driveCoast(read w, mut c, mut script, until, stop) else error(e) {
             diagnose(read e);
             return 1i32;
         }
