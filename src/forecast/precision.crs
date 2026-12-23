@@ -1,0 +1,150 @@
+record Wide {
+    hi: f64;
+    lo: f64;
+}
+fn wide(x: f64) -> Wide {
+    return make Wide {
+        hi: x,
+        lo: 0f64
+    };
+}
+fn exactSum(x: f64, y: f64) -> Wide {
+    var z: f64 = x + y;
+    var b: f64 = z - x;
+    return make Wide {
+        hi: z,
+        lo: (x - (z - b)) + (y - b)
+    };
+}
+fn plus(x: Wide, y: Wide) -> Wide {
+    var s: Wide = exactSum(x.hi, y.hi);
+    return exactSum(s.hi, s.lo + (x.lo + y.lo));
+}
+fn minus(x: Wide, y: Wide) -> Wide {
+    return plus(
+        x,
+        make Wide {
+            hi: -y.hi,
+            lo: -y.lo
+        }
+    );
+}
+fn times(x: Wide, y: Wide) -> Wide {
+    var p: f64 = x.hi * y.hi;
+    return exactSum(p, fused(x.hi, y.hi, -p) + (x.hi * y.lo + x.lo * y.hi));
+}
+fn divide(x: Wide, y: Wide) -> Wide {
+    var q: f64 = x.hi / y.hi;
+    return exactSum(q, minus(x, times(wide(q), y)).hi / y.hi);
+}
+fn wideRoot(x: Wide) -> Wide {
+    var v: f64 = sqrt64(x.hi);
+    return exactSum(v, (fused(-v, v, x.hi) + x.lo) / (2f64 * v));
+}
+fn wideDot(a: Vec, b: Vec) -> Wide {
+    return plus(
+        plus(
+            times(wide(a.x), wide(b.x)),
+            times(wide(a.y), wide(b.y))
+        ),
+        times(wide(a.z), wide(b.z))
+    );
+}
+record WideAngle {
+    sine: Wide;
+    versine: Wide;
+}
+fn wideAngle(u: Wide) -> WideAngle {
+    var x: Wide = times(u, wide(0.0625f64));
+    var z: Wide = times(x, x);
+    var c: Wide = wide(0f64);
+    var s: Wide = wide(0f64);
+    var k: f64 = 22f64;
+    while k >= 2f64 {
+        c = divide(minus(wide(1f64), times(z, c)), wide(k * (k - 1f64)));
+        s = divide(minus(wide(1f64), times(z, s)), wide(k * (k + 1f64)));
+        k = k - 2f64;
+    }
+    c = times(z, c);
+    s = times(x, minus(wide(1f64), times(z, s)));
+    var i: u32 = 0u32;
+    while i < 4u32 {
+        var next: Wide = times(wide(2f64), times(s, minus(wide(1f64), c)));
+        c = times(wide(2f64), times(s, s));
+        s = next;
+        i = i + 1u32;
+    }
+    return make WideAngle {
+        sine: s,
+        versine: c
+    };
+}
+fn wideSeconds(dt: Duration) -> Wide {
+    return plus(
+        wide((dt.ticks / ticksPerSecond) as f64),
+        divide(wide((dt.ticks % ticksPerSecond) as f64), wide(ticksPerSecond as f64))
+    );
+}
+record WidePoint {
+    x: Wide;
+    y: Wide;
+    z: Wide;
+}
+fn wideCoordinate(p: f64, v: f64, f: Wide, g: Wide) -> Wide {
+    return plus(times(wide(p), f), times(wide(v), g));
+}
+fn precisePoint(arc: read Ellipse, dt: Duration) -> WidePoint {
+    var p: Vec = arc.initial.pos;
+    var v: Vec = arc.initial.vel;
+    var r: Wide = wideRoot(wideDot(p, p));
+    var mu: Wide = wide(arc.mu);
+    var binding: Wide = minus(divide(times(wide(2f64), mu), r), wideDot(v, v));
+    var inv: Wide = divide(binding, mu);
+    var ratio: Wide = times(inv, r);
+    var s: Wide = divide(times(wideDot(p, v), wideRoot(binding)), mu);
+    var n: Wide = times(wideRoot(binding), inv);
+    var phase: Wide = times(n, wideSeconds(dt));
+    var cycles: f64 = ceiling(phase.hi / fullCircle - 0.5f64);
+    var period: Wide = make Wide {
+        hi: fullCircle,
+        lo: 2.4492935982947064e-16f64
+    };
+    phase = minus(phase, times(wide(cycles), period));
+    var u: Wide = wide(anomaly(read arc, phase.hi));
+    var a: WideAngle = wideAngle(u);
+    var i: u32 = 0u32;
+    while i < 4u32 {
+        var drift: Wide = plus(
+            minus(u, a.sine),
+            plus(times(ratio, a.sine), times(s, a.versine))
+        );
+        var slope: Wide = plus(
+            plus(ratio, times(minus(wide(1f64), ratio), a.versine)),
+            times(s, a.sine)
+        );
+        var change: Wide = divide(minus(drift, phase), slope);
+        if absolute(change.hi) < 1e-29f64 {
+            break;
+        }
+        u = minus(u, change);
+        a = wideAngle(u);
+        i = i + 1u32;
+    }
+    var f: Wide = minus(wide(1f64), divide(a.versine, ratio));
+    var g: Wide = divide(plus(times(ratio, a.sine), times(s, a.versine)), n);
+    return make WidePoint {
+        x: wideCoordinate(p.x, v.x, f, g),
+        y: wideCoordinate(p.y, v.y, f, g),
+        z: wideCoordinate(p.z, v.z, f, g)
+    };
+}
+fn preciseGap(pair: read Pair, t: Epoch) -> f64 {
+    var dt: Duration = elapsed(pair.start, t);
+    var a: WidePoint = precisePoint(read pair.a.arc, dt);
+    var b: WidePoint = precisePoint(read pair.b.arc, dt);
+    var x: Wide = minus(a.x, b.x);
+    var y: Wide = minus(a.y, b.y);
+    var z: Wide = minus(a.z, b.z);
+    var d: Wide = plus(plus(times(x, x), times(y, y)), times(z, z));
+    return minus(d, times(wide(pair.threshold), wide(pair.threshold))).hi;
+}

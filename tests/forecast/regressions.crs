@@ -1,0 +1,130 @@
+fn edgeMap(mu: f64, phase: f64) -> StarMap {
+    var map: StarMap = emptyMap();
+    accepted(addStar(mut map, 3.06e16f64, 1e6f64));
+    var home: PlanetarySystem = newSystem(
+        centralBody(mu, 600000f64, 1560000f64, 3480000f64)
+    );
+    accepted(
+        addPlanet(
+            mut map,
+            read home,
+            make PlanetOrbit {
+                radius: 3.6e9f64,
+                phase: phase,
+                inclination: 0f64,
+                orientation: 0f64,
+                edge: 6e7f64
+            }
+        )
+    );
+    return move map;
+}
+fn edgeOrbit(mu: f64, r: f64, v: f64) -> Batch {
+    var map: StarMap = edgeMap(mu, 0f64);
+    var plan: FlightPlan = flightPlan(
+        planSeed(
+            read map,
+            instant(0u64),
+            1usize,
+            planarState(r, 0f64, 0f64, v),
+            1000f64
+        )
+    );
+    var c: SolarCursor = startFlight(read map, read plan);
+    return solarTo(read map, read plan, mut c, atSecond(10000u64));
+}
+fn checkBoundaryCases(jobs: read Executor) -> unit {
+    expect(
+        edgeOrbit(975e9f64, 650000f64, 1200f64).changes == planetSurface,
+        "A tangent periapsis touches the surface"
+    );
+    expect(
+        edgeOrbit(975e9f64, 650000f64, 1200.0001f64).status == reached,
+        "Clear the grazing periapsis"
+    );
+    expect(
+        edgeOrbit(975e9f64, 650000f64, 1199.9999f64).changes == planetSurface,
+        "Cross before periapsis"
+    );
+    expect(
+        edgeOrbit(123396e7f64, 700000f64, 1560f64).status == reached,
+        "An outer tangent stays local"
+    );
+    expect(
+        edgeOrbit(123396e7f64, 700000f64, 1560.0001f64).changes == bodyExit,
+        "Exit before apoapsis"
+    );
+    var m: Mission = referenceMission();
+    m.body.mu = 3e12f64;
+    m.body.limit = 1560000f64;
+    m.first = planarState(800000f64, 0f64, 0f64, 2738.612787525731f64);
+    m.second = planarState(-800000f64, 0f64, 0f64, -1936.4916731037f64);
+    var p: Pair = prepare(read jobs, read m);
+    var t: Epoch = p.a.end.time;
+    var state: State = sample(read p.a.arc, elapsed(m.start, t));
+    var b: Batch = edgeOrbit(m.body.mu, m.first.pos.x, m.first.vel.y);
+    expect(
+        t.ticks == 2249304485095u64 && b.time.ticks == t.ticks && absolute(
+            mag(state.pos) - m.body.limit
+        ) < 1e-6f64,
+        "Agree on the near-escape crossing"
+    );
+    m.body.mu = 125f64;
+    m.body.hazard = 1f64;
+    m.body.limit = 10f64;
+    m.threshold = 8f64;
+    m.first = planarState(3f64, -4f64, -4f64, -3f64);
+    m.second = planarState(3f64, 4f64, -4f64, 3f64);
+    p = prepare(read jobs, read m);
+    var c: Cursor = forecast(read p);
+    var first: Batch = pullUntilReady(mut c, instant(0u64));
+    expect(
+        first.changes == (encounterBegin | encounterEnd) && !c.inside,
+        "Outward threshold at start"
+    );
+    checkFlightTime(pullUntilReady(mut c, atSecond(2u64)), encounterBegin, 1.287002f64);
+    checkFlightTime(
+        pullUntilReady(mut c, atSecond(4u64)),
+        encounterEnd,
+        fullCircle / 2f64
+    );
+}
+fn checkStellarEdge() -> unit {
+    var map: StarMap = edgeMap(3e12f64, 0f64);
+    var plan: FlightPlan = flightPlan(
+        planSeed(
+            read map,
+            instant(0u64),
+            1usize,
+            planarState(0f64, 6e7f64, 0f64, 0f64),
+            1000f64
+        )
+    );
+    var c: SolarCursor = startFlight(read map, read plan);
+    var b: Batch = solarTo(read map, read plan, mut c, atSecond(1u64));
+    expect(
+        b.status == reached && c.zone == 1usize && c.relative.vel.y < 0f64,
+        "Start on the inward side of a stationary tangent"
+    );
+    var nearMap: StarMap = edgeMap(3e12f64, 0.016666859851717071f64);
+    var y: State = planarState(3.6e9f64, 0f64, 0f64, 2915.47594742265f64);
+    var nearPlan: FlightPlan = flightPlan(
+        planSeed(read nearMap, instant(0u64), 0usize, y, 1000f64)
+    );
+    var near: SolarCursor = startFlight(read nearMap, read nearPlan);
+    var split: SolarCursor = near;
+    var deadline: Epoch = atSecond(7776000u64);
+    var isolated: StarMap = emptyMap();
+    accepted(addStar(mut isolated, 3.06e16f64, 1e6f64));
+    var control: SolarCursor = startFlight(read isolated, read nearPlan);
+    solarTo(read isolated, read nearPlan, mut control, deadline);
+    solarTo(read nearMap, read nearPlan, mut split, atSecond(86400u64));
+    solarTo(read nearMap, read nearPlan, mut split, deadline);
+    b = solarTo(read nearMap, read nearPlan, mut near, deadline);
+    expect(
+        b.status == reached && near.stellarIntervals < 100u64 && near.stellarIntervals == split.stellarIntervals && exactlyZero(
+            sub(split.relative.pos, near.relative.pos)
+        ) && mag(sub(control.relative.pos, near.relative.pos)) * lengthUnit < 1e-4f64,
+        "Ninety days with one metre of clearance"
+    );
+}

@@ -3,15 +3,15 @@ const starSurface: u32 = 8192u32;
 const burnCutoff: u32 = 16384u32;
 fn stellarSample(a: read Conic, t: Epoch) -> State {
     var h: f64 = conicDuration(read a, t);
-    return conicSample(read a, 2f64 * h, h);
+    return universalSample(read a, h);
 }
 fn regionGap(a: read Conic, r: read Region, t: Epoch) -> f64 {
     return mag(
         sub(stellarSample(read a, t).pos, planetCenter(read r, moment(t)).pos)
     ) - r.edge;
 }
-fn firstEntry(a: read Conic, r: read Region, hi: Epoch) -> Epoch {
-    var lo: Epoch = a.start;
+fn firstEntry(a: read Conic, r: read Region, lo: Epoch, hi: Epoch) -> Epoch {
+
     while hi.ticks - lo.ticks > 1u64 {
         var mid: Epoch = instant(lo.ticks + (hi.ticks - lo.ticks) / 2u64);
         if regionGap(read a, read r, mid) <= 0f64 {
@@ -32,10 +32,40 @@ fn stellarSpan(a: read Conic) -> u64 {
     }
     return (dt * ticksPerSecond as f64) as u64;
 }
-fn checkRegion(a: read Conic, r: read Region, index: usize, limit: Boundary) -> Result!(
-    Boundary,
-    Problem
-) {
+fn rotatingClear(a: read Conic, r: read Region, gap: f64, h: f64) -> bool {
+    if gap <= 0f64 || a.alpha <= 0f64 {
+        return false;
+    }
+    var e: f64 = norm(1f64 - a.alpha, a.radial * sqrt64(a.alpha)) + 1e-14f64;
+    if e >= 1f64 {
+        return false;
+    }
+    var n: f64 = a.speed / a.radius * a.alpha * sqrt64(a.alpha);
+    var spin: Vec = mul(normal(wedge(a.initial.pos, a.initial.vel)), n);
+    var planet: Vec = mul(vec(0f64, -r.tilt.s, r.tilt.c), r.rate);
+    var rate: f64 = mag(sub(spin, planet)) * r.orbit + 2f64 * n * a.radius / a.alpha * e / (
+        1f64 - e
+    );
+    return gap > rate * h;
+}
+fn recedingTangent(a: read Conic, r: read Region, rel: State, h: f64, acc: f64) -> bool {
+    var p: State = planetCenter(read r, moment(a.start));
+    var g: Vec = sub(
+        mul(p.pos, sq(r.rate)),
+        mul(a.initial.pos, sq(a.speed / a.radius))
+    );
+    var curvature: f64 = inner(rel.vel, rel.vel) + inner(rel.pos, g);
+    var vmax: f64 = mag(rel.vel) + acc * h;
+    var jerk: f64 = 16f64 * sq(a.speed / a.radius) * (mag(a.initial.vel) + acc * h) + sq(r.rate) * r.rate * r.orbit;
+    return curvature > h * (3f64 * vmax * acc + (mag(rel.pos) + h * vmax) * jerk);
+}
+fn checkRegion(
+    anchor: read Conic,
+    a: read Conic,
+    r: read Region,
+    index: usize,
+    limit: Boundary
+) -> Result!(Boundary, Problem) {
     var rel: State = relativeState(planetCenter(read r, moment(a.start)), a.initial);
     var d: f64 = mag(rel.pos);
     var v: f64 = mag(rel.vel);
@@ -45,9 +75,18 @@ fn checkRegion(a: read Conic, r: read Region, index: usize, limit: Boundary) -> 
         var right: Epoch = instant(a.start.ticks + span);
         var h: f64 = seconds(elapsed(a.start, right)) * velocityUnit() / lengthUnit;
         var clear: bool = d - r.edge > h * (v + 0.5f64 * acc * h);
+        if !clear {
+            clear = rotatingClear(read a, read r, d - r.edge, h);
+        }
+        if inner(rel.pos, rel.vel) >= 0f64 && recedingTangent(read a, read r, rel, h, acc) {
+            clear = true;
+        }
         if clear || monotone(rel, d, v, h, acc) {
-            if !clear && inner(rel.pos, rel.vel) < 0f64 && regionGap(read a, read r, right) <= 0f64 {
-                var hit: Boundary = boundary(firstEntry(read a, read r, right), systemEntry);
+            if !clear && inner(rel.pos, rel.vel) < 0f64 && regionGap(read anchor, read r, right) <= 0f64 {
+                var hit: Boundary = boundary(
+                    firstEntry(read anchor, read r, a.start, right),
+                    systemEntry
+                );
                 hit.body = index;
                 if index == 0usize {
                     hit.kind = starSurface;
@@ -63,7 +102,20 @@ fn checkRegion(a: read Conic, r: read Region, index: usize, limit: Boundary) -> 
     }
     return err!(Boundary, Problem)(problem("Unresolved stellar crossing at clock precision"));
 }
-fn stellarBoundary(map: read StarMap, a: read Conic) -> Result!(Boundary, Problem) {
+fn stellarBoundary(map: read StarMap, anchor: read Conic, start: Epoch) -> Result!(
+    Boundary,
+    Problem
+) {
+    var a: Conic = conic(
+        regionAt(read map, 0usize).mu,
+        start,
+        stellarSample(read anchor, start)
+    );
+    if stellarSpan(read a) == 0u64 {
+        return err!(Boundary, Problem)(
+            problem("Stellar search interval below clock precision")
+        );
+    }
     var limit: Boundary = boundary(
         instant(a.start.ticks + stellarSpan(read a)),
         noChange
@@ -71,7 +123,7 @@ fn stellarBoundary(map: read StarMap, a: read Conic) -> Result!(Boundary, Proble
     var i: usize = 0usize;
     while i < regionCount(read map) {
         var zone: Region = regionAt(read map, i);
-        let value(next) = checkRegion(read a, read zone, i, limit) else error(e) {
+        let value(next) = checkRegion(read anchor, read a, read zone, i, limit) else error(e) {
             return err!(Boundary, Problem)(move e);
         }
         limit = next;

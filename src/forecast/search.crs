@@ -16,6 +16,55 @@ fn crossed(pair: read Pair, t: Epoch, inside: bool, stats: mut SearchStats) -> b
     var rel: State = measured(read pair, t, mut stats);
     return (mag(rel.pos) <= pair.threshold) != inside;
 }
+fn refineCrossing(
+    pair: read Pair,
+    left: Epoch,
+    right: Epoch,
+    t: Epoch,
+    inside: bool,
+    stats: mut SearchStats
+) -> Result!(Boundary, Problem) {
+    var kind: u32 = encounterBegin;
+    if inside {
+        kind = encounterEnd;
+    }
+    var gap: f64 = preciseGap(read pair, t);
+    var rel: State = measured(read pair, t, mut stats);
+    stats.samples = stats.samples + 2u64;
+    var correction: f64 = ceiling(
+        -gap * ticksPerSecond as f64 / (2f64 * inner(rel.pos, rel.vel))
+    );
+    if correction > 0f64 && correction <= (right.ticks - t.ticks) as f64 {
+        t = instant(t.ticks + correction as u64);
+    } else if correction < 0f64 && -correction < (t.ticks - left.ticks) as f64 {
+        t = instant(t.ticks - (-correction) as u64);
+    }
+    var verified: bool = false;
+    while true {
+        gap = preciseGap(read pair, t);
+        stats.samples = stats.samples + 2u64;
+        if !finite(gap) {
+            return err!(Boundary, Problem)(problem("Insufficient precision at encounter"));
+        }
+        if (gap <= 0f64) != inside {
+            right = t;
+            t = instant(right.ticks - 1u64);
+            if verified {
+                t = instant(left.ticks + (right.ticks - left.ticks) / 2u64);
+            }
+            verified = true;
+        } else {
+            if t.ticks == right.ticks {
+                return ok!(Boundary, Problem)(boundary(right, noChange));
+            }
+            left = t;
+            t = instant(left.ticks + (right.ticks - left.ticks + 1u64) / 2u64);
+        }
+        if verified && right.ticks - left.ticks == 1u64 {
+            return ok!(Boundary, Problem)(boundary(right, kind));
+        }
+    }
+}
 fn isolate(pair: read Pair, lo: Epoch, hi: Epoch, inside: bool, stats: mut SearchStats) -> Epoch {
     while hi.ticks - lo.ticks > 1u64 {
         var mid: Epoch = instant(lo.ticks + (hi.ticks - lo.ticks) / 2u64);
@@ -108,13 +157,8 @@ fn sweep(
         }
         if monotone(rel, d, v, h, pair.acceleration) {
             if crossed(read pair, right, inside, mut stats) {
-                var kind: u32 = encounterBegin;
-                if inside {
-                    kind = encounterEnd;
-                }
-                return ok!(Boundary, Problem)(
-                    boundary(isolate(read pair, start, right, inside, mut stats), kind)
-                );
+                var t: Epoch = isolate(read pair, start, right, inside, mut stats);
+                return refineCrossing(read pair, start, right, t, inside, mut stats);
             }
             return ok!(Boundary, Problem)(boundary(right, noChange));
         }
