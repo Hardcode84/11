@@ -147,7 +147,7 @@ bundle: all
 	cp -R controllers/. build/apsides-linux-x86_64/controllers/
 	cp build/apsides README.md build/apsides-linux-x86_64/
 	cp crust/LICENSE build/apsides-linux-x86_64/CRUST-LICENSE
-	cp docs/parts.md docs/vehicle-physics.md docs/flight-requirements.md docs/flight-controllers.md docs/task-scheduling.md build/apsides-linux-x86_64/docs/
+	cp docs/parts.md docs/vehicle-physics.md docs/flight-requirements.md docs/flight-design.md docs/flight-controllers.md docs/task-scheduling.md build/apsides-linux-x86_64/docs/
 	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/
 	cp $(addprefix shaders/,$(SPV)) build/apsides-linux-x86_64/shaders/
 	tar -czf build/apsides-linux-x86_64.tar.gz -C build apsides-linux-x86_64

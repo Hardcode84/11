@@ -162,7 +162,7 @@ For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Keep m
 
 ## Simulation
 
-The [flight and mission requirements](docs/flight-requirements.md) describe proposed capabilities and acceptance flights. This section describes the current game.
+The [flight and mission requirements](docs/flight-requirements.md) describe proposed capabilities and acceptance flights. The [flight design](docs/flight-design.md) proposes a gravity model and a common clock for all missions. This section describes the current game.
 
 The [vehicle design](docs/vehicle-physics.md) specifies the equations. Flight has three translation axes and three rotation axes. Each connected set of parts has one rigid body and a fixed attachment tree. The solver uses the full inertia tensor. It advances the attitude with quaternion rotations and keeps angular momentum in inertial axes during each step. The solver calculates the forces and moments at each mount. The axial limit is 500 kN. The shear limit is 220 kN. The bending and torsion limits are 650 kN·m each.
 
