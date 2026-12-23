@@ -1,0 +1,165 @@
+fn separateInOrbit(jobs: read Executor, game: mut Game, peri: f64) -> unit {
+    game.plan.n = 7i32;
+    rebuild(mut game);
+    dispatch(read jobs, mut game, press(actManual));
+    dispatch(read jobs, mut game, press(actGoToPad));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    expect(game.w.phase == flying, "Lift off with the axial stack");
+    dispatch(read jobs, mut game, press(actCut));
+    var r: f64 = 210000f64;
+    var v: f64 = sqrt64(mu() * (2f64 / r - 2f64 / (r + peri)));
+    game.w.bodies[0usize].pos = vec(0f64, r, 0f64);
+    game.w.bodies[0usize].vel = vec(v, 0f64, 0f64);
+    game.w.bodies[0usize].spin = zero();
+    game.w.bodies[0usize].pose = axes(
+        vec(0f64, -1f64, 0f64),
+        vec(1f64, 0f64, 0f64),
+        vec(0f64, 0f64, 1f64)
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var separation: u64 = game.w.ticks;
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.nb == 2i32 && game.w.bodies[0usize].track.epoch == separation && game.w.bodies[
+            1usize
+        ].track.epoch == separation && fastCoast(read game),
+        "Start two orbits from the separation impulses"
+    );
+}
+fn checkStageCoast(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    separateInOrbit(read jobs, mut game, 210000f64);
+    var start: World = game.w;
+    var n: i32 = scheduledAdvance(read jobs, mut game, ninetyDayTicks);
+    expect(n == ninetyDayTicks, "Warp both stages for 90 days in one batch");
+    var finish: World = game.w;
+    game.w = start;
+    selectFastWarp(read jobs, mut game);
+    var cloud: Exhaust = emptyExhaust();
+    var i: i32 = 0i32;
+    while i < 486i32 {
+        requireSuccess(update(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+        i = i + 1i32;
+    }
+    expect(
+        game.w.ticks == finish.ticks && game.w.elapsed == finish.elapsed,
+        "The clock includes both stages"
+    );
+    sameCoast(read game.w.bodies[0usize], read finish.bodies[0usize]);
+    sameCoast(read game.w.bodies[1usize], read finish.bodies[1usize]);
+    var path: LyraPath = vesselPath(read game.w, 1usize);
+    expect(
+        path.end.kind == noChange && mag(
+            sub(pathPoint(read path, 0f64), game.w.bodies[1usize].pos)
+        ) < 1e-8f64,
+        "The stage path starts at its current position"
+    );
+    game.w = start;
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(update(read jobs, mut game, mut cloud, idlePilot(), 100000u64));
+    expect(
+        game.warp == 0i32 && game.w.bodies[0usize].track.mode == localMotion,
+        "Ignition stops fast warp"
+    );
+    dispatch(read jobs, mut game, press(actCut));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.bodies[0usize].track.epoch == start.ticks + 6u64 && game.w.bodies[1usize].track.epoch == start.bodies[
+            1usize
+        ].track.epoch,
+        "Only the powered stage starts a new orbit"
+    );
+    requireSuccess(simulate(read jobs, mut game, ninetyDayTicks - 7i32));
+    sameCoast(read game.w.bodies[1usize], read finish.bodies[1usize]);
+}
+fn checkStageEntry(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    separateInOrbit(read jobs, mut game, (radius + airTop) as f64);
+    var start: World = game.w;
+    var primary: LyraPath = predictedPath(read start);
+    var path: LyraPath = vesselPath(read start, 1usize);
+    expect(
+        primary.end.kind == noChange && path.end.kind == airEntry,
+        "The separation kick sends only the lower stage into air"
+    );
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    dispatch(read jobs, mut game, press(actMap));
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    checkAirMarker(read lists, read game.w, read view, read h, 1usize, read path);
+    var t: i32 = ceiling(
+        path.end.time.ticks as f64 * tickRate as f64 / ticksPerSecond as f64
+    ) as i32;
+    selectFastWarp(read jobs, mut game);
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(update(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+    expect(
+        game.warp == 0i32 && game.w.ticks == start.ticks + t as u64 && game.w.bodies[1usize].track.mode == localMotion && mag(
+            game.w.bodies[1usize].pos
+        ) < (radius + airTop) as f64,
+        "Stop at the first stage entry tick"
+    );
+    var fast: World = game.w;
+    game.w = start;
+    var n: i32 = scheduledAdvance(read jobs, mut game, ninetyDayTicks);
+    expect(n == t - 1i32 && fastCoast(read game), "Coast up to the last vacuum tick");
+    var before: World = game.w;
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var burn: Body = game.w.bodies[0usize];
+    game.w = before;
+    game.w.bodies[1usize].track.mode = localMotion;
+    game.w.bodies[1usize].vel = mul(
+        wedge(normal(game.w.bodies[1usize].pos), vec(0f64, 0f64, 1f64)),
+        sqrt64(mu() / mag(game.w.bodies[1usize].pos))
+    );
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    report(
+        "Burn offset in micrometres",
+        (1e6f64 * mag(sub(game.w.bodies[0usize].pos, burn.pos))) as f32,
+        6i32
+    );
+    sameCoast(read game.w.bodies[0usize], read burn);
+    game.w = before;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    sameCoast(read game.w.bodies[0usize], read fast.bodies[0usize]);
+    sameCoast(read game.w.bodies[1usize], read fast.bodies[1usize]);
+    requireSuccess(simulate(read jobs, mut game, 300i32));
+    expect(
+        !fastCoast(read game) && game.w.bodies[0usize].track.epoch == start.bodies[0usize].track.epoch,
+        "The active orbit continues during stage drag"
+    );
+    compareCoast(read primary, read game.w, (t + 300i32) as f64 / tickRate as f64);
+}
+fn checkStageBurnout(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actManual));
+    dispatch(read jobs, mut game, press(actGoToPad));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 3521i32));
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.nb == 3i32 && hasThrust(read game.w, 1i32) && hasThrust(read game.w, 2i32),
+        "Release two burning solids"
+    );
+    var dt: f64 = 1f64 / tickRate as f64;
+    var plan: TickPlan = beginStep(read game.w, dt);
+    interval(mut game.w, mut plan);
+    expect(
+        plan.spans[0usize].seconds == dt && plan.spans[1usize].seconds < dt && plan.spans[1usize].seconds == plan.spans[
+            2usize
+        ].seconds,
+        "Only the solids split their step at burnout"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.parts[9usize].fuel == 0f64 && game.w.parts[10usize].fuel == 0f64 && game.w.parts[
+            9usize
+        ].power == 0f32 && game.w.parts[10usize].power == 0f32 && game.w.parts[6usize].power > 0f32,
+        "Both released solids finish burning while the core stays powered"
+    );
+}

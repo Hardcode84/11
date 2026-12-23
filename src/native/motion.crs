@@ -1,47 +1,134 @@
+fn beginStep(w: read World, dt: f64) -> TickPlan {
+    var plan: TickPlan = uninit;
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        plan.spans[id] = vesselStep(read w.bodies[id], w.ticks, dt);
+        id = id + 1usize;
+    }
+    return plan;
+}
+record OrbitBatch {
+    bodies: *Body;
+    ids: [usize; 48];
+    step: u64;
+    spans: *VesselStep;
+}
+opaque;
+fn sampleOrbitLane(data: *u8, index: usize) -> unit {
+    var batch: *OrbitBatch = data as *OrbitBatch;
+    var id: usize = batch -> ids[index];
+    sampleSpan(mut batch -> bodies[id], batch -> step, read batch -> spans[id]);
+}
+fn sampleOrbits(jobs: read Executor, w: mut World, step: u64, plan: read TickPlan) -> Result!(
+    bool,
+    Label
+) {
+    var batch: OrbitBatch = uninit;
+    var count: usize = 0usize;
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        if w.bodies[id].track.mode != localMotion && plan.spans[id].left > 0f64 {
+            batch.ids[count] = id;
+            count = count + 1usize;
+        }
+        id = id + 1usize;
+    }
+    if count == 1usize {
+        var single: usize = batch.ids[0usize];
+        sampleSpan(mut w.bodies[single], step, read plan.spans[single]);
+    } else if count > 1usize {
+        batch.step = step;
+        batch.spans = &plan.spans[0usize];
+        batch.bodies = &w.bodies[0usize];
+        var status: usize = runBatch(read jobs, count, &batch as *u8, sampleOrbitLane);
+        if status != TASK_OK {
+            return err!(bool, Label)(caption("ORBIT TASK FAILED"));
+        }
+    }
+    return ok!(bool, Label)(true);
+}
+
 record MotionBatch {
-    source: *World;
     primary: *World;
-    detached: *World;
+    bodies: [Body; 48];
+    parts: [Part; 48];
+    owners: [usize; 48];
+    n: usize;
     ids: [usize; 48];
     results: [Result!(bool, Label); 48];
-    seconds: f64;
-    action: fn(mut World, i32, f64) -> Result!(bool, Label);
+    spans: *VesselStep;
 }
 opaque;
 fn moveBody(data: *u8, index: usize) -> unit {
     var batch: *MotionBatch = data as *MotionBatch;
     var id: usize = batch -> ids[index];
     if id == 0usize {
-        batch -> results[index] = batch -> action(
+        batch -> results[index] = advanceVessel(
             mut batch -> primary[0usize],
             0i32,
-            batch -> seconds
+            mut batch -> spans[id]
         );
         return;
     }
-    var bodyWorld: World = batch -> source[0usize];
-    batch -> results[index] = batch -> action(mut bodyWorld, id as i32, batch -> seconds);
-    batch -> detached -> bodies[id] = bodyWorld.bodies[id];
+    var stage: World = uninit;
+    clear(&stage as *u8, offsetof(World, parts) + batch -> n * sizeof(Part));
+    clear(&stage.bodies[0usize] as *u8, id * sizeof(Body));
+    stage.fit = ok!(bool, Label)(true);
+    stage.n = batch -> n as i32;
+    stage.nb = id as i32 + 1i32;
+    stage.bodies[id] = batch -> bodies[id];
     var i: usize = 0usize;
-    while i < bodyWorld.n as usize {
-        if bodyWorld.parts[i].body == id as i32 {
-            batch -> detached -> parts[i] = bodyWorld.parts[i];
+    while i < batch -> n {
+        if batch -> owners[i] == id {
+            stage.parts[i] = batch -> parts[i];
+        }
+        i = i + 1usize;
+    }
+    batch -> results[index] = advanceVessel(mut stage, id as i32, mut batch -> spans[id]);
+    batch -> bodies[id] = stage.bodies[id];
+    i = 0usize;
+    while i < batch -> n {
+        if batch -> owners[i] == id {
+            batch -> parts[i] = stage.parts[i];
         }
         i = i + 1usize;
     }
 }
-fn motionPass(
-    jobs: read Executor,
-    w: mut World,
-    first: i32,
-    t: f64,
-    action: fn(mut World, i32, f64) -> Result!(bool, Label)
-) -> Result!(bool, Label) {
+fn needsMotion(b: read Body) -> bool {
+    return !b.grounded && b.track.mode != freeOrbit;
+}
+fn collectStages(batch: mut MotionBatch, w: read World, count: usize, plan: read TickPlan) -> unit {
+    var i: usize = 0usize;
+    while i < count {
+        var id: usize = batch.ids[i];
+        if id > 0usize {
+            batch.bodies[id] = w.bodies[id];
+        }
+        i = i + 1usize;
+    }
+    batch.n = w.n as usize;
+    i = 0usize;
+    while i < batch.n {
+        var owner: usize = w.parts[i].body as usize;
+        batch.owners[i] = 0usize;
+        if owner > 0usize && plan.spans[owner].left > 0f64 && needsMotion(
+            read w.bodies[owner]
+        ) {
+            batch.owners[i] = owner;
+            batch.parts[i] = w.parts[i];
+        }
+        i = i + 1usize;
+    }
+}
+fn motionPass(jobs: read Executor, w: mut World, first: i32, plan: mut TickPlan) -> Result!(
+    bool,
+    Label
+) {
     var batch: MotionBatch = uninit;
     var count: usize = 0usize;
     var i: usize = first as usize;
     while i < w.nb as usize {
-        if !w.bodies[i].grounded {
+        if needsMotion(read w.bodies[i]) && plan.spans[i].left > 0f64 {
             batch.ids[count] = i;
             count = count + 1usize;
         }
@@ -51,15 +138,12 @@ fn motionPass(
         return ok!(bool, Label)(false);
     }
     if count == 1usize {
-        return action(mut w, batch.ids[0usize] as i32, t);
+        var single: usize = batch.ids[0usize];
+        return advanceVessel(mut w, single as i32, mut plan.spans[single]);
     }
-    var snapshot: World = w;
-    var detached: World = uninit;
-    batch.source = &snapshot;
+    collectStages(mut batch, read w, count, read plan);
     batch.primary = &w;
-    batch.detached = &detached;
-    batch.seconds = t;
-    batch.action = action;
+    batch.spans = &plan.spans[0usize];
     var status: usize = runBatch(read jobs, count, &batch as *u8, moveBody);
     if status != TASK_OK {
         return err!(bool, Label)(caption("BODY TASK FAILED"));
@@ -75,15 +159,14 @@ fn motionPass(
         if id == 0usize {
             broken = answer.data.value;
         } else {
-            w.bodies[id] = detached.bodies[id];
+            w.bodies[id] = batch.bodies[id];
         }
         i = i + 1usize;
     }
     i = 0usize;
     while i < w.n as usize {
-        var id: usize = w.parts[i].body as usize;
-        if id > 0usize && !snapshot.bodies[id].grounded {
-            w.parts[i] = detached.parts[i];
+        if batch.owners[i] > 0usize {
+            w.parts[i] = batch.parts[i];
         }
         i = i + 1usize;
     }
@@ -108,12 +191,20 @@ fn forceRange(data: *u8, index: usize) -> unit {
         i = i + 1usize;
     }
 }
-fn applyForces(jobs: read Executor, w: mut World, first: i32, t: f64) -> Result!(bool, Label) {
+fn applyForces(jobs: read Executor, w: mut World, first: i32, plan: read TickPlan) -> Result!(
+    bool,
+    Label
+) {
     var batch: ForceBatch = uninit;
     var active: [bool; 48] = uninit;
     var id: i32 = 0i32;
     while id < w.nb {
-        active[id as usize] = id >= first && !freeArc(read w, id, t as f32);
+        var span: read VesselStep = read plan.spans[id as usize];
+        active[id as usize] = id >= first && span.left > 0f64 && !freeArc(
+            read w,
+            id,
+            span.seconds as f32
+        );
         if active[id as usize] {
             batch.fields[id as usize] = forceField(read w, id);
         }

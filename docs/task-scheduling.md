@@ -282,3 +282,16 @@ One diagnostic build calculated the part forces for each body inside its motion 
 For this last test and the two-notification test with polling, the commands, throttle and body count matched the reference at every tick. The checks used courses of 0° and 30° with one and eight workers. The stage times and reported apsides also matched.
 
 Keep the standard scheduler for now. A fixed limit of two notifications increased the time for longer callbacks by 25%. Eight notifications with polling increased CPU time for those callbacks by 25%. Test a policy that increases the number of workers when tasks remain in the queue. Check elapsed time and CPU time for both callback loads. Test force calculation inside body tasks separately. Check contact times and the order of the output vertices before a change to the game.
+
+## Released stages
+
+Use the [two-stage flight](../tests/game/stage_clock.crs) with a circular orbit at a radius of 210 km. For a one-day measurement, request 5,184,000 ticks after separation. Count calls to `advanceBatch` until the requested time elapses. Repeat with a maximum of 599 ticks per call.
+
+| Build | One request | Requests of up to 599 ticks | Difference in lower stage position |
+| --- | --- | --- | --- |
+| `a4102df` | 8,640 batches in 8.99 ms | 8,655 batches in 8.64 ms | 0.62 µm |
+| Independent orbits | 1 batch in 0.010 ms | 8,655 batches in 42.08 ms | 0 µm |
+
+These measurements used the default pool. Each short request starts two orbit tasks and waits for both results. With one worker, the 8,655 batches took 13.53 ms. Use the full interval to the next event when the caller only needs the final state. A caller that needs each intermediate state must include the cost of each task group.
+
+For the preset ascent with one script and one worker, the median time for 7,500 ticks was 43.66 ms at `a4102df`. The world size increased from 39,832 to 50,360 bytes with one orbit per body. A trial with a full copy for each detached body took 55.90 ms. The final test took 40.30 ms. Each task receives the body and its parts. Keep the original part indices for the parent joints. Apply the results in body and part order after the tasks finish.
