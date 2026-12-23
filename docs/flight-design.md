@@ -164,9 +164,50 @@ Keep the original epoch, relative state and full phase data through warp, saves 
 
 Recheck the orbit after a burn, impulse, split, mass transfer or change in the hazard bounds. Do not fit the ship to a nearby ellipse. A new structure can invalidate clearance without changing the orbit. A pure torque can change contact geometry without changing the center trajectory.
 
-### Other systems
+### Solar system experiment
 
-Test a second scale only after the pair works. One candidate gives a planet and its moons a finite range of influence. Outside all such regions the star gives an exact conic. Search the entire path for entry into each moving region. This choice changes transfer windows and removes the usual stellar L4 and L5 dynamics. Reject it for a star and planet that must support those points unless a separate test recovers them.
+**Can the pilot change the cutoff by one flight tick and see a surface crossing change to a flyby?** Use the standalone forecast. Start with one vessel, one star and three planet and moon pairs from `system.md` in the orbital study. Give the client the world, the initial state, the burn and a deadline. The input must permit a flight with no specified destination. Print the body, time, direction and relative state at each crossing. Continue after a flyby until the next event or the deadline.
+
+Use prescribed circular paths for this test. Store the bodies, their parent frames, the paths and the radii in world data. Use one absolute time for all bodies. At a change of origin, subtract the new origin's position and velocity in common nonrotating axes. Include its acceleration in the relative equations. Check that the inertial state stays continuous.
+
+**Trial gravity.** Use the field in `system-proof.md`, section 1. Each pair has a region about its center of mass. Require disjoint regions for this experiment. Reject a world if the bounds on the paths cannot guarantee separation.
+
+| Distance from the center of a pair | Motion during coast |
+| --- | --- |
+| Through 18,000 km | Use the local pair equations above. Use a direct conic inside each body’s inner region until the first boundary. Integrate the remaining motion, including flight near L1 through L5. |
+| 18,000 to 60,000 km | Integrate the gradient of the full transition potential. Include the derivative of the radial weight and the stellar tide correction. |
+| Outside all regions | Follow a stellar conic. Search for entry into every region that the ship can reach. |
+
+Use the same field for prediction, thrust and warp. For the nominal flight, the stellar conic covers 90.56% of the time from ignition to destination exit. This percentage measures flight time. Measure CPU time separately.
+
+**Cost of the trial gravity.** Start from the same home exit state. With point gravity from all seven bodies, the closest distance to the destination center through day 41.256 is 147,482 km. With the trial gravity, the ship enters the 60,000 km region on day 27.271. The trial also removes the isolated stellar L4 and L5 points. Reject this law if the game requires Newtonian transfer windows or those stellar points. Compare with numerical integration of the same trial field to measure solver error.
+
+#### First measurement in Crust
+
+Run `make test-forecast`. The [five coast cases](../tests/forecast/solar.crs) start at home exit. The two paths are the vessel and the destination center about the star. The test stops at the inward crossing. The departure and arrival columns below come from `experiments/system/trip.py` at revision `342fcfe` of the orbital study. Only the coast column gives Crust measurements.
+
+| Cutoff relative to 84 s in 60 Hz ticks | Coast to entry (s) | Result at the second planet |
+| ---: | ---: | --- |
+| −2 | 2,267,115.850495 | Surface crossing |
+| −1 | 2,263,047.161421 | Surface crossing |
+| 0 | 2,259,146.096391 | 280.184 km clearance |
+| +1 | 2,255,409.677327 | 2,152.285 km clearance |
+| +2 | 2,251,835.748088 | 4,532.490 km clearance |
+
+For each case, use the binary64 initial values as exact inputs. Solve Kepler’s equation for the change in eccentric anomaly on each path. Find the inward root at 60,000 km and round the time up to a clock unit. Calculations with 45 and 85 decimal digits gave the same five reference times after rounding. Check the duration within 10 ns and the separation within 1 mm. A single request for 2,450,000 s used 114 to 118 trajectory samples per case.
+
+**Stop condition for event order.** The duration check alone is insufficient. In the +2 case, set an alarm at clock unit 6,755,507,244,262,696 after home exit. The reference entry is at unit 6,755,507,244,262,693 after rounding. With the command line client at revision `bbe7bd1`, use the +2 states, `--stop` and `--alarm 2251835.748087565`. Request 2,450,000 s. The alarm comes first. Insert a request at 2251835.748087564 s. Entry comes first.
+
+At this distance, roundoff in the two stellar positions can exceed the motion in one clock unit. The calculated distance crosses the threshold several times during a steady approach. The deadline changes the initial search interval. Use search intervals fixed to the trajectory epoch and retain unfinished work across requests. Bound the numerical error separately from the clock resolution. Refine uncertain crossings with more precise relative states. If the order remains uncertain, report the interval and stop before it. Require the correct first event for both requests before using this search for warp.
+
+#### Sequence of tests
+
+1. Start at home exit. Check all moving regions, the star, alarms and commands. Exclude a region only if radial bounds or bounds on the swept path prove clearance. Check for a tangent and for two crossings between clear endpoints. Keep the home region eligible for reentry. Ignore the outward crossing already processed. Change the order of the body records and the number of workers. Require the same first event.
+2. At entry, propagate a point mass through the encounter. Search the full interval of each accepted integration step. End the affected path at the first atmosphere or surface limit. For the study, use spherical surfaces without atmospheres. At outward exit, start a new stellar conic from the actual state. Test an unbound exit and a near-parabolic path. The current elliptic solver rejects unbound states.
+3. Start in the 200 km home orbit with 6,000 kg. Set the initial angle to −1.9 radians in the rotating axes of the home pair. Apply 52 kN of prograde tangential thrust with an exhaust speed of 3,000 m/s. Repeat the five cutoffs. Require the five results above. Compare each final crossing with a finer numerical control for the same field. Use trial limits of 1 m and 1 ms. Repeat with an inclined trajectory and a correction during cruise. Check that changing the correction preserves the path before the command.
+4. After the single flight passes, run independent vessel forecasts in Crust tasks. Search for close approaches over the common intervals of completed paths. Report entry and exit without applying impulses. Compare one worker with the default pool. Measure force evaluations, trajectory samples, CPU time and peak storage for 512 vessels. Use different orbit shapes. The shared shape in the study permits a special search.
+
+### Flight between stars
 
 Keep the choice of gravity between stars open. Test a boundary crossing in both directions, a short burn after arrival and a local rendezvous. A change of coordinate origin must preserve relative motion. Exclude relativity and communication delays for this trial.
 
