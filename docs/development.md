@@ -95,6 +95,10 @@ seconds, an event code and a subject number. A flight with no entries
 omits the log. The loader reads an older `APSMIS02` flight with this bit
 clear as a flight with an empty log.
 
+Bit 9 indicates a [maneuver plan](../src/storage/maneuvers.crs). The plan follows the optional flight log and precedes the pilot controls. It contains a 64-bit count and four double precision values for each node. The values give the time since launch in seconds and the prograde, normal and radial components in m/s. The times must increase. A flight with no nodes omits this field.
+
+The [planner](../src/game/maneuvers.crs) starts at the current coast and applies each proposed impulse in the local orbital frame. Each new coast starts at the position of the impulse. The map and the pointer use the same path segments. The game calculates these paths again after a load. The live simulation uses only actual controls.
+
 The last pilot control field contains the [parachute states](../src/sim/recovery.crs)
 in part order. Each parachute uses one byte. The values are 0 for packed,
 1 for open, 2 for armed and 3 for spent. A vehicle without parachutes uses

@@ -1,6 +1,6 @@
 # Apsides player guide
 
-[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [Orbital map](#read-the-orbital-map) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
+[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [Orbital map](#read-the-orbital-map) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
 
 ## Start the demo
 
@@ -87,6 +87,24 @@ A coral ring marked **CA** shows the closest approach for the next pair of coast
 The search covers up to two hours of coast above the atmosphere. The warning distance is at least 25 m. It increases for large vehicles. The clock uses individual physics ticks throughout a close pass. The marker shows the closest approach if both bodies stay on their orbits. Parts can touch before the bodies reach the marker.
 
 Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indicates a collision between released bodies. An impact can change the orbit and spin of each body. **MOUNT FAILED** indicates that a load or an impact broke an attachment. The loose parts can hit the vehicle again immediately.
+
+## Plan a maneuver
+
+1. Above 18 km, press **M**. Click the cyan path to add a node. Drag the numbered center along the path to change the time.
+2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. Drag back to decrease it.
+3. Check the orange dashed path. **IN S** gives the time to the selected node. **DV M/S** gives the magnitude of the velocity change. The final trajectory shows the predicted apsides in kilometers or the time to atmospheric entry.
+4. Click the orange path to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
+5. Click a numbered center or use **Page Up** and **Page Down** to select a node. Press **Delete** to remove it. Click empty space to hide the handles.
+
+| Handle | Direction at the node |
+| --- | --- |
+| P+ / P- | Along the velocity / against the velocity |
+| N+ / N- | Orbit normal / opposite orbit normal |
+| R+ / R- | Outward / inward in the orbital plane, perpendicular to the velocity |
+
+The preview applies each velocity change instantly. You must fly the maneuver yourself. The plan has no effect on the engines or the time multiplier. After a node time passes, the map calculates the remaining path from the actual vehicle state.
+
+The path ends at atmospheric entry or at the map limit. **BLOCKED AT NODE** identifies the first node beyond that point. Edit an earlier node or delete the blocked node. Each flight keeps its own plan in the mission save. Retry clears the plan for that flight.
 
 ## Time warp
 

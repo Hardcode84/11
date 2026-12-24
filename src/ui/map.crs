@@ -10,26 +10,43 @@ fn mapLine(g: mut Canvas, a: Vec, b: Vec, r: f32, c: u32, thick: f32) -> unit {
     }
     line(mut g, a.x as f32, a.y as f32, b.x as f32, b.y as f32, thick, c);
 }
-fn drawApsis(g: mut Canvas, m: read Camera, axis: Vec, alt: f32, mark: Label) -> unit {
+fn drawApsis(
+    g: mut Canvas,
+    m: read Camera,
+    axis: Vec,
+    alt: f32,
+    mark: Label,
+    tint: u32,
+    offset: f32
+) -> unit {
     if alt < 0f32 {
         return;
     }
     var p: Vec = mapPoint(read m, mul(axis, (radius + alt) as f64));
-    oval(mut g, p.x as f32, p.y as f32, 4f32, 4f32, 0f32, amber);
-    text(mut g, p.x as f32 + 8f32, p.y as f32 - 5f32, 1.6f32, amber, mark);
+    oval(mut g, p.x as f32, p.y as f32, 4f32, 4f32, 0f32, tint);
+    text(mut g, p.x as f32 + 8f32, p.y as f32 + offset, 1.6f32, tint, mark);
 }
-fn plotOrbit(g: mut Canvas, m: read Camera, path: read LyraPath, stage: bool) -> Vec {
-    var last: Vec = mapPoint(read m, pathPoint(read path, 0f64));
-    var i: i32 = 1i32;
-    while i <= 720i32 {
-        var next: Vec = mapPoint(read m, pathPoint(read path, i as f64 / 720f64));
-        if !stage {
+const mapSegments: usize = 720usize;
+const liveArc: u32 = 0u32;
+const stageArc: u32 = 1u32;
+const plannedArc: u32 = 2u32;
+fn arcPoint(m: read Camera, path: read LyraPath, stop: f64, i: usize) -> Vec {
+    return mapPoint(read m, pathPoint(read path, stop * (i as f64 / mapSegments as f64)));
+}
+fn plotOrbit(g: mut Canvas, m: read Camera, path: read LyraPath, stop: f64, style: u32) -> Vec {
+    var last: Vec = arcPoint(read m, read path, stop, 0usize);
+    var i: usize = 1usize;
+    while i <= mapSegments {
+        var next: Vec = arcPoint(read m, read path, stop, i);
+        if style == liveArc {
             mapLine(mut g, last, next, radius * m.scale, aqua, 2f32);
-        } else if i % 6i32 < 3i32 {
+        } else if style == stageArc && i % 6usize < 3usize {
             mapLine(mut g, last, next, radius * m.scale, 0x82a1b9u32, 2f32);
+        } else if style == plannedArc && i % 10usize < 6usize {
+            mapLine(mut g, last, next, radius * m.scale, plannedColor, 2.6f32);
         }
         last = next;
-        i = i + 1i32;
+        i = i + 1usize;
     }
     return last;
 }
@@ -41,7 +58,13 @@ fn drawStagePath(g: mut Canvas, m: read Camera, w: read World, id: usize) -> Res
         return err!(bool, Problem)(move e);
     }
     if prediction.visible {
-        var last: Vec = plotOrbit(mut g, read m, read prediction.data.path, true);
+        var last: Vec = plotOrbit(
+            mut g,
+            read m,
+            read prediction.data.path,
+            1f64,
+            stageArc
+        );
         if prediction.data.path.end.kind == airEntry {
             oval(mut g, last.x as f32, last.y as f32, 3f32, 3f32, 0f32, amber);
         }
@@ -61,24 +84,39 @@ fn drawStagePath(g: mut Canvas, m: read Camera, w: read World, id: usize) -> Res
     }
     return ok!(bool, Problem)(true);
 }
-fn drawPath(g: mut Canvas, m: read Camera, path: read LyraPath, o: read Orbit) -> unit {
-    var last: Vec = plotOrbit(mut g, read m, read path, false);
+fn drawPathEnd(
+    g: mut Canvas,
+    m: read Camera,
+    path: read LyraPath,
+    o: read Orbit,
+    last: Vec,
+    tint: u32,
+    offset: f32
+) -> unit {
     if path.end.kind == airEntry {
-        oval(mut g, last.x as f32, last.y as f32, 4f32, 4f32, 0f32, amber);
+        oval(mut g, last.x as f32, last.y as f32, 4f32, 4f32, 0f32, tint);
         text(
             mut g,
             last.x as f32 + 8f32,
-            last.y as f32 - 5f32,
+            last.y as f32 + offset,
             1.6f32,
-            amber,
+            tint,
             caption("AIR")
         );
     }
     if path.end.kind == noChange || (path.end.kind == airEntry && path.outward) {
-        drawApsis(mut g, read m, mul(o.axis, -1f64), o.apo, caption("AP"));
+        drawApsis(
+            mut g,
+            read m,
+            mul(o.axis, -1f64),
+            o.apo,
+            caption("AP"),
+            tint,
+            offset
+        );
     }
     if path.end.kind == noChange || (path.end.kind == mapExtent && !path.outward) {
-        drawApsis(mut g, read m, o.axis, o.peri, caption("PE"));
+        drawApsis(mut g, read m, o.axis, o.peri, caption("PE"), tint, offset);
     }
 }
 fn drawCraft(g: mut Canvas, w: read World, m: read Camera) -> unit {
@@ -122,6 +160,11 @@ fn mapCamera(b: read Body, o: read Orbit, view: read ViewState) -> Camera {
     var scale: f32 = 272f32 * view.mapZoom / far;
     return camera(640f32, 400f32, scale, view.mapYaw, view.mapPitch, 0f32);
 }
+fn editCamera(game: read Game, view: read ViewState) -> Camera {
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var o: Orbit = elements(read b);
+    return mapCamera(read b, read o, read view);
+}
 fn chart(
     g: mut Canvas,
     layer: usize,
@@ -151,7 +194,22 @@ fn chart(
         var body: read Body = atRead!(Body)(read w.bodies, i as usize);
         if i == 0i32 {
             if prediction.visible {
-                drawPath(mut g, read m, read prediction.data.path, read o);
+                var last: Vec = plotOrbit(
+                    mut g,
+                    read m,
+                    read prediction.data.path,
+                    1f64,
+                    liveArc
+                );
+                drawPathEnd(
+                    mut g,
+                    read m,
+                    read prediction.data.path,
+                    read o,
+                    last,
+                    amber,
+                    -5f32
+                );
             }
             if hasApproach(read w) {
                 drawApproach(mut g, read m, read w.watch.pass);

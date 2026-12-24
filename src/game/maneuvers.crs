@@ -1,0 +1,159 @@
+// The epoch is in flight seconds. The components are prograde, normal and radial out in m/s.
+record ImpulseNode {
+    epoch: f64;
+    delta: Vec;
+}
+record NodePlan {
+    count: usize;
+    items: Table!(ImpulseNode);
+}
+fn emptyNodes() -> NodePlan {
+    return make NodePlan {
+        count: 0usize,
+        items: emptyTable!(ImpulseNode)()
+    };
+}
+fn copyNodes(nodes: read NodePlan) -> NodePlan {
+    return make NodePlan {
+        count: nodes.count,
+        items: copyTable!(ImpulseNode)(read nodes.items)
+    };
+}
+fn nodeAt(nodes: read NodePlan, index: usize) -> ImpulseNode {
+    return tableValue!(ImpulseNode)(read nodes.items, index);
+}
+fn fitsEpoch(nodes: read NodePlan, index: usize, after: usize, epoch: f64, now: f64) -> bool {
+    return epoch > now && (
+        index == 0usize || nodeAt(read nodes, index - 1usize).epoch < epoch
+    ) && (after >= nodes.count || epoch < nodeAt(read nodes, after).epoch);
+}
+fn insertNode(nodes: mut NodePlan, index: usize, epoch: f64, now: f64) -> Result!(bool, Label) {
+    if !fitsEpoch(read nodes, index, index, epoch, now) {
+        return err!(bool, Label)(caption("CHOOSE A FUTURE POINT"));
+    }
+    let value(space) = growTable!(ImpulseNode)(mut nodes.items, nodes.count + 1usize) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    var i: usize = nodes.count;
+    while i > index {
+        var item: ImpulseNode = nodeAt(read nodes, i - 1usize);
+        putValue!(ImpulseNode)(mut nodes.items, i, item);
+        i = i - 1usize;
+    }
+    putValue!(ImpulseNode)(
+        mut nodes.items,
+        index,
+        make ImpulseNode {
+            epoch: epoch,
+            delta: zero()
+        }
+    );
+    nodes.count = nodes.count + 1usize;
+    return ok!(bool, Label)(true);
+}
+fn eraseNode(nodes: mut NodePlan, index: usize) -> unit {
+    nodes.count = nodes.count - 1usize;
+    while index < nodes.count {
+        var item: ImpulseNode = nodeAt(read nodes, index + 1usize);
+        putValue!(ImpulseNode)(mut nodes.items, index, item);
+        index = index + 1usize;
+    }
+}
+fn flightSeconds(w: read World) -> f64 {
+    return w.ticks as f64 / tickRate as f64;
+}
+fn pathSeconds(path: read LyraPath, f: f64) -> f64 {
+    var a: read Conic = read path.arc;
+    var x: f64 = path.origin + path.sweep * f;
+    return (
+        conicTime(read a, x, conicTerms(a.alpha, x)) - conicTime(
+            read a,
+            path.origin,
+            conicTerms(a.alpha, path.origin)
+        )
+    ) * a.radius / a.speed;
+}
+fn pathFraction(path: read LyraPath, dt: f64, span: f64) -> f64 {
+    if dt >= span {
+        if path.end.kind != noChange {
+            return -1f64;
+        }
+        dt = dt - (ceiling(dt / span) - 1f64) * span;
+    }
+    var a: read Conic = read path.arc;
+    var offset: f64 = conicTime(read a, path.origin, conicTerms(a.alpha, path.origin));
+    var root: ConicRoot = conicRoot(
+        read a,
+        path.origin + path.sweep,
+        offset + dt * a.speed / a.radius
+    );
+    return (root.anomaly - path.origin) / path.sweep;
+}
+record PlanLeg {
+    path: LyraPath;
+    start: f64;
+    index: usize;
+    fraction: f64;
+    next: bool;
+    stop: f64;
+}
+fn planLeg(nodes: read NodePlan, path: read LyraPath, start: f64, index: usize) -> PlanLeg {
+    while index < nodes.count && nodeAt(read nodes, index).epoch <= start {
+        index = index + 1usize;
+    }
+    var f: f64 = -1f64;
+    var stop: f64 = 1f64;
+    if index < nodes.count {
+        var dt: f64 = nodeAt(read nodes, index).epoch - start;
+        var span: f64 = pathSeconds(read path, 1f64);
+        f = pathFraction(read path, dt, span);
+        if dt < span {
+            stop = f;
+        }
+    }
+    return make PlanLeg {
+        path: path,
+        start: start,
+        index: index,
+        fraction: greater64(0f64, f),
+        next: f >= 0f64,
+        stop: stop
+    };
+}
+fn impulseState(leg: read PlanLeg, delta: Vec) -> Result!(State, Label) {
+    var path: read LyraPath = read leg.path;
+    var x: f64 = path.origin + path.sweep * leg.fraction;
+    var s: State = stateAtTerms(read path.arc, conicTerms(path.arc.alpha, x));
+    var h: Vec = wedge(s.pos, s.vel);
+    if mag(h) <= 1e-12f64 * mag(s.pos) * mag(s.vel) {
+        return err!(State, Label)(caption("NO ORBIT PLANE"));
+    }
+    var p: Vec = normal(s.vel);
+    var n: Vec = normal(h);
+    var r: Vec = wedge(p, n);
+    s.vel = add(
+        s.vel,
+        add(mul(p, delta.x), add(mul(n, delta.y), mul(r, delta.z)))
+    );
+    return ok!(State, Label)(s);
+}
+fn afterNode(nodes: read NodePlan, leg: read PlanLeg) -> Result!(PlanLeg, Label) {
+    var node: ImpulseNode = nodeAt(read nodes, leg.index);
+    let value(s) = impulseState(read leg, node.delta) else error(e) {
+        return err!(PlanLeg, Label)(move e);
+    }
+    var arc: Conic = conic(mu(), instant(0u64), s);
+    let value(projection) = vacuumPath(read arc, 0f64, arc.radius, arc.radial > 0f64) else error(
+        e
+    ) {
+        return err!(PlanLeg, Label)(encounterError(read e));
+    }
+    if !projection.visible {
+        return err!(PlanLeg, Label)(projection.data.status);
+    }
+    return ok!(PlanLeg, Label)(
+        planLeg(read nodes, read projection.data.path, node.epoch, leg.index + 1usize)
+    );
+}

@@ -1,0 +1,206 @@
+fn firstPlanLeg(game: read Game) -> PlanLeg {
+    let value(leg) = startLeg(read game) else error(e) {
+        logController(read e);
+        trap;
+    }
+    return leg;
+}
+fn nextPlanLeg(game: read Game, leg: read PlanLeg) -> PlanLeg {
+    expect(leg.next, "Reach the planned impulse");
+    let value(next) = afterNode(read game.mission.current.nodes, read leg) else error(e) {
+        logController(read e);
+        trap;
+    }
+    return next;
+}
+fn checkNodeHandles(jobs: read Executor, game: mut Game, view: mut ViewState, p: Vec) -> unit {
+    var handle: usize = firstArrow;
+    var change: Vec = zero();
+    while handle < arrowEnd {
+        var q: Vec = arrowPoint(p, handle);
+        clickAt(read jobs, mut game, mut view, q.x as f32, q.y as f32);
+        expect(view.tool.handle == handle, "Select the displayed maneuver handle");
+        var target: Vec = add(q, mul(arrowDirection(handle), 25f64));
+        var h: InputState = newInput();
+        h.mx = target.x as f32;
+        h.my = target.y as f32;
+        dragNode(mut game, mut view, read h);
+        change = add(change, mul(arrowAxis(handle), 25f64));
+        expect(
+            mag(
+                sub(nodeAt(read game.mission.current.nodes, 0usize).delta, change)
+            ) < 0.001f64,
+            "Apply a signed change along the selected axis"
+        );
+        handle = handle + 1usize;
+    }
+}
+fn checkNodeSave(jobs: read Executor, game: mut Game) -> unit {
+    var nodes: NodePlan = copyNodes(read game.mission.current.nodes);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inOrbit, false));
+    eraseNode(mut game.mission.current.nodes, 0usize);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(game.mission.current.nodes.count == 2usize, "Restore both planned impulses");
+    var i: usize = 0usize;
+    while i < nodes.count {
+        var a: ImpulseNode = nodeAt(read nodes, i);
+        var b: ImpulseNode = nodeAt(read game.mission.current.nodes, i);
+        expect(
+            a.epoch == b.epoch && mag(sub(a.delta, b.delta)) == 0f64,
+            "Restore the epoch and local delta-v exactly"
+        );
+        i = i + 1usize;
+    }
+}
+fn checkNodeChain(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var m: Camera = editCamera(read game, read view);
+    var leg: PlanLeg = firstPlanLeg(read game);
+    var p: Vec = mapPoint(read m, pathPoint(read leg.path, leg.fraction));
+    clickAt(read jobs, mut game, mut view, p.x as f32 + 52f32, p.y as f32);
+    var h: InputState = newInput();
+    h.mx = p.x as f32 + 127f32;
+    h.my = p.y as f32;
+    dragNode(mut game, mut view, read h);
+    checkNodeAxes(read leg);
+    var transfer: PlanLeg = nextPlanLeg(read game, read leg);
+    var o: Orbit = stateElements(transfer.path.arc.initial);
+    var a: read Conic = read leg.path.arc;
+    var originTime: f64 = conicTime(
+        read a,
+        leg.path.origin,
+        conicTerms(a.alpha, leg.path.origin)
+    );
+    var dt: f64 = nodeAt(read game.mission.current.nodes, 0usize).epoch - leg.start;
+    var arrival: State = universalSample(read a, originTime + dt * a.speed / a.radius);
+    var speedAfter: f64 = mag(arrival.vel) + 75f64;
+    var diameter: f64 = 2f64 / (2f64 / mag(arrival.pos) - sq(speedAfter) / mu());
+    expect(
+        o.apo > 40000f32 && near(
+            o.apo as f64 + o.peri as f64 + 2f64 * worldRadius,
+            diameter,
+            0.2f64
+        ),
+        "Prograde raises the opposite apsis by the predicted change in orbital energy"
+    );
+    var q: Vec = mapPoint(read m, pathPoint(read transfer.path, 0.5f64));
+    clickAt(read jobs, mut game, mut view, q.x as f32, q.y as f32);
+    expect(
+        view.tool.selected == 2usize && game.mission.current.nodes.count == 2usize,
+        "Add a second node on the transfer"
+    );
+    var second: PlanLeg = nextPlanLeg(read game, read leg);
+    var finalLeg: PlanLeg = nextPlanLeg(read game, read second);
+    expect(
+        mag(
+            sub(
+                finalLeg.path.arc.initial.pos,
+                pathPoint(read transfer.path, 0.5f64)
+            )
+        ) < 1f64,
+        "Start the next leg at the selected point on the transfer"
+    );
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    handleKey(read jobs, mut game, mut view, read h, keyPageUp);
+    clickAt(read jobs, mut game, mut view, p.x as f32 - 52f32, p.y as f32);
+    h.mx = p.x as f32 - 227f32;
+    dragNode(mut game, mut view, read h);
+    var entry: PlanLeg = nextPlanLeg(read game, read leg);
+    expect(
+        !entry.next && entry.path.end.kind == airEntry && entry.index == 1usize,
+        "Stop before an unreachable second node"
+    );
+    expect(
+        near(
+            mag(pathPoint(read entry.path, 1f64)),
+            (radius + airTop) as f64,
+            1e-5f64
+        ),
+        "End the preview on the atmosphere"
+    );
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    checkPlanMarker(read lists, read m, read h, read entry.path);
+}
+fn checkManeuvers(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    separateInOrbit(read jobs, mut game, 210000f64);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    var m: Camera = editCamera(read game, read view);
+    var base: LyraPath = predictedPath(read game.w);
+    var before: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    var p: Vec = mapPoint(read m, pathPoint(read base, 0.25f64));
+    clickAt(read jobs, mut game, mut view, p.x as f32, p.y as f32);
+    expect(
+        game.mission.current.nodes.count == 1usize && view.tool.handle == timeHandle,
+        "Add an impulse to the vacuum path"
+    );
+    var next: Vec = mapPoint(read m, pathPoint(read base, 0.35f64));
+    h.mx = next.x as f32;
+    h.my = next.y as f32;
+    dragNode(mut game, mut view, read h);
+    var leg: PlanLeg = firstPlanLeg(read game);
+    expect(
+        near(leg.fraction, 0.35f64, 1e-6f64),
+        "Drag along the incoming orbit with a nonzero anomaly origin"
+    );
+    checkNodeHandles(read jobs, mut game, mut view, next);
+    checkNodeChain(read jobs, mut game, mut view);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    expect(
+        mag(sub(before.pos, b.pos)) == 0f64 && mag(sub(before.vel, b.vel)) == 0f64 && before.mass == b.mass,
+        "Plan without moving the live vehicle or spending fuel"
+    );
+    drop b;
+    checkNodeSave(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actPause));
+    handleKey(read jobs, mut game, mut view, read h, keyDelete);
+    expect(
+        game.mission.current.nodes.count == 1usize && firstPlanLeg(read game).next,
+        "Remove a node and rebase its successor on the actual orbit"
+    );
+}
+fn checkNodeAxes(leg: read PlanLeg) -> unit {
+    let value(base) = impulseState(read leg, zero()) else error(e) {
+        logController(read e);
+        trap;
+    }
+    let value(adjusted) = impulseState(read leg, vec(5f64, -12f64, 27f64)) else error(e) {
+        logController(read e);
+        trap;
+    }
+    var delta: Vec = sub(adjusted.vel, base.vel);
+    var motion: Vec = normal(base.vel);
+    var pole: Vec = normal(wedge(base.pos, base.vel));
+    var outward: Vec = normal(sub(base.pos, mul(motion, inner(motion, base.pos))));
+    expect(
+        near(inner(delta, motion), 5f64, 1e-8f64) && near(
+            inner(delta, pole),
+            -12f64,
+            1e-8f64
+        ) && near(inner(delta, outward), 27f64, 1e-8f64),
+        "Resolve the impulse in the arrival frame"
+    );
+}
+fn checkPlanMarker(
+    lists: read DrawLists,
+    m: read Camera,
+    h: read InputState,
+    path: read LyraPath
+) -> unit {
+    var p: Vec = mapPoint(read m, pathPoint(read path, 1f64));
+    var x: f32 = clipX(h.area, centered(), p.x as f32);
+    var y: f32 = clipY(h.area, centered(), p.y as f32);
+    var i: usize = 0usize;
+    while i < layerVertices(read lists, lists.count - 2usize) {
+        var v: Vertex = layerVertex(read lists, lists.count - 2usize, i);
+        if v.color == plannedColor && v.x == x && v.y == y {
+            return;
+        }
+        i = i + 1usize;
+    }
+    expect(false, "Mark predicted atmospheric entry at the projected position");
+}
