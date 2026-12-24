@@ -103,6 +103,8 @@ A handler for step K reads the state at the end of step K − 1. Its controls ap
 
 On the pad, in flight or on the map, click a script row or press its number key (**1** to **8**). You can do this while paused. Move the pointer over a row to see the file path. **Off** stops callbacks. The script keeps its global data and its original tick schedule. When you switch it on again, the game skips missed calls and events.
 
+[Docking](player-guide.md#dock-two-vehicles) switches off the scripts on both vehicles. Each script keeps its data and receives no callbacks while the ports are locked. After release, select each vehicle and use the number keys to enable its scripts.
+
 Press **G** during flight to switch all active scripts off. If all scripts are off, **G** switches on all available scripts. Steering, throttle changes, SAS selection and manual staging in flight switch off all active scripts and clear the steering target.
 
 The game records each empty fuel source during the physics step. A tank can become empty while a second tank still supplies the same engine. Two motors that run out of fuel together cause two events. Released parts cannot cause new events.

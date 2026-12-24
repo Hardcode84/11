@@ -8,7 +8,7 @@ The [flight and mission requirements](flight-requirements.md) describe proposed 
 
 The [vehicle design](vehicle-physics.md) specifies the equations. Flight has three translation axes and three rotation axes. Each connected set of parts has one rigid body and a fixed attachment tree. The solver uses the full inertia tensor. It advances the attitude with quaternion rotations and keeps angular momentum in inertial axes during each step. The solver calculates the forces and moments at each mount. Each part sets separate [mount limits](parts.md#mount-limits) for continuous loads and impacts.
 
-The active step is 1/60 s. Fuel depletion, ground contact and collisions between bodies can divide a step. At separation, each new center gets the local rigid velocity. The ejectors apply opposite impulses at a common point. [Collisions between bodies](flight-design.md#collisions-between-bodies) can break mounts on the main vehicle and on released stages. [Ground contact](flight-design.md#ground-contact-and-relaunch) applies an impulse at rigid contact. The support forces include the loads on the [landing legs](../src/sim/legs.crs). A vehicle at rest can lift off again. A moving stage can hit a vehicle at rest. The demo has no docking, hinges or braces.
+The active step is 1/60 s. Fuel depletion, ground contact and collisions between bodies can divide a step. At separation, each new center gets the local rigid velocity. The ejectors apply opposite impulses at a common point. [Collisions between bodies](flight-design.md#collisions-between-bodies) can break mounts on the main vehicle and on released stages. [Ground contact](flight-design.md#ground-contact-and-relaunch) applies an impulse at rigid contact. The support forces include the loads on the [landing legs](../src/sim/legs.crs). A vehicle at rest can lift off again. A moving stage can hit a vehicle at rest. [Docking](#docking) joins two vehicles in orbit. The demo has no hinges or braces.
 
 Lyra has a radius of 180 km and a surface acceleration of 8 m/s². The atmosphere is stationary. During a coast above the atmosphere, the flight clock and map use the [same orbit](flight-design.md#persistent-coasts-and-the-flight-clock). Each stage keeps its own position and velocity at the start of its coast. At atmospheric entry the solver divides the step at the crossing. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
 
@@ -98,6 +98,8 @@ Bit 9 indicates a [maneuver plan](../src/storage/maneuvers.crs). The plan follow
 
 Bit 10 indicates that the pilot armed RCS. Bit 11 indicates a [flight target](../src/game/targeting.crs). The target launch ID and the relative speed display flag follow the phase field. The loader rejects a missing target and a reference to the same launch. Rebuild the relative state from both vehicles after a change of focus or a load. Update the relative state after all vehicles finish the same batch. This gives each controller the same sample time for both vehicles.
 
+Bit 12 indicates a docking state. When this bit is set, a 32-bit unsigned integer follows the target data. The value 1 means armed. The value 2 means locked. Both vehicles must have a port and be above the atmosphere. For a lock, the loader checks the two target IDs, the port geometry, the angular velocities and the velocity at the same point on both bodies.
+
 The [planner](../src/game/maneuvers.crs) uses a coast to the node time to calculate the three local axes. It converts the requested velocity change to a fixed direction in the planet frame. The map, the pointer and script queries use the same path segments. The game calculates these paths again after a load.
 
 The [burn prediction](../src/game/burn_prediction.crs) uses a point mass. It assumes correct alignment, a common throttle and no staging. For each engine, divide the mass of its connected fuel by its full mass flow. This gives the time to an empty supply at full power. Keep the sum of the equivalent full power times across nodes. At each empty supply, remove the thrust and flow of that engine.
@@ -140,6 +142,18 @@ Use the private SDL preference file for local saves only. The file contains scri
 The [save tests](../tests/game/checkpoint.crs) compare a restored ascent with an uninterrupted ascent. They also check that the current flight can continue after a load fails in the last script snapshot.
 
 The [mission replay](../tests/game/mission.crs) parks a rover, launches a rocket, changes focus during ascent and checks the orbit after a coast and a second drive. It also checks the pad interlock, map selection, controller deadlines, retry and flight removal.
+
+### Docking
+
+Each vehicle has at most one nose port. The [capture check](../src/sim/docking.crs) uses the position, velocity, normal and angular velocity of each port face. Include the motion of the mount. Apply the [capture limits](player-guide.md#dock-two-vehicles) after the contact step. Reject a separation speed above 0.005 m/s. Process the vehicles in launch order. Only the selected target can accept an armed port.
+
+Each flight keeps its own parts, joints, debris and controller state. A [rigid constraint](../src/sim/dock_motion.crs) joins the two main bodies. Keep the relative pose at capture. Each physical step first applies the forces and contacts to the two flights. Then use their combined linear and angular momentum to calculate the motion of the pair. Include the parallel-axis terms for both bodies. Apply the same rotation to both poses and the line between their centers. The constraint transmits motion between the bodies. Each structural solver calculates the loads within one vehicle.
+
+For a [transfer](../src/game/docking.crs), limit the mass by the supply and the free capacity of the receiver. Calculate the new mass properties of both bodies. Preserve the position and velocity of the combined mass center and the total angular momentum. For release, apply opposite impulses at the midpoint between the port faces.
+
+For a local vacuum step with RCS on and the main engines off, apply half of the impulse from the forces other than gravity before the orbital step. Apply the other half after the step. This keeps the gravity calculation consistent with that of a target in free flight.
+
+The [docking test](../tests/game/docking.crs) launches two Tandems. It uses RCS to approach, checks capture without a collision, moves the pair, transfers both propellants and loads a saved lock. It then changes focus, releases the ports and checks the separation speed.
 
 ## Task execution
 

@@ -1,6 +1,6 @@
 # Apsides player guide
 
-[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [RCS](#use-the-reaction-control-system) · [Orbital map](#read-the-orbital-map) · [Rendezvous](#rendezvous) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
+[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [RCS](#use-the-reaction-control-system) · [Orbital map](#read-the-orbital-map) · [Rendezvous](#rendezvous) · [Docking](#dock-two-vehicles) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
 
 ## Start the demo
 
@@ -99,6 +99,26 @@ Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indi
 
 The estimate covers up to two hours. Both vehicles must be above the atmosphere. The calculation includes your planned burns and assumes the target coasts. It stops at atmospheric entry or the map limit. If a node blocks the plan, correct or delete that node. Check the estimate again after either vehicle changes course.
 
+## Dock two vehicles
+
+1. Launch two **Tandem** vehicles and complete a [rendezvous](#rendezvous) above 18 km. Each vehicle has RCS and one **DOCKING PORT** on top of the command pod. For a custom design, keep the top of the pod free for the port. Install parachutes on the sides.
+2. Select 1× with **/**. Press **X** to cut the throttle. Select the other vehicle with **Y**. Press **O** to point the nose at it. Use **[** or **]** to switch vehicles. Do the same on the second vehicle. Wait until both noses point at each other.
+3. Press **C** on one vehicle to arm its port. The panel now measures the distance and speed between the port faces. Positive **CLOSING M/S** means the ports move closer.
+4. Switch on RCS with **R**. Use **J** and **L** to bring **RIGHT M** to zero. Use **I** and **K** to bring **UP M** to zero. Apply short pulses of **H** to approach and **N** to brake. Keep **PORT M/S** below 0.25 m/s.
+5. Check for **DOCKED**. If the ports miss, use **N** to move back. Align the ports again. Press **C** to cancel an approach.
+
+The ports lock automatically at a gap of 2.5 to 14 cm. The maximum lateral error at each port is 8 cm. The maximum angle is 4°. The maximum relative rotation rate is 0.05 rad/s. Both throttles must be at zero and all boosters must be off. A fast or incorrect approach can damage both vehicles.
+
+### Operate a docked pair
+
+The selected vehicle controls the pair. Use manual controls and physical time warp. When you switch vehicles, the game cuts the throttle and releases the hold on the vehicle you leave. The two flights keep their launch numbers. You can save the mission with the ports locked.
+
+* Press **Enter** or select **TAKE FUEL** to take up to 100 kg of liquid fuel from the other vehicle.
+* Press **Backspace** or select **TAKE MONO** to take up to 10 kg of monopropellant. Each transfer stops when the supply is empty or the tanks are full. Switch vehicles to reverse the transfer.
+* Cut thrust with **X**. Press **C** to undock. The ports push the vehicles apart at 0.20 m/s. They stay disarmed until you press **C** again. Atmospheric entry or loss of a port also releases the pair.
+
+Docking switches off the flight scripts on both vehicles. After release, use the number keys to start the scripts you need. Undock before you change targets, activate a stage, retry a launch or discard a flight.
+
 ## Plan a maneuver
 
 1. Above 18 km, press **M**. Move the pointer near the cyan path. A circled plus shows where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
@@ -171,6 +191,9 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Y | Select the next target or clear the last target. |
 | V | Switch the speed display, velocity ring and prograde and retrograde holds between orbital and target-relative velocity. |
 | O | Point at the target. Press again to release the hold. |
+| C | Arm or disarm the docking port. After capture, release the other vehicle. |
+| Enter while docked | Take up to 100 kg of liquid fuel. |
+| Backspace while docked | Take up to 10 kg of monopropellant. |
 | R or the RCS button | Arm or disarm the reaction control system (RCS). |
 | H or N | Move forward or backward along the vehicle axis. |
 | J or L | Move left or right. |
@@ -458,7 +481,7 @@ In the assembly bay, press **S** or click **Save**. Type a name and press **Ente
 
 Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** and **Page Down** to select a design. Check the model, part count, mass and script count. Press **Enter** to load it or **Esc** to keep the current design. Press **U** after a load to restore the previous design.
 
-The **Stock** rows include **Rocket**, **Rover** and **Surveyor** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
+The **Stock** rows include **Rocket**, **Rover**, **Surveyor** and **Tandem** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
 
 The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 

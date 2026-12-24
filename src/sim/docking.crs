@@ -1,0 +1,112 @@
+const portIdle: u32 = 0u32;
+const portArmed: u32 = 1u32;
+const portLocked: u32 = 2u32;
+const evDocked: u32 = 37u32;
+const evUndocked: u32 = 38u32;
+const evPortLost: u32 = 39u32;
+const evTransfer: u32 = 40u32;
+
+record PortFace {
+    state: State;
+    normalAxis: Vec;
+    spin: Vec;
+}
+record PortGap {
+    delta: State;
+    axial: f64;
+    lateral: f64;
+    angle: f64;
+    rotationRate: f64;
+}
+fn portFace(w: read World) -> PortFace {
+    var p: read Part = atRead!(Part)(read w.parts, w.port as usize);
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var axis: Vec = partUp(read p);
+    var arm: Vec = add(sub(partCenter(read p), b.center), mul(axis, p.half));
+    var at: Vec = add(b.pos, global(read b.pose, arm));
+    var velocity: Vec = add(
+        pointVelocity(read b, at),
+        global(read b.pose, surfaceVibration(read p, read b, arm))
+    );
+    return make PortFace {
+        state: motionState(at, velocity),
+        normalAxis: global(read b.pose, axis),
+        spin: global(read b.pose, add(b.spin, p.vibration.turn))
+    };
+}
+fn portGap(a: read World, b: read World) -> PortGap {
+    var first: PortFace = portFace(read a);
+    var second: PortFace = portFace(read b);
+    var delta: State = relativeState(first.state, second.state);
+    var axis: Vec = first.normalAxis;
+    var depth: f64 = inner(delta.pos, axis);
+    return make PortGap {
+        delta: delta,
+        axial: depth,
+        lateral: mag(sub(delta.pos, mul(axis, depth))),
+        angle: atan2_64(
+            mag(wedge(axis, second.normalAxis)),
+            -inner(axis, second.normalAxis)
+        ) * 360f64 / fullCircle,
+        rotationRate: mag(sub(first.spin, second.spin))
+    };
+}
+fn dockOrbit(w: read World) -> bool {
+    return w.port >= 0i32 && !w.crashed && w.phase == flying && mag(
+        atRead!(Body)(read w.bodies, 0usize).pos
+    ) > (radius + airTop) as f64;
+}
+fn captureSafe(gap: read PortGap) -> bool {
+    return gap.angle <= 4f64 && gap.lateral <= 0.08f64 && mag(gap.delta.vel) <= 0.25f64 && gap.rotationRate <= 0.05f64;
+}
+fn canCapture(a: read World, b: read World) -> bool {
+    if !dockOrbit(read a) || !dockOrbit(read b) || boostersBurning(read a) || boostersBurning(
+        read b
+    ) || a.throttle > 0f32 || b.throttle > 0f32 {
+        return false;
+    }
+    var gap: PortGap = portGap(read a, read b);
+    if gap.axial < 0.025f64 || gap.axial > 0.14f64 || !captureSafe(read gap) || closingSpeed(
+        gap.delta
+    ) < -0.005f64 {
+        return false;
+    }
+    var other: PortGap = portGap(read b, read a);
+    return other.axial >= 0.025f64 && other.lateral <= 0.08f64;
+}
+fn invalidateDockPath(w: mut World) -> unit {
+    w.watch.through = 0u64;
+    atMut!(Body)(mut w.bodies, 0usize).track.mode = localMotion;
+}
+fn releasePort(w: mut World, kind: u32) -> unit {
+    w.dock = portIdle;
+    invalidateDockPath(mut w);
+    announce(mut w, kind);
+}
+fn separatePorts(a: mut World, b: mut World) -> unit {
+    var x: PortFace = portFace(read a);
+    var y: PortFace = portFace(read b);
+    var coupling: Vec = mul(add(x.state.pos, y.state.pos), 0.5f64);
+    var first: mut Body = atMut!(Body)(mut a.bodies, 0usize);
+    var second: mut Body = atMut!(Body)(mut b.bodies, 0usize);
+    var kick: Vec = mul(
+        normal(sub(x.normalAxis, y.normalAxis)),
+        0.2f64 / (1f64 / first.mass + 1f64 / second.mass)
+    );
+    var siteA: Vec = add(
+        first.center,
+        local(read first.pose, sub(coupling, first.pos))
+    );
+    var siteB: Vec = add(
+        second.center,
+        local(read second.pose, sub(coupling, second.pos))
+    );
+    var ja: Vec = local(read first.pose, mul(kick, -1f64));
+    impulse(mut first, siteA, ja);
+    var jb: Vec = local(read second.pose, kick);
+    impulse(mut second, siteB, jb);
+    drop first;
+    drop second;
+    releasePort(mut a, evUndocked);
+    releasePort(mut b, evUndocked);
+}

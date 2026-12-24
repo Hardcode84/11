@@ -112,6 +112,8 @@ For a wheel, measure `dropM` to the bottom of the tire with no load. Include the
 
 For a command pod, set `p.features = commandModule`. Select the pod to replace the first row. For a parachute, use `recovery`. This permits one mount on top of the pod and symmetric groups on the sides of cylinders. Each copy has its own stage action. For fins, use `sideMount | stabilizer`. Use each of these configurations separately. See [the stock definitions](../parts/stock/vehicle.crs) and [the example parts](../parts/custom/expedition.crs).
 
+For a docking port, set `p.features = dockingPort` and `p.mesh = portMesh`. Use the top socket of the command pod. The outer end of the part is the contact face. See `stock.port` in [the stock definitions](../parts/stock/vehicle.crs).
+
 Set `p.mesh` after the other operations to select a model. The other models are `barrelMesh`, `stripedMesh`, `bellMesh`, `capsuleMesh`, `collarMesh`, `boosterMesh`, `canopyMesh`, `finMesh`, `bracketMesh`, `coneMesh` and `flushMesh`. Use the last two models only with `noseCone`. The game scales the model to the specified height and radius. Use `p.paint` to set the body color of a barrel, striped tank or nose cone. Use a 24-bit RGB value.
 
 | Quantity | Permitted range |

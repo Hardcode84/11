@@ -1,0 +1,98 @@
+record JointMomentum {
+    barycenter: State;
+    angular: Vec;
+}
+fn bodyMoment(b: read Body) -> Vec {
+    return global(read b.pose, global(read b.inertia, b.spin));
+}
+fn jointMomentum(a: read Body, b: read Body) -> JointMomentum {
+    var ratio: f64 = b.mass / (a.mass + b.mass);
+    var arm: Vec = sub(b.pos, a.pos);
+    var dv: Vec = sub(b.vel, a.vel);
+    var barycenter: State = motionState(
+        add(a.pos, mul(arm, ratio)),
+        add(a.vel, mul(dv, ratio))
+    );
+    var orbital: Vec = mul(wedge(arm, dv), a.mass * ratio);
+    return make JointMomentum {
+        barycenter: barycenter,
+        angular: add(orbital, add(bodyMoment(read a), bodyMoment(read b)))
+    };
+}
+fn bodyTensor(b: read Body) -> Axes {
+    var basis: Axes = identity();
+    var transposed: Axes = relative(read b.pose, read basis);
+    var localI: Axes = compose(read b.inertia, read transposed);
+    return compose(read b.pose, read localI);
+}
+fn jointSpin(a: read Body, b: read Body, arm: Vec, angular: Vec) -> Vec {
+    var x: Axes = bodyTensor(read a);
+    var y: Axes = bodyTensor(read b);
+    var total: Axes = axes(add(x.x, y.x), add(x.y, y.y), add(x.z, y.z));
+    parallelAxis(mut total, arm, a.mass * b.mass / (a.mass + b.mass));
+    var inv: Axes = inverse(read total);
+    return global(read inv, angular);
+}
+fn rigidMember(b: mut Body, barycenter: State, offset: Vec, omega: Vec) -> unit {
+    b.pos = add(barycenter.pos, offset);
+    b.vel = add(barycenter.vel, wedge(omega, offset));
+    b.spin = local(read b.pose, omega);
+    b.track.mode = localMotion;
+}
+fn rigidPair(a: mut Body, b: mut Body, arm: Vec, totals: JointMomentum) -> unit {
+    var omega: Vec = jointSpin(read a, read b, arm, totals.angular);
+    var offset: Vec = mul(arm, -b.mass / (a.mass + b.mass));
+    rigidMember(mut a, totals.barycenter, offset, omega);
+    rigidMember(mut b, totals.barycenter, add(offset, arm), omega);
+}
+record DockPose {
+    pose: Axes;
+    origin: Vec;
+    omega: Vec;
+}
+fn dockPose(w: read World) -> DockPose {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    return make DockPose {
+        pose: b.pose,
+        origin: sub(b.pos, global(read b.pose, b.center)),
+        omega: global(read b.pose, b.spin)
+    };
+}
+fn continueLock(a: mut Body, b: mut Body, x: read DockPose, y: read DockPose) -> unit {
+    var totals: JointMomentum = jointMomentum(read a, read b);
+    var delta: Vec = sub(y.origin, x.origin);
+    var arm: Vec = add(
+        delta,
+        sub(global(read y.pose, b.center), global(read x.pose, a.center))
+    );
+    a.pose = x.pose;
+    b.pose = y.pose;
+    var next: Vec = jointSpin(read a, read b, arm, totals.angular);
+    var avg: Vec = mul(add(next, x.omega), 0.5f64);
+    var dt: f64 = 1f64 / tickRate as f64;
+    a.pose = orient(read x.pose, deltaRotation(local(read x.pose, avg), dt));
+    b.pose = orient(read y.pose, deltaRotation(local(read y.pose, avg), dt));
+    rigidPair(mut a, mut b, rotate(deltaRotation(avg, dt), arm), totals);
+}
+fn lockPair(a: mut World, b: mut World) -> unit {
+    var first: mut Body = atMut!(Body)(mut a.bodies, 0usize);
+    var second: mut Body = atMut!(Body)(mut b.bodies, 0usize);
+    var totals: JointMomentum = jointMomentum(read first, read second);
+    var arm: Vec = sub(second.pos, first.pos);
+    rigidPair(mut first, mut second, arm, totals);
+}
+fn moveJoined(a: mut World, b: mut World, x: read DockPose, y: read DockPose) -> unit {
+    if !dockOrbit(read a) || !dockOrbit(read b) {
+        releasePort(mut a, evPortLost);
+        releasePort(mut b, evPortLost);
+        return;
+    }
+    continueLock(
+        atMut!(Body)(mut a.bodies, 0usize),
+        atMut!(Body)(mut b.bodies, 0usize),
+        read x,
+        read y
+    );
+    a.watch.through = 0u64;
+    b.watch.through = 0u64;
+}

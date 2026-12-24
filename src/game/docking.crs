@@ -1,0 +1,153 @@
+const actDock: u32 = 79u32;
+const actFuelTransfer: u32 = 80u32;
+const actMonoTransfer: u32 = 81u32;
+fn lockedAction(action: u32) -> bool {
+    return action == actStage || action == actRevert || action == actRetry || action == actGuidance || action == actTarget || action == actPoint;
+}
+fn dockCommand(game: mut Game, action: u32) -> bool {
+    if game.w.dock == portLocked && lockedAction(action) {
+        game.notice = caption("UNDOCK FIRST");
+        return true;
+    }
+    if action == actDock {
+        togglePort(mut game);
+        return true;
+    }
+    if action == actFuelTransfer || action == actMonoTransfer {
+        if game.w.dock == portLocked {
+            transferFuel(mut game, action);
+        }
+        return true;
+    }
+    return false;
+}
+fn unlockStored(w: mut World, craft: mut StoredFlight) -> unit {
+    separatePorts(mut w, mut craft.w);
+}
+fn togglePort(game: mut Game) -> unit {
+    if game.w.dock == portArmed {
+        game.w.dock = portIdle;
+        return;
+    }
+    if game.w.port < 0i32 || game.w.tracking.id == 0u64 {
+        game.notice = caption("FIT A PORT AND SELECT A TARGET");
+        return;
+    }
+    var slot: usize = game.w.tracking.slot;
+    if game.w.dock == portLocked {
+        unlockStored(mut game.w, editFlight(mut game.mission.others, slot));
+        refreshTargets(mut game);
+        return;
+    }
+    var other: read StoredFlight = storedFlight(read game.mission.others, slot);
+    if !dockOrbit(read game.w) || !dockOrbit(read other.w) {
+        game.notice = caption("BOTH FLIGHTS NEED A PORT AND VACUUM");
+        return;
+    }
+    if other.w.dock != portIdle && other.w.tracking.id != game.mission.current.id {
+        game.notice = caption("TARGET PORT BUSY");
+        return;
+    }
+    game.w.dock = portArmed;
+}
+fn tankMargin(p: read Part, book: read Catalog, kind: i32, receiving: bool) -> f64 {
+    if p.body != 0i32 || (p.features & kind) == 0i32 {
+        return 0f64;
+    }
+    if receiving {
+        return definition(read book, p.definition).spec.propellantKg - p.fuel;
+    }
+    return p.fuel;
+}
+fn transferLimit(w: read World, book: read Catalog, kind: i32, receiving: bool) -> f64 {
+    var total: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        total = total + tankMargin(
+            atRead!(Part)(read w.parts, i),
+            read book,
+            kind,
+            receiving
+        );
+        i = i + 1usize;
+    }
+    return total;
+}
+fn pumpTanks(w: mut World, book: read Catalog, kind: i32, receiving: bool, kg: f64) -> unit {
+    var i: usize = 0usize;
+    while kg > 0f64 && i < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        var room: f64 = tankMargin(read p, read book, kind, receiving);
+        var partKg: f64 = lesser64(kg, room);
+        if partKg > 0f64 {
+            if receiving {
+                p.fuel = lesser64(
+                    p.fuel + partKg,
+                    definition(read book, p.definition).spec.propellantKg
+                );
+            } else {
+                p.fuel = p.fuel - partKg;
+            }
+            p.mass = p.dryMass + p.fuel;
+            kg = kg - partKg;
+        }
+        i = i + 1usize;
+    }
+    var old: Vec = atRead!(Body)(read w.bodies, 0usize).center;
+    properties(mut w, 0i32);
+    recenter(atMut!(Body)(mut w.bodies, 0usize), old);
+    scan(mut w);
+    invalidateDockPath(mut w);
+    announce(mut w, evTransfer);
+}
+fn transferFuel(game: mut Game, action: u32) -> unit {
+    var kind: i32 = storesFuel;
+    var kg: f64 = 100f64;
+    if action == actMonoTransfer {
+        kind = storesMono;
+        kg = 10f64;
+    }
+    var slot: usize = game.w.tracking.slot;
+    game.notice = pumpFrom(
+        mut game.w,
+        editFlight(mut game.mission.others, slot),
+        read game.catalog,
+        kind,
+        kg
+    );
+    refreshTargets(mut game);
+}
+fn pumpFrom(
+    w: mut World,
+    other: mut StoredFlight,
+    book: read Catalog,
+    kind: i32,
+    kg: f64
+) -> Label {
+    var stock: f64 = transferLimit(read other.w, read book, kind, false);
+    var room: f64 = transferLimit(read w, read book, kind, true);
+    if stock <= 0f64 {
+        return caption("NO SUPPLY IN TARGET");
+    }
+    if room <= 0f64 {
+        return caption("NO TANK SPACE");
+    }
+    kg = lesser64(kg, lesser64(stock, room));
+    var totals: JointMomentum = jointMomentum(
+        atRead!(Body)(read w.bodies, 0usize),
+        atRead!(Body)(read other.w.bodies, 0usize)
+    );
+    pumpTanks(mut w, read book, kind, true, kg);
+    pumpTanks(mut other.w, read book, kind, false, kg);
+    var arm: Vec = sub(
+        atRead!(Body)(read other.w.bodies, 0usize).pos,
+        atRead!(Body)(read w.bodies, 0usize).pos
+    );
+    rigidPair(
+        atMut!(Body)(mut w.bodies, 0usize),
+        atMut!(Body)(mut other.w.bodies, 0usize),
+        arm,
+        totals
+    );
+    return caption("");
+}

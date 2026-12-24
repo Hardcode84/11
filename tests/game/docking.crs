@@ -1,0 +1,286 @@
+fn testGap(game: read Game) -> PortGap {
+    return portGap(
+        read game.w,
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w
+    );
+}
+fn testPair(game: read Game) -> JointMomentum {
+    return jointMomentum(
+        atRead!(Body)(read game.w.bodies, 0usize),
+        atRead!(Body)(
+            read storedFlight(read game.mission.others, game.w.tracking.slot).w.bodies,
+            0usize
+        )
+    );
+}
+fn checkDocking(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var target: u64 = launchPair(read jobs, mut game, mut view, read h, shipName("Tandem"));
+    dispatch(read jobs, mut game, press(actTarget));
+    dispatch(read jobs, mut game, press(actPoint));
+    dispatch(read jobs, mut game, press(actNextFlight));
+    dispatch(read jobs, mut game, press(actTarget));
+    dispatch(read jobs, mut game, press(actPoint));
+    requireSuccess(simulate(read jobs, mut game, 1800i32));
+    dispatch(read jobs, mut game, press(actNextFlight));
+    handleKey(read jobs, mut game, mut view, read h, keyC);
+    expect(
+        game.w.dock == portArmed && game.w.tracking.id == target,
+        "Arm the chaser after two independent ascents"
+    );
+    dispatch(read jobs, mut game, press(actRcs));
+    var priorHits: u64 = game.w.collision.count;
+    var otherHits: u64 = storedFlight(read game.mission.others, 0usize).w.collision.count;
+    var i: i32 = 0i32;
+    while i < 5400i32 && game.w.dock != portLocked {
+        var gap: PortGap = testGap(read game);
+        var approach: Vec = add(
+            mul(gap.delta.pos, 0.065f64),
+            mul(gap.delta.vel, 0.8f64)
+        );
+        var pilot: PilotInput = idlePilot();
+        pilot.translation = local(
+            read atRead!(Body)(read game.w.bodies, 0usize).pose,
+            approach
+        );
+        applyPilotInput(mut game, pilot, 16667u64);
+        var n: i32 = scheduledAdvance(read jobs, mut game, 1i32);
+        i = i + n;
+    }
+    report("RCS ticks to dock", i as f32, 0i32);
+    expect(
+        game.w.dock == portLocked && storedFlight(
+            read game.mission.others,
+            game.w.tracking.slot
+        ).w.dock == portLocked && game.w.collision.count == priorHits && storedFlight(
+            read game.mission.others,
+            0usize
+        ).w.collision.count == otherHits && game.w.hold == 0i32 && !game.w.pilot,
+        "Capture both flights without a collision"
+    );
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    checkCaptureLimits(read game);
+    checkPortControls(read jobs, mut game, mut view, read h);
+    checkDockTransfer(read jobs, mut game, mut view, read h);
+    checkUndock(read jobs, mut game, mut view, read h, target);
+}
+fn lockEnergy(b: read Body, origin: Vec) -> f64 {
+    var v: Vec = sub(b.vel, origin);
+    return 0.5f64 * (
+        b.mass * inner(v, v) + inner(b.spin, global(read b.inertia, b.spin))
+    );
+}
+fn conservedPair(x: JointMomentum, y: JointMomentum) -> bool {
+    return mag(sub(x.barycenter.vel, y.barycenter.vel)) < 1e-9f64 && mag(
+        sub(x.barycenter.pos, y.barycenter.pos)
+    ) < 1e-8f64 && mag(sub(x.angular, y.angular)) < 1e-6f64;
+}
+fn checkCaptureLimits(game: read Game) -> unit {
+    var a: World = copyWorld(read game.w);
+    var b: World = copyWorld(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w
+    );
+    var prior: Body = tableValue!(Body)(read b.bodies, 0usize);
+    var axis: Vec = portFace(read a).normalAxis;
+    expect(canCapture(read a, read b), "Allow aligned ports at rest");
+    atMut!(Body)(mut b.bodies, 0usize).vel = sub(prior.vel, mul(axis, 0.4f64));
+    expect(!canCapture(read a, read b), "Reject excessive closing speed");
+    putValue!(Body)(mut b.bodies, 0usize, prior);
+    atMut!(Body)(mut b.bodies, 0usize).pose = orient(
+        read prior.pose,
+        deltaRotation(vec(0.2f64, 0f64, 0f64), 1f64)
+    );
+    expect(!canCapture(read a, read b), "Reject oblique ports");
+    putValue!(Body)(mut b.bodies, 0usize, prior);
+    atMut!(Body)(mut b.bodies, 0usize).pos = add(prior.pos, mul(prior.pose.x, 0.15f64));
+    expect(!canCapture(read a, read b), "Reject lateral offset");
+    putValue!(Body)(mut b.bodies, 0usize, prior);
+    atMut!(Body)(mut b.bodies, 0usize).spin = vec(0.1f64, 0f64, 0f64);
+    expect(!canCapture(read a, read b), "Measure the speed of the moving port");
+    atMut!(Body)(mut b.bodies, 0usize).spin = vec(0.01f64, 0.02f64, 0f64);
+    atMut!(Body)(mut b.bodies, 0usize).vel = sub(prior.vel, mul(axis, 0.16f64));
+    expect(canCapture(read a, read b), "Allow a slow final approach");
+    var x: mut Body = atMut!(Body)(mut a.bodies, 0usize);
+    var y: mut Body = atMut!(Body)(mut b.bodies, 0usize);
+    var before: JointMomentum = jointMomentum(read x, read y);
+    var v: Vec = before.barycenter.vel;
+    var energy: f64 = lockEnergy(read x, v) + lockEnergy(read y, v);
+    var arm: Vec = sub(y.pos, x.pos);
+    rigidPair(mut x, mut y, arm, before);
+    expect(
+        conservedPair(before, jointMomentum(read x, read y)) && lockEnergy(read x, v) + lockEnergy(
+            read y,
+            v
+        ) < energy,
+        "Lock conserves both momenta and dissipates approach energy"
+    );
+}
+fn checkPortControls(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: read InputState
+) -> unit {
+    var gap: PortGap = testGap(read game);
+    var lists: DrawLists = newDrawLists();
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    handleKey(read jobs, mut game, mut view, read h, keyY);
+    handleKey(read jobs, mut game, mut view, read h, keyOne);
+    expect(
+        !game.w.pilot && game.w.dock == portLocked && game.w.tracking.id != 0u64,
+        "Hold the link while scripts are inhibited"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 1i32,
+        "Use physical time warp while locked"
+    );
+    var before: State = motionOf(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w
+    );
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.y = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    var after: State = motionOf(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w
+    );
+    var arc: Conic = conic(mu(), instant(0u64), before);
+    var expected: State = universalSample(read arc, arc.speed / arc.radius);
+    expect(
+        mag(sub(after.vel, expected.vel)) > 0.1f64,
+        "Accelerate the passive flight with the active jets"
+    );
+    requireSuccess(simulate(read jobs, mut game, 600i32));
+    var end: PortGap = testGap(read game);
+    expect(
+        near(gap.axial, end.axial, 0.001f64) && near(gap.lateral, end.lateral, 0.001f64),
+        "Keep the joint during thrust and coast"
+    );
+}
+fn checkDockTransfer(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: read InputState
+) -> unit {
+    var before: JointMomentum = testPair(read game);
+    var original: f32 = fuelLeft(read game.w);
+    var supply: f32 = fuelLeft(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w
+    );
+    var mono: f64 = game.w.rcs.propellant;
+    var stock: f64 = storedFlight(read game.mission.others, game.w.tracking.slot).w.rcs.propellant;
+    clickAt(read jobs, mut game, mut view, 82f32, 510f32);
+    handleKey(read jobs, mut game, mut view, read h, keyBackspace);
+    var amount: f64 = game.w.rcs.propellant - mono;
+    expect(
+        near((fuelLeft(read game.w) - original) as f64, 100f64, 0.001f64) && near(
+            (
+                supply - fuelLeft(
+                    read storedFlight(read game.mission.others, game.w.tracking.slot).w
+                )
+            ) as f64,
+            100f64,
+            0.001f64
+        ),
+        "Pump 100 kg into the focused vehicle"
+    );
+    expect(
+        amount > 0f64 && amount <= 10f64 && near(
+            stock - storedFlight(read game.mission.others, game.w.tracking.slot).w.rcs.propellant,
+            amount,
+            1e-8f64
+        ) && conservedPair(before, testPair(read game)),
+        "Transfer propellant without changing the joint momentum or mass center"
+    );
+}
+fn checkUndock(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: read InputState,
+    target: u64
+) -> unit {
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    checkBrokenLink(read jobs, mut game, read path);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    dispatch(read jobs, mut game, press(actNextFlight));
+    expect(
+        game.w.dock == portLocked && game.mission.current.id == target && storedFlight(
+            read game.mission.others,
+            game.w.tracking.slot
+        ).w.dock == portLocked,
+        "Restore the lock and switch control"
+    );
+    var before: JointMomentum = testPair(read game);
+    handleKey(read jobs, mut game, mut view, read h, keyC);
+    expect(
+        game.w.dock == portIdle && storedFlight(
+            read game.mission.others,
+            game.w.tracking.slot
+        ).w.dock == portIdle && conservedPair(before, testPair(read game)),
+        "Release with opposite impulses at one point"
+    );
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    var gap: PortGap = testGap(read game);
+    report("Port separation after two seconds", gap.axial as f32, 5i32);
+    expect(
+        gap.axial > 0.45f64 && closingSpeed(gap.delta) < -0.15f64 && game.w.dock == portIdle,
+        "Separate without immediate recapture"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyC);
+    expect(game.w.dock == portArmed, "Arm the released port");
+    dispatch(read jobs, mut game, press(actNextFlight));
+    dispatch(read jobs, mut game, press(actRetry));
+    expect(
+        game.w.phase == padReady && storedFlight(read game.mission.others, 0usize).w.dock == portIdle,
+        "Cancel approach when the target returns to the pad"
+    );
+}
+fn checkPortAssembly(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyC);
+    handleKey(read jobs, mut game, mut view, read h, keyOne);
+    handleKey(read jobs, mut game, mut view, read h, keyThree);
+    var slot: i32 = shelfSlot(read jobs, mut game, mut view, scriptName("stock.port"));
+    handleKey(read jobs, mut game, mut view, read h, keyOne + slot);
+    expect(
+        game.launch.ok && game.w.port == 3i32 && atRead!(Part)(read game.w.parts, 3usize).parent == 0i32,
+        "Install a nose port from the catalog"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyOne + slot);
+    expect(game.plan.n == 4i32, "Reject a second port on the same socket");
+    quickAdd(mut game, chute);
+    expect(
+        game.launch.ok && game.w.n > 4i32 && atRead!(Part)(read game.w.parts, 4usize).parent == 1i32,
+        "Keep the port free and put parachutes on the tank"
+    );
+    var saved: DesignData = encode(read game.plan, read game.catalog);
+    var restored: Design = blankDesign();
+    expect(
+        decoded(decodeData(mut restored, read game.catalog, read saved)) && socketOccupant(
+            read restored,
+            0i32,
+            true
+        ) == 3i32,
+        "Restore the port and side parachutes"
+    );
+}
+fn checkBrokenLink(jobs: read Executor, game: mut Game, path: read Bytes) -> unit {
+    game.w.dock = portIdle;
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    game.w.dock = portLocked;
+    var rejected: Result!(bool, Label) = loadMission(read jobs, mut game, read path);
+    expect(
+        !rejected.ok && game.w.dock == portLocked,
+        "Reject a one-sided lock before replacing the mission"
+    );
+}
