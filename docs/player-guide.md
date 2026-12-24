@@ -103,11 +103,29 @@ The estimate covers up to two hours. Both vehicles must be above the atmosphere.
 
 1. Launch two **Tandem** vehicles and complete a [rendezvous](#rendezvous) above 18 km. Each vehicle has RCS and one **DOCKING PORT** on top of the command pod. For a custom design, keep the top of the pod free for the port. Install parachutes on the sides.
 2. Select 1× with **/**. Press **X** to cut the throttle. Select the other vehicle with **Y**. Press **O** to point the nose at it. Use **[** or **]** to switch vehicles. Do the same on the second vehicle. Wait until both noses point at each other.
-3. Press **C** on one vehicle to arm its port. The panel now measures the distance and speed between the port faces. Positive **CLOSING M/S** means the ports move closer.
+3. Press **F2** for the [port camera](#use-the-port-camera). Press **C** on one vehicle to arm its port. The instruments measure the distance and speed between the port faces. Positive **CLOSING M/S** means the ports move closer.
 4. Switch on RCS with **R**. Use **J** and **L** to bring **RIGHT M** to zero. Use **I** and **K** to bring **UP M** to zero. Apply short pulses of **H** to approach and **N** to brake. Keep **PORT M/S** below 0.25 m/s.
 5. Check for **DOCKED**. If the ports miss, use **N** to move back. Align the ports again. Press **C** to cancel an approach.
 
 The ports lock automatically at a gap of 2.5 to 14 cm. The maximum lateral error at each port is 8 cm. The maximum angle is 4°. The maximum relative rotation rate is 0.05 rad/s. Both throttles must be at zero and all boosters must be off. A fast or incorrect approach can damage both vehicles.
+
+### Use the port camera
+
+Select a target in the flight view. Both vehicles must have a port and be above the atmosphere. Press **F2** or select **PORT CAM**. You can inspect the approach before you arm the port.
+
+The white crosshair shows the axis of your port. The green brackets show the center of the other port. If the target moves outside the central area, an amber arrow gives its direction. If **TARGET BEHIND** appears, use **O** to turn toward the target.
+
+| Instrument | Action |
+| --- | --- |
+| **TRANSLATE** | Switch on RCS with **R**. Use **J** or **L** to move left or right. Use **K** or **I** to move up or down. Tap the key on the side of the green dot. Brake with the opposite key. The inner ring is 8 cm from the center. |
+| **ROTATE** | Use **A** or **D** to turn left or right. Use **S** or **W** to point up or down. Turn toward the amber dot. The inner ring shows a total angle of 4°. |
+| **GAP M** and **CLOSING M/S** | Use **H** to move forward and **N** to brake. A negative closing speed means the distance increases. |
+| **DRIFT M/S** and **PORT M/S** | Reduce sideways motion. Keep the total relative speed at or below 0.25 m/s. |
+| **SPIN DEG/S** and **ROLL DEG/S** | Reduce the relative rotation rate to less than 2.86°/s. The roll rate is the signed component about your port axis. The ports can lock at any roll angle. |
+
+Keep both dots near the center. At large errors, the dot stops at the outer edge. Use the numbers to monitor the correction. Check the message below the crosshair. The target must also face your port.
+
+Press **F2** to return to the external view. The camera switch keeps the port armed. Capture returns you to the external view automatically.
 
 ### Operate a docked pair
 
@@ -191,6 +209,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Y | Select the next target or clear the last target. |
 | V | Switch the speed display, velocity ring and prograde and retrograde holds between orbital and target-relative velocity. |
 | O | Point at the target. Press again to release the hold. |
+| F2 | Switch between the port camera and the external flight view. |
 | C | Arm or disarm the docking port. After capture, release the other vehicle. |
 | Enter while docked | Take up to 100 kg of liquid fuel. |
 | Backspace while docked | Take up to 10 kg of monopropellant. |

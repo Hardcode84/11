@@ -1,0 +1,96 @@
+fn checkPortSight(shot: read FlightCamera, a: PortFace, b: PortFace) -> unit {
+    var projection: Vec = project(read shot.lens, sub(b.state.pos, shot.focus));
+    var p: PortReading = portReading(read shot, a, b);
+    expect(
+        projection.z > 0f64 && near(
+            projection.x,
+            640f64 - focal as f64 * p.sightLine.x / p.sightLine.z,
+            1e-5f64
+        ) && near(
+            projection.y,
+            400f64 + focal as f64 * p.sightLine.y / p.sightLine.z,
+            1e-5f64
+        ),
+        "Project the port center through the mesh camera"
+    );
+    expect(
+        near(norm(p.offset.x, p.offset.y), p.gap.lateral, 1e-9f64) && near(
+            -p.offset.z,
+            p.gap.axial,
+            1e-9f64
+        ),
+        "Use the physical port axes for the dials"
+    );
+    var basis: read Axes = read shot.lens.view;
+    b.state.pos = add(
+        a.state.pos,
+        global(read basis, vec(-0.45f64, 0.08f64, -2f64))
+    );
+    b.normalAxis = basis.z;
+    b.spin = add(a.spin, mul(a.normalAxis, 0.02f64));
+    p = portReading(read shot, a, b);
+    expect(
+        near(p.offset.x, -0.45f64, 1e-8f64) && near(p.offset.y, 0.08f64, 1e-8f64) && norm(
+            p.tilt.x,
+            p.tilt.y
+        ) < 1e-8f64 && p.rollRate > 1f64,
+        "Show left and up translation with independent axial spin"
+    );
+    b.state.pos = sub(a.state.pos, mul(basis.z, 2f64));
+    b.normalAxis = normal(global(read basis, vec(0.09418f64, 0.05f64, 1f64)));
+    p = portReading(read shot, a, b);
+    expect(
+        p.gap.lateral < 1e-8f64 && near(p.tilt.x, -5.38f64, 0.01f64) && p.tilt.y < -2f64,
+        "Show left yaw and down pitch with both centers on the axis"
+    );
+    expect(
+        near(norm(p.tilt.x, p.tilt.y), p.gap.angle, 1e-8f64),
+        "Use the combined capture angle for diagonal corrections"
+    );
+    var dot: Vec = cuePoint(vec(portOffsetLimit, 0f64, 0f64), portOffsetLimit);
+    var edge: Vec = cuePoint(vec(0f64, -140f64, 0f64), portAngleLimit);
+    expect(
+        near(dot.x, 32f64, 1e-9f64) && near(edge.y, -81f64, 1e-9f64),
+        "Keep large errors on the dial and put the capture limit on the inner ring"
+    );
+}
+fn checkPortCamera(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    var oldYaw: f32 = view.yaw;
+    var oldZoom: f32 = view.zoom;
+    clickAt(read jobs, mut game, mut view, 319f32, 37f32);
+    expect(
+        usingPort(read game, read view) && game.w.dock == portIdle,
+        "Inspect the target before arming"
+    );
+    h.drag = 24f32;
+    h.wheel = 1i32;
+    moveCameras(mut view, read game, mut h);
+    expect(view.yaw == oldYaw && view.zoom == oldZoom, "Keep the external camera settings");
+    var shot: FlightCamera = flightCamera(read game, read view, h.area);
+    var own: PortFace = portFace(read game.w);
+    var peer: PortFace = portFace(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w
+    );
+    expect(
+        shot.fromPort && inner(shot.sight.view.z, own.normalAxis) < -0.999999f64,
+        "Look out through the port"
+    );
+    checkPortSight(read shot, own, peer);
+    var lists: DrawLists = newDrawLists();
+    h.area = fitViewport(1920f32, 820f32);
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    var exitButton: Button = portToggle(h.area);
+    h.mx = exitButton.bounds.x + 30f32;
+    h.my = exitButton.bounds.y + 10f32;
+    handleClick(read jobs, mut game, mut view, read h);
+    expect(!usingPort(read game, read view), "Leave the port view on a wide screen");
+    handleKey(read jobs, mut game, mut view, read h, keyF2);
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    expect(
+        !usingPort(read game, read view) && game.screen.kind == inOrbit,
+        "Give the map its own camera"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    expect(usingPort(read game, read view), "Restore the port camera after map inspection");
+}
