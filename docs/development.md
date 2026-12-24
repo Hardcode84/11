@@ -37,6 +37,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/storage/` | Encode, validate, save and load vehicle designs. |
 | `src/native/` | Supply the trusted platform, data and graphics adapters. |
 | `tests/game/` | Exercise the game with `--test` and `--smoke`. |
+| `experiments/terrain/` | Generate Lyra and run the [terrain viewer and surface tests](terrain.md). |
 
 For a new control, define its command in `src/game/actions.crs`. Map the key in `src/input/`. Use the same command in the button list for the applicable view. The display and pointer tests use the same rectangles. Keep key codes and screen coordinates out of the game rules.
 

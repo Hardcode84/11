@@ -1,0 +1,171 @@
+fn edgePoint(k: TileKey, side: u32, t: f64, offset: f64) -> Vec {
+    var width: f64 = 2f64 / (1u32 << k.level) as f64;
+    var u: f64 = -offset;
+    if side % 2u32 == 1u32 {
+        u = 1f64 + offset;
+    }
+    if side >= 2u32 {
+        return cubePoint(
+            k.face,
+            (k.x as f64 + t) * width - 1f64,
+            (k.y as f64 + u) * width - 1f64
+        );
+    }
+    return cubePoint(
+        k.face,
+        (k.x as f64 + u) * width - 1f64,
+        (k.y as f64 + t) * width - 1f64
+    );
+}
+fn pageAt(cover: read Cover, q: Vec) -> usize {
+    var face: u32 = cubeFace(q);
+    var uv: Vec = cubeUV(face, mul(q, 1f64 / cubeMax(q)));
+    var i: usize = 0usize;
+    while i < cover.count {
+        var k: TileKey = cover.pages[i].key;
+        if k.face == face {
+            var n: f64 = (1u32 << k.level) as f64 * 0.5f64;
+            if ((uv.x + 1f64) * n) as u32 == k.x && ((uv.y + 1f64) * n) as u32 == k.y {
+                return cover.pages[i].slot;
+            }
+        }
+        i = i + 1usize;
+    }
+    expect(false, "Hole in planet cover");
+    trap;
+}
+fn atVertex(sight: read Sight, patchTile: read TerrainTile, q: Vec) -> Vec {
+    var k: TileKey = patchTile.key;
+    var uv: Vec = cubeUV(k.face, q);
+    var n: f64 = (grid << k.level) as f64 * 0.5f64;
+    var x: f64 = (uv.x + 1f64) * n - (k.x * grid) as f64;
+    var y: f64 = (uv.y + 1f64) * n - (k.y * grid) as f64;
+    expect(x >= 0f64 && x <= 8f64 && y >= 0f64 && y <= 8f64, "Shared edge range");
+    var i: usize = x as usize + y as usize * 9usize;
+    var j: usize = (x + 0.5f64) as usize + (y + 0.5f64) as usize * 9usize;
+    var a: Vec = terrainVertex(read sight, read patchTile, i).pos;
+    var b: Vec = terrainVertex(read sight, read patchTile, j).pos;
+    return mul(add(a, b), 0.5f64);
+}
+fn verifyBoundary(
+    land: read Terrain,
+    sight: read Sight,
+    patchTile: read TerrainTile,
+    side: u32
+) -> bool {
+    var k: TileKey = patchTile.key;
+    var across: Vec = edgePoint(k, side, 0.375f64, 0.015625f64);
+    var slot: usize = pageAt(coverageMap(read land), across);
+    var other: read TerrainTile = pageData(read land, slot);
+    expect(!sameTile(k, other.key), "Cross a tile boundary");
+    if other.key.level > k.level {
+        return false;
+    }
+    expect(k.level <= other.key.level + 1u32, "Adjacent levels differ by at most one");
+    var i: u32 = 0u32;
+    while i <= grid {
+        var q: Vec = edgePoint(k, side, i as f64 / 8f64, 0f64);
+        var a: Vec = atVertex(read sight, read patchTile, q);
+        var b: Vec = atVertex(read sight, read other, q);
+        expect(mag(sub(a, b)) < 1e-8f64, "Shared mesh positions agree");
+        i = i + 1u32;
+    }
+    return k.level != other.key.level;
+}
+fn verifySeams(land: read Terrain, sight: read Sight) -> unit {
+    var cover: read Cover = coverageMap(read land);
+    var i: usize = 0usize;
+    var mixed: usize = 0usize;
+    var faces: u32 = 0u32;
+    while i < cover.count {
+        var patchTile: read TerrainTile = pageData(read land, cover.pages[i].slot);
+        var side: u32 = 0u32;
+        while side < 4u32 {
+            if verifyBoundary(read land, read sight, read patchTile, side) {
+                mixed = mixed + 1usize;
+            }
+            if cubeFace(edgePoint(patchTile.key, side, 0.375f64, 0.015625f64)) != patchTile.key.face {
+                faces = faces | (1u32 << (4u32 * patchTile.key.face + side));
+            }
+            side = side + 1u32;
+        }
+        i = i + 1usize;
+    }
+    expect(
+        mixed > 0usize && faces == 16777215u32,
+        "Exercise all face boundaries and level changes"
+    );
+    report("Mixed level edges", mixed as f32, 0i32);
+}
+fn checkContact(
+    land: read Terrain,
+    sight: read Sight,
+    patchTile: read TerrainTile,
+    j: usize
+) -> unit {
+    var a: Vec = terrainVertex(read sight, read patchTile, 40usize).pos;
+    var b: Vec = terrainVertex(read sight, read patchTile, j).pos;
+    var c: Vec = terrainVertex(read sight, read patchTile, 50usize).pos;
+    var target: Vec = mul(add(add(a, b), c), 1f64 / 3f64);
+    var hit: GroundHit = probeGround(read land, target);
+    expect(sameTile(hit.cell, patchTile.key), "Physical lookup addresses visible tile");
+    expect((hit.triangle == 0u32) == (j == 41usize), "Correct physical triangle");
+    expect(mag(sub(hit.point, target)) < 1e-8f64, "Radial hit on visible triangle");
+    var n: Vec = normal(wedge(sub(b, a), sub(c, a)));
+    expect(
+        absolute(inner(hit.up, n)) > 0.99999999999f64 && inner(hit.up, target) > 0f64,
+        "Outward triangle normal"
+    );
+}
+fn verifySurface(land: read Terrain, sight: read Sight) -> usize {
+    var slot: usize = pageAt(coverageMap(read land), sight.anchor);
+    var patchTile: read TerrainTile = pageData(read land, slot);
+    expect(patchTile.key.level == groundLevel, "Camera patch at contact resolution");
+    checkContact(read land, read sight, read patchTile, 41usize);
+    checkContact(read land, read sight, read patchTile, 49usize);
+    return slot;
+}
+fn verifySplit(jobs: read Executor, land: mut Terrain, lists: mut DrawLists) -> unit {
+    var cam: Survey = startSurvey();
+    cam.altitude = worldRadius * 6f64 / (512f64 * 0.16f64);
+    cam.altitude = cam.altitude * (1f64 + 1e-10f64);
+    var above: Sight = probeFrame(read jobs, mut land, mut lists, read cam);
+    var parent: TerrainTile = copyPage(
+        read land,
+        pageAt(coverageMap(read land), above.anchor)
+    );
+    expect(parent.key.level == 9u32, "Parent just above the split");
+    cam.altitude = cam.altitude * (1f64 - 2e-10f64);
+    var lowerView: Sight = probeFrame(read jobs, mut land, mut lists, read cam);
+    var cover: read Cover = coverageMap(read land);
+    var i: usize = 0usize;
+    var childCount: u32 = 0u32;
+    while i < cover.count {
+        var k: TileKey = cover.pages[i].key;
+        if k.level == parent.key.level + 1u32 && sameTile(
+            tileKey(k.face, parent.key.level, k.x / 2u32, k.y / 2u32),
+            parent.key
+        ) {
+            var subTile: read TerrainTile = pageData(read land, cover.pages[i].slot);
+            var j: u32 = 0u32;
+            while j < 81u32 {
+                var q: Vec = gridPosition(
+                    k.face,
+                    k.x * grid + j % 9u32,
+                    k.y * grid + j / 9u32,
+                    grid << k.level
+                );
+                var a: Vec = atVertex(read above, read parent, q);
+                var b: Vec = terrainVertex(read lowerView, read subTile, j as usize).pos;
+                expect(
+                    mag(sub(a, b)) < 1e-8f64,
+                    "Split preserves parent triangle positions"
+                );
+                j = j + 1u32;
+            }
+            childCount = childCount + 1u32;
+        }
+        i = i + 1usize;
+    }
+    expect(childCount == 4u32, "Split produced all four children");
+}

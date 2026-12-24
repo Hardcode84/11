@@ -1,0 +1,156 @@
+fn probeFrame(jobs: read Executor, t: mut Terrain, lists: mut DrawLists, cam: read Survey) -> Sight {
+    var hit: GroundHit = probeGround(read t, cam.basis.y);
+    var sight: Sight = surveySight(read cam, fitViewport(1280f32, 800f32), hit);
+    let value(drawn) = surveyDraw(read jobs, mut t, mut lists, read sight, 60f32) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return sight;
+}
+fn tests(jobs: read Executor) -> i32 {
+    var start: u64 = clockUs();
+    let value(land) = makeTerrain(read jobs, worldSeed) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    report("Genesis ms", (clockUs() - start) as f32 / 1000f32, 2i32);
+    report(
+        "Terrain storage bytes",
+        (sizeof(Atlas) + sizeof(TileStore) + sizeof(Cover)) as f32,
+        0i32
+    );
+    var lists: DrawLists = newDrawLists();
+    var cam: Survey = startSurvey();
+    start = clockUs();
+    var orbit: Sight = probeFrame(read jobs, mut land, mut lists, read cam);
+    report("Orbit frame ms", (clockUs() - start) as f32 / 1000f32, 3i32);
+    surveyKey(mut cam, keyThree);
+    var sight: Sight = probeFrame(read jobs, mut land, mut lists, read cam);
+    verifySeams(read land, read sight);
+    var home: usize = verifySurface(read land, read sight);
+    var saved: TerrainTile = copyPage(read land, home);
+    expect(saved.points[40usize].height > 0f64, "Contact test on dry land");
+    cam.basis = horizontalFrame(vec(1f64, 0.99999997f64, 0.9999999f64));
+    var corner: Sight = probeFrame(read jobs, mut land, mut lists, read cam);
+    verifySeams(read land, read corner);
+    verifySurface(read land, read corner);
+    surveyKey(mut cam, keyL);
+    var pad: Sight = probeFrame(read jobs, mut land, mut lists, read cam);
+    verifySurface(read land, read pad);
+    expect(
+        absolute(mag(pad.eye) - worldRadius - cam.altitude) < 1e-8f64,
+        "Launch plateau at datum"
+    );
+    verifySplit(read jobs, mut land, mut lists);
+    measureRoute(read jobs, mut land, mut lists);
+    expect(
+        !sameTile(saved.key, pageData(read land, home).key),
+        "Route evicted original tile"
+    );
+    cam = startSurvey();
+    surveyKey(mut cam, keyThree);
+    var fresh: Sight = probeFrame(read jobs, mut land, mut lists, read cam);
+    var slot: usize = verifySurface(read land, read fresh);
+    verifyRebuilt(read saved, pageData(read land, slot));
+    verifyGenesis(read jobs, geology(read land));
+    report("Temporary drainage bytes", sizeof(Basin) as f32, 0i32);
+    return 0i32;
+}
+fn verifyRebuilt(a: read TerrainTile, b: read TerrainTile) -> unit {
+    expect(sameTile(a.key, b.key), "Return to the same tile");
+    var i: usize = 0usize;
+    while i < 81usize {
+        var p: GroundPoint = a.points[i];
+        var q: GroundPoint = b.points[i];
+        expect(
+            cubeMax(sub(p.pos, q.pos)) == 0f64 && p.height == q.height && p.flow == q.flow && p.water == q.water && p.slope == q.slope && p.grit == q.grit,
+            "Exact regeneration after eviction"
+        );
+        i = i + 1usize;
+    }
+}
+fn measureRoute(jobs: read Executor, land: mut Terrain, lists: mut DrawLists) -> unit {
+    var cam: Survey = startSurvey();
+    var times: [u64; 32] = emptyTimes();
+    var n: usize = 0usize;
+    var total: u64 = 0u64;
+    var warm: u64 = 0u64;
+    var zoomMax: u64 = 0u64;
+    var peak: usize = 0usize;
+    var verts: usize = 0usize;
+    var i: usize = 0usize;
+    while i < 32usize {
+        if i < 24usize {
+            cam.altitude = cam.altitude * 0.61f64;
+        } else {
+            surveyPan(mut cam, 0.128f64, 0.087f64);
+        }
+        if i == 12usize {
+            cam.tilt = 1.38f64;
+        }
+        var start: u64 = clockUs();
+        var sight: Sight = probeFrame(read jobs, mut land, mut lists, read cam);
+        var elapsed: u64 = clockUs() - start;
+        total = total + elapsed;
+        if i < 24usize && elapsed > zoomMax {
+            zoomMax = elapsed;
+        }
+        var j: usize = i;
+        while j > 0usize && times[j - 1usize] > elapsed {
+            times[j] = times[j - 1usize];
+            j = j - 1usize;
+        }
+        times[j] = elapsed;
+        var c: read Cover = coverageMap(read land);
+        n = n + c.misses;
+        if c.count > peak {
+            peak = c.count;
+        }
+        if lists.plan.vertices > verts {
+            verts = lists.plan.vertices;
+        }
+        start = clockUs();
+        var again: Sight = probeFrame(read jobs, mut land, mut lists, read cam);
+        warm = warm + clockUs() - start;
+        expect(coverageMap(read land).misses == 0usize, "Reuse the entire tile set");
+        i = i + 1usize;
+    }
+    report("Peak tiles", peak as f32, 0i32);
+    report("Peak vertices", verts as f32, 0i32);
+    report("Generated tiles", n as f32, 0i32);
+    report(
+        "Tiles per second including frame preparation",
+        n as f32 * 1000000f32 / total as f32,
+        0i32
+    );
+    report("Zoom max ms", zoomMax as f32 / 1000f32, 3i32);
+    report("Stream median ms", times[15usize] as f32 / 1000f32, 3i32);
+    report("Stream p95 ms", times[30usize] as f32 / 1000f32, 3i32);
+    report("Stream max ms", times[31usize] as f32 / 1000f32, 3i32);
+    report("Mean repeat ms", warm as f32 / 32000f32, 3i32);
+}
+fn verifyGenesis(jobs: read Executor, original: read Atlas) -> unit {
+    let value(rebuilt) = makeTerrain(read jobs, original.seed) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    var a: read Atlas = geology(read rebuilt);
+    var i: usize = 0usize;
+    var runoffMax: f64 = 0f64;
+    var checksum: u32 = 0u32;
+    while i < atlasCount as usize {
+        var p: Bed = a.cells[i];
+        var q: Bed = original.cells[i];
+        expect(
+            p.height == q.height && p.runoff == q.runoff && p.moisture == q.moisture && p.uplift == q.uplift,
+            "Repeat the seeded planet and drainage"
+        );
+        if p.runoff > runoffMax {
+            runoffMax = p.runoff;
+        }
+        checksum = checksum * 31u32 + heightBand(p.height);
+        i = i + 1usize;
+    }
+    expect(runoffMax > 20f64, "Accumulate runoff downstream");
+    report("Elevation checksum low 24 bits", (checksum & 16777215u32) as f32, 0i32);
+}

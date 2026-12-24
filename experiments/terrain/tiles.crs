@@ -1,0 +1,206 @@
+record TerrainTile {
+    key: TileKey;
+    points: [GroundPoint; 81];
+}
+record Page {
+    key: TileKey;
+    slot: usize;
+    fresh: bool;
+}
+record Cover {
+    count: usize;
+    pages: [Page; 4096];
+    deepest: u32;
+    misses: usize;
+}
+record TileStore {
+    tiles: [TerrainTile; 4096];
+    lookup: [usize; 8192];
+    occupied: [bool; 4096];
+    marked: [bool; 4096];
+    cursor: usize;
+}
+fn sameTile(a: TileKey, b: TileKey) -> bool {
+    return a.level == b.level && a.face == b.face && a.x == b.x && a.y == b.y;
+}
+fn tileHash(key: TileKey) -> usize {
+    var mix: u32 = key.face * 5381u32 + key.level * 2246822519u32 + key.x * 73856093u32 + key.y * 19349663u32;
+    return ((mix ^ (mix >> 16u32)) & 8191u32) as usize;
+}
+fn rememberTiles(store: mut TileStore) -> unit {
+    var i: usize = 0usize;
+    while i < 8192usize {
+        store.lookup[i] = 0usize;
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < 4096usize {
+        store.marked[i] = false;
+        if store.occupied[i] {
+            var j: usize = tileHash(store.tiles[i].key);
+            while store.lookup[j] != 0usize {
+                j = (j + 1usize) % 8192usize;
+            }
+            store.lookup[j] = i + 1usize;
+        }
+        i = i + 1usize;
+    }
+}
+fn reserveTiles(store: mut TileStore, cover: mut Cover) -> unit {
+    rememberTiles(mut store);
+    var i: usize = 0usize;
+    while i < cover.count {
+        var page: mut Page = mut cover.pages[i];
+        var j: usize = tileHash(page.key);
+        while store.lookup[j] != 0usize {
+            var slot: usize = store.lookup[j] - 1usize;
+            if sameTile(store.tiles[slot].key, page.key) {
+                page.fresh = false;
+                page.slot = slot;
+                store.marked[slot] = true;
+                break;
+            }
+            j = (j + 1usize) % 8192usize;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < cover.count {
+        var page: mut Page = mut cover.pages[i];
+        if page.fresh {
+            while store.marked[store.cursor] {
+                store.cursor = (store.cursor + 1usize) % 4096usize;
+            }
+            page.slot = store.cursor;
+            store.marked[page.slot] = true;
+            store.occupied[page.slot] = true;
+            store.tiles[page.slot].key = page.key;
+            cover.misses = cover.misses + 1usize;
+            store.cursor = (store.cursor + 1usize) % 4096usize;
+        }
+        i = i + 1usize;
+    }
+}
+fn fillTerrain(a: read Atlas, patchTile: mut TerrainTile) -> unit {
+    var key: TileKey = patchTile.key;
+    var n: u32 = grid << key.level;
+    var i: u32 = 0u32;
+    while i < 81u32 {
+        var q: Vec = gridPosition(
+            key.face,
+            key.x * grid + i % 9u32,
+            key.y * grid + i / 9u32,
+            n
+        );
+        var p: GroundPoint = sampleGround(read a, q);
+        if p.height > 0f64 {
+            var ray: Vec = add(p.pos, mul(vec(-0.88f64, 0.12f64, -0.46f64), 24f64));
+            var pos: Vec = mul(ray, 1f64 / cubeMax(ray));
+            var h: f64 = terrainRelief(
+                normal(pos),
+                lookupBed(read a, pos),
+                a.seed,
+                7u32
+            ).height;
+            p.slope = ((p.height - h) / 24f64) as f32;
+        }
+        patchTile.points[i as usize] = p;
+        i = i + 1u32;
+    }
+}
+fn tileDistance(sight: read Sight, key: TileKey) -> f64 {
+    var uv: Vec = cubeUV(key.face, sight.anchor);
+    var width: f64 = 2f64 / (1u32 << key.level) as f64;
+    var tileCenter: Vec = cubePoint(
+        key.face,
+        (key.x as f64 + 0.5f64) * width - 1f64,
+        (key.y as f64 + 0.5f64) * width - 1f64
+    );
+    var dist: f64 = cubeMax(sub(sight.anchor, tileCenter)) - 0.5f64 * width;
+    var faceDepth: f64 = 1f64 - uv.z;
+    if key.face >= 3u32 {
+        faceDepth = 1f64 + uv.z;
+    }
+    if faceDepth > dist {
+        dist = faceDepth;
+    }
+    if sight.scale > dist {
+        dist = sight.scale;
+    }
+    return dist;
+}
+fn selectTiles(sight: read Sight, cover: mut Cover) -> bool {
+    cover.count = 0usize;
+    cover.misses = 0usize;
+    cover.deepest = 0u32;
+    var stack: [TileKey; 64] = tileStack();
+    var count: usize = 0usize;
+    while count < 6usize {
+        stack[count] = tileKey(count as u32, 0u32, 0u32, 0u32);
+        count = count + 1usize;
+    }
+    while count > 0usize {
+        count = count - 1usize;
+        var k: TileKey = stack[count];
+        var width: f64 = 2f64 / (1u32 << k.level) as f64;
+        if k.level < groundLevel && tileDistance(read sight, k) < 3f64 * width {
+            var i: u32 = 0u32;
+            while i < 4u32 {
+                stack[count] = tileKey(
+                    k.face,
+                    k.level + 1u32,
+                    k.x * 2u32 + i % 2u32,
+                    k.y * 2u32 + i / 2u32
+                );
+                count = count + 1usize;
+                i = i + 1u32;
+            }
+        } else {
+            if cover.count == 4096usize {
+                return false;
+            }
+            cover.pages[cover.count] = make Page {
+                key: k,
+                slot: 0usize,
+                fresh: true
+            };
+            cover.count = cover.count + 1usize;
+            if k.level > cover.deepest {
+                cover.deepest = k.level;
+            }
+        }
+    }
+    return true;
+}
+fn terrainVertex(sight: read Sight, patchTile: read TerrainTile, i: usize) -> GroundPoint {
+    var k: TileKey = patchTile.key;
+    var p: GroundPoint = patchTile.points[i];
+    var x: u32 = i as u32 % 9u32;
+    var y: u32 = i as u32 / 9u32;
+    if k.level == 0u32 || ((x | y) & 1u32) == 0u32 {
+        return p;
+    }
+    var q: Vec = gridPosition(k.face, k.x * grid + x, k.y * grid + y, grid << k.level);
+    var dist: f64 = cubeMax(sub(sight.anchor, q));
+    if sight.scale > dist {
+        dist = sight.scale;
+    }
+    var ratio: f64 = dist * (1u32 << k.level) as f64 / 12f64;
+    if ratio <= 0.75f64 {
+        return p;
+    }
+    var step: usize = ((x & 1u32) + 9u32 * (y & 1u32)) as usize;
+    var a: GroundPoint = patchTile.points[i - step];
+    var b: GroundPoint = patchTile.points[i + step];
+    var alpha: f64 = fadeSlope((ratio - 0.75f64) * 4f64);
+    p.pos = add(
+        p.pos,
+        mul(sub(mul(add(a.pos, b.pos), 0.5f64), p.pos), alpha)
+    );
+    p.height = linearValue(p.height, (a.height + b.height) * 0.5f64, alpha);
+    p.water = linearValue(p.water, (a.water + b.water) * 0.5f64, alpha);
+    p.slope = p.slope + ((a.slope + b.slope) * 0.5f32 - p.slope) * alpha as f32;
+    p.grit = p.grit + ((a.grit + b.grit) * 0.5f32 - p.grit) * alpha as f32;
+    p.flow = linearValue(p.flow, (a.flow + b.flow) * 0.5f64, alpha);
+    return p;
+}

@@ -1,0 +1,111 @@
+const frameReady: u32 = 0u32;
+const frameResize: u32 = 1u32;
+const frameQuit: u32 = 2u32;
+fn nextFrame(
+    jobs: read Executor,
+    gfx: read Graphics,
+    frames: mut Presentation,
+    state: mut Session,
+    lists: mut DrawLists
+) -> Result!(u32, Failure) {
+    if state.host.displayChanged {
+        let value(pacer) = displayPacer(read gfx.window) else error(e) {
+            return err!(u32, Failure)(move e);
+        }
+        frames.pacer = pacer;
+        state.host.displayChanged = false;
+    }
+    let value(displayed) = present(read jobs, read gfx, read frames, read lists.plan) else error(
+        e
+    ) {
+        return err!(u32, Failure)(move e);
+    }
+    if displayed.shown {
+        paceFrame(mut frames.pacer);
+        frameShown(mut state.view.rate, clockUs());
+    }
+    if state.smoke && displayed.shown {
+        let value(action) = advanceSmoke(read jobs, mut state) else error(e) {
+            return err!(u32, Failure)(move e);
+        }
+        if action != frameReady {
+            return ok!(u32, Failure)(action);
+        }
+    }
+    if displayed.resize {
+        return ok!(u32, Failure)(frameResize);
+    }
+
+    return prepareFrame(
+        read jobs,
+        read gfx.window,
+        mut state,
+        mut lists,
+        frames.pacer.interval
+    );
+}
+fn play(
+    jobs: read Executor,
+    gfx: read Graphics,
+    frames: mut Presentation,
+    state: mut Session
+) -> Result!(bool, Failure) {
+    var lists: DrawLists = newDrawLists();
+    let value(first) = prepareFrame(
+        read jobs,
+        read gfx.window,
+        mut state,
+        mut lists,
+        frames.pacer.interval
+    ) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    if first != frameReady {
+        return ok!(bool, Failure)(first == frameResize);
+    }
+    let value(uploaded) = uploadFirst(
+        read jobs,
+        mut frames.slots.first.canvas,
+        read lists
+    ) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    while true {
+        let value(next) = frameCycle(read jobs, read gfx, mut frames, mut state, mut lists) else error(
+            e
+        ) {
+            return err!(bool, Failure)(move e);
+        }
+        if next != frameReady {
+            return ok!(bool, Failure)(next == frameResize);
+        }
+    }
+}
+fn playChain(
+    jobs: read Executor,
+    gfx: read Graphics,
+    state: mut Session,
+    size: read Dimensions
+) -> Result!(bool, Failure) {
+    let value(frames) = configure(read jobs, read gfx, read size) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    state.host.resize = false;
+    state.host.displayChanged = false;
+    state.view.rate = startFrameRate(clockUs());
+    var outcome: Result!(bool, Failure) = play(read jobs, read gfx, mut frames, mut state);
+    let value(idle) = waitIdle(read gfx.dev) else error(e) {
+        if !outcome.ok {
+            diagnose(read outcome.data.error);
+        }
+        return err!(bool, Failure)(move e);
+    }
+    return move outcome;
+}
+fn startGame(jobs: read Executor, smoke: bool) -> i32 {
+    let value(status) = runGame(read jobs, smoke) else error(problem) {
+        diagnose(read problem);
+        return 1i32;
+    }
+    return status;
+}

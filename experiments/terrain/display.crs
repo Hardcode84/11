@@ -1,0 +1,227 @@
+fn surveySky(g: mut Canvas, sight: read Sight) -> unit {
+    var area: Viewport = g.area;
+    var cloud: f64 = 1f64 - bounded(sight.altitude / 55000f64);
+    var top: Vec = toneMix(
+        vec(0.014f64, 0.033f64, 0.072f64),
+        vec(0.14f64, 0.39f64, 0.67f64),
+        cloud
+    );
+    var base: Vec = toneMix(
+        vec(0.04f64, 0.084f64, 0.138f64),
+        vec(0.79f64, 0.88f64, 0.91f64),
+        cloud
+    );
+    var x: f32 = -area.extraX;
+    var y: f32 = -area.extraY;
+    var w: f32 = screenWidth(area);
+    var h: f32 = screenHeight(area);
+    put(mut g, x, y, 0.99f32, tonePixel(top), 1f32);
+    put(mut g, x + w, y, 0.99f32, tonePixel(top), 1f32);
+    put(mut g, x, y + h, 0.99f32, tonePixel(base), 1f32);
+    put(mut g, x + w, y, 0.99f32, tonePixel(top), 1f32);
+    put(mut g, x + w, y + h, 0.99f32, tonePixel(base), 1f32);
+    put(mut g, x, y + h, 0.99f32, tonePixel(base), 1f32);
+}
+fn surveyOverlay(g: mut Canvas, sight: read Sight, cover: read Cover, fps: f32) -> unit {
+    var area: Viewport = g.area;
+    g.origin = topLeft(area);
+    g.layer = 0.03f32;
+    wash(mut g, 0f32, 0f32, screenWidth(area), 82f32, ink, 0.85f32, 0f32);
+    text(mut g, 28f32, 25f32, 2.1f32, aqua, caption("LYRA"));
+    text(mut g, 108f32, 28f32, 1.45f32, paper, caption("SURFACE SURVEY"));
+    text(mut g, 294f32, 28f32, 1.4f32, muted, caption("AGL M"));
+    num(mut g, 466f32, 25f32, 1.8f32, paper, sight.altitude as f32, 1i32);
+    text(mut g, 510f32, 28f32, 1.4f32, muted, caption("ELEV M"));
+    num(
+        mut g,
+        674f32,
+        25f32,
+        1.8f32,
+        paper,
+        (mag(sight.eye) - sight.altitude - worldRadius) as f32,
+        1i32
+    );
+    text(mut g, 726f32, 28f32, 1.4f32, muted, caption("LEVEL"));
+    num(mut g, 814f32, 25f32, 1.8f32, paper, cover.deepest as f32, 0i32);
+    text(mut g, 860f32, 28f32, 1.4f32, muted, caption("TILES"));
+    num(mut g, 972f32, 25f32, 1.8f32, paper, cover.count as f32, 0i32);
+    text(mut g, 1018f32, 28f32, 1.4f32, muted, caption("NEW"));
+    num(mut g, 1112f32, 25f32, 1.8f32, paper, cover.misses as f32, 0i32);
+    g.origin = topRight(area);
+    num(mut g, 1214f32, 25f32, 1.8f32, paper, fps, 0i32);
+    text(mut g, 1222f32, 28f32, 1.4f32, muted, caption("FPS"));
+    g.origin = bottomLeft(area);
+    wash(mut g, 0f32, 720f32, screenWidth(area), 80f32, ink, 0f32, 0.85f32);
+    text(
+        mut g,
+        28f32,
+        764f32,
+        1.5f32,
+        paper,
+        caption("RIGHT DRAG PAN   WHEEL ZOOM   MIDDLE DRAG TILT   Q E TURN")
+    );
+    g.origin = bottomRight(area);
+    text(
+        mut g,
+        673f32,
+        764f32,
+        1.45f32,
+        paper,
+        caption("1 ORBIT   2 REGION   3 GROUND   L PAD   R RESET   ESC EXIT")
+    );
+}
+record LandVertex {
+    clip: Vec;
+    rgb: Vec;
+}
+fn projectLand(sight: read Sight, p: GroundPoint) -> Vec {
+    var v: Vec = local(read sight.view, sub(p.pos, sight.eye));
+    var d: f64 = -v.z;
+    return vec(
+        v.x * 840f64 * sight.area.invHalfWidth as f64,
+        -v.y * 840f64 * sight.area.invHalfHeight as f64,
+        d
+    );
+}
+fn landPoint(g: mut Canvas, p: LandVertex, nearPlane: f64) -> unit {
+    var clip: Vec = p.clip;
+    vertex(
+        mut g,
+        make Vertex {
+            x: (clip.x / clip.z) as f32,
+            y: (clip.y / clip.z) as f32,
+            z: (0.965f64 - 0.8f64 * nearPlane / clip.z) as f32,
+            color: tonePixel(p.rgb),
+            light: 1f32,
+            opacityOrY: 1f32,
+            auxZ: 0f32
+        }
+    );
+}
+fn landTri(g: mut Canvas, a: LandVertex, b: LandVertex, c: LandVertex, cut: f64) -> unit {
+    landPoint(mut g, a, cut);
+    landPoint(mut g, b, cut);
+    landPoint(mut g, c, cut);
+}
+fn landEdge(a: LandVertex, b: LandVertex, cut: f64) -> LandVertex {
+    var t: f64 = (cut - a.clip.z) / (b.clip.z - a.clip.z);
+    return make LandVertex {
+        clip: toneMix(a.clip, b.clip, t),
+        rgb: toneMix(a.rgb, b.rgb, t)
+    };
+}
+fn cutTri(g: mut Canvas, a: LandVertex, b: LandVertex, c: LandVertex, cut: f64) -> unit {
+    var points: [LandVertex; 3] = make [LandVertex; 3] {
+        a,
+        b,
+        c
+    };
+    var clipped: [LandVertex; 4] = make [LandVertex; 4] {
+        a,
+        b,
+        c,
+        a
+    };
+    var prev: LandVertex = c;
+    var i: usize = 0usize;
+    var count: usize = 0usize;
+    while i < 3usize {
+        var next: LandVertex = points[i];
+        if (prev.clip.z >= cut) != (next.clip.z >= cut) {
+            clipped[count] = landEdge(prev, next, cut);
+            count = count + 1usize;
+        }
+        if next.clip.z >= cut {
+            clipped[count] = next;
+            count = count + 1usize;
+        }
+        prev = next;
+        i = i + 1usize;
+    }
+    if count >= 3usize {
+        landTri(mut g, clipped[0usize], clipped[1usize], clipped[2usize], cut);
+    }
+    if count == 4usize {
+        landTri(mut g, clipped[0usize], clipped[2usize], clipped[3usize], cut);
+    }
+}
+fn outsideLand(v: Vec, cut: f64) -> u32 {
+    var mask: u32 = 0u32;
+    if v.x < -v.z {
+        mask = 1u32;
+    }
+    if v.x > v.z {
+        mask = mask | 2u32;
+    }
+    if v.y < -v.z {
+        mask = mask | 4u32;
+    }
+    if v.y > v.z {
+        mask = mask | 8u32;
+    }
+    if v.z < cut {
+        mask = mask | 16u32;
+    }
+    return mask;
+}
+record LandGrid {
+    points: [GroundPoint; 81];
+    projected: [LandVertex; 81];
+    mask: [u32; 81];
+    cut: f64;
+}
+fn landFace(g: mut Canvas, m: read LandGrid, i: usize, j: usize, k: usize) -> unit {
+    if (m.mask[i] & m.mask[j] & m.mask[k]) != 0u32 {
+        return;
+    }
+
+    if ((m.mask[i] | m.mask[j] | m.mask[k]) & 16u32) == 0u32 {
+        landTri(mut g, m.projected[i], m.projected[j], m.projected[k], m.cut);
+    } else {
+        cutTri(mut g, m.projected[i], m.projected[j], m.projected[k], m.cut);
+    }
+}
+fn surveyTile(g: mut Canvas, sight: read Sight, patchTile: read TerrainTile) -> unit {
+    var m: LandGrid = blankLandGrid();
+    m.cut = sight.altitude * 0.05f64;
+    var i: usize = 0usize;
+    var outside: u32 = 63u32;
+    var core: f64 = sq(0.96f64 * worldRadius);
+    var horizon: f64 = core - sqrt64(
+        (inner(sight.eye, sight.eye) - core) * (sq(worldRadius + 7500f64) - core)
+    );
+    while i < 81usize {
+        m.points[i] = terrainVertex(read sight, read patchTile, i);
+        m.projected[i].clip = projectLand(read sight, m.points[i]);
+        m.mask[i] = outsideLand(m.projected[i].clip, m.cut);
+        if inner(m.points[i].pos, sight.eye) < horizon {
+            m.mask[i] = m.mask[i] | 32u32;
+        }
+        outside = outside & m.mask[i];
+        i = i + 1usize;
+    }
+    if outside != 0u32 {
+        return;
+    }
+    i = 0usize;
+    while i < 81usize {
+        var shade: f64 = 0.46f64 + 0.69f64 * bounded(
+            0.75f64 + m.points[i].slope as f64 * 1.1f64
+        );
+        m.projected[i].rgb = litTerrain(
+            m.points[i],
+            read sight,
+            absolute(m.projected[i].clip.z),
+            shade
+        );
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < 72usize {
+        if i % 9usize < 8usize {
+            landFace(mut g, read m, i, i + 1usize, i + 10usize);
+            landFace(mut g, read m, i, i + 10usize, i + 9usize);
+        }
+        i = i + 1usize;
+    }
+}

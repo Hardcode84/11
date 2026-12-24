@@ -1,0 +1,223 @@
+const atlasSide: u32 = 257u32;
+const atlasArea: u32 = 66049u32;
+const atlasCount: u32 = 396294u32;
+record Bed {
+    height: f64;
+    uplift: f64;
+    moisture: f64;
+    runoff: f64;
+}
+record Atlas {
+    seed: u32;
+    cells: [Bed; 396294];
+}
+record Drain {
+    down: u32;
+    next: u32;
+}
+record Basin {
+    heads: [u32; 16384];
+    nodes: [Drain; 396294];
+}
+fn bounded(x: f64) -> f64 {
+    if x < 0f64 {
+        return 0f64;
+    }
+    if x > 1f64 {
+        return 1f64;
+    }
+    return x;
+}
+fn fadeSlope(x: f64) -> f64 {
+    var t: f64 = bounded(x);
+    return t * t * (3f64 - 2f64 * t);
+}
+fn linearValue(a: f64, b: f64, t: f64) -> f64 {
+    return a + (b - a) * t;
+}
+fn grain(seed: u32, x: u32, y: u32, z: u32) -> f64 {
+    var n: u32 = seed ^ (x * 1597334677u32 + y * 3812015801u32 + z * 2798796415u32);
+    n = (n ^ (n >> 16u32)) * 2246822519u32;
+    n = (n ^ (n >> 13u32)) * 3266489917u32;
+    return ((n ^ (n >> 16u32)) & 16777215u32) as f64 / 8388607.5f64 - 1f64;
+}
+fn noiseSheet(seed: u32, x: u32, y: u32, z: u32, a: f64, b: f64) -> f64 {
+    var l: f64 = linearValue(grain(seed, x, y, z), grain(seed, x + 1u32, y, z), a);
+    var h: f64 = linearValue(
+        grain(seed, x, y + 1u32, z),
+        grain(seed, x + 1u32, y + 1u32, z),
+        a
+    );
+    return linearValue(l, h, b);
+}
+fn reliefNoise(p: Vec, scale: f64, seed: u32) -> f64 {
+    var q: Vec = add(mul(p, scale), vec(2097191.71f64, 2097199.13f64, 2097189.37f64));
+    var x: u32 = q.x as u32;
+    var y: u32 = q.y as u32;
+    var z: u32 = q.z as u32;
+    var a: f64 = fadeSlope(q.x - x as f64);
+    var b: f64 = fadeSlope(q.y - y as f64);
+    var c: f64 = fadeSlope(q.z - z as f64);
+    return linearValue(
+        noiseSheet(seed, x, y, z, a, b),
+        noiseSheet(seed, x, y, z + 1u32, a, b),
+        c
+    );
+}
+fn ridgeBelt(q: Vec, seed: u32) -> f64 {
+    var best: f64 = -5f64;
+    var second: f64 = -5f64;
+    var i: u32 = 0u32;
+    while i < 18u32 {
+        var plate: Vec = normal(
+            vec(
+                grain(seed, i, 0u32, 1u32),
+                grain(seed, i, 1u32, 1u32),
+                grain(seed, i, 2u32, 1u32)
+            )
+        );
+        var score: f64 = inner(plate, q);
+        if score > best {
+            second = best;
+            best = score;
+        } else if score > second {
+            second = score;
+        }
+        i = i + 1u32;
+    }
+    return 1f64 - fadeSlope((best - second) * 7f64);
+}
+fn continent(d: Vec, seed: u32) -> Bed {
+    var warp: Vec = vec(
+        reliefNoise(d, 8f64, seed),
+        reliefNoise(d, 8f64, seed + 1u32),
+        reliefNoise(d, 8f64, seed + 2u32)
+    );
+    var p: Vec = add(d, mul(warp, 0.077f64));
+    var land: f64 = reliefNoise(p, 2.7f64, seed + 3u32) + 0.48f64 * reliefNoise(
+        p,
+        6.7f64,
+        seed + 4u32
+    ) + 0.21f64 * reliefNoise(p, 16f64, seed + 5u32) - 0.07f64;
+    var uplift: f64 = ridgeBelt(p, seed) * fadeSlope((land + 0.12f64) * 3.2f64);
+    var h: f64 = land * 1800f64 + uplift * 460f64;
+    var strength: f64 = 1510f64;
+    var freq: f64 = 13.7f64;
+    var i: u32 = 0u32;
+    while i < 4u32 {
+        var a: f64 = reliefNoise(p, freq, seed + 17u32 + i);
+        h = h + strength * (uplift * sq(1f64 - absolute(a)) + 0.13f64 * a);
+        freq = freq * 2.17f64;
+        strength = strength * 0.52f64;
+        i = i + 1u32;
+    }
+    var rain: f64 = bounded(
+        0.55f64 + reliefNoise(p, 3.8f64, seed + 7u32) * 0.68f64 - 0.18f64 * uplift
+    );
+    return make Bed {
+        height: h,
+        uplift: uplift,
+        moisture: rain,
+        runoff: rain
+    };
+}
+fn bedIndex(face: u32, x: u32, y: u32) -> u32 {
+    if x == 0u32 || y == 0u32 || x == 256u32 || y == 256u32 {
+        var q: Vec = gridPosition(face, x, y, 256u32);
+        face = cubeFace(q);
+        var uv: Vec = cubeUV(face, q);
+        x = ((uv.x + 1f64) * 128f64) as u32;
+        y = ((uv.y + 1f64) * 128f64) as u32;
+    }
+    return face * atlasArea + y * atlasSide + x;
+}
+fn heightBand(h: f64) -> u32 {
+    return (h + 5000f64) as u32;
+}
+fn drainEdge(a: read Atlas, b: mut Basin, i: u32, j: u32) -> unit {
+    if a.cells[j as usize].height < a.cells[b.nodes[i as usize].down as usize].height {
+        b.nodes[i as usize].down = j;
+    }
+    if a.cells[i as usize].height < a.cells[b.nodes[j as usize].down as usize].height {
+        b.nodes[j as usize].down = i;
+    }
+}
+fn drainPlanet(a: mut Atlas, b: mut Basin) -> unit {
+    var k: u32 = 0u32;
+    while k < atlasCount {
+        b.nodes[k as usize].down = k;
+        k = k + 1u32;
+    }
+    k = 0u32;
+    while k < atlasCount {
+        var face: u32 = k / atlasArea;
+        var x: u32 = k % atlasSide;
+        var y: u32 = (k % atlasArea) / atlasSide;
+        var id: u32 = bedIndex(face, x, y);
+        if x < 256u32 {
+            drainEdge(read a, mut b, id, bedIndex(face, x + 1u32, y));
+        }
+        if y < 256u32 {
+            drainEdge(read a, mut b, id, bedIndex(face, x, y + 1u32));
+        }
+        if id == k && a.cells[k as usize].height > 0f64 {
+            var bandId: usize = heightBand(a.cells[k as usize].height) as usize;
+            b.nodes[k as usize].next = b.heads[bandId];
+            b.heads[bandId] = k + 1u32;
+        }
+        k = k + 1u32;
+    }
+    k = 16384u32;
+    while k > 0u32 {
+        k = k - 1u32;
+        var index: u32 = b.heads[k as usize];
+        while index != 0u32 {
+            var cell: usize = (index - 1u32) as usize;
+            var dest: usize = b.nodes[cell].down as usize;
+            if heightBand(a.cells[dest].height) < k {
+                a.cells[dest].runoff = a.cells[dest].runoff + a.cells[cell].runoff;
+                var fall: f64 = a.cells[cell].height - a.cells[dest].height;
+                var cut: f64 = bounded(sqrt64(a.cells[cell].runoff) * 0.24f64) * bounded(
+                    fall / 440f64
+                ) * 180f64;
+                a.cells[cell].height = a.cells[cell].height - cut;
+            }
+            index = b.nodes[cell].next;
+        }
+    }
+}
+fn lerpBed(a: Bed, b: Bed, t: f64) -> Bed {
+    return make Bed {
+        height: linearValue(a.height, b.height, t),
+        uplift: linearValue(a.uplift, b.uplift, t),
+        moisture: linearValue(a.moisture, b.moisture, t),
+        runoff: linearValue(a.runoff, b.runoff, t)
+    };
+}
+fn bedRow(a: read Atlas, f: u32, x: u32, y: u32, t: f64) -> Bed {
+    return lerpBed(
+        a.cells[bedIndex(f, x, y) as usize],
+        a.cells[bedIndex(f, x + 1u32, y) as usize],
+        t
+    );
+}
+fn lookupBed(a: read Atlas, q: Vec) -> Bed {
+    var f: u32 = cubeFace(q);
+    var uv: Vec = cubeUV(f, q);
+    var u: f64 = (uv.x + 1f64) * 128f64;
+    var v: f64 = (uv.y + 1f64) * 128f64;
+    var x: u32 = u as u32;
+    var y: u32 = v as u32;
+    if x >= 256u32 {
+        x = 255u32;
+    }
+    if y >= 256u32 {
+        y = 255u32;
+    }
+    var t: f64 = u - x as f64;
+    return lerpBed(
+        bedRow(read a, f, x, y, t),
+        bedRow(read a, f, x, y + 1u32, t),
+        v - y as f64
+    );
+}

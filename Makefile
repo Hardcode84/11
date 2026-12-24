@@ -201,3 +201,15 @@ bench-forecast: build/fleet-bench
 
 bench-planning: build/fleet-bench
 	./build/fleet-bench --single-worker --planning
+
+TERRAIN := $(filter-out src/app/session.crs tests/game/%,$(SOURCES)) $(filter-out experiments/terrain/host.crs,$(wildcard experiments/terrain/*.crs))
+.PHONY: terrain test-terrain
+build/lyra: build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs experiments/terrain/host.crs $(TERRAIN) Makefile | bootstrap build
+	$(CRUST) --terrain -o $@ $(LIBS) $(TERRAIN)
+
+terrain: build/lyra $(addprefix build/shaders/,$(SPV))
+	./build/lyra
+
+test-terrain: build/lyra
+	./build/lyra --test
+	./build/lyra --single-worker --test
