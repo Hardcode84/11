@@ -2,14 +2,16 @@ record Runtime {
     code: ScriptModule;
     flight: CrustScriptInput;
     event: CrustScriptInput;
-    table: Subscriptions;
+    table: *Subscriptions;
+    orders: *EngineOrder;
+    capacity: usize;
     request: Request;
     registering: bool;
     step: u64;
     next: u32;
     writes: u32;
     inEvent: bool;
-    angle: fn(*u8, f32) -> f32;
+    node: fn(*u8, u64, bool, *NodeInfo) -> u64;
     query: fn(*u8, usize, *PartInfo) -> bool;
     context: *u8;
 }
@@ -22,6 +24,9 @@ fn ctlStop(rt: *Runtime) -> bool {
     return stopModule(&rt -> code);
 }
 fn ctlRelease(rt: *Runtime) -> bool {
+    releaseOrders(rt -> orders as *u8);
+    rt -> orders = null(*EngineOrder);
+    rt -> capacity = 0usize;
     return releaseModule(&rt -> code);
 }
 fn ctlCompile(rt: *Runtime, source: *u8, n: usize, name: *ScriptName) -> *u8 {
@@ -78,14 +83,27 @@ fn bindController(rt: *Runtime, bindings: *CrustScriptBinding) -> unit {
     bind(rt, &bindings[0usize], "onEvent", subscribeEvent);
     bind(rt, &bindings[1usize], "eachNthTick", subscribeTick);
     bind(rt, &bindings[2usize], "stage", stageRequest);
-    bind(rt, &bindings[3usize], "steer", steerRequest);
+    bind(rt, &bindings[3usize], "commandVector", vectorRequest);
     bind(rt, &bindings[4usize], "throttle", throttleRequest);
     bind(rt, &bindings[5usize], "cutoff", cutoffRequest);
     bind(rt, &bindings[6usize], "disengage", disengageRequest);
     bind(rt, &bindings[7usize], "sqrt", scriptRoot);
     bind(rt, &bindings[8usize], "atan2", scriptArc);
-    bind(rt, &bindings[9usize], "pointing_error", scriptErrorAngle);
-    bind(rt, &bindings[10usize], "readPart", scriptPart);
+    bind(rt, &bindings[9usize], "readPart", scriptPart);
+    bind(rt, &bindings[10usize], "setGimbal", gimbalRequest);
+    bind(rt, &bindings[11usize], "setThrottle", engineRequest);
+    bind(rt, &bindings[12usize], "onNode", subscribeNode);
+    bind(rt, &bindings[13usize], "wakeAt", subscribeAt);
+    bind(rt, &bindings[14usize], "wakeAfter", subscribeAfter);
+    bind(rt, &bindings[15usize], "cancel", cancelItem);
+    bind(rt, &bindings[16usize], "nodeId", scriptNodeId);
+    bind(rt, &bindings[17usize], "readNode", scriptNode);
+    bind(rt, &bindings[18usize], "cos", scriptCos);
+    bind(rt, &bindings[19usize], "sin", scriptSin);
+    bind(rt, &bindings[20usize], "exp", scriptExp);
+    bind(rt, &bindings[21usize], "sqrt64", scriptRoot64);
+    bind(rt, &bindings[23usize], "logMessage", scriptMessage);
+    bind(rt, &bindings[22usize], "angle64", scriptAngle);
 }
 fn ctlSnapshotSize(rt: *Runtime) -> usize {
     return crust_script_snapshot_size(rt -> code.instance);
@@ -100,13 +118,13 @@ fn ctlRestore(
     rt: *Runtime,
     data: *u8,
     n: usize,
-    angle: fn(*u8, f32) -> f32,
+    node: fn(*u8, u64, bool, *NodeInfo) -> u64,
     query: fn(*u8, usize, *PartInfo) -> bool
 ) -> *u8 {
     if rt -> code.instance != null(*u8) {
         trap;
     }
-    var bindings: [CrustScriptBinding; 11] = uninit;
+    var bindings: [CrustScriptBinding; 24] = uninit;
     bindController(rt, &bindings[0usize]);
     rt -> code.instance = crust_script_restore(
         rt -> code.program,
@@ -122,7 +140,7 @@ fn ctlRestore(
         return &rt -> code.error.message[0usize];
     }
     rt -> step = 0u64;
-    rt -> angle = angle;
+    rt -> node = node;
     rt -> query = query;
     rt -> context = null(*u8);
     rt -> registering = false;
@@ -136,14 +154,14 @@ fn ctlStart(
     rt: *Runtime,
     sample: *Flight,
     table: *Subscriptions,
-    angle: fn(*u8, f32) -> f32,
+    node: fn(*u8, u64, bool, *NodeInfo) -> u64,
     query: fn(*u8, usize, *PartInfo) -> bool,
     context: *u8
 ) -> *u8 {
     if rt -> code.instance != null(*u8) {
         trap;
     }
-    var bindings: [CrustScriptBinding; 11] = uninit;
+    var bindings: [CrustScriptBinding; 24] = uninit;
     bindController(rt, &bindings[0usize]);
     rt -> code.instance = crust_script_create(
         rt -> code.program,
@@ -162,9 +180,11 @@ fn ctlStart(
             &rt -> code.error.message[0usize]
         );
     }
-    rt -> table.count = 0usize;
+    rt -> table = table;
+    table -> count = 0usize;
+    table -> serial = 0u64;
     rt -> step = 0u64;
-    rt -> angle = angle;
+    rt -> node = node;
     rt -> query = query;
     rt -> context = context;
     rt -> inEvent = false;
@@ -173,6 +193,9 @@ fn ctlStart(
     rt -> code.problem = null(*u8);
     rt -> code.budget = 8192u32;
     var event: FlightEvent = make FlightEvent {
+        nodeId: 0u64,
+        index: 0usize,
+        subscription: 0u64,
         kind: 0u32,
         stage: 0u32,
         part: -1i32,
@@ -189,23 +212,16 @@ fn ctlStart(
     if status != CRUST_SCRIPT_DONE {
         return outcome(&rt -> code, status, &result, "INIT");
     }
-    if rt -> table.count == 0usize {
+    if table -> count == 0usize {
         return diagnostic(&rt -> code, "INIT", 0usize, false, "NO CONTROLLER HANDLERS");
     }
-    * table = rt -> table;
+    rt -> table = null(*Subscriptions);
     return null(*u8);
 }
 
+extern fn clearRequest(data: *u8, byte: i32, n: usize) -> *u8 = "memset";
 fn resetRequest(rt: *Runtime) -> unit {
-    rt -> request = make Request {
-        stage: 0u32,
-        steer: false,
-        tilt: 0f32,
-        throttle: false,
-        power: 0f32,
-        cutoff: false,
-        disengage: false
-    };
+    clearRequest(&rt -> request as *u8, 0i32, sizeof(Request));
 }
 
 fn ctlCall(
@@ -214,8 +230,10 @@ fn ctlCall(
     event: *FlightEvent,
     handler: u64,
     out: *Request,
+    table: *Subscriptions,
     context: *u8
 ) -> *u8 {
+    rt -> table = table;
     supply(rt, sample, event);
     if rt -> step != sample -> step {
         rt -> step = sample -> step;
@@ -227,7 +245,7 @@ fn ctlCall(
     if sample -> canStage {
         rt -> next = sample -> next;
     }
-    rt -> inEvent = event -> kind != 0u32;
+    rt -> inEvent = event -> kind != 0u32 && event -> kind != clockWake;
     rt -> context = context;
     var result: CrustScriptResult = uninit;
     var target: *u8 = "dispatch";
@@ -242,6 +260,7 @@ fn ctlCall(
         &result
     );
     rt -> context = null(*u8);
+    rt -> table = null(*Subscriptions);
     if status == CRUST_SCRIPT_DONE {
         *out = rt -> request;
         return null(*u8);

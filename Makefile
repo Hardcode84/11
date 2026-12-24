@@ -15,8 +15,8 @@ GAME := $(SIMULATION) $(wildcard src/game/*.crs)
 RENDER := $(GAME) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs
 SOURCES := $(RENDER) shaders/coverage.crs $(filter-out src/input/events.crs,$(wildcard src/app/*.crs src/input/*.crs src/ui/*.crs tests/game/*.crs))
 SCRIPT_LIBS := crust/build/libcrust_script.a crust/build/libcrust0.a
-SCRIPT_SOURCES := src/sim/features.crs src/sim/blueprint.crs src/sim/definition.crs $(wildcard src/controller/*.crs src/script/*.crs src/parts/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
-EXPORTS := loadDefinitions ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall ctlSnapshotSize ctlSnapshot ctlRestore
+SCRIPT_SOURCES := src/math/vector.crs src/sim/features.crs src/sim/blueprint.crs src/sim/definition.crs $(wildcard src/controller/*.crs src/script/*.crs src/parts/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
+EXPORTS := loadDefinitions ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall ctlSnapshotSize ctlSnapshot ctlRestore ctlOrder
 HIGHLIGHT := crust/api/crust0.crs crust/api/crust0_host.crs crust/stages/ascii.crs crust/stages/reader/model.crs crust/stages/reader/lex.crs crust/stages/highlight/model.crs crust/stages/highlight/scan.crs crust/stages/highlight/conditional.crs src/vim/highlight.crs
 VIM_EXPORTS := codeOpen codeDestroy codeKey codeQuit codeSaved codeFlush codePaste codeCanClose codePoint codeFrame
 LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
@@ -78,7 +78,7 @@ build/tests/controllers/%.crs: tests/controllers/%.crs | build
 	mkdir -p $(@D)
 	cp $< $@
 
-build/script-interface.crs: tools/interface.crs tools/embed.crs tools/parts-api.crs src/sim/features.crs src/sim/blueprint.crs src/sim/actions.crs src/game/telemetry.crs tools/flight-api.crs | bootstrap
+build/script-interface.crs: tools/interface.crs tools/embed.crs tools/parts-api.crs src/sim/features.crs src/sim/blueprint.crs src/sim/actions.crs src/game/telemetry.crs src/math/vector.crs tools/flight-api.crs | bootstrap
 	crust/build/crust $< > $@.tmp
 	mv $@.tmp $@
 

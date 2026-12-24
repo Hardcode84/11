@@ -1,0 +1,104 @@
+fn checkNodeCallbacks(jobs: read Executor) -> unit {
+    var game: Game = scriptFixture(read jobs, caption("tests/controllers/nodes.crs"));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 9f64, 0f64));
+    var id: u64 = nodeAt(read game.w.nodes, 0usize).id;
+    requireSuccess(simulate(read jobs, mut game, 6i32));
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 1f64, 0.1f64));
+    expect(
+        nodeAt(read game.w.nodes, 1usize).id == id,
+        "Keep the original ID after an earlier insertion"
+    );
+    reviseNode(mut game.w.nodes, 1usize, 4f64, zero());
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.w.throttle == 0.5f32 && scriptSpan(read game.w, read game.auto, 1000i32) == 172i32,
+        "Resume a relative timer and move its next deadline to the edited node"
+    );
+    requireSuccess(simulate(read jobs, mut game, 173i32));
+    expect(
+        game.auto.steering && game.auto.aim.mode == aimRate,
+        "Start the rate command at the negative offset"
+    );
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    expect(!game.auto.steering && game.w.pilot, "Release steering at the node epoch");
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    expect(game.w.throttle == 0.375f32, "Execute the positive offset once");
+    eraseNode(mut game.w.nodes, 1usize);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.throttle == 0.25f32 && game.w.pilot,
+        "Notify the script after deletion"
+    );
+}
+fn burnFlight(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    game.plan.scripts.count = 2usize;
+    game.plan.scripts.names[1usize] = scriptName("maneuver.crs");
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 7600i32));
+    var now: f64 = flightSeconds(read game.w);
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, now + 150f64, now));
+    reviseNode(mut game.w.nodes, 0usize, now + 150f64, vec(24f64, 15f64, 5f64));
+    return move game;
+}
+fn checkBurn(jobs: read Executor) -> unit {
+    var game: Game = burnFlight(read jobs);
+    var leg: PlanLeg = firstPlanLeg(read game);
+    var next: PlanLeg = nextPlanLeg(read game, read leg);
+    toggleScript(mut game, 1usize);
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    toggleScript(mut game, 1usize);
+    requireSuccess(simulate(read jobs, mut game, 8920i32));
+    expect(
+        game.w.throttle == 1f32 && game.auto.steering && game.auto.slots[0usize].status == scriptOff,
+        "Align and ignite before the planned impulse"
+    );
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    eraseNode(mut game.w.nodes, 0usize);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        !game.auto.steering && game.w.throttle == 0f32 && game.w.pilot,
+        "Cancel a burning node without stopping the script"
+    );
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 620i32));
+    var expected: State = universalSample(
+        read next.path.arc,
+        10f64 * next.path.arc.speed / next.path.arc.radius
+    );
+    var actual: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    expect(
+        !game.auto.steering && game.w.throttle == 0f32 && game.w.pilot,
+        "Finish the burn after restoring the script"
+    );
+    expect(
+        eventCount(read game.w.history, logMessage, 1i32) == 3i32,
+        "Restore the burn log and record completion"
+    );
+    report("Burn speed error", mag(sub(actual.vel, expected.vel)) as f32, 6i32);
+    report("Burn position error", mag(sub(actual.pos, expected.pos)) as f32, 6i32);
+    expect(
+        mag(sub(actual.vel, expected.vel)) < 0.05f64 && mag(sub(actual.pos, expected.pos)) < 2f64,
+        "Follow the planned three-axis velocity change"
+    );
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    handleKey(read jobs, mut game, mut view, read h, keyF3);
+    var lists: DrawLists = newDrawLists();
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    expect(
+        view.logView.open && game.screen.kind == inOrbit && lists.plan.vertices > 0usize,
+        "Draw the script messages in the map log"
+    );
+}

@@ -4,8 +4,27 @@ fn measurements(w: read World, step: u64) -> Flight {
     var h: f32 = (r - radius as f64) as f32;
     var tangent: Vec = courseTangent(read w, normal(b.pos));
     var orbit: Orbit = elements(read b);
-    var thrust: f32 = availableThrust(read w);
+    var perf: EnginePerformance = enginePerformance(read w);
+    var sensor: Axes = instrumentPose(read w);
     return make Flight {
+        time: flightSeconds(read w),
+        position: b.pos,
+        velocity: b.vel,
+        forward: sensor.y,
+        right: sensor.x,
+        dorsal: sensor.z,
+        up: normal(b.pos),
+        courseDirection: tangent,
+        angularVelocity: add(
+            b.spin,
+            atRead!(Part)(read w.parts, 0usize).vibration.turn
+        ),
+        inertia: vec(b.inertia.x.x, b.inertia.y.y, b.inertia.z.z),
+        mass: b.mass,
+        thrust: perf.thrust,
+        exhaust: perf.exhaust,
+        gravity: mul(b.pos, -mu() / (r * r * r)),
+        nodeCount: w.nodes.count,
         step: step,
         elapsed: w.elapsed,
         duration: 1f64 / tickRate as f64,
@@ -14,8 +33,7 @@ fn measurements(w: read World, step: u64) -> Flight {
         horizontal: inner(b.vel, tangent) as f32,
         circular: sqrt(mu() as f32 / (radius + h)),
         radius: radius + h,
-        mass: b.mass as f32,
-        thrust: thrust,
+
         periapsis: orbit.peri,
         apoapsis: orbit.apo,
         engine: w.engine,
@@ -24,13 +42,8 @@ fn measurements(w: read World, step: u64) -> Flight {
         actions: w.actions,
         partCount: w.n,
         canStage: canStage(read w),
-        hasFuel: thrust > 0f32
+        hasFuel: perf.thrust > 0f64
     };
-}
-fn conflict(a: read Request, b: read Request) -> bool {
-    return (a.steer && b.steer && a.tilt != b.tilt) || (
-        a.throttle && b.throttle && a.power != b.power
-    );
 }
 fn rejectConflicts(auto: mut Autopilot, w: mut World) -> unit {
     var rejected: u32 = 0u32;
@@ -39,10 +52,7 @@ fn rejectConflicts(auto: mut Autopilot, w: mut World) -> unit {
         if auto.slots[i].status == scriptOn {
             var j: usize = i + 1usize;
             while j < auto.count {
-                if auto.slots[j].status == scriptOn && conflict(
-                    read auto.slots[i].pending,
-                    read auto.slots[j].pending
-                ) {
+                if auto.slots[j].status == scriptOn && conflict(read auto, i, j) {
                     rejected = rejected | (1u32 << i as u32) | (1u32 << j as u32);
                 }
                 j = j + 1usize;
@@ -73,25 +83,29 @@ fn acceptedCommands(auto: mut Autopilot) -> Request {
         if r.stage != 0u32 {
             result.stage = r.stage;
         }
-        if r.steer {
-            result.steer = true;
-            result.tilt = r.tilt;
+        if r.aim.mode != 0u32 {
+            result.aim = r.aim;
         }
         if r.throttle {
             result.throttle = true;
             result.power = r.power;
         }
         if r.disengage {
+            if !r.cutoff {
+                auto.powerOwners = auto.powerOwners & ~(1u32 << (i - 1usize) as u32);
+            }
             slot.status = scriptOff;
             slot.steering = false;
             result.disengage = true;
             result.cutoff = result.cutoff || r.cutoff;
         }
     }
-    if result.steer || result.stage != 0u32 {
+    if result.aim.mode != 0u32 || result.stage != 0u32 {
         i = 0usize;
         while i < auto.count {
-            auto.slots[i].steering = auto.slots[i].status == scriptOn && auto.slots[i].pending.steer;
+            auto.slots[i].steering = auto.slots[i].status == scriptOn && auto.slots[i].pending.aim.mode != 0u32 && auto.slots[
+                i
+            ].pending.aim.mode != aimRelease;
             i = i + 1usize;
         }
     }
@@ -106,12 +120,13 @@ fn applyRequest(
     if request.stage != 0u32 {
         stageVehicle(mut w);
     }
-    if request.steer {
-        auto.tilt = request.tilt;
+    if request.aim.mode != 0u32 {
+        auto.aim = request.aim;
     }
     if request.throttle {
         w.throttle = request.power;
     }
+    applyOrders(mut w, mut auto, read request);
     if request.cutoff {
         w.event = evCut;
         if !sample.hasFuel {
@@ -129,10 +144,12 @@ fn runControllers(jobs: read Executor, w: mut World, auto: mut Autopilot) -> Res
     let value(collected) = collectScripts(read jobs, mut auto, read w, read sample) else error(e) {
         return err!(bool, Label)(move e);
     }
+    acknowledgeNodes(mut w.nodes);
     w.emptyCount = 0usize;
     var i: usize = 0usize;
     while i < auto.count {
-        if auto.slots[i].status == scriptTrapped && auto.slots[i].subscriptions.count != 0usize {
+        if auto.slots[i].status == scriptFault {
+            auto.slots[i].status = scriptTrapped;
             var message: Label = scriptProblem(read auto.slots[i]);
             logEvent(mut w, logTrap, i as i32);
             logController(read message);
@@ -148,7 +165,7 @@ fn runControllers(jobs: read Executor, w: mut World, auto: mut Autopilot) -> Res
 }
 // The handler for tick K reads the state after tick K - 1.
 fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
-    if w.emptyCount != 0usize {
+    if w.emptyCount != 0usize || w.nodes.dirty {
         return 0i32;
     }
     var i: usize = 0usize;
@@ -158,19 +175,19 @@ fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
         if slot.status != scriptOn {
             continue;
         }
+        if slot.resume {
+            return 0i32;
+        }
         var j: usize = 0usize;
         while j < slot.subscriptions.count {
             var item: Subscription = slot.subscriptions.entries[j];
             j = j + 1usize;
-            if item.kind == 0u32 {
-                var period: u64 = item.period as u64;
-                var gap: u64 = period - w.ticks % period - 1u64;
-                if gap == 0u64 {
-                    return 0i32;
-                }
-                if gap < left as u64 {
-                    left = gap as i32;
-                }
+            var gap: u64 = callbackGap(read w, item);
+            if gap == 0u64 {
+                return 0i32;
+            }
+            if gap < left as u64 {
+                left = gap as i32;
             }
         }
     }
@@ -181,9 +198,11 @@ fn prepareControllers(jobs: read Executor, w: mut World, auto: mut Autopilot, le
     Label
 ) {
     if !w.pilot {
+        acknowledgeNodes(mut w.nodes);
         return ok!(i32, Label)(left);
     }
     w.command = zero();
+    w.controlMode = 0u32;
     var span: i32 = scriptSpan(read w, read auto, left);
     if span == 0i32 {
         let value(ran) = runControllers(read jobs, mut w, mut auto) else error(e) {
@@ -192,8 +211,14 @@ fn prepareControllers(jobs: read Executor, w: mut World, auto: mut Autopilot, le
         span = 1i32;
     }
     if auto.steering {
-        var target: Vec = courseTarget(read w, auto.tilt);
-        pointNose(mut w, target);
+        w.controlMode = auto.aim.mode;
+        if auto.aim.mode == aimDirection {
+            pointNose(mut w, auto.aim.value);
+        } else if auto.aim.mode == aimRate {
+            w.command = mul(auto.aim.value, rateDamping);
+        } else {
+            w.command = auto.aim.value;
+        }
         span = 1i32;
     }
     return ok!(i32, Label)(span);
@@ -207,6 +232,18 @@ fn partReading(w: read World, i: usize) -> PartInfo {
         lit = atRead!(Part)(read w.parts, p.consumer as usize).lit;
     }
     return make PartInfo {
+        position: sub(
+            partCenter(read p),
+            atRead!(Body)(read w.bodies, p.body as usize).center
+        ),
+        axis: engineAxis(read p),
+        gimbal: p.servo.actual,
+        gimbalTarget: p.servo.target,
+        gimbalLimit: p.engine.gimbal,
+        slewRate: p.engine.slewRate,
+        thrust: p.engine.thrust,
+        exhaust: p.engine.exhaust,
+        power: p.power,
         kind: p.launchKind,
         features: p.features,
         row: p.row,

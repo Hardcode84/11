@@ -1,0 +1,124 @@
+fn subscribe(
+    rt: *Runtime,
+    kind: u32,
+    period: u32,
+    node: u64,
+    offset: f64,
+    due: u64,
+    handler: u64,
+    output: *u64
+) -> bool {
+    if handler == 0u64 {
+        return reject(rt, "NULL HANDLER");
+    }
+    var table: *Subscriptions = rt -> table;
+    var i: usize = 0usize;
+    while i < table -> count {
+        var item: *Subscription = &table -> entries[i];
+        if item -> kind == kind && item -> period == period && item -> node == node && item -> due == due && item -> offset == offset && item -> handler == handler {
+            return reject(rt, "DUPLICATE SUBSCRIPTION");
+        }
+        i = i + 1usize;
+    }
+    if i == 32usize {
+        return reject(rt, "SUBSCRIPTION TABLE FULL");
+    }
+    table -> serial = table -> serial + 1u64;
+    table -> entries[i] = make Subscription {
+        token: table -> serial,
+        kind: kind,
+        period: period,
+        node: node,
+        offset: offset,
+        due: due,
+        handler: handler
+    };
+    table -> count = i + 1usize;
+    *output = table -> serial;
+    return true;
+}
+fn subscribeEvent(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    var kind: u32 = *args as u32;
+    if (kind < FUEL_EMPTY || kind > NODE_REMOVED) && kind != SCRIPT_RESUMED {
+        return reject(rt, "UNKNOWN EVENT");
+    }
+    return subscribe(rt, kind, 0u32, 0u64, 0f64, 0u64, args[1usize], output);
+}
+fn subscribeTick(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    if *args as u32 == 0u32 {
+        return reject(rt, "ZERO TICK PERIOD");
+    }
+    return subscribe(rt, 0u32, *args as u32, 0u64, 0f64, 0u64, args[1usize], output);
+}
+fn subscribeNode(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    var offset: f64 = number(&args[1usize]);
+    if!(offset >= -1e16f64 && offset <= 1e16f64) || rt -> node(
+        rt -> context,
+        *args,
+        false,
+        null(*NodeInfo)
+    ) == 0u64 {
+        return reject(rt, "INVALID NODE SUBSCRIPTION");
+    }
+    return subscribe(rt, NODE_DUE, 0u32, *args, offset, 0u64, args[2usize], output);
+}
+fn subscribeAfter(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    if *args == 0u64 || *args > ~0u64 - rt -> step {
+        return reject(rt, "INVALID WAKE DELAY");
+    }
+    var due: u64 = rt -> step + *args;
+    return subscribe(rt, clockWake, 0u32, 0u64, 0f64, due, args[1usize], output);
+}
+fn subscribeAt(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    var seconds: f64 = number(args);
+    if!(seconds >= 0f64 && seconds <= 1e16f64) {
+        return reject(rt, "INVALID WAKE TIME");
+    }
+    return subscribe(rt, clockWake, 0u32, 0u64, seconds, 0u64, args[1usize], output);
+}
+fn cancelItem(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    var i: usize = 0usize;
+    *output = 0u64;
+    while i < rt -> table -> count {
+        if rt -> table -> entries[i].token == *args {
+            rt -> table -> count = rt -> table -> count - 1usize;
+            while i < rt -> table -> count {
+                rt -> table -> entries[i] = rt -> table -> entries[i + 1usize];
+                i = i + 1usize;
+            }
+            * output = 1u64;
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+fn scriptNodeId(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    *output = rt -> node(rt -> context, *args, true, null(*NodeInfo));
+    return true;
+}
+fn scriptNode(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    var info: NodeInfo = uninit;
+    *output = 0u64;
+    if rt -> node(rt -> context, *args, false, &info) == 0u64 {
+        return true;
+    }
+    if !crust_script_view_write(
+        view,
+        args[1usize] as usize,
+        &info as *u8,
+        sizeof(NodeInfo)
+    ) {
+        return reject(rt, "INVALID NODE OUTPUT");
+    }
+    * output = 1u64;
+    return true;
+}

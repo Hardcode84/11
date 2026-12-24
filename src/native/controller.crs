@@ -4,7 +4,7 @@ extern fn ctlRestore(
     rt: *u8,
     data: *u8,
     n: usize,
-    angle: fn(*u8, f32) -> f32,
+    node: fn(*u8, u64, bool, *NodeInfo) -> u64,
     query: fn(*u8, usize, *PartInfo) -> bool
 ) -> *u8 = "ctlRestore";
 extern fn ctlSize() -> usize = "ctlSize";
@@ -15,7 +15,7 @@ extern fn ctlStart(
     rt: *u8,
     sample: *Flight,
     table: *Subscriptions,
-    angle: fn(*u8, f32) -> f32,
+    node: fn(*u8, u64, bool, *NodeInfo) -> u64,
     query: fn(*u8, usize, *PartInfo) -> bool,
     context: *u8
 ) -> *u8 = "ctlStart";
@@ -25,6 +25,7 @@ extern fn ctlCall(
     event: *FlightEvent,
     handler: u64,
     out: *Request,
+    table: *Subscriptions,
     context: *u8
 ) -> *u8 = "ctlCall";
 
@@ -137,12 +138,30 @@ fn compileController(c: mut Controller) -> Result!(bool, Label) {
     }
     return ok!(bool, Label)(true);
 }
-fn queryAngle(context: *u8, tilt: f32) -> f32 {
+fn queryNode(context: *u8, key: u64, byIndex: bool, out: *NodeInfo) -> u64 {
     var w: *World = context as *World;
-    var direction: Vec = courseTarget(read w[0usize], tilt);
-    var sensor: Axes = instrumentPose(read w[0usize]);
-    var target: Vec = local(read sensor, direction);
-    return atan2_64(norm(target.x, target.z), target.y) as f32;
+    var nodes: read NodePlan = read w -> nodes;
+    if byIndex {
+        if key >= nodes.count as u64 {
+            return 0u64;
+        }
+        return nodeAt(read nodes, key as usize).id;
+    }
+    var index: usize = nodeIndex(read nodes, key);
+    if index == nodes.count {
+        return 0u64;
+    }
+    if out != null(*NodeInfo) {
+        clear(out as *u8, sizeof(NodeInfo));
+        nodeReading(read w[0usize], index, mut out[0usize]);
+    }
+    return key;
+}
+extern fn ctlOrder(rt: *u8, index: usize, out: *EngineOrder) -> unit = "ctlOrder";
+fn engineOrder(auto: read Autopilot, i: usize, index: usize) -> EngineOrder {
+    var order: EngineOrder = uninit;
+    ctlOrder(auto.controllers.slots[i].state, index, &order);
+    return order;
 }
 fn startController(
     c: mut Controller,
@@ -154,7 +173,7 @@ fn startController(
         c.state,
         &sample,
         &table,
-        queryAngle,
+        queryNode,
         queryPart,
         &w as *u8
     );
@@ -168,14 +187,22 @@ fn invokeController(
     w: read World,
     sample: read Flight,
     event: FlightEvent,
-    handler: u64
-) -> Result!(Request, Label) {
-    var request: Request = uninit;
-    var problem: *u8 = ctlCall(c.state, &sample, &event, handler, &request, &w as *u8);
+    handler: u64,
+    slot: mut ScriptState
+) -> Result!(bool, Label) {
+    var problem: *u8 = ctlCall(
+        c.state,
+        &sample,
+        &event,
+        handler,
+        &slot.pending,
+        &slot.subscriptions,
+        &w as *u8
+    );
     if problem != null(*u8) {
-        return err!(Request, Label)(caption(problem));
+        return err!(bool, Label)(caption(problem));
     }
-    return ok!(Request, Label)(request);
+    return ok!(bool, Label)(true);
 }
 fn stopController(bank: mut Controllers, index: usize) -> Result!(bool, Label) {
     var c: mut Controller = mut bank.slots[index];
@@ -205,6 +232,15 @@ fn queryPart(context: *u8, index: usize, output: *PartInfo) -> bool {
     }
     var reading: PartInfo = partReading(read w[0usize], index);
     clear(output as *u8, sizeof(PartInfo));
+    output -> position = reading.position;
+    output -> axis = reading.axis;
+    output -> gimbal = reading.gimbal;
+    output -> gimbalTarget = reading.gimbalTarget;
+    output -> gimbalLimit = reading.gimbalLimit;
+    output -> slewRate = reading.slewRate;
+    output -> thrust = reading.thrust;
+    output -> exhaust = reading.exhaust;
+    output -> power = reading.power;
     output -> kind = reading.kind;
     output -> row = reading.row;
     output -> engine = reading.engine;
@@ -221,4 +257,7 @@ fn setProblem(slot: mut ScriptState, problem: Label) -> unit {
 }
 fn scriptProblem(slot: read ScriptState) -> Label {
     return caption(&slot.problem[0usize]);
+}
+fn noteLabel(note: read ScriptNote) -> Label {
+    return caption(&note.bytes[0usize]);
 }

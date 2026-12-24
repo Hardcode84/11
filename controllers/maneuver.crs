@@ -1,0 +1,151 @@
+// Execute planned impulses in chronological order. All times use the flight clock.
+var lead: f64 = 35f64;
+var tolerance: f64 = 0.005f64;
+var selected: u64 = 0u64;
+var alarm: u64 = 0u64;
+var handled: f64 = -1f64;
+var ignition: f64 = 0f64;
+var deadline: f64 = 0f64;
+var direction: Vec = uninit;
+var remaining: f64 = 0f64;
+var previous: Vec = uninit;
+var gravity: Vec = uninit;
+var firing: bool = false;
+var active: bool = false;
+var lastEdit: u64 = 0u64;
+var lastStep: u64 = 0u64;
+
+fn duration(speed: f64) -> f64 {
+    return flight.mass * flight.exhaust * (1f64 - exp(-speed / flight.exhaust)) / flight.thrust;
+}
+fn schedule() -> unit {
+    selected = 0u64;
+    alarm = 0u64;
+    var i: usize = 0usize;
+    while i < nodeCount() {
+        var item: NodeInfo = uninit;
+        var id: u64 = nodeId(i);
+        i = i + 1usize;
+        if !readNode(id, &item) || !item.reachable || item.epoch <= handled || item.remaining <= 0f64 {
+            continue;
+        }
+        var speed: f64 = mag(&item.inertialDeltaV);
+        if speed <= tolerance {
+            continue;
+        }
+        var before: f64 = lead;
+        if flight.hasFuel {
+            before = before + duration(speed) * 0.5f64;
+        }
+        selected = id;
+        alarm = onNode(id, -before, align);
+        return;
+    }
+}
+fn stopBurn() -> unit {
+    if active {
+        throttle(0f32);
+        releaseSteering();
+    }
+    active = false;
+    firing = false;
+}
+fn finish() -> unit {
+    stopBurn();
+    schedule();
+}
+fn planChanged(event: *FlightEvent) -> unit {
+    if active && event -> nodeId != selected && event -> kind != SCRIPT_RESUMED {
+        return;
+    }
+    if lastEdit == flight.step {
+        return;
+    }
+    lastEdit = flight.step;
+    if alarm != 0u64 {
+        cancel(alarm);
+    }
+    if active && event -> kind != SCRIPT_RESUMED {
+        logMessage("BURN CANCELED");
+    }
+    if active && !firing {
+        handled = flight.time;
+    }
+    if event -> kind == SCRIPT_RESUMED {
+        active = false;
+    }
+    stopBurn();
+    schedule();
+}
+fn align(event: *FlightEvent) -> unit {
+    var item: NodeInfo = uninit;
+    if event -> nodeId != selected || !readNode(selected, &item) {
+        return;
+    }
+    handled = item.epoch;
+    remaining = mag(&item.inertialDeltaV);
+    if !item.reachable || !flight.hasFuel || remaining <= tolerance {
+        logMessage("NO BURN SOLUTION");
+        schedule();
+        return;
+    }
+    var seconds: f64 = duration(remaining);
+    ignition = item.epoch - 0.5f64 * seconds;
+    deadline = item.epoch + 0.5f64 * seconds + 1f64;
+    if flight.time > ignition {
+        logMessage("TOO LATE FOR BURN");
+        schedule();
+        return;
+    }
+    combine(&direction, &item.inertialDeltaV, 1f64 / remaining, &item.velocity, 0f64);
+    logMessage("ALIGNING FOR BURN");
+    pointAt(&direction);
+    throttle(0f32);
+    active = true;
+    lastStep = flight.step;
+    alarm = wakeAfter(1u64, guideBurn);
+}
+fn guideBurn() -> unit {
+    if flight.step != lastStep + 1u64 || !flight.hasFuel || flight.time > deadline {
+        logMessage("BURN INTERRUPTED");
+        finish();
+        return;
+    }
+    lastStep = flight.step;
+    if flight.time < ignition {
+        alarm = wakeAfter(1u64, guideBurn);
+        return;
+    }
+    if pointingError(&direction) > 0.02f64 {
+        logMessage("ALIGNMENT ERROR");
+        finish();
+        return;
+    }
+    if firing {
+        var change: Vec = uninit;
+        combine(&change, &flight.velocity, 1f64, &previous, -1f64);
+        remaining = remaining - dot(&change, &direction) + dot(&gravity, &direction) * flight.duration;
+    }
+    if remaining <= tolerance {
+        logMessage("BURN COMPLETE");
+        finish();
+        return;
+    }
+    previous = flight.velocity;
+    gravity = flight.gravity;
+    var power: f64 = remaining * flight.mass / (flight.thrust * flight.duration);
+    if power > 1f64 {
+        power = 1f64;
+    }
+    throttle(power as f32);
+    if !firing {
+        logMessage("BURN STARTED");
+    }
+    firing = true;
+    alarm = wakeAfter(1u64, guideBurn);
+}
+onEvent(SCRIPT_RESUMED, planChanged);
+onEvent(NODE_ADDED, planChanged);
+onEvent(NODE_REMOVED, planChanged);
+onEvent(NODE_CHANGED, planChanged);
+schedule();

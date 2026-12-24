@@ -1,0 +1,126 @@
+fn nodeIndex(nodes: read NodePlan, key: u64) -> usize {
+    var i: usize = 0usize;
+    while i < nodes.count && nodeAt(read nodes, i).id != key {
+        i = i + 1usize;
+    }
+    return i;
+}
+fn nodeReading(w: read World, index: usize, out: mut NodeInfo) -> unit {
+    var item: ImpulseNode = nodeAt(read w.nodes, index);
+    out.id = item.id;
+    out.index = index;
+    out.revision = item.revision;
+    out.deltaV = item.delta;
+    out.epoch = item.epoch;
+    out.remaining = item.epoch - flightSeconds(read w);
+    if out.remaining < 0f64 {
+        return;
+    }
+    let value(prediction) = mapPreview(read w, 0usize) else error(e) {
+        return;
+    }
+    if !prediction.visible {
+        return;
+    }
+    if out.remaining == 0f64 {
+        var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+        setNodeState(mut out, motionState(b.pos, b.vel));
+        return;
+    }
+    var leg: PlanLeg = planLeg(
+        read w.nodes,
+        read prediction.data.path,
+        flightSeconds(read w),
+        0usize
+    );
+    while leg.next && leg.index < index {
+        let value(next) = afterNode(read w.nodes, read leg) else error(e) {
+            return;
+        }
+        leg = next;
+    }
+    if !leg.next || leg.index != index {
+        return;
+    }
+    let value(before) = impulseState(read leg, zero()) else error(e) {
+        return;
+    }
+    setNodeState(mut out, before);
+}
+fn setNodeState(out: mut NodeInfo, before: State) -> unit {
+    let value(after) = applyImpulse(before, out.deltaV) else error(e) {
+        return;
+    }
+    out.position = before.pos;
+    out.velocity = before.vel;
+    out.inertialDeltaV = sub(after.vel, before.vel);
+    out.reachable = true;
+}
+fn acknowledgeNodes(nodes: mut NodePlan) -> unit {
+    if !nodes.dirty {
+        return;
+    }
+    var i: usize = 0usize;
+    while i < nodes.count {
+        var item: mut ImpulseNode = atMut!(ImpulseNode)(mut nodes.items, i);
+        item.notified = item.revision;
+        i = i + 1usize;
+    }
+    nodes.deleted = 0usize;
+    nodes.dirty = false;
+}
+fn wakeTick(w: read World, item: Subscription) -> u64 {
+    if item.due != 0u64 {
+        return item.due - 1u64;
+    }
+    var seconds: f64 = item.offset;
+    if item.kind == NODE_DUE {
+        var index: usize = nodeIndex(read w.nodes, item.node);
+        if index == w.nodes.count {
+            return 0u64;
+        }
+        seconds = seconds + nodeAt(read w.nodes, index).epoch;
+    }
+    if seconds <= 0f64 {
+        return 0u64;
+    }
+    if seconds >= 1e17f64 {
+        return ~0u64;
+    }
+    var k: u64 = (seconds * tickRate as f64) as u64;
+    if k as f64 / tickRate as f64 < seconds {
+        k = k + 1u64;
+    }
+    return k;
+}
+fn callbackGap(w: read World, item: Subscription) -> u64 {
+    if item.kind == 0u32 {
+        var period: u64 = item.period as u64;
+        return period - w.ticks % period - 1u64;
+    }
+    if item.kind == NODE_DUE || item.kind == clockWake {
+        var due: u64 = wakeTick(read w, item);
+        if due <= w.ticks {
+            return 0u64;
+        }
+        return due - w.ticks;
+    }
+    return ~0u64;
+}
+fn removeHandler(table: mut Subscriptions, i: usize) -> unit {
+    table.count = table.count - 1usize;
+    while i < table.count {
+        table.entries[i] = table.entries[i + 1usize];
+        i = i + 1usize;
+    }
+}
+fn discardMissed(w: read World, table: mut Subscriptions) -> unit {
+    var i: usize = table.count;
+    while i > 0usize {
+        i = i - 1usize;
+        var item: Subscription = table.entries[i];
+        if (item.kind == NODE_DUE || item.kind == clockWake) && wakeTick(read w, item) < w.ticks {
+            removeHandler(mut table, i);
+        }
+    }
+}

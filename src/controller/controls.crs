@@ -1,0 +1,114 @@
+extern fn growOrders(data: *u8, n: usize) -> *u8 = "realloc";
+extern fn releaseOrders(data: *u8) -> unit = "free";
+fn ctlOrder(rt: *Runtime, index: usize, out: *EngineOrder) -> unit {
+    *out = rt -> orders[index];
+}
+fn vectorRequest(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    var mode: u32 = *args as u32;
+    var v: Vec = make Vec {
+        x: number(&args[1usize]),
+        y: number(&args[2usize]),
+        z: number(&args[3usize])
+    };
+    var n: f64 = v.x * v.x + v.y * v.y + v.z * v.z;
+    if mode < aimDirection || mode > aimRelease ||!(n >= 0f64 && n < 1e300f64) {
+        return reject(rt, "INVALID STEERING REQUEST");
+    }
+    if mode == aimDirection {
+        if n < 1e-300f64 {
+            return reject(rt, "ZERO DIRECTION");
+        }
+        var k: f64 = 1f64 / mathRoot64(n);
+        v.x = v.x * k;
+        v.y = v.y * k;
+        v.z = v.z * k;
+    }
+    if mode == aimAxes && (v.x * v.x > 1f64 || v.y * v.y > 1f64 || v.z * v.z > 1f64) {
+        return reject(rt, "INVALID STEERING REQUEST");
+    }
+    if !claim(rt, writeAim) {
+        return false;
+    }
+    rt -> request.aim = make Steering {
+        mode: mode,
+        value: v
+    };
+    return true;
+}
+fn queueOrder(rt: *Runtime, order: *EngineOrder) -> bool {
+    if !claim(rt, 0u32) {
+        return false;
+    }
+    var part: PartInfo = uninit;
+    if !rt -> query(rt -> context, order -> part, &part) || !part.attached || (
+        part.features & liquidDrive
+    ) == 0i32 {
+        return reject(rt, "INVALID ENGINE");
+    }
+    if !order -> throttle && part.gimbalLimit == 0f64 {
+        return reject(rt, "FIXED ENGINE");
+    }
+    var i: usize = 0usize;
+    while i < rt -> request.orders {
+        if rt -> orders[i].part == order -> part && rt -> orders[i].throttle == order -> throttle {
+            return reject(rt, "CONFLICTING COMMANDS");
+        }
+        i = i + 1usize;
+    }
+    if i == rt -> capacity {
+        var n: usize = 2usize * i + 4usize;
+        var data: *u8 = growOrders(rt -> orders as *u8, n * sizeof(EngineOrder));
+        if data == null(*u8) {
+            return reject(rt, "ENGINE ORDER ALLOCATION FAILED");
+        }
+        rt -> orders = data as *EngineOrder;
+        rt -> capacity = n;
+    }
+    rt -> orders[i] = *order;
+    rt -> request.orders = i + 1usize;
+    return true;
+}
+fn gimbalRequest(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    var v: Vec = make Vec {
+        x: number(&args[1usize]),
+        y: 0f64,
+        z: number(&args[2usize])
+    };
+    if!(v.x * v.x <= 1f64 && v.z * v.z <= 1f64) {
+        return reject(rt, "INVALID GIMBAL REQUEST");
+    }
+    var n: f64 = v.x * v.x + v.y * v.y + v.z * v.z;
+    if n > 1f64 {
+        var k: f64 = 1f64 / mathRoot64(n);
+        v.x = v.x * k;
+        v.y = v.y * k;
+        v.z = v.z * k;
+    }
+    var order: EngineOrder = make EngineOrder {
+        part: *args as usize,
+        throttle: false,
+        power: 0f32,
+        gimbal: v
+    };
+    return queueOrder(rt, &order);
+}
+fn engineRequest(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    var power: f32 = scalar(&args[1usize]);
+    if!(power >= 0f32 && power <= 1f32) {
+        return reject(rt, "INVALID THROTTLE REQUEST");
+    }
+    var order: EngineOrder = make EngineOrder {
+        part: *args as usize,
+        throttle: true,
+        power: power,
+        gimbal: make Vec {
+            x: 0f64,
+            y: 0f64,
+            z: 0f64
+        }
+    };
+    return queueOrder(rt, &order);
+}

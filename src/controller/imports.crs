@@ -2,49 +2,8 @@ fn reject(rt: *Runtime, message: *u8) -> bool {
     rt -> code.problem = message;
     return false;
 }
-fn subscribe(rt: *Runtime, kind: u32, period: u32, handler: u64) -> bool {
-    if !rt -> registering {
-        return reject(rt, "REGISTRATION AFTER INITIALIZATION");
-    }
-    if handler == 0u64 {
-        return reject(rt, "NULL HANDLER");
-    }
-    var i: usize = 0usize;
-    while i < rt -> table.count {
-        var item: *Subscription = &rt -> table.entries[i];
-        if item -> kind == kind && item -> period == period && item -> handler == handler {
-            return reject(rt, "DUPLICATE SUBSCRIPTION");
-        }
-        i = i + 1usize;
-    }
-    if i == 32usize {
-        return reject(rt, "SUBSCRIPTION TABLE FULL");
-    }
-    rt -> table.entries[i] = make Subscription {
-        kind: kind,
-        period: period,
-        handler: handler
-    };
-    rt -> table.count = i + 1usize;
-    return true;
-}
-fn subscribeEvent(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
-    var rt: *Runtime = user as *Runtime;
-    var kind: u32 = *args as u32;
-    if kind != FUEL_EMPTY {
-        return reject(rt, "UNKNOWN EVENT");
-    }
-    return subscribe(rt, kind, 0u32, args[1usize]);
-}
-fn subscribeTick(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
-    var rt: *Runtime = user as *Runtime;
-    if *args as u32 == 0u32 {
-        return reject(rt, "ZERO TICK PERIOD");
-    }
-    return subscribe(rt, 0u32, *args as u32, args[1usize]);
-}
 const writeStage: u32 = 1u32;
-const writeTilt: u32 = 4u32;
+const writeAim: u32 = 4u32;
 const writeThrottle: u32 = 8u32;
 fn claim(rt: *Runtime, bit: u32) -> bool {
     if rt -> registering {
@@ -68,10 +27,10 @@ fn stageRequest(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) ->
     return true;
 }
 fn stopRequest(rt: *Runtime, cut: bool) -> bool {
-    if rt -> request.stage != 0u32 || rt -> request.steer || rt -> request.throttle {
+    if rt -> request.stage != 0u32 || rt -> request.aim.mode != 0u32 || rt -> request.orders != 0usize || rt -> request.throttle {
         return reject(rt, "CONFLICTING STOP REQUEST");
     }
-    if !claim(rt, writeTilt | writeThrottle) {
+    if !claim(rt, writeAim | writeThrottle) {
         return false;
     }
     rt -> request.disengage = true;
@@ -86,23 +45,10 @@ fn cutoffRequest(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -
 fn disengageRequest(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
     return stopRequest(user as *Runtime, false);
 }
-fn steerRequest(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
-    var rt: *Runtime = user as *Runtime;
-    var tilt: f32 = scalar(args);
-    if rt -> inEvent ||!(tilt >= -3.14159265f32 && tilt <= 3.14159265f32) {
-        return reject(rt, "INVALID STEERING REQUEST");
-    }
-    if !claim(rt, writeTilt) {
-        return false;
-    }
-    rt -> request.steer = true;
-    rt -> request.tilt = tilt;
-    return true;
-}
 fn throttleRequest(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
     var rt: *Runtime = user as *Runtime;
     var power: f32 = scalar(args);
-    if rt -> inEvent ||!(power >= 0f32 && power <= 1f32) {
+    if!(power >= 0f32 && power <= 1f32) {
         return reject(rt, "INVALID THROTTLE REQUEST");
     }
     if !claim(rt, writeThrottle) {
@@ -128,4 +74,26 @@ fn scriptPart(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> b
         return reject(rt, "INVALID PART OUTPUT");
     }
     return true;
+}
+fn scriptMessage(user: *u8, view: *u8, args: *u64, count: usize, output: *u64) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    if !claim(rt, 16u32) {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < 24usize {
+        var c: u8 = 0u8;
+        if !crust_script_view_read(view, *args as usize + i, &c, 1usize) {
+            break;
+        }
+        if c == 0u8 && i > 0usize {
+            return true;
+        }
+        if c < 32u8 || c > 126u8 {
+            break;
+        }
+        rt -> request.note.bytes[i] = c;
+        i = i + 1usize;
+    }
+    return reject(rt, "MESSAGE MUST HAVE 1 TO 23 PRINTABLE CHARACTERS");
 }

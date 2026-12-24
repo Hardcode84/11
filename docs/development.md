@@ -86,18 +86,21 @@ For individual ticks, the flight store reserves one motion plan per launch. The 
 
 The [collision tests](../tests/game/traffic.crs) drive a rover into a parked rover. They compare contact times and impulses for two vehicles in opposite orbits with and without time warp. They repeat the test with a third vehicle selected and check a close pass more than two hours after launch.
 
-The [mission file](../src/storage/mission.crs) stores the bay design, clocks, time multiplier, background flights and selected flight. Each launch has its own design and [physics state](../src/storage/physics.crs). On load, the game checks the part definitions and assembles each vehicle. It restores the body assignments, contact points, mass moments, elastic displacements, vibration rates and orbit epochs. Version `APSMIS02` includes the beam properties and the elastic state. The loader rejects earlier mission files. Each design uses the [vehicle file format](vehicle-files.md). The loader replaces the live mission only after it reads the complete file and restores all controllers.
+The [mission file](../src/storage/mission.crs) stores the bay design, clocks, time multiplier, background flights and selected flight. Each launch has its own design and [physics state](../src/storage/physics.crs). On load, the game checks the part definitions and assembles each vehicle. It restores the body assignments, contact points, mass moments, elastic displacements, vibration rates and orbit epochs. Version `APSMIS03` includes engine servo positions, control ownership, script messages and the callback schedule. The loader rejects earlier mission files. Each design uses the [vehicle file format](vehicle-files.md). The loader replaces the live mission only after it reads the complete file and restores all controllers.
 
 Bit 8 of the flight phase field indicates a [flight log](../src/storage/logbook.crs).
 The log follows the last completed stage number. It contains a count and up
 to 128 entries in time order. Each entry contains the elapsed time in
 seconds, an event code and a subject number. A flight with no entries
-omits the log. The loader reads an older `APSMIS02` flight with this bit
-clear as a flight with an empty log.
+omits the log. A script message also contains a terminated ASCII string.
 
-Bit 9 indicates a [maneuver plan](../src/storage/maneuvers.crs). The plan follows the optional flight log and precedes the pilot controls. It contains a 64-bit count and four double precision values for each node. The values give the time since launch in seconds and the prograde, normal and radial components in m/s. The times must increase. A flight with no nodes omits this field.
+Bit 9 indicates a [maneuver plan](../src/storage/maneuvers.crs). The plan follows the optional flight log and precedes the pilot controls. The plan stores the last assigned ID, the live node count and pending deletions. Each node stores its ID, revision, last reported revision, flight time and three velocity components. The times must increase. Keep the last ID even after deletion of the last node.
 
-The [planner](../src/game/maneuvers.crs) starts at the current coast and applies each proposed impulse in the local orbital frame. Each new coast starts at the position of the impulse. The map and the pointer use the same path segments. The game calculates these paths again after a load. The live simulation uses only actual controls.
+The [planner](../src/game/maneuvers.crs) applies each proposed impulse in the local orbital frame. The map, the pointer and the script queries use the same path segments. The game calculates these paths again after a load. An enabled controller can use a prediction to send ordinary steering and engine commands.
+
+The [actuator solver](../src/sim/actuators.crs) uses the center of mass, the inverse inertia tensor and the engine thrust. For each gimbal axis, calculate the torque from the lever arm and the transverse force at maximum deflection. Let `c` be this torque vector. Add `c cᵀ / |c|` to the diagonal matrix of wheel torque limits. Ignore axes with zero torque. For direction and rate control, subtract the torque from the undeflected engines and direct commands from the requested torque. Solve the three simultaneous equations. Project the result onto each actuator axis and limit the gimbal command to a unit disk.
+
+Each bell turns about a pivot 60 percent of the engine height above its base. Limit motion once per physics tick. Use the resulting angle for the force, mesh and exhaust. The allocator uses a linear approximation. The force calculation uses the actual rotation. A command can exceed the available torque. Check the angular rate and the pointing error before ignition.
 
 The last pilot control field contains the [parachute states](../src/sim/recovery.crs)
 in part order. Each parachute uses one byte. The values are 0 for packed,

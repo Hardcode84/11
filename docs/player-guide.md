@@ -102,7 +102,16 @@ Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indi
 | N+ / N- | Orbit normal / opposite orbit normal |
 | R+ / R- | Outward / inward in the orbital plane, perpendicular to the velocity |
 
-The preview applies each velocity change instantly. You must fly the maneuver yourself. The plan has no effect on the engines or the time multiplier. After a node time passes, the map calculates the remaining path from the actual vehicle state.
+The preview applies each velocity change instantly. After the node time, the map calculates the remaining path from the actual vehicle state. You can fly the maneuver manually or assign a script to operate the controls.
+
+### Execute a maneuver with a script
+
+1. In the assembly bay, press **G**. Keep `ascent.crs` on the preset rocket. Select [maneuver.crs](../controllers/maneuver.crs), press **Space**, then press **Enter**.
+2. Launch and wait for the ascent script to cut thrust. Open the map. For a first test, put the node 150 s ahead and add 24 m/s prograde, 15 m/s normal and 5 m/s radial out.
+3. Check that the maneuver script is on. The script starts to turn the vehicle 35 s before ignition. It centers the estimated burn on the node time. Watch the flight log for alignment, ignition and cutoff.
+4. To cancel, delete the node or switch off the maneuver script. **X** cuts liquid thrust and switches off all scripts.
+
+Use a liquid stage with sufficient fuel. The script uses the current engines. It skips a late start and stops if the vehicle cannot align or supply thrust. The script can execute subsequent nodes. Check the actual orbit after each burn. A long burn can give a different orbit from the instantaneous preview.
 
 The path ends at atmospheric entry or at the map limit. **BLOCKED AT NODE** identifies the first node beyond that point. Edit an earlier node or delete the blocked node. Each flight keeps its own plan in the mission save. Retry clears the plan for that flight.
 

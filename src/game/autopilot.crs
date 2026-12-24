@@ -11,13 +11,17 @@ record ScriptState {
     pending: Request;
     steering: bool;
     skipEvents: bool;
+    skipNodes: bool;
+    resume: bool;
 }
 record Autopilot {
     controllers: Controllers;
     slots: [ScriptState; 8];
     count: usize;
     steering: bool;
-    tilt: f32;
+    aim: Steering;
+    powerOwners: u32;
+    direct: bool;
 }
 fn newAutopilot(jobs: read Executor, names: read ScriptSet) -> Autopilot {
     var auto: Autopilot = emptyAutopilot();
@@ -30,10 +34,16 @@ fn emptyAutopilot() -> Autopilot {
         slots: blankSlots(),
         count: 0usize,
         steering: false,
-        tilt: 0f32
+        aim: make Steering {
+            mode: 0u32,
+            value: zero()
+        },
+        powerOwners: 0u32,
+        direct: false
     };
 }
 const scriptPending: u32 = 6u32;
+const scriptFault: u32 = 7u32;
 fn prepareProgram(slot: mut ScriptState, program: Result!(bool, Label)) -> unit {
     if program.ok && program.data.value {
         slot.status = scriptPending;
@@ -107,6 +117,11 @@ fn startScripts(jobs: read Executor, game: mut Game) -> unit {
 }
 fn clearGuidance(w: mut World, auto: mut Autopilot) -> unit {
     w.pilot = false;
+    if auto.direct {
+        releaseOrdersFor(mut w, ~0u32, true, true);
+        auto.direct = false;
+    }
+    auto.powerOwners = 0u32;
     w.emptyCount = 0usize;
     auto.steering = false;
     var i: usize = 0usize;
@@ -146,6 +161,15 @@ fn toggleScript(game: mut Game, index: usize) -> unit {
     } else if slot.status == scriptOff || slot.status == scriptConflict {
         slot.status = scriptOn;
         slot.skipEvents = game.w.emptyCount != 0usize;
+        slot.skipNodes = game.w.nodes.dirty;
+        var k: usize = 0usize;
+        while k < slot.subscriptions.count {
+            if slot.subscriptions.entries[k].kind == SCRIPT_RESUMED {
+                slot.resume = true;
+            }
+            k = k + 1usize;
+        }
+        discardMissed(read game.w, mut slot.subscriptions);
         game.w.hold = 0i32;
     } else {
         return;
@@ -153,6 +177,9 @@ fn toggleScript(game: mut Game, index: usize) -> unit {
     var change: u32 = evManual;
     if slot.status == scriptOn {
         change = evGuidance;
+    }
+    if slot.status == scriptOff {
+        revokeOwners(mut game.w, mut game.auto, 1u32 << index as u32);
     }
     logEvent(mut game.w, change, index as i32);
     updatePilot(mut game.w, mut game.auto);

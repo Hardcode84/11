@@ -5,32 +5,66 @@ SYNOPSIS
     Use :help throttle or :help flight.altitude to find an entry. Press G for the example.
 
 REGISTRATION
-    eachNthTick(period: u32, handler: fn() -> unit) -> unit
-        Call handler on steps period, 2 * period and so on. The period must be positive.
-    onEvent(kind: u32, handler: fn(*FlightEvent) -> unit) -> unit
-        Register a handler for FUEL_EMPTY. Use the event pointer only during the call.
-    Register 1 to 32 unique subscriptions at global scope. Send controls only from callbacks.
+    Each registration returns a u64 token. Use cancel(token) to remove a live subscription.
+    eachNthTick(period: u32, handler)   Call handler on each multiple of period, starting at 1.
+    wakeAfter(ticks: u64, handler)      Call handler once after this many steps. Use ticks > 0.
+    wakeAt(seconds: f64, handler)       Call handler once when flight.time reaches seconds.
+    onEvent(kind: u32, handler)         Subscribe to one event kind.
+    onNode(id: u64, offset: f64, handler)
+        Call handler once at the node epoch plus offset in seconds. Use a negative lead time.
+        If you move the node, the alarm moves with it. Deletion cancels the alarm.
+    Use fn() -> unit for clock handlers. Use fn(*FlightEvent) -> unit for onEvent and onNode.
+    Register 1 to 32 subscriptions at startup. A handler can cancel or add subscriptions.
+    A new handler can run from the next step. Send controls only from callbacks.
     The pilot initiates the first stage. Each simulation step takes 1/60 s. Pause stops the clock.
-    Events run before periodic calls. Events with the same time run in part index order.
-    Within each script, handlers for the same trigger run in registration order.
+    The game sends fuel events in part order, then node edits, then the scheduled calls.
+    Within each group, handlers for the same trigger run in registration order.
+
+MANEUVER NODES
+    nodeCount() -> usize            Number of nodes. This includes past nodes.
+    nodeId(index: usize) -> u64     Stable ID in time order, starting at index 0. Zero if absent.
+    readNode(id: u64, out: *NodeInfo) -> bool
+        False if absent. Check reachable before you use the prediction.
+    NodeInfo fields
+        id, index, revision         Identity, current index and edit number.
+        epoch, remaining            Flight time of the impulse and seconds to the impulse.
+        deltaV                      Prograde, normal and radial components in m/s.
+        inertialDeltaV              Velocity change in the planet frame, in m/s.
+        position, velocity          Predicted state immediately before the impulse.
+    See maneuver.crs for automatic burns. Select this file with ascent.crs in the assembly bay.
 
 CONTROLS
-    stage() -> unit      Request the next group. Check flight.canStage. An unsafe call traps.
-    steer(tilt: f32)     Request an angle from vertical toward the course, in radians (-pi to pi).
-    throttle(power: f32) Set liquid engine power from 0 to 1. The setting persists until changed.
-    cutoff() -> unit     Set throttle to zero and stop this script.
-    disengage() -> unit  Stop this script and keep the current throttle.
-    All controls return unit. Use steer and throttle only in periodic callbacks.
+    stage()                    Request the next group. Check flight.canStage.
+    pointAt(&direction)        Aim the nose at a nonzero Vec in the planet frame.
+    pointingError(&direction)  Return the angle to the direction in radians as f64.
+    setAngularRate(&rate)      Request a Vec in body axes in radians per second.
+    setControls(pitch,yaw,roll)  Set all three axes. Use f64 values from -1 to 1.
+    releaseSteering()          Release the target and this script's gimbal commands.
+    setGimbal(i,x,y)           Set a liquid engine's X and Z rotations. Use f64 from -1 to 1.
+    setThrottle(i,power)       Set power for one liquid engine. Use a usize index.
+    throttle(power)            Set all liquid engines. Use f32 from 0 to 1 for power.
+    cutoff()                   Set throttle to zero and stop this script.
+    disengage()                Stop this script and keep the main throttle.
+    logMessage("TEXT")         Add one flight log entry. Use 1 to 23 printable ASCII characters.
     Request each control at most once per step. Use a stop command alone. It ends dispatch.
     After stage(), later handlers in this script see the predicted state after separation.
 
 FUNCTIONS
-    sqrt(x: f32) -> f32                 Square root.
-    atan2(y: f32, x: f32) -> f32        Angle in radians.
-    pointing_error(tilt: f32) -> f32    Angle between the nose and target in radians.
+    sqrt(x), atan2(y,x)                   Use f32.
+    sqrt64(x), angle64(y,x), sin(x), cos(x), exp(x)   Use f64. Angles are in radians.
+    dot(&a,&b), mag(&a)                   Dot product and length of Vec values.
+    combine(&out,&a,k,&b,m)               Set out to k*a + m*b. Use f64 coefficients.
 
 FLIGHT   Read the global record flight in a callback.
     step          u64    Simulation step. Zero at initialization. Step 1 follows the first stage.
+    time          f64    Seconds since the first stage, including time on the pad.
+    position, velocity   Planet frame, in m and m/s. Each Vec has f64 fields x, y and z.
+    forward, right, dorsal   Body axes +Y, +X and +Z in the planet frame.
+    up, courseDirection      Local vertical and horizontal course unit vectors.
+    angularVelocity      Body rates in rad/s. Positive yaw uses the negative Z axis.
+    inertia              Diagonal moments of inertia in body axes, in kg m^2.
+    gravity              Gravitational acceleration in the planet frame, in m/s^2.
+    exhaust       f64    Effective exhaust velocity of the liquid engines in m/s.
     elapsed       f64    Mission time in seconds from liftoff.
     duration      f64    Simulation step duration in seconds.
     altitude      f32    Height above the surface in metres.
@@ -38,8 +72,8 @@ FLIGHT   Read the global record flight in a callback.
     vertical      f32    Outward speed in m/s.
     horizontal    f32    Speed along the selected course in m/s.
     circular      f32    Circular orbit speed at the current radius in m/s.
-    mass          f32    Active vehicle mass in kg.
-    thrust        f32    Total available thrust of the active liquid engines in N.
+    mass          f64    Active vehicle mass in kg.
+    thrust        f64    Total available thrust of the active liquid engines in N.
     periapsis     f32    Lowest orbit height in metres.
     apoapsis      f32    Highest orbit height in metres. An open trajectory gives -1.
     engine        i32    Active liquid engine index. Prefer the centre stack. -1 means none.
@@ -51,6 +85,9 @@ FLIGHT   Read the global record flight in a callback.
     partCount     i32    Part count at launch. Indices stay fixed after separation.
 
 FLIGHTEVENT   Read e -> field in an event callback.
+    subscription  u64    Registration token. SCRIPT_RESUMED marks the first step after enable.
+    nodeId, index        Node identity and path index for NODE_ADDED, NODE_CHANGED and NODE_DUE.
+                         NODE_REMOVED supplies only the identity. NODE_DUE comes from onNode.
     kind          u32    FUEL_EMPTY occurs once for each source that runs out of fuel.
     stage         u32    Stage at the time of the event. Compare this with flight.stage.
     part          i32    Index of the empty fuel source for readPart.
@@ -60,6 +97,11 @@ FLIGHTEVENT   Read e -> field in an event callback.
 PARTINFO   Call readPart(i, &info) to copy the current data for one part.
     Declare info as PartInfo. Each symmetry copy has a separate index.
     Use an index from zero to flight.partCount - 1. An invalid index stops the script.
+    position, axis       Part center from the mass center and thrust direction in body axes.
+    gimbal, gimbalTarget   Actual and requested rotations as fractions of the circular limit.
+    gimbalLimit, slewRate  Maximum deflection in rad and speed in rad/s.
+    thrust, exhaust      Rated thrust in N and exhaust velocity in m/s.
+    power         f32    Power during the last physics interval.
     kind          i32    Catalog index. Use features to identify capabilities of custom parts.
     row           i32    Assembly row, starting at zero.
     engine        i32    Index of the consumer. -1 means none.

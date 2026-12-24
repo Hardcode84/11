@@ -80,12 +80,12 @@ fn saveEncounter(io: mut Archive, w: mut World) -> unit {
         rejectSave(mut io, caption("INVALID ENCOUNTER"));
     }
 }
-fn saveFlightState(io: mut Archive, w: mut World, scripts: usize, nodes: mut NodePlan) -> unit {
+fn saveFlightState(io: mut Archive, w: mut World, scripts: usize) -> unit {
     var flags: i32 = w.phase;
     if w.history.total != 0u64 {
         flags = flags | savedHistory;
     }
-    if nodes.count > 0usize {
+    if w.nodes.serial > 0u64 {
         flags = flags | savedNodes;
     }
     saveI32(mut io, mut flags);
@@ -106,7 +106,7 @@ fn saveFlightState(io: mut Archive, w: mut World, scripts: usize, nodes: mut Nod
         saveHistory(mut io, mut w, scripts);
     }
     if (flags & savedNodes) != 0i32 {
-        saveNodes(mut io, mut nodes);
+        saveNodes(mut io, mut w.nodes);
     }
     saveControls(mut io, mut w);
     saveDamage(mut io, mut w);
@@ -127,23 +127,28 @@ fn saveFlightState(io: mut Archive, w: mut World, scripts: usize, nodes: mut Nod
     }
 }
 fn saveSubscriptions(io: mut Archive, table: mut Subscriptions) -> unit {
+    saveU64(mut io, mut table.serial);
     saveSize(mut io, mut table.count, 32usize);
-    if table.count == 0usize {
-        rejectSave(mut io, caption("NO SCRIPT CALLBACKS"));
+    if io.failed || table.serial == ~0u64 {
+        rejectSave(mut io, caption("INVALID SUBSCRIPTIONS"));
         return;
     }
+    var previous: u64 = 0u64;
     var i: usize = 0usize;
     while i < table.count {
         var subItem: mut Subscription = mut table.entries[i];
         saveU32(mut io, mut subItem.kind);
         saveU32(mut io, mut subItem.period);
         saveU64(mut io, mut subItem.handler);
-        var timer: bool = subItem.kind == 0u32 && subItem.period > 0u32;
-        var event: bool = subItem.kind == FUEL_EMPTY && subItem.period == 0u32;
-        if (!timer && !event) || subItem.handler == 0u64 {
+        saveU64(mut io, mut subItem.token);
+        saveU64(mut io, mut subItem.node);
+        saveF64(mut io, mut subItem.offset);
+        saveU64(mut io, mut subItem.due);
+        if subItem.kind > SCRIPT_RESUMED || (subItem.kind == 0u32) != (subItem.period != 0u32) || subItem.handler == 0u64 || subItem.token <= previous || subItem.token > table.serial {
             rejectSave(mut io, caption("INVALID SCRIPT CALLBACK"));
             return;
         }
+        previous = subItem.token;
         i = i + 1usize;
     }
 }
@@ -212,13 +217,22 @@ fn saveScriptState(io: mut Archive, auto: mut Autopilot, i: usize) -> unit {
     }
     saveFlag(mut io, mut slot.steering);
     saveFlag(mut io, mut slot.skipEvents);
+    saveFlag(mut io, mut slot.skipNodes);
+    saveFlag(mut io, mut slot.resume);
     saveSubscriptions(mut io, mut slot.subscriptions);
     if !io.failed {
         saveInstance(mut io, mut auto.controllers, i);
     }
 }
 fn saveControllers(io: mut Archive, auto: mut Autopilot, w: mut World) -> unit {
-    saveF32(mut io, mut auto.tilt);
+    saveU32(mut io, mut auto.aim.mode);
+    saveVector(mut io, mut auto.aim.value);
+    saveU32(mut io, mut auto.powerOwners);
+    saveFlag(mut io, mut auto.direct);
+    if auto.aim.mode > aimRelease || (auto.powerOwners >> auto.count as u32) != 0u32 {
+        rejectSave(mut io, caption("INVALID PILOT COMMAND"));
+        return;
+    }
     var i: usize = 0usize;
     while i < auto.count && !io.failed {
         saveScriptState(mut io, mut auto, i);

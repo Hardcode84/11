@@ -79,12 +79,21 @@ fn empty(e: *FlightEvent) -> unit {
 onEvent(FUEL_EMPTY, empty);
 ```
 
-Register one to 32 subscriptions during initialization. Give `eachNthTick` a handler of type `fn() -> unit`. Give `onEvent` a handler of type `fn(*FlightEvent) -> unit`. A subscription consists of the handler and the event kind or tick period. Each subscription must be unique. The game rejects null handlers, unknown events and zero periods. The game activates all subscriptions together after successful initialization. Commands during initialization cause an error.
+Register one to 32 subscriptions during initialization. A callback can add or cancel subscriptions. A new subscription first becomes eligible on the next step. Each registration returns a script-local `u64` token. Use `cancel(token)` to remove it. The result is false if the token has expired or was absent.
+
+Use `fn() -> unit` for clock handlers. Use `fn(*FlightEvent) -> unit` for event and node handlers. The game rejects duplicate subscriptions, null handlers, unknown events and zero periods. Send commands only from callbacks.
 
 | Registration | When the game calls the handler |
 | --- | --- |
 | `eachNthTick(n, handler)` | Steps `n`, `2n`, `3n` and so on. Use a `u32` period. |
-| `onEvent(FUEL_EMPTY, handler)` | Once for each attached fuel source that goes from positive fuel mass to zero. |
+| `onEvent(FUEL_EMPTY, handler)` | Once for each attached fuel source that runs dry. |
+| `onEvent(SCRIPT_RESUMED, handler)` | On the first step after you enable the script again. |
+| `onEvent(NODE_ADDED, handler)` | On the first step after insertion. |
+| `onEvent(NODE_CHANGED, handler)` | After a change to the time or velocity. Multiple edits to a node in one step give one event. |
+| `onEvent(NODE_REMOVED, handler)` | After deletion. The event retains the node ID. |
+| `onNode(id, offset, handler)` | Once at the node epoch plus the signed `f64` offset in seconds. Use a negative value for advance notice. |
+| `wakeAt(seconds, handler)` | Once at the first step that starts at or after this `f64` flight time. |
+| `wakeAfter(ticks, handler)` | Once at step `flight.step + ticks`. Use a positive `u64`. |
 
 ## Timing and pilot control
 
@@ -100,7 +109,7 @@ The game records each empty fuel source during the physics step. A tank can beco
 
 At the start of the next step, each active script receives the same vehicle measurements. Scripts with scheduled work run in parallel. Each has a private instance, global variables, input records, subscriptions and poll allowance. A script has access only to its own data and the supplied interface.
 
-Within each script, the game sends events in time order. For simultaneous events, it uses part index order. It calls handlers in registration order. Each handler receives a fresh copy of the original event. Periodic handlers run last. If a handler requests a stage change, later handlers in that script see the predicted vehicle after the change. Other scripts see the original vehicle until the game accepts and applies the commands.
+Each script receives the resume event first, then fuel events in part order, deletions in edit order and other node edits in path order. Scheduled calls follow in registration order. Each handler gets a fresh event copy. After a stage request, subsequent handlers in the same script see the predicted vehicle after separation. Other scripts see the original vehicle until the game applies the commands.
 
 ## Inputs
 
@@ -112,7 +121,12 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the surface and distance from the planet center in metres. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
-| `flight.mass`, `flight.thrust` | `f32` | Active vehicle mass in kg and total available thrust of the active liquid engines in N. |
+| `flight.mass`, `flight.thrust`, `flight.exhaust` | `f64` | Mass in kg, available liquid thrust in N and effective exhaust speed in m/s. |
+| `flight.time` | `f64` | Seconds since the first stage command. This is the node clock. |
+| `flight.position`, `flight.velocity`, `flight.gravity` | `Vec` | Position, velocity and acceleration due to gravity in the planet frame. Use SI units. |
+| `flight.forward`, `flight.right`, `flight.dorsal` | `Vec` | Pod axes +Y, +X and +Z in the planet frame. |
+| `flight.up`, `flight.courseDirection` | `Vec` | Local vertical and horizontal course unit vectors. |
+| `flight.angularVelocity`, `flight.inertia` | `Vec` | Body rates in rad/s and the diagonal moments of inertia in kg m². |
 | `flight.periapsis`, `flight.apoapsis` | `f32` | Apsis heights in metres. An open trajectory has an apoapsis of −1. |
 | `flight.engine`, `flight.hasFuel` | `i32`, `bool` | Index of the active liquid engine on the center stack, or the first active side engine if the center engine is off. The index is −1 if no liquid engine is active. The flag is true if any active liquid engine has fuel. Before the first command, the game uses the engines in the first group. |
 | `flight.stage`, `flight.next` | `u32` | Last stage activated and next stage with attached parts. Zero means no stage. |
@@ -130,27 +144,45 @@ The `activation` field gives the ignition stage for a fuel source or engine. For
 
 Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. To wait for a complete group, check the fuel of each attached source with the same release number.
 
+For an engine, `PartInfo.thrust` gives the rated thrust. `power` gives the last power fraction. Read `exhaust` in m/s, `gimbalLimit` in radians and `slewRate` in rad/s. The `x` and `z` components of `gimbal` and `gimbalTarget` give actual and requested angles as fractions of the limit. The `position` and `axis` fields give the offset from the mass center and the thrust direction in body axes.
+
+## Maneuver nodes
+
+Call `nodeCount()` to get the number of nodes, including past nodes. Use `nodeId(index)` with a zero-based `usize`. Zero indicates an absent node. Each flight assigns a stable `u64` ID. Adding a node earlier on the path changes later indices. The IDs stay the same.
+
+Declare `var n: NodeInfo = uninit;` and call `readNode(id, &n)`. Check the Boolean result before you use the output. A false result indicates an absent ID. Read `id`, `index`, `revision`, `epoch`, `remaining` and `deltaV`. The two times are in seconds. The velocity components are prograde, normal and radial out in m/s. If `reachable` is true, the prediction also supplies `position`, `velocity` and `inertialDeltaV` in the planet frame. The first two values apply immediately before the impulse.
+
+An event supplies `subscription`, `nodeId` and the current `index`. For a deletion, use only the ID and token. Moving a node changes the time of its pending alarms. Deletion cancels its pending alarms. An alarm that has fired stays inactive until the script registers a new alarm.
+
+The [maneuver script](../controllers/maneuver.crs) uses the rocket equation to estimate the burn duration. It saves the inertial direction before ignition. During the burn it measures the velocity change along this direction and subtracts the contribution of gravity. It reduces power for the final step and releases steering at cutoff. The [flight test](../tests/game/burn.crs) checks the position and velocity against the map ten seconds after a three-axis impulse. It also deletes a node during the burn and restores the flight from a save.
+
 ## Commands
 
 | Call | Effect |
 | --- | --- |
 | `stage()` | Activate the next group from the assembly bay. Use this command in an event or periodic handler. An absent or unsafe group causes a script error. |
-| `steer(tilt)` | Set the tilt from local vertical toward the selected course. Use an `f32` in radians from −π to π. |
+| `pointAt(&direction)` | Aim at a nonzero vector in the planet frame. |
+| `setAngularRate(&rate)` | Request body rates in rad/s. |
+| `setControls(pitch, yaw, roll)` | Request direct control fractions from −1 to 1 as `f64`. Positive pitch, yaw and roll use +X, −Z and +Y. |
+| `releaseSteering()` | Release the steering command and this script's direct gimbal settings. |
+| `setGimbal(i, x, y)` | Set the X and Z gimbal rotation fractions of one attached movable engine. Use `f64` from −1 to 1. The game limits the pair to the unit disk. |
+| `setThrottle(i, power)` | Set one attached liquid engine to an `f32` fraction from 0 to 1. Use a `usize` part index. |
+| `logMessage("TEXT")` | Add one flight log entry per step. Use 1 to 23 printable ASCII characters. |
 | `throttle(power)` | Set liquid engine power. Use an `f32` from 0 to 1. |
 | `cutoff()` | Request zero throttle and switch this script off. |
 | `disengage()` | Switch this script off and keep the current throttle. |
 
-Use `steer` and `throttle` only in periodic handlers. Each script can request one stage change, one throttle setting and one steering setting per step. A second write by that script to the same control causes an error. Use a stop command alone. It ends dispatch for that script. The pilot gives the first stage command. The supplied programs leave parachute deployment to the pilot.
+Request each control at most once per step. All four vehicle steering calls share one control. Each engine has separate controls for power and gimbal angle. A direct gimbal setting removes the engine from automatic steering allocation. A main throttle request resets the individual power settings. The same script can set individual power in the same step. Use a stop command alone. The pilot gives the first stage command.
 
-Use `sqrt(x)`, `atan2(y, x)` and `pointing_error(tilt)` with `f32` arguments. They return an `f32`. The angles are in radians. The pointing error is the angle between the nose and the requested direction.
+A `Vec` has three `f64` fields, `x`, `y` and `z`. Use `pointingError(&direction)` to get the angle from the nose in radians. Use `dot(&a, &b)`, `mag(&a)` and `combine(&out, &a, k, &b, m)` for the dot product, length and weighted sum `k*a + m*b`. Use `sin`, `cos`, `exp`, `sqrt64` and `angle64(y, x)` with `f64` arguments. Use `sqrt` and `atan2(y, x)` for `f32`.
 
 ## Simultaneous commands
 
-The game collects the commands from all scripts before it changes the vehicle. It checks all pairs of scripts for differences in throttle or steering. Equal values are compatible. A cutoff requests zero throttle. All requests for the next stage refer to the same group. The game activates that group once.
+The game collects the commands from all scripts before it changes the vehicle. It compares steering requests, main throttle and each engine command. Equal values are compatible. A main throttle request conflicts with a different power request for any engine. Scripts can control different engines independently. A cutoff requests zero throttle. All requests for the next stage refer to the same group. The game activates that group once.
 
-If two scripts request different values for the same control, both show **Conflict**. The game discards all commands from each script in the conflict. For example, if one script requests separation and 40 percent throttle and another requests 80 percent throttle, the vehicle keeps its stage and throttle. A third script can still steer. Press the number key of one of the stopped scripts to start its callbacks again.
+If two scripts request different values for the same control, both show **Conflict**. The game discards all commands from each script in the conflict. For example, if one script requests separation and 40 percent throttle and another requests 80 percent throttle, the game rejects the separation and both throttle commands. A third script can still steer. Press the number key of one of the stopped scripts to start its callbacks again.
 
-The game applies the accepted stage command first. It then applies steering and throttle. The throttle stays at the last accepted setting until a new command changes it. The steering target stays active while a script that supplied it remains on. A stage change clears the old target.
+The game applies the accepted stage command first. It then applies steering and throttle. A stage change clears the old steering target. When you switch a script off, the game releases its direct commands. If the last script that supplied main throttle stops because of a switch, conflict or trap, the game cuts that throttle. Use `disengage()` to leave the main throttle set.
 
 ## Errors
 
@@ -181,7 +213,7 @@ The following comparison used the preset vehicle with integral booster mounts an
 
 At step 6,166 on the 0° course, the script set the new engine throttle to 0.81939. With separate side decouplers and a rigid tank, the value was 0.81936.
 
-With the flexible long tank, the throttle at step 6,166 is 0.819707. The engine stops at step 7,040. At step 7,500, the periapsis is 24,503.3 m and the apoapsis is 44,820.0 m. The regression test requires both apsides to agree with these values within 1 m.
+With the flexible long tank and movable engine bells, the throttle at step 6,161 is 0.8231914. The engine stops at step 7,030. At step 7,500, the periapsis is 24,500.8 m and the apoapsis is 44,843.5 m. The regression test requires both apsides to agree with these values within 1 m.
 
 Before the change to the Crust task pool, a test on Linux x86-64 used 101 preset flights after two warm-up flights. Each flight supplied eleven consecutive batches of 600 ticks with exhaust simulation. Compilation and initialization were outside the timed interval.
 

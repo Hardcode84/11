@@ -1,0 +1,112 @@
+fn checkServo(jobs: read Executor) -> unit {
+    var game: Game = scriptedFlight(
+        read jobs,
+        caption(
+            "fn f()->unit {setGimbal(flight.engine as usize,1f64,1f64);setThrottle(flight.engine as usize,0.625f32);} wakeAfter(1u64,f);"
+        )
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var index: usize = game.w.engine as usize;
+    var p: Part = tableValue!(Part)(read game.w.parts, index);
+    expect(
+        p.power == 0.625f32 && near(mag(p.servo.target), 1f64, 1e-12f64) && near(
+            mag(p.servo.actual) * p.engine.gimbal,
+            p.engine.slewRate / 60f64,
+            1e-12f64
+        ),
+        "Limit the diagonal command and the first tick of travel"
+    );
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    expect(
+        mag(
+            sub(
+                atRead!(Part)(read game.w.parts, index).servo.actual,
+                p.servo.actual
+            )
+        ) == 0f64,
+        "Restore the moving bell"
+    );
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    p = tableValue!(Part)(read game.w.parts, index);
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    var jet: Nozzle = nozzle(read game.w, read p);
+    var axis: Vec = engineAxis(read p);
+    expect(
+        p.power == 0.625f32 && mag(sub(p.servo.target, p.servo.actual)) == 0f64 && mag(
+            add(global(read b.pose, axis), jet.jet)
+        ) < 1e-10f64,
+        "Use the same axis for engine force and exhaust"
+    );
+    var straight: Vec = flexAxis(read p, vec(0f64, 1f64, 0f64));
+    expect(
+        near(
+            atan2_64(mag(wedge(axis, straight)), inner(axis, straight)),
+            p.engine.gimbal,
+            1e-10f64
+        ),
+        "Stay inside the circular gimbal limit"
+    );
+    toggleScript(mut game, 0usize);
+    p = tableValue!(Part)(read game.w.parts, index);
+    expect(
+        p.servo.direct == 0u32 && p.servo.individual == 0u32,
+        "Release individual engine commands on disable"
+    );
+}
+fn checkDifferentialRoll(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    removeGroup(mut game, 5i32);
+    selectRow(mut game, 4i32);
+    quickAdd(mut game, motor);
+    setScripts(read jobs, mut game, singleScript(scriptName("ascent.crs")));
+    startTestScript(
+        read jobs,
+        mut game,
+        caption("fn f()->unit {setControls(0f64,0f64,0.5f64);} eachNthTick(1u32,f);")
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var a: Vec = atRead!(Part)(read game.w.parts, 7usize).servo.target;
+    var b: Vec = atRead!(Part)(read game.w.parts, 8usize).servo.target;
+    expect(
+        mag(a) > 0.01f64 && mag(add(a, b)) < 1e-8f64 && atRead!(Body)(
+            read game.w.bodies,
+            0usize
+        ).spin.y > 0f64,
+        "Produce positive roll with opposite side engine commands"
+    );
+}
+fn checkEngineConflict(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    game.plan.scripts.count = 2usize;
+    game.plan.scripts.names[1usize] = scriptName("second.crs");
+    game.auto.count = 2usize;
+    installProgram(
+        read jobs,
+        mut game,
+        0usize,
+        caption(
+            "fn f()->unit{setGimbal(flight.engine as usize,0.2f64,0f64);stage();} eachNthTick(1u32,f);"
+        )
+    );
+    installProgram(
+        read jobs,
+        mut game,
+        1usize,
+        caption(
+            "fn f()->unit{setGimbal(flight.engine as usize,-0.2f64,0f64);throttle(0.5f32);} eachNthTick(1u32,f);"
+        )
+    );
+    startOnPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.slots[0usize].status == scriptConflict && game.auto.slots[1usize].status == scriptConflict && game.w.throttle == 1f32 && game.w.completed == 1u32,
+        "Reject staging and throttle from both conflicting gimbal writers"
+    );
+}

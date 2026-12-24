@@ -1,0 +1,125 @@
+fn disagree(a: EngineOrder, b: EngineOrder) -> bool {
+    if a.part != b.part || a.throttle != b.throttle {
+        return false;
+    }
+    if a.throttle {
+        return a.power != b.power;
+    }
+    return mag(sub(a.gimbal, b.gimbal)) > 1e-12f64;
+}
+fn engineConflict(auto: read Autopilot, i: usize, j: usize) -> bool {
+    var a: read Request = read auto.slots[i].pending;
+    var b: read Request = read auto.slots[j].pending;
+    var k: usize = 0usize;
+    while k < a.orders {
+        var order: EngineOrder = engineOrder(read auto, i, k);
+        if order.throttle && b.throttle && order.power != b.power {
+            return true;
+        }
+        var m: usize = 0usize;
+        while m < b.orders {
+            if disagree(order, engineOrder(read auto, j, m)) {
+                return true;
+            }
+            m = m + 1usize;
+        }
+        k = k + 1usize;
+    }
+    return false;
+}
+fn conflict(auto: read Autopilot, i: usize, j: usize) -> bool {
+    var a: read Request = read auto.slots[i].pending;
+    var b: read Request = read auto.slots[j].pending;
+    if a.aim.mode != 0u32 && b.aim.mode != 0u32 && (
+        a.aim.mode != b.aim.mode || mag(sub(a.aim.value, b.aim.value)) > 1e-12f64
+    ) {
+        return true;
+    }
+    if a.throttle && b.throttle && a.power != b.power {
+        return true;
+    }
+    return engineConflict(read auto, i, j) || engineConflict(read auto, j, i);
+}
+fn releaseOrdersFor(w: mut World, mask: u32, throttle: bool, steer: bool) -> unit {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        var s: mut Servo = mut p.servo;
+        if throttle {
+            s.individual = s.individual & ~mask;
+        }
+        if steer {
+            s.direct = s.direct & ~mask;
+        }
+        i = i + 1usize;
+    }
+}
+fn applyOrder(w: mut World, order: EngineOrder, owner: u32) -> unit {
+    var p: mut Part = atMut!(Part)(mut w.parts, order.part);
+    if p.body != 0i32 {
+        return;
+    }
+    if order.throttle {
+        if p.servo.throttle != order.power {
+            p.servo.individual = 0u32;
+        }
+        p.servo.individual = p.servo.individual | owner;
+        p.servo.throttle = order.power;
+    } else {
+        if mag(sub(p.servo.target, order.gimbal)) > 1e-12f64 {
+            p.servo.direct = 0u32;
+        }
+        p.servo.direct = p.servo.direct | owner;
+        p.servo.target = order.gimbal;
+    }
+}
+fn applyOrders(w: mut World, auto: mut Autopilot, r: read Request) -> unit {
+    var i: usize = 0usize;
+    var revoked: u32 = 0u32;
+    var powerOwners: u32 = 0u32;
+    if r.throttle && auto.direct {
+        releaseOrdersFor(mut w, ~0u32, true, false);
+    }
+    while i < auto.count {
+        var slot: read ScriptState = read auto.slots[i];
+        var bit: u32 = 1u32 << i as u32;
+        if slot.status != scriptOn {
+            revoked = revoked | bit;
+        }
+        if slot.status == scriptOn {
+            if slot.pending.note.bytes[0usize] != 0u8 {
+                var index: usize = (w.history.total % logCapacity) as usize;
+                logEvent(mut w, logMessage, i as i32);
+                w.history.entries[index].note = slot.pending.note;
+            }
+            if slot.pending.throttle {
+                powerOwners = powerOwners | bit;
+            }
+            if slot.pending.aim.mode == aimRelease && auto.direct {
+                releaseOrdersFor(mut w, bit, false, true);
+            }
+            var k: usize = 0usize;
+            while k < slot.pending.orders {
+                applyOrder(mut w, engineOrder(read auto, i, k), bit);
+                auto.direct = true;
+                k = k + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    if r.throttle {
+        auto.powerOwners = powerOwners;
+    }
+    revokeOwners(mut w, mut auto, revoked);
+}
+fn revokeOwners(w: mut World, auto: mut Autopilot, mask: u32) -> unit {
+    if auto.direct && mask != 0u32 {
+        releaseOrdersFor(mut w, mask, true, true);
+    }
+    if auto.powerOwners != 0u32 {
+        auto.powerOwners = auto.powerOwners & ~mask;
+        if auto.powerOwners == 0u32 {
+            w.throttle = 0f32;
+        }
+    }
+}

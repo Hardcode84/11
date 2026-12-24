@@ -1,23 +1,50 @@
 const savedNodes: i32 = 512i32;
 fn saveNodes(io: mut Archive, nodes: mut NodePlan) -> unit {
-    saveSize(mut io, mut nodes.count, (~0usize) / 32usize);
+    saveU64(mut io, mut nodes.serial);
+    saveSize(mut io, mut nodes.count, (~0usize) / 64usize);
+    saveSize(mut io, mut nodes.deleted, (~0usize) / 64usize);
     if io.failed {
         return;
     }
-    if nodes.count == 0usize || !reserveSave(mut io, nodes.count * 32usize) {
+    if nodes.serial == 0u64 || nodes.serial == ~0u64 || !reserveSave(
+        mut io,
+        nodes.count * 56usize + nodes.deleted * 8usize
+    ) {
         rejectSave(mut io, caption("INVALID NODE COUNT"));
         return;
     }
     if io.loading {
+        let value(grown) = growTable!(u64)(mut nodes.removed, nodes.count + nodes.deleted) else error(
+            e
+        ) {
+            rejectSave(mut io, e);
+            return;
+        }
         let value(space) = growTable!(ImpulseNode)(mut nodes.items, nodes.count) else error(e) {
             rejectSave(mut io, e);
             return;
         }
     }
+    saveNodeEntries(mut io, mut nodes);
+}
+fn saveNodeEntries(io: mut Archive, nodes: mut NodePlan) -> unit {
     var i: usize = 0usize;
+    nodes.dirty = nodes.deleted > 0usize;
+    while i < nodes.deleted {
+        var old: mut u64 = atMut!(u64)(mut nodes.removed, i);
+        saveU64(mut io, mut old);
+        if old == 0u64 || old > nodes.serial {
+            rejectSave(mut io, caption("INVALID DELETED NODE"));
+            return;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
     var last: f64 = 0f64;
     while i < nodes.count && !io.failed {
         var item: mut ImpulseNode = atMut!(ImpulseNode)(mut nodes.items, i);
+        saveIdentity(mut io, mut item, nodes.serial);
+        nodes.dirty = nodes.dirty || item.notified != item.revision;
         saveF64(mut io, mut item.epoch);
         saveVector(mut io, mut item.delta);
         if item.epoch <= last || item.epoch > forever as f64 || mag(item.delta) > 1e12f64 {
@@ -26,5 +53,13 @@ fn saveNodes(io: mut Archive, nodes: mut NodePlan) -> unit {
         }
         last = item.epoch;
         i = i + 1usize;
+    }
+}
+fn saveIdentity(io: mut Archive, item: mut ImpulseNode, serial: u64) -> unit {
+    saveU64(mut io, mut item.id);
+    saveU64(mut io, mut item.revision);
+    saveU64(mut io, mut item.notified);
+    if item.id == 0u64 || item.id > serial || item.revision == 0u64 || item.revision == ~0u64 || item.notified > item.revision {
+        rejectSave(mut io, caption("INVALID NODE IDENTITY"));
     }
 }

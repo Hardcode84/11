@@ -1,11 +1,14 @@
 const rateDamping: f64 = 3f64;
-fn control(w: read World, b: read Body, id: i32) -> Vec {
-    if id != 0i32 || w.crashed || driving(read w) || (
-        b.track.mode != localMotion && !underControl(read w)
-    ) {
+fn control(w: read World, b: read Body) -> Vec {
+    if b.track.mode != localMotion && !underControl(read w) {
         return zero();
     }
     var cmd: Vec = w.command;
+    if (w.pilot && w.controlMode == aimAxes) || (
+        !w.pilot && inner(w.stick, w.stick) > 0f64
+    ) {
+        return cmd;
+    }
     var gyro: Vec = add(
         b.spin,
         atRead!(Part)(read w.parts, 0usize).vibration.turn
@@ -19,30 +22,30 @@ fn control(w: read World, b: read Body, id: i32) -> Vec {
 fn thrustAxis(gimbal: f64, cmd: Vec) -> Vec {
     var axis: Vec = vec(0f64, 1f64, 0f64);
     if gimbal != 0f64 {
-        axis = rotate(deltaRotation(vec(cmd.x, 0f64, cmd.z), -gimbal), axis);
+        axis = rotate(
+            deltaRotation(gimbalDisk(vec(cmd.x, 0f64, cmd.z)), -gimbal),
+            axis
+        );
     }
     return axis;
 }
-fn engineAxis(p: read Part, cmd: Vec) -> Vec {
-    return flexAxis(read p, thrustAxis(p.engine.gimbal, cmd));
+fn engineAxis(p: read Part) -> Vec {
+    return flexAxis(read p, thrustAxis(p.engine.gimbal, p.servo.actual));
 }
 fn applyThrust(p: mut Part, cmd: Vec) -> unit {
     if p.features == commandModule {
-        p.torque = flexAxis(
-            read p,
-            vec(cmd.x * 18000f64, cmd.y * 3500f64, cmd.z * 18000f64)
-        );
+        p.torque = flexAxis(read p, diagonal(wheelLimits(), cmd));
     }
     if p.power <= 0f32 {
         return;
     }
     var spec: EngineSpec = p.engine;
-    var axis: Vec = engineAxis(read p, cmd);
+    var axis: Vec = engineAxis(read p);
     var thrust: Vec = mul(axis, spec.thrust * p.power as f64);
     p.force = add(p.force, thrust);
     p.torque = add(
         p.torque,
-        wedge(flexAxis(read p, vec(0f64, -p.half, 0f64)), thrust)
+        wedge(flexAxis(read p, vec(0f64, nozzlePivot(read p), 0f64)), thrust)
     );
 }
 fn aero(p: mut Part, vel: Vec, rho: f64) -> unit {
@@ -84,8 +87,12 @@ fn forceField(w: read World, id: i32) -> ForceField {
     if b.track.mode != localMotion {
         density = 0f64;
     }
+    var wheels: Vec = zero();
+    if id == 0i32 {
+        wheels = w.wheelCommand;
+    }
     return make ForceField {
-        cmd: control(read w, read b, id),
+        cmd: wheels,
         gravity: local(read b.pose, mul(b.pos, -mu() / (sq(r) * r))),
         vel: local(read b.pose, b.vel),
         spin: b.spin,

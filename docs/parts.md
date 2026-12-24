@@ -119,3 +119,4 @@ Set `p.mesh` after the other operations to select a model. The other models are 
 | Thrust | More than 0 and up to 10,000,000,000 N |
 | Exhaust velocity | 1 to 10,000,000 m/s |
 | Liquid engine gimbal angle | 0 to 1.57 rad |
+| `engine.slewRate` | 0 to 1,000 rad/s. Use a positive speed if the gimbal angle is positive. The `liquidEngine` helper sets 1.8 rad/s. |
