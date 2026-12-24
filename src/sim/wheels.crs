@@ -1,0 +1,110 @@
+const rollingDrag: f64 = 0.018f64;
+record Axle {
+    rate: f64;
+    angle: f64;
+    heading: Vec;
+    motorForce: f64;
+    brakeForce: f64;
+    traction: f64;
+}
+record Tire {
+    forward: Vec;
+    mass: f64;
+    momentum: f64;
+    brake: f64;
+}
+fn driving(w: read World) -> bool {
+    if w.wheels == 0i32 || (
+        w.phase == flying && !w.bodies[0usize].grounded && w.bodies[0usize].support == 0f64
+    ) {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = read w.parts[i];
+        if p.body == 0i32 && p.mesh == wheelMesh && p.travel == legTravelTicks {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn prepareAxle(p: mut Part, b: read Body, stick: Vec, brake: bool) -> unit {
+    var arm: Vec = sub(legEnd(read p), b.center);
+    var a: mut Axle = mut p.axle;
+    a.traction = 0f64;
+    a.motorForce = 0f64;
+    a.brakeForce = 0f64;
+    a.heading = vec(0f64, 0f64, -1f64);
+    if p.body != 0i32 || p.travel != legTravelTicks {
+        return;
+    }
+    var curve: f64 = -stick.z / greater64(5f64, b.hullRadius);
+    a.heading = normal(vec(-curve * arm.z, 0f64, -1f64 + curve * arm.x));
+    var spec: WheelSpec = p.wheel;
+    if brake {
+        a.brakeForce = spec.brakeNm / spec.radiusM;
+    } else {
+        var command: f64 = -stick.x;
+        var factor: f64 = lesser64(
+            1f64,
+            greater64(0f64, 1f64 - command * a.rate / spec.maxRate)
+        );
+        var available: f64 = greater64(0f64, spec.maxRate - command * a.rate) * spec.inertia * tickRate as f64;
+        a.motorForce = command * lesser64(spec.torqueNm * factor, available) / spec.radiusM;
+    }
+}
+fn tireAt(p: read Part, axis: Vec, t: f64) -> Tire {
+    var tire: Tire = make Tire {
+        forward: zero(),
+        mass: 0f64,
+        momentum: 0f64,
+        brake: 0f64
+    };
+    if p.mesh == wheelMesh {
+        var a: Axle = p.axle;
+        var dir: Vec = sub(a.heading, mul(axis, inner(axis, a.heading)));
+        tire.forward = normal(dir);
+        tire.mass = p.wheel.inertia / sq(p.wheel.radiusM);
+        tire.momentum = tire.mass * p.wheel.radiusM * a.rate + t * a.motorForce;
+        tire.brake = t * a.brakeForce;
+    }
+    return tire;
+}
+fn afterBrake(value: f64, limit: f64) -> f64 {
+    return value - lesser64(limit, greater64(-limit, value));
+}
+fn tireImpulse(v: mut Twist, b: read Body, f: mut Footprint, tire: read Tire, u: Vec) -> f64 {
+    var x: Vec = tire.forward;
+    var z: Vec = wedge(f.axis, x);
+    var mass: f64 = pointMass(read b, f.arm, x);
+    var locked: f64 = inner(f.grip, x) - inner(u, x) * mass;
+    var spare: f64 = afterBrake(
+        tire.momentum - locked,
+        tire.brake + rollingDrag * f.pressure
+    );
+    var along: f64 = locked + spare * mass / (mass + tire.mass);
+    var across: f64 = inner(f.grip, z) - inner(u, z) * pointMass(read b, f.arm, z);
+    var grip: Vec = add(mul(x, along), mul(z, across));
+    if inner(grip, grip) > sq(standingGrip * f.pressure) {
+        grip = mul(normal(grip), slidingGrip * f.pressure);
+    }
+    var delta: Vec = sub(grip, f.grip);
+    f.grip = grip;
+    applyPush(mut v, read b, f.arm, delta);
+    return inner(delta, delta);
+}
+fn rollWheel(p: mut Part, t: f64) -> unit {
+    var a: mut Axle = mut p.axle;
+    var r: f64 = p.wheel.radiusM;
+    var momentum: f64 = a.rate * p.wheel.inertia / r + t * (a.motorForce - a.traction);
+    var rate: f64 = afterBrake(momentum, t * (a.brakeForce + rollingDrag * p.legLoad)) * r / p.wheel.inertia;
+    a.angle = a.angle + 0.5f64 * t * (a.rate + rate);
+    a.rate = rate;
+}
+fn brakeChanged(w: mut World) -> unit {
+    if w.phase == flying && w.bodies[0usize].grounded {
+        wakeBody(mut w.bodies[0usize]);
+        w.watch.through = 0u64;
+    }
+}

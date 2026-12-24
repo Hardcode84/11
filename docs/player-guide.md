@@ -1,6 +1,6 @@
 # Apsides player guide
 
-[First flight](#first-flight) · [Flight controls](#fly-the-vehicle) · [Orbital map](#read-the-orbital-map) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
+[First flight](#first-flight) · [Rover](#drive-a-rover) · [Flight controls](#fly-the-vehicle) · [Orbital map](#read-the-orbital-map) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
 
 ## Start the demo
 
@@ -78,7 +78,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Hold F | Temporarily reverse the SAS setting during manual flight |
 | Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
 | 1 to 8 | Switch one script on or off |
-| L | Extend or retract the landing legs on the main vehicle. |
+| L | Extend or retract the legs and wheels on the main vehicle. |
 | G | Switch all active scripts off. If all scripts are off, switch on all available scripts. |
 | M | Switch between the vehicle and the orbital map |
 | Hold Tab | Show flight data and key controls. On the map, also show the color key. |
@@ -86,8 +86,23 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | , or . | Select a time multiplier from 1× to 1,000,000× |
 | / | Return to normal speed |
 | Esc | Pause or resume |
-| R or B while paused, at rest on the ground or after a crash | Return to the pad with full tanks or return to the bay |
+| R while paused, at rest on the ground or after a crash | Return to the pad with full tanks |
+| B while paused or after a crash | Return to the bay. On a vehicle without wheels, you can also use B at rest on the ground. |
 | F11 | Switch between full screen and a window |
+
+### Drive a rover
+
+1. In the bay, press **Shift+R**. You can also hold **Shift** and click **ROVER**.
+2. Press **Enter** to go to the pad. Press **Space** to release the rover.
+3. Hold **W** to drive along the road. Use **S** for reverse. Use **A** and **D** to turn. Decrease speed before a sharp turn.
+4. Hold **B** to brake. Press **P** to set the parking brake. Press **P** again to release it.
+5. To return to the bay, click **BAY** or press **Esc**, then **B**. On a vehicle with wheels, **B** operates the brakes during normal operation.
+
+To build this rover, start with a pod. Add a **PAYLOAD** cylinder. Select four copies and attach **ROVER WHEEL** to the cylinder. Keep the wheels below the other parts. A vehicle without an engine starts with the gear down. A rocket starts with the gear up. Press **L** in flight to move the gear. You cannot retract a wheel under load.
+
+To land a rocket on wheels, fit the wheels low on the engine. If the wheels are on the tank above a **VECTOR** engine, the engine will touch the ground first. Select the wheel group and press **M**. Click near the bottom of the engine. Keep the vehicle upright and decrease the vertical speed before touchdown.
+
+The wheel motors use no propellant. The wheels can slip. A steep slope can cause a slide with the brakes on. When the vehicle is stable, you can increase the time multiplier. Release the parking brake before you drive again.
 
 ### Launch and staging
 
@@ -103,7 +118,7 @@ For a short recovery flight, use manual control.
 
 1. Press **C**, **8**, **1**, **3** in the bay. This adds a parachute, a tank and an engine to the pod.
 2. To land on four legs, press **X** until the indicator shows **4X**. Press **Page Down**. Press the number next to **LANDING LEG**. To land on the engine, omit this step.
-3. Press **Enter**, then **Space**. Press **X** after five seconds to cut thrust. If you installed legs, press **L** or click **LEGS UP** to extend them. Check for **LEGS DOWN**.
+3. Press **Enter**, then **Space**. Press **X** after five seconds to cut thrust. If you installed legs, press **L** or click **GEAR UP** to extend them. Check for **GEAR DOWN**.
 4. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep the vehicle upright. Reduce sideways speed before touchdown.
 
 Allow 1.5 seconds of flight time for full extension or retraction. The panel shows **EXTENDING** or **RETRACTING** during travel. Press **L** again to reverse direction. Pause stops the movement. Time warp increases its speed.
@@ -159,7 +174,8 @@ Side tanks supply the liquid engine in their section. The engine first takes equ
 | Esc | Cancel placement or clear the selection. With no selection, exit. |
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
 | [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
-| C or R | Start a new vehicle or restore the preset |
+| C or R | Start a new vehicle or restore the rocket preset |
+| Shift+R | Load the four-wheel rover |
 | S or L | Save or load the vehicle, mounts, stage assignments, script paths and launch direction in the SDL preferences directory |
 | V | Switch between the vehicle list and the stage list |
 | G or Shift+G | Open the script picker or select manual control |

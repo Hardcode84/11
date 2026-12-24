@@ -254,6 +254,12 @@ fn applySupportGroup(w: mut World, plan: read TickPlan, g: read ContactGroup) ->
         rememberSupport(mut w.contacts[foot.part], read foot, dt);
         var force: Vec = mul(surfacePush(read foot), 1f64 / dt);
         w.bodies[owner].support = w.bodies[owner].support + foot.pressure / dt;
+        if foot.softness > 0f64 && w.parts[foot.part].mesh == wheelMesh {
+            w.parts[foot.part].axle.traction = inner(
+                force,
+                g.feet.tires[foot.part].forward
+            );
+        }
         supportLoad(mut w, foot.part, foot.arm, force);
         var moment: Vec = mul(foot.roll, 1f64 / dt);
         w.parts[foot.part].torque = add(w.parts[foot.part].torque, moment);
@@ -276,30 +282,9 @@ fn solveSupports(
     var i: usize = 0usize;
     while i < w.nb as usize {
         if (active & (1u64 << i as u64)) != 0u64 {
-            var b: read Body = read w.bodies[i];
-            var t: f64 = plan.spans[i].seconds;
-            g.motion[i] = make Twist {
-                linear: add(local(read b.pose, b.vel), mul(b.force, t / b.mass)),
-                angular: add(b.spin, mul(angularAccel(read b), t))
-            };
-            var hit: Contact = ground(read land, mut maps.blocks[i], read w, i as i32);
-            var closing: f64 = -contactSpeed(read b, read hit);
-            if hit.gap <= strikeSkin as f32 && closing > impactSpeed {
-                if touchdown(read land, mut maps.blocks[i], mut w, i as i32, read hit) {
-                    splitFailed(mut w, mut plan);
-                }
+            if prepareSupport(read land, mut maps.blocks[i], mut w, mut plan, mut g, i) {
                 return true;
             }
-            var rigid: bool = hit.gap <= supportSkin as f32 && closing <= impactSpeed;
-            g.feet.interval = t;
-            collectFeet(
-                read land,
-                mut maps.blocks[i],
-                read w,
-                i as i32,
-                mut g.feet,
-                rigid
-            );
         }
         g.start[i + 1usize] = g.feet.count;
         i = i + 1usize;
@@ -340,4 +325,37 @@ fn balanceSupports(w: read World, g: mut ContactGroup, mask: u64, id: usize, war
         }
         pass = pass + 1usize;
     }
+}
+
+fn prepareSupport(
+    land: read Atlas,
+    cache: mut FloorCache,
+    w: mut World,
+    plan: mut TickPlan,
+    g: mut ContactGroup,
+    i: usize
+) -> bool {
+    var hit: Contact = ground(read land, mut cache, read w, i as i32);
+    var closing: f64 = -contactSpeed(read w.bodies[i], read hit);
+    var rigid: bool = hit.gap <= supportSkin as f32 && closing <= impactSpeed;
+    var strike: bool = hit.gap <= strikeSkin as f32 && closing > impactSpeed;
+    if strike || (rigid && w.bodies[i].support == 0f64) {
+        if touchdown(read land, mut cache, mut w, i as i32, read hit) {
+            splitFailed(mut w, mut plan);
+            return true;
+        }
+        if strike {
+            return true;
+        }
+    }
+    w.bodies[i].support = 0f64;
+    var b: read Body = read w.bodies[i];
+    var t: f64 = plan.spans[i].seconds;
+    g.motion[i] = make Twist {
+        linear: add(local(read b.pose, b.vel), mul(b.force, t / b.mass)),
+        angular: add(b.spin, mul(angularAccel(read b), t))
+    };
+    g.feet.interval = t;
+    collectFeet(read land, mut cache, read w, i as i32, mut g.feet, rigid);
+    return false;
 }

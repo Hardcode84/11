@@ -29,7 +29,7 @@ If a file fails to compile or run, the game stops before it opens the bay. Read 
 
 Use 1 to 47 lower-case letters, digits, periods, underscores or hyphens for the ID. Use 1 to 12 upper-case letters, digits, spaces, periods or hyphens for the name. Keep spaces inside the name.
 
-Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. The preset and the flight script constants use eleven fixed stock IDs. The nose cones and landing legs use the same catalog lookup as custom parts. Keep the files in `parts/stock/`.
+Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. The rocket preset and the flight script constants use eleven fixed stock IDs. The nose cones, landing legs and wheels use the same catalog lookup as custom parts. Keep the files in `parts/stock/`.
 
 ## Mount limits
 
@@ -56,6 +56,7 @@ The table gives the defaults. The stock Vector engine has an axial impact limit 
 | `sideDecoupler(&p)` | Add a side mount with a release action. Set the model to `bracketMesh`. The radius is half the distance between the two mounting faces. |
 | `noseCone(&p, flush)` | Fit a cone to the open top of a tank. Use `false` for a centered tip or `true` for a tip above the inner edge. |
 | `landingLeg(&p, dropM, reachM, strokeM, spring, damping, capacityN)` | Add a side mount and a retractable leg. Set the model to `legMesh`. |
+| `poweredWheel(&p, radiusM, inertia, torqueNm, maxRate, brakeNm)` | Replace the foot with a powered wheel. Call this function after `landingLeg`. |
 | `registerPart(id, name, &p)` | Check and copy the definition into the catalog. |
 
 You can combine liquid fuel storage, a liquid engine and a decoupler on one part. The engine can use its own fuel and fuel from tanks above it in the same section. A decoupler stops fuel flow across its upper joint. Press **V** to change the ignition and release groups.
@@ -64,7 +65,7 @@ Use `sideDecoupler` on a separate part. The editor copies its attached cylinder 
 
 Use `noseCone` on a separate part. The catalog shows the radius from `cylinder`. During assembly the base takes the radius of the tank. The dry mass and height stay constant. The cone and tank together have half the drag area of an open tank in forward flight. See [the two stock cones](../parts/stock/noses.crs).
 
-Use `landingLeg` on a separate part. Keep `legMesh` for this part. Use `cylinder` to set the mass of the complete leg and the size of the housing. Measure the position of the extended foot from the center of the housing.
+Use `landingLeg` on a separate part. Keep `legMesh` for a leg with a foot. Use `cylinder` to set the mass of the complete leg and the size of the housing. Measure the position of the extended foot from the center of the housing.
 
 | Parameter | Permitted values |
 | --- | --- |
@@ -76,6 +77,16 @@ Use `landingLeg` on a separate part. Keep `legMesh` for this part. Use `cylinder
 | `capacityN` | Positive finite limit for the normal force on one foot in N. |
 
 The mount has separate limits. The [stock leg](../parts/stock/legs.crs) has a force limit of 280 kN and a mount shear limit of 320 kN.
+
+For a wheel, measure `dropM` to the bottom of the tire with no load. Include the mass of the wheel in `dryKg`. See the [stock wheel](../parts/stock/wheels.crs). Use the same part for all positions. Each wheel turns about its own steering axis.
+
+| Parameter | Permitted values |
+| --- | --- |
+| `radiusM` | Tire radius in m, from 0.05 to half of `dropM`. |
+| `inertia` | Moment of inertia about the axle, from 0.001 to 10⁹ kg·m². |
+| `torqueNm` | Positive motor torque at zero speed, up to 10⁸ N·m. |
+| `maxRate` | Positive motor speed without load, up to 10,000 rad/s. |
+| `brakeNm` | Positive brake torque, up to 10⁸ N·m. |
 
 For a command pod, set `p.features = commandModule`. Select the pod to replace the first row. For a parachute, use `recovery`. For fins, use `sideMount | stabilizer`. Use each of these configurations separately. See [the stock definitions](../parts/stock/vehicle.crs) and [the example parts](../parts/custom/expedition.crs).
 

@@ -694,9 +694,15 @@ Keep up to five [contact points](../src/sim/manifold.crs) for each rigid part. F
 
 Allow up to 32 passes after a match. Allow up to 64 passes for new support, connected bodies and suspension without rigid contact. Stop earlier when the reactions balance. Clear the stored points when the body loses support, wakes or takes an impact. Solve the springs from their current travel and compression.
 
+When a body first gets rigid support, solve the initial velocity change as an impulse. Check this impulse against the shock limits of the mounts. Then calculate the loads for the support interval. A shorter interval must not convert the initial velocity change into a larger sustained load.
+
 For slow support, remove 30% of the overlap in one tick. For part of a tick, multiply the depth by `0.7^(60 Δt)`, with `Δt` in seconds. Remove any depth above the temporary limit immediately. Move the body along the contact normal. Keep velocity and spin unchanged during this correction. Use the physical impulses and support forces to check the mount loads. For a new impact, remove the full overlap and use the incoming velocity.
 
-Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh and near launch site structures, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. When a tilted rim turns about the surface normal, limit the travel due to this rotation to 10 mm per step. Allow 40 mm if the lowest point is on a cylindrical rim and all these conditions apply.
+Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh and near launch site structures, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. If the engines are off, check the clearance of the sphere that contains the full body. Allow for the speed toward the plane, the full acceleration and 0.5 mm of clearance. If the sphere stays clear, omit the rim calculation. Limit the position error from constant acceleration to 0.5 mm per step. Keep the rotation limits for structures and the search for contact between vehicles.
+
+Near the vertical position, use the change in tilt to limit the motion of the end cap. Use this rule when the sine of the tilt is at most 0.05. Limit the displacement from tilt at the bounding radius to 0.5 mm. If only one point on the cap touches the plane, use the midpoint correction below for low slip.
+
+For other orientations, when a tilted rim turns about the surface normal, limit the travel due to this rotation to 10 mm per step. Allow 40 mm if the lowest point is on a cylindrical rim and all these conditions apply.
 
 - The absolute cosine of the angle between the vehicle axis and the ground normal is less than 0.99.
 - The gap is at most 0.5 mm. The speed at the contact point is at most 0.3 m/s.
@@ -712,6 +718,8 @@ Apply the reaction at the estimated midpoint `r + u Δt / 2`. Calculate the effe
 
 For an impact, allow 48 passes to balance the impulses. If rotation moves the rim by at most 0.5 mm per tick, allow up to 512 passes. Check that a vertical impact on the pad keeps the spin of each fragment below 0.00005 rad/s.
 
+In the two-booster recovery, compare each step from the same initial state. At tick 73,354 the airborne engine took 2 advances instead of 467. At tick 87,416 the separator took 7 advances instead of 446. These counts apply to the selected fragment. A complete flight with different step sizes can reach other contact positions at these times.
+
 Run the [rolling tank test](../tests/game/rolling.crs) from the pose at tick 86,000 of the two-booster flight. Over ten seconds, check that mechanical energy decreases at each tick. Keep the rim within 0.5 mm of the surface. Compare the energy loss, angular speed and tilt with a reference run that limits rim travel to 2.5 mm. Check that the recovered parts in the complete flight go to sleep.
 
 Start the rest timer when the overlap is at most 2 mm. Put a body to sleep after 0.4 s of continuous ground support with no thrust or steering input. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
@@ -721,6 +729,18 @@ Set velocity and spin to zero. Keep the pose, spring compression and support loa
 Check moving bodies against bodies at rest. Skip pairs of bodies that are both at rest. Resume motion on thrust, steering input, separation or impact. Keep the impact time within the tick when a moving stage hits a stationary body.
 
 Run the [recovery flight](../tests/game/flight.crs) and the [landing tests](../tests/game/landing.crs). Check that the engine supports the full weight. Its mount carries the weight of the parts above the engine. Advance ten minutes in one request. Check that the pose stays fixed. Apply low thrust and check the decrease in support. Then apply full thrust and check the increase in altitude.
+
+### Wheels
+
+Use the [wheel model](../src/sim/wheels.crs) with the landing gear suspension. Use one contact point per tire for ground support. Sweep the tire cylinder against the sides and undersides of launch site structures. Use the suspension for the upper surfaces. The diameter increases as the gear extends.
+
+Use the forward direction of the vehicle for straight travel. For a turn, set each wheel tangent to its path around the same turn centre. Project this direction onto the support plane. Use the perpendicular direction in this plane for lateral slip.
+
+At radius `r`, use an effective mass of `I/r²` for wheel inertia `I`. Apply motor torque to the wheel. Decrease torque to zero at the specified speed. A brake command cuts motor torque. Apply a rolling resistance force of up to 0.018 times the normal load. Limit the brake and resistance impulses to prevent a reversal.
+
+Solve for the impulse that gives the tire and ground the same speed at the contact point. Limit the combined forward and lateral force with the static and sliding friction coefficients. Apply equal and opposite impulses to the vehicle and the wheel rim. Advance the wheel angle and speed only for the time that the vehicle advances.
+
+Run the [wheel tests](../tests/game/wheels.crs). Check assembly, deployment, steering, braking, reverse travel, a sideways skid and a rollover. Land a rocket at 3 m/s forward speed and 1 m/s downward speed. Check that the wheels turn and that the gear stays down under load. Apply the parking brake. Check the engine clearance. Drive from the pad onto the road. Hit a barrier with one tire. Park on a slope and release the brake. Check that the vehicle stays at rest during a ten-minute time advance on level ground.
 
 ### Landing legs
 

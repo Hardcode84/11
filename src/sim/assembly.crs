@@ -4,6 +4,8 @@ fn createPart(w: mut World, entry: read PartSpec, parent: i32, pos: Vec, joint: 
     p.features = entry.spec.features;
     p.engine = entry.spec.engine;
     p.leg = entry.spec.leg;
+    p.wheel = entry.spec.wheel;
+    p.axle.heading = vec(0f64, 0f64, -1f64);
     p.strength = entry.spec.strength;
     p.shock = entry.spec.shock;
     p.mesh = entry.spec.mesh;
@@ -114,13 +116,32 @@ fn assemble(w: mut World, plan: read Design, book: read Catalog) -> Result!(bool
         }
         i = i + 1i32;
     }
-    var base: f64 = stack.end;
-    i = 0i32;
+    placeOnPad(mut w, stack.end);
+    return launchCheck(read w, read stack);
+}
+fn placeOnPad(w: mut World, base: f64) -> unit {
+    connectSources(mut w);
+    scan(mut w);
+    if roverReady(read w) {
+        var i: i32 = 0i32;
+        while i < w.n {
+            if (w.parts[i as usize].features & landingGear) != 0i32 {
+                w.parts[i as usize].gear = gearDown;
+                w.parts[i as usize].travel = legTravelTicks;
+            }
+            i = i + 1i32;
+        }
+    }
+
+    var i: i32 = 0i32;
     while i < w.n {
         var p: read Part = read w.parts[i as usize];
         var pos: Vec = boundsCenter(read p);
         if pos.y - p.half < base {
             base = pos.y - p.half;
+        }
+        if p.travel > 0u32 {
+            base = lesser64(base, legEnd(read p).y);
         }
         w.top = max(w.top, (pos.y + p.half) as f32);
         i = i + 1i32;
@@ -130,9 +151,6 @@ fn assemble(w: mut World, plan: read Design, book: read Catalog) -> Result!(bool
     var core: mut Body = mut w.bodies[0usize];
     core.pose = identity();
     core.pos = vec(0f64, radius as f64 + core.center.y - base, 0f64);
-    connectSources(mut w);
-    scan(mut w);
-    return launchCheck(read w, read stack);
 }
 fn launchCheck(w: read World, stack: read Stack) -> Result!(bool, Label) {
     if !w.fit.ok {
@@ -141,6 +159,12 @@ fn launchCheck(w: read World, stack: read Stack) -> Result!(bool, Label) {
     if !stack.launch.ok {
         return err!(bool, Label)(stack.launch.data.error);
     }
+    if !clearOfSite(read w) {
+        return err!(bool, Label)(caption("LAUNCH SITE OBSTRUCTED"));
+    }
+    return checkLaunchEngines(read w);
+}
+fn checkLaunchEngines(w: read World) -> Result!(bool, Label) {
     var engines: bool = false;
     var i: i32 = 0i32;
     while i < w.n {
@@ -158,14 +182,11 @@ fn launchCheck(w: read World, stack: read Stack) -> Result!(bool, Label) {
         }
         i = i + 1i32;
     }
-    if !engines {
+    if !engines && w.wheels == 0i32 {
         return err!(bool, Label)(caption("ADD TANK AND ENGINE"));
     }
-    if !hasIgnition(read w) {
+    if engines && !hasIgnition(read w) {
         return err!(bool, Label)(caption("ASSIGN IGNITION"));
-    }
-    if !clearOfSite(read w) {
-        return err!(bool, Label)(caption("LAUNCH SITE OBSTRUCTED"));
     }
     return ok!(bool, Label)(true);
 }
@@ -206,16 +227,28 @@ fn clearOfSite(w: read World) -> bool {
     var i: usize = 0usize;
     while i < w.n as usize {
         var q: GroundTrace = terrainTrace(read w.parts[i], read b, i, 0f64, false);
-        var p: Vec = padLocal(q.site);
-        var j: i32 = siteStart(p, q.span);
-        var end: i32 = siteLimit(p, q.span);
-        while j < end {
-            if insideStructure(read q, padLocal(b.pos), sitePiece(j)) {
+        if blockedHull(read q, b.pos) {
+            return false;
+        }
+        if w.parts[i].mesh == wheelMesh && w.parts[i].travel > 0u32 {
+            tireTrace(read b, read w.parts[i], mut q);
+            if blockedHull(read q, b.pos) {
                 return false;
             }
-            j = j + 1i32;
         }
         i = i + 1usize;
     }
     return true;
+}
+fn blockedHull(q: read GroundTrace, origin: Vec) -> bool {
+    var p: Vec = padLocal(q.site);
+    var j: i32 = siteStart(p, q.span);
+    var end: i32 = siteLimit(p, q.span);
+    while j < end {
+        if insideStructure(read q, padLocal(origin), sitePiece(j)) {
+            return true;
+        }
+        j = j + 1i32;
+    }
+    return false;
 }

@@ -46,7 +46,7 @@ fn panelInRange(face: read SitePanel, p: Vec, r: Vec) -> bool {
         n.z
     ) * r.z;
 }
-fn scanBox(b: read Body, q: mut GroundTrace, piece: SiteBox) -> unit {
+fn scanBox(b: read Body, q: mut GroundTrace, piece: SiteBox, tire: bool) -> unit {
     var p: Vec = padLocal(q.site);
     if !overlapsSite(p, q.span, piece.low, add(piece.low, piece.size)) {
         return;
@@ -54,7 +54,7 @@ fn scanBox(b: read Body, q: mut GroundTrace, piece: SiteBox) -> unit {
     var i: i32 = 0i32;
     while i < panelCount(read piece) {
         var face: SitePanel = sitePanel(read piece, i);
-        if panelInRange(read face, p, q.span) {
+        if (!tire || face.up.y <= 0f64) && panelInRange(read face, p, q.span) {
             var f: TerrainFace = panelTriangle(read face, padLocal(b.pos));
             if isBrace(read piece) && inner(sub(q.start.center, f.a), f.up) < 0f64 {
                 f.up = mul(f.up, -1f64);
@@ -67,12 +67,12 @@ fn scanBox(b: read Body, q: mut GroundTrace, piece: SiteBox) -> unit {
         i = i + 1i32;
     }
 }
-fn scanSite(b: read Body, q: mut GroundTrace) -> unit {
+fn scanSite(b: read Body, q: mut GroundTrace, tire: bool) -> unit {
     var p: Vec = padLocal(q.site);
     var i: i32 = siteStart(p, q.span);
     var end: i32 = siteLimit(p, q.span);
     while i < end {
-        scanBox(read b, mut q, sitePiece(i));
+        scanBox(read b, mut q, sitePiece(i), tire);
         i = i + 1i32;
     }
 }
@@ -83,15 +83,42 @@ fn siteTime(w: read World, id: i32, t: f64) -> f64 {
         var p: read Part = read w.parts[i];
         if p.body == id && !slowSupport(read p, read b, t) {
             var trace: GroundTrace = terrainTrace(read p, read b, i, t, false);
-            scanSite(read b, mut trace);
+            scanRigidSite(read b, read w.parts[i], mut trace);
             t = trace.time;
         }
         if p.body == id && p.travel > 0u32 {
             var shoe: GroundTrace = terrainTrace(read p, read b, i, t, true);
-            scanSite(read b, mut shoe);
+            scanSite(read b, mut shoe, false);
             t = shoe.time;
         }
         i = i + 1usize;
     }
     return t;
+}
+fn tireHull(b: read Body, p: read Part, origin: Vec) -> ContactHull {
+    var r: f64 = p.wheel.radiusM * legProgress(p.travel);
+    var heading: Vec = global(read b.pose, p.axle.heading);
+    var axis: Vec = wedge(b.pose.y, heading);
+    var basis: Axes = axes(b.pose.y, axis, wedge(b.pose.y, axis));
+    var hub: Vec = sub(shoePosition(read p), b.center);
+    hub.y = hub.y + r;
+    var pos: Vec = add(sub(b.pos, origin), global(read b.pose, hub));
+    var side: Vec = mul(axis, 0.39f64 * r);
+    return ringHull(pos, sub(pos, side), add(pos, side), false, read basis, r);
+}
+fn tireTrace(b: read Body, p: read Part, q: mut GroundTrace) -> unit {
+    q.start = tireHull(read b, read p, b.pos);
+    if q.interval > 0f64 {
+        var end: Body = b;
+        advance(mut end, q.interval);
+        q.finish = tireHull(read end, read p, b.pos);
+    }
+    traceBounds(mut q, b.pos);
+}
+fn scanRigidSite(b: read Body, p: read Part, q: mut GroundTrace) -> unit {
+    scanSite(read b, mut q, false);
+    if p.mesh == wheelMesh && p.travel > 0u32 {
+        tireTrace(read b, read p, mut q);
+        scanSite(read b, mut q, true);
+    }
 }
