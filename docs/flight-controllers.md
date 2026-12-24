@@ -49,7 +49,7 @@ When you leave the editor after a save, the game reloads the file if the vehicle
 4. Press **Enter** to go to the pad. Press **Space** for the first stage.
 5. Press **M** to see the orbit. Check the periapsis at cutoff.
 
-The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. The flight and map views share the same set of instances. **R** on the pause screen starts a new instance of each loaded revision. Return to the bay to load edits. Manual mode skips initialization.
+The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. Each launch has its own instances. They keep their variables, callback schedule and status when you change vehicles or visit the bay. During flight, enabled scripts also run on the other vehicles. Each script controls only its own vehicle. **R** on the pause screen starts a new instance of each loaded revision. Return to the bay to load edits. Manual mode skips initialization.
 
 Use only local scripts that you trust. The JIT limits access to host data. It cannot guarantee progress or limit the time to compile a program.
 

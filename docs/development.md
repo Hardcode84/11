@@ -66,10 +66,22 @@ Run `make check-layers` to check the source dependencies. The compiler checks fo
 | Replace design | Write the file or return to the name field. |
 | Script picker | Keep the vehicle in view. Send input to the picker. |
 | Script editor | Return to the picker with the same selection and draft. |
-| Flight and map | Accept pilot commands and advance the simulation. |
+| Flights | Show the flight list from the bay. Resume a flight or return to the design. |
+| Flight and map | Send pilot commands to the selected vehicle. Advance all live flights. |
+| Discard flight | Remove the selected launch and its stages or return to the pause menu. |
 | Pause menu | Keep the flight or map in view. Stop the simulation and controller callbacks. |
 
 Use `activeFlight` to check if the simulation can advance. Use `visibleScene` to select the camera and draw the scene behind a menu. The [screen tests](../tests/game/screens.crs) check input, draw requests, the mission clock and the return paths.
+
+### Mission time and flight ownership
+
+The [mission](../src/game/mission.crs) assigns a new ID at each pad visit. Retry keeps the ID. The bay owns the design and the undo history. Each flight keeps a copy of the launch design. The selected flight uses the world and controllers in `Game`. In the bay, those fields hold the design preview and its programs. The [flight store](../src/native/mission.crs) owns the other worlds and their live controllers. An index can change when a flight leaves the list. Use the launch ID to identify a flight across changes of focus.
+
+The [scheduler](../src/game/scheduler.crs) runs due callbacks and calculates the safe interval for each flight. It uses the shortest interval for all flights. A powered vehicle can limit that interval to one tick. A parked vehicle and a coasting vehicle can advance together to the next callback or physics boundary. The mission tick count increases once per batch. Each flight counts its own ticks from release. The bay, the menus, the launch hold and a crash of the selected vehicle stop the clock.
+
+The pad test compares the candidate hull sphere with every body from other launches. During flight, the contact solver and encounter search use part and body indices local to one launch. To resolve contact across launches, the search must identify both the launch and the body. The solver must advance both worlds to the first contact time and apply the two impulses before it advances either world again.
+
+The [mission replay](../tests/game/mission.crs) parks a rover, launches a rocket, changes focus during ascent and checks the orbit after a coast and a second drive. It also checks the pad interlock, map selection, controller deadlines, retry and flight removal.
 
 ## Task execution
 

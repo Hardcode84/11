@@ -97,61 +97,61 @@ fn acceptedCommands(auto: mut Autopilot) -> Request {
     }
     return result;
 }
-fn applyRequest(game: mut Game, request: read Request, sample: read Flight) -> unit {
+fn applyRequest(
+    w: mut World,
+    auto: mut Autopilot,
+    request: read Request,
+    sample: read Flight
+) -> unit {
     if request.stage != 0u32 {
-        stageVehicle(mut game.w);
+        stageVehicle(mut w);
     }
     if request.steer {
-        game.auto.tilt = request.tilt;
+        auto.tilt = request.tilt;
     }
     if request.throttle {
-        game.w.throttle = request.power;
+        w.throttle = request.power;
     }
     if request.cutoff {
-        game.w.event = evCut;
+        w.event = evCut;
         if !sample.hasFuel {
-            game.w.event = evEmptyTank;
+            w.event = evEmptyTank;
         } else if sample.periapsis > airTop && sample.apoapsis > 0f32 {
-            game.w.event = evOrbit;
+            w.event = evOrbit;
         }
-    } else if request.disengage && !game.w.pilot {
-        game.w.event = evManual;
+    } else if request.disengage && !w.pilot {
+        w.event = evManual;
     }
 }
-fn runControllers(jobs: read Executor, game: mut Game) -> Result!(bool, Label) {
-    var sample: Flight = measurements(read game.w, game.w.ticks + 1u64);
-    let value(collected) = collectScripts(
-        read jobs,
-        mut game.auto,
-        read game.w,
-        read sample
-    ) else error(e) {
+fn runControllers(jobs: read Executor, w: mut World, auto: mut Autopilot) -> Result!(bool, Label) {
+    var sample: Flight = measurements(read w, w.ticks + 1u64);
+    let value(collected) = collectScripts(read jobs, mut auto, read w, read sample) else error(e) {
         return err!(bool, Label)(move e);
     }
-    game.w.emptyCount = 0usize;
+    w.emptyCount = 0usize;
     var i: usize = 0usize;
-    while i < game.auto.count {
-        if game.auto.slots[i].status == scriptTrapped && game.auto.slots[i].subscriptions.count != 0usize {
-            var message: Label = scriptProblem(read game.auto.slots[i]);
+    while i < auto.count {
+        if auto.slots[i].status == scriptTrapped && auto.slots[i].subscriptions.count != 0usize {
+            var message: Label = scriptProblem(read auto.slots[i]);
             logController(read message);
-            stopScript(mut game.auto, i);
+            stopScript(mut auto, i);
         }
         i = i + 1usize;
     }
-    rejectConflicts(mut game.auto);
-    var commands: Request = acceptedCommands(mut game.auto);
-    updatePilot(mut game);
-    applyRequest(mut game, read commands, read sample);
+    rejectConflicts(mut auto);
+    var commands: Request = acceptedCommands(mut auto);
+    updatePilot(mut w, mut auto);
+    applyRequest(mut w, mut auto, read commands, read sample);
     return ok!(bool, Label)(true);
 }
 // The handler for tick K reads the state after tick K - 1.
-fn scriptSpan(game: read Game, left: i32) -> i32 {
-    if game.w.emptyCount != 0usize {
+fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
+    if w.emptyCount != 0usize {
         return 0i32;
     }
     var i: usize = 0usize;
-    while i < game.auto.count {
-        var slot: read ScriptState = read game.auto.slots[i];
+    while i < auto.count {
+        var slot: read ScriptState = read auto.slots[i];
         i = i + 1usize;
         if slot.status != scriptOn {
             continue;
@@ -162,7 +162,7 @@ fn scriptSpan(game: read Game, left: i32) -> i32 {
             j = j + 1usize;
             if item.kind == 0u32 {
                 var period: u64 = item.period as u64;
-                var gap: u64 = period - game.w.ticks % period - 1u64;
+                var gap: u64 = period - w.ticks % period - 1u64;
                 if gap == 0u64 {
                     return 0i32;
                 }
@@ -174,42 +174,27 @@ fn scriptSpan(game: read Game, left: i32) -> i32 {
     }
     return left;
 }
-fn flightBatch(jobs: read Executor, game: mut Game, left: i32) -> Result!(i32, Label) {
-    if !game.w.pilot {
-        return advanceBatch(
-            planetData(read game.planet.atlas),
-            groundMaps(mut game.planet.maps),
-            read jobs,
-            mut game.w,
-            left
-        );
+fn prepareControllers(jobs: read Executor, w: mut World, auto: mut Autopilot, left: i32) -> Result!(
+    i32,
+    Label
+) {
+    if !w.pilot {
+        return ok!(i32, Label)(left);
     }
-    game.w.command = zero();
-    var span: i32 = scriptSpan(read game, left);
+    w.command = zero();
+    var span: i32 = scriptSpan(read w, read auto, left);
     if span == 0i32 {
-        let value(ran) = runControllers(read jobs, mut game) else error(e) {
+        let value(ran) = runControllers(read jobs, mut w, mut auto) else error(e) {
             return err!(i32, Label)(move e);
         }
         span = 1i32;
     }
-    if game.auto.steering {
-        var target: Vec = courseTarget(read game.w, game.auto.tilt);
-        pointNose(mut game.w, target);
+    if auto.steering {
+        var target: Vec = courseTarget(read w, auto.tilt);
+        pointNose(mut w, target);
         span = 1i32;
     }
-    let value(advanced) = advanceBatch(
-        planetData(read game.planet.atlas),
-        groundMaps(mut game.planet.maps),
-        read jobs,
-        mut game.w,
-        span
-    ) else error(e) {
-        return err!(i32, Label)(move e);
-    }
-    if !game.w.pilot {
-        clearGuidance(mut game);
-    }
-    return ok!(i32, Label)(advanced);
+    return ok!(i32, Label)(span);
 }
 fn partReadings(w: read World) -> [PartInfo; 48] {
     var readings: [PartInfo; 48] = emptyReadings();

@@ -1,6 +1,6 @@
 # Apsides player guide
 
-[First flight](#first-flight) · [Rover](#drive-a-rover) · [Flight controls](#fly-the-vehicle) · [Orbital map](#read-the-orbital-map) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
+[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [Orbital map](#read-the-orbital-map) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
 
 ## Start the demo
 
@@ -34,7 +34,9 @@ Select an item with the mouse, or use **Up** and **Down** and press **Enter**.
 - In the VAB, select **Menu** to return to the main menu. The vehicle stays in the VAB.
 - In flight or on the map, press **Esc** to pause. You can move the camera and press **M** to change the view while the flight is paused.
 - Select **Main Menu** to suspend the flight. Select **Resume Flight** to continue from the same view. The game keeps the flight in memory until you quit or end the flight.
-- Select **Return to VAB** to end the flight and edit the vehicle. Select **Retry from Pad** to start the flight again.
+- Select **Return to VAB** to keep a launched vehicle in the mission and edit the design in the bay. If you have not pressed the stage button, this cancels the pad visit.
+- Select **Retry from Pad** to restart only the selected flight with its original design and full tanks. The mission clock keeps its value.
+- To remove the selected flight and its detached stages, select **Discard Flight** on the pause menu. Press **Enter** to confirm or **Esc** to cancel.
 
 ### Select a GPU
 
@@ -119,6 +121,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | , or . | Select a time multiplier from 1× to 1,000,000× |
 | / | Return to normal speed |
 | Esc | Pause or resume |
+| [ or ] | Select the previous or next launched vehicle in flight or on the map. |
 | R while paused, at rest on the ground or after a crash | Return to the pad with full tanks |
 | B while paused or after a crash | Return to the bay. On a vehicle without wheels, you can also use B at rest on the ground. |
 | F11 | Switch between full screen and a window |
@@ -136,6 +139,20 @@ To build this rover, start with a pod. Add a **PAYLOAD** cylinder. Select four c
 To land a rocket on wheels, fit the wheels low on the engine. If the wheels are on the tank above a **VECTOR** engine, the engine will touch the ground first. Select the wheel group and press **M**. Click near the bottom of the engine. Keep the vehicle upright and decrease the vertical speed before touchdown.
 
 The wheel motors use no propellant. The wheels can slip. A steep slope can cause a slide with the brakes on. When the vehicle is stable, you can increase the time multiplier. Release the parking brake before you drive again.
+
+### Operate several vehicles
+
+1. Drive the rover along the road until it is clear of the pad. Apply the parking brake with **P** and wait for the vehicle to stop.
+2. Select **Bay**. Press **L**, load **Rocket** and press **Enter** to go to the pad. If you see **Pad occupied**, press **F** in the bay and select the vehicle that blocks the pad. Move it away or discard its flight.
+3. Press **Space** to launch the rocket. Leave its guidance script on. Press **[** to control the rover. The rocket continues its ascent.
+4. Press **M** to open the map. Click an amber marker to select another vehicle, or press **]**. The number beside the vehicle name is its flight ID.
+5. In the bay, press **F** or click **Flights** to see all flights. Click a row to resume that flight. You can also use **Up**, **Down** and **Enter**. Press **Esc** to keep editing the design.
+
+The mission clock advances during flight and on the map. It stops in the bay and menus, on the pad before launch and after a crash of the selected vehicle. **T+** shows elapsed time for the selected vehicle. A change of vehicle sets the time multiplier to 1×. If any vehicle needs individual physics ticks, the same time limit applies to all vehicles.
+
+Keep vehicles from separate launches clear of each other. The pad checks for other vehicles and detached stages before launch. In flight, the game checks for collisions between bodies from the same launch.
+
+The game keeps the mission in memory until you quit. Use **Save** in the bay to keep the [design](#save-files) for another session.
 
 ### Launch and staging
 
@@ -158,9 +175,9 @@ Allow 1.5 seconds of flight time for full extension or retraction. The panel sho
 
 The legs need clearance to extend. A foot can touch the ground during extension. The available suspension travel increases as the leg extends. You cannot retract the legs under load. Each leg has its own spring and damper. Excess force or travel causes that leg to collapse. Its housing turns red. The other legs can still operate.
 
-Friction can tip the vehicle onto its side. A rigid part that hits the ground at 11 m/s or more along the ground normal ends the mission. A mount can break at a lower speed.
+Friction can tip the vehicle onto its side. A rigid part that hits the ground at 11 m/s or more along the ground normal ends that flight. A mount can break at a lower speed.
 
-Cut thrust and wait for **LANDED**. You can leave SAS on if the vehicle holds its attitude without a correction. The parachute collapses and the mission clock continues. The vehicle stays at rest until you apply thrust, steer, separate a stage or receive an impact.
+Cut thrust and wait for **LANDED**. You can leave SAS on if the vehicle holds its attitude without a correction. The parachute collapses and the flight clock continues. The vehicle stays at rest until you apply thrust, steer, separate a stage or receive an impact.
 
 Press **/** to select 1×. If the vehicle is upright and the engine still has fuel, press **Z** to lift off again. Press **L** to retract the legs after liftoff. The vehicle keeps its remaining fuel and stage assignments. You can use the parachute only once.
 
@@ -207,6 +224,7 @@ Side tanks supply the liquid engine in their section. The engine first takes equ
 | Esc | Cancel placement, clear the selection or close the stage list. When no tool or selection is active, return to the main menu. |
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
 | [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
+| F | List and resume flights in this mission |
 | C | Start a new vehicle with one pod |
 | S | Save a design by name |
 | L | Preview and load a stock or saved design |
@@ -237,7 +255,7 @@ Assign up to eight scripts. On the pad, in flight or on the map, press **1** to 
 
 If scripts request different values for one control in the same step, the game rejects all commands from those scripts and shows **Conflict**. You can switch them on again. A trap disables the failed script for the rest of the flight. The other scripts continue.
 
-The game reloads an assigned script when you close CrVim after a save. If you use an external editor, return to the bay to load changes. Retry starts fresh instances of the same revisions. See the [flight controller guide](flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
+The bay reloads an assigned script when you close CrVim after a save. If you use an external editor, return to the bay to load changes. Launch a new vehicle to run the changed scripts. Retry starts fresh instances of the same revisions. See the [flight controller guide](flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
 
 ## Add parts
 

@@ -11,6 +11,8 @@ const exiting: i32 = 8i32;
 const inLoadShip: i32 = 9i32;
 const inSaveShip: i32 = 10i32;
 const inReplaceShip: i32 = 11i32;
+const inFlights: i32 = 12i32;
+const inDiscard: i32 = 13i32;
 fn shipScreen(page: i32) -> bool {
     return page == inLoadShip || page == inSaveShip || page == inReplaceShip;
 }
@@ -22,6 +24,7 @@ record Screen {
     kind: i32;
     next: i32 when kind == inMain;
     suspended: i32 when kind == inPause;
+    discardScene: i32 when kind == inDiscard;
     origin: OptionsOrigin when kind == inOptions;
 }
 fn mainMenu(next: i32) -> Screen {
@@ -82,6 +85,9 @@ fn visibleScene(screen: Screen) -> i32 {
     if screen.kind == inPause {
         return screen.suspended;
     }
+    if screen.kind == inDiscard {
+        return screen.discardScene;
+    }
     if screen.kind == inPicker {
         return inAssembly;
     }
@@ -130,6 +136,10 @@ fn menuTransition(screen: Screen, action: u32) -> Screen {
 }
 fn dispatch(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
     var page: i32 = game.screen.kind;
+    if page == inFlights || cmd.kind == cmdFocusFlight {
+        rosterCommand(mut game, cmd);
+        return;
+    }
     if page == inAssembly || page == inPicker {
         game.notice = caption("");
         if page == inPicker {
@@ -137,6 +147,10 @@ fn dispatch(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
         } else {
             assemblyCommand(read jobs, mut game, cmd);
         }
+        return;
+    }
+    if page == inDiscard {
+        discardCommand(read jobs, mut game, cmd);
         return;
     }
     if cmd.kind == cmdAction {
@@ -159,6 +173,14 @@ fn assemblyCommand(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
         game.screen = mainMenu(inAssembly);
     } else if action == actOptions {
         game.screen = optionsScreen(inAssembly, inAssembly);
+    } else if action == actFlights {
+        if flightCount(read game.mission.others) > 0usize {
+            game.screen = make Screen {
+                kind: inFlights
+            };
+        } else {
+            game.notice = caption("NO FLIGHTS");
+        }
     } else if action == actGoToPad {
         enterPad(read jobs, mut game);
     } else if action == actGuidance {
@@ -168,14 +190,19 @@ fn assemblyCommand(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
     }
 }
 fn flightTransition(jobs: read Executor, game: mut Game, action: u32) -> unit {
-    if action == actReturnToBay || action == actRetry {
-        retireScripts(mut game);
-        game.screen = playScreen(inAssembly);
-        rebuild(mut game);
-        if action == actRetry {
-            startOnPad(read jobs, mut game);
-        } else {
-            reloadPrograms(read jobs, mut game.auto, read game.plan.scripts);
+    game.notice = caption("");
+    if action == actReturnToBay {
+        returnToBay(read jobs, mut game, true);
+    } else if action == actRevert {
+        game.screen = make Screen {
+            kind: inDiscard,
+            discardScene: visibleScene(game.screen)
+        };
+    } else if action == actRetry {
+        retryFlight(read jobs, mut game);
+    } else if action == actNextFlight || action == actPrevFlight {
+        if game.w.phase != padReady {
+            cycleFlight(mut game, action == actNextFlight);
         }
     } else if game.screen.kind == inPause {
         game.screen = menuTransition(game.screen, action);
@@ -187,5 +214,15 @@ fn flightTransition(jobs: read Executor, game: mut Game, action: u32) -> unit {
         game.screen = playScreen(alternateView(game.screen.kind));
     } else {
         flightAction(mut game, action);
+    }
+}
+fn discardCommand(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
+    if cmd.kind != cmdAction || game.screen.kind != inDiscard {
+        return;
+    }
+    if cmd.action == actCancel {
+        game.screen = pauseMenu(game.screen.discardScene);
+    } else if cmd.action == actRevert {
+        returnToBay(read jobs, mut game, false);
     }
 }

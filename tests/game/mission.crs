@@ -1,0 +1,206 @@
+fn checkMission(jobs: read Executor) -> unit {
+    var game: Game = roverPreset(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var roverId: u64 = game.mission.current.id;
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    handleKey(read jobs, mut game, mut view, read h, keyB);
+    dispatch(read jobs, mut game, press(actGoToPad));
+    expect(game.screen.kind == inAssembly, "The parked rover still occupies the launch pad");
+    handleKey(read jobs, mut game, mut view, read h, keyF);
+    expect(
+        game.screen.kind == inFlights && flightCount(read game.mission.others) == 1usize,
+        "Open the flight list from the VAB"
+    );
+    var lists: DrawLists = newDrawLists();
+    checkMenuFrame(read jobs, read game, read view, mut lists);
+    clickAt(read jobs, mut game, mut view, 231f32, 220f32);
+    expect(
+        game.screen.kind == inFlight && game.mission.current.id == roverId && game.w.ticks == 180u64,
+        "Resume the parked rover with its original clock"
+    );
+    parkAway(read jobs, mut game, mut view);
+    var parked: Body = game.w.bodies[0usize];
+    var elapsed: u64 = game.w.ticks;
+    clickAt(read jobs, mut game, mut view, 1230f32, 40f32);
+    handleKey(read jobs, mut game, mut view, read h, keyU);
+    expect(
+        game.plan.scripts.count == 1usize && game.w.wheels == 0i32,
+        "Edit the design independently from a parked rover"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    expect(
+        game.screen.kind == inFlight && game.mission.current.id != roverId && game.w.ticks == 0u64,
+        "Launch a separate rocket"
+    );
+    checkRoverView(read jobs, read game);
+    handleKey(read jobs, mut game, mut view, read h, keySpace);
+    requireSuccess(simulate(read jobs, mut game, 330i32));
+    handleKey(read jobs, mut game, mut view, read h, keyOpenBracket);
+    expect(
+        game.mission.current.id == roverId && game.w.parking && game.w.ticks == elapsed + 330u64,
+        "Switch back during ascent"
+    );
+    sameCoast(read parked, read game.w.bodies[0usize]);
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 1i32,
+        "A powered background rocket limits warp on the parked rover"
+    );
+    requireSuccess(simulate(read jobs, mut game, 7169i32));
+    handleKey(read jobs, mut game, mut view, read h, keyCloseBracket);
+    var orbit: Orbit = elements(read game.w.bodies[0usize]);
+    expect(
+        game.w.ticks == 7500u64 && game.mission.ticks == elapsed + 7500u64 && orbit.peri > 24000f32 && orbit.apo < 46000f32,
+        "Background guidance and staging reach orbit on the shared clock"
+    );
+    checkMissionCoast(read jobs, mut game, mut view, mut lists);
+}
+fn checkMissionCoast(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    lists: mut DrawLists
+) -> unit {
+    var h: InputState = newInput();
+    requireSuccess(simulate(read jobs, mut game, 108000i32));
+    var path: LyraPath = predictedPath(read game.w);
+    var epoch: u64 = game.w.bodies[0usize].track.epoch;
+    var id: u64 = game.mission.current.id;
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    var mainBody: Body = game.w.bodies[0usize];
+    var o: Orbit = elements(read mainBody);
+    var lens: Camera = mapCamera(read mainBody, read o, read view);
+    var p: Vec = mapPoint(
+        read lens,
+        storedFlight(read game.mission.others, 0usize).w.bodies[0usize].pos
+    );
+    clickAt(read jobs, mut game, mut view, p.x as f32, p.y as f32);
+    expect(
+        game.screen.kind == inOrbit && game.w.wheels == 4i32 && game.w.parking,
+        "Select the rover on the orbital map"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 36000i32,
+        "Warp both the rover and orbit in one sample"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    handleKey(read jobs, mut game, mut view, read h, keyP);
+    var z: f64 = game.w.bodies[0usize].pos.z;
+    manualControl(mut game.w, vec(-1f64, 0f64, 0f64), 0f32, false, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    expect(
+        game.w.bodies[0usize].pos.z < z - 2f64,
+        "Drive the rover again during the rocket coast"
+    );
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    expect(
+        flightCount(read game.mission.others) == 2usize && game.plan.scripts.count == 1usize,
+        "Keep two flights and the VAB draft"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyC);
+    handleKey(read jobs, mut game, mut view, read h, keyF);
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    expect(
+        game.mission.current.id == id && game.w.bodies[0usize].track.epoch == epoch && game.w.ticks == 151620u64,
+        "Keep the original orbit epoch and elapsed ticks across focus changes"
+    );
+    compareCoast(read path, read game.w, 602f64);
+    dispatch(read jobs, mut game, press(actRetry));
+    expect(
+        game.w.phase == padReady && game.w.boosters == 2i32 && game.auto.count == 1usize,
+        "Retry uses the original launch design"
+    );
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    expect(
+        game.plan.n == 1i32 && game.w.n == 1i32 && flightCount(read game.mission.others) == 1usize,
+        "Cancel the unlaunched retry and retain the new pod draft"
+    );
+}
+fn parkAway(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    manualControl(mut game.w, vec(-1f64, 0f64, 0f64), 0f32, false, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 255i32));
+    manualControl(mut game.w, zero(), 0f32, false, 16667u64);
+    handleKey(read jobs, mut game, mut view, read h, keyP);
+    requireSuccess(simulate(read jobs, mut game, 360i32));
+    var parked: Body = game.w.bodies[0usize];
+    expect(parked.grounded && parked.pos.z < -12f64, "Park clear of the pad");
+}
+fn checkBackgroundClock(jobs: read Executor) -> unit {
+    var game: Game = roverPreset(read jobs);
+    var h: InputState = newInput();
+    var view: ViewState = startViews();
+    parkAway(read jobs, mut game, mut view);
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    game.plan.scripts = singleScript(scriptName("ascent.crs"));
+    startTestScript(
+        read jobs,
+        mut game,
+        caption(
+            "var n:u32=0u32; fn a()->unit {n=n+1u32; if flight.step!=n as u64*1000u64 {trap;} throttle(0.25f32*n as f32);} eachNthTick(1000u32,a);"
+        )
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1000i32));
+    expect(
+        game.w.bodies[0usize].grounded && game.w.throttle == 0.25f32,
+        "Initialize the rover controller and run its first callback"
+    );
+    var id: u64 = game.mission.current.id;
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    var b: Body = game.w.bodies[0usize];
+    var o: Orbit = elements(read b);
+    var lens: Camera = mapCamera(read b, read o, read view);
+    var centerPoint: Vec = mapPoint(read lens, b.pos);
+    clickAt(
+        read jobs,
+        mut game,
+        mut view,
+        centerPoint.x as f32 - 35f32,
+        centerPoint.y as f32
+    );
+    expect(
+        game.mission.current.id != id && game.w.parking,
+        "Select the offset marker for a second vehicle near the pad"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 999i32,
+        "A background script stops shared warp before its next callback"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.throttle == 1f32 && game.auto.count == 0usize,
+        "Background throttle does not reach the focused rover"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyCloseBracket);
+    expect(
+        game.mission.current.id == id && game.w.ticks == 2000u64 && game.w.throttle == 0.5f32 && game.auto.slots[
+            0usize
+        ].status == scriptOn,
+        "Switching retains the script globals and the callback phase"
+    );
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    handleKey(read jobs, mut game, mut view, read h, keyF);
+    handleKey(read jobs, mut game, mut view, read h, keyDown);
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    requireSuccess(simulate(read jobs, mut game, 1000i32));
+    expect(
+        game.mission.current.id == id && game.w.throttle == 0.75f32,
+        "The VAB keeps the original live script after the flight list grows"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    clickAt(read jobs, mut game, mut view, 190f32, 571f32);
+    expect(game.screen.kind == inDiscard, "Ask before deleting the active flight");
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    expect(
+        game.screen.kind == inPause && game.mission.current.id == id,
+        "Cancel flight removal"
+    );
+    clickAt(read jobs, mut game, mut view, 190f32, 571f32);
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    expect(
+        game.screen.kind == inAssembly && flightCount(read game.mission.others) == 1usize,
+        "Discard only the selected vehicle"
+    );
+}

@@ -1,0 +1,144 @@
+record Launch {
+    id: u64;
+    name: ShipName;
+    plan: Design;
+}
+record StoredFlight {
+    info: Launch;
+    w: World;
+    auto: Autopilot;
+}
+record MissionState {
+    ticks: u64;
+    serial: u64;
+    current: Launch;
+    others: FlightStore;
+}
+fn newMission() -> MissionState {
+    return make MissionState {
+        ticks: 0u64,
+        serial: 0u64,
+        current: make Launch {
+            id: 0u64,
+            name: shipName(""),
+            plan: blankDesign()
+        },
+        others: emptyFlights()
+    };
+}
+fn padBlocked(store: read FlightStore, pad: read Body) -> bool {
+    var i: usize = 0usize;
+    while i < flightCount(read store) {
+        var craft: read StoredFlight = storedFlight(read store, i);
+        var j: usize = 0usize;
+        while j < craft.w.nb as usize {
+            var b: read Body = read craft.w.bodies[j];
+            if mag(sub(pad.pos, b.pos)) <= pad.hullRadius + b.hullRadius {
+                return true;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn releasePilot(w: mut World) -> unit {
+    manualControl(mut w, zero(), 0f32, false, 0u64);
+    if w.braking {
+        w.braking = false;
+        if !w.parking {
+            brakeChanged(mut w);
+        }
+    }
+}
+fn returnToBay(jobs: read Executor, game: mut Game, keep: bool) -> unit {
+    if keep && game.w.phase != padReady {
+        let value(space) = reserveFlight(mut game.mission.others) else error(e) {
+            diagnose(read e);
+            game.notice = caption("CANNOT STORE FLIGHT");
+            return;
+        }
+        releasePilot(mut game.w);
+        storeFlight(
+            mut game.mission.others,
+            read game.mission.current,
+            read game.w,
+            mut game.auto
+        );
+    } else {
+        retireScripts(mut game);
+    }
+    game.mission.current.id = 0u64;
+    game.screen = playScreen(inAssembly);
+    game.notice = caption("");
+    rebuild(mut game);
+    reloadPrograms(read jobs, mut game.auto, read game.plan.scripts);
+}
+fn retryFlight(jobs: read Executor, game: mut Game) -> unit {
+    var fresh: World = blankWorld();
+    var valid: Result!(bool, Label) = assemble(
+        mut fresh,
+        read game.mission.current.plan,
+        read game.catalog
+    );
+    if !valid.ok {
+        trap;
+    }
+    if padBlocked(read game.mission.others, read fresh.bodies[0usize]) {
+        game.notice = caption("PAD OCCUPIED");
+        return;
+    }
+    retireScripts(mut game);
+    game.w = fresh;
+    beginFlight(read jobs, mut game);
+}
+fn selectFlight(game: mut Game, index: usize) -> unit {
+    var bay: bool = game.screen.kind == inFlights;
+    if !bay {
+        releasePilot(mut game.w);
+    }
+    exchangeFlight(
+        mut game.mission.others,
+        index,
+        mut game.mission.current,
+        mut game.w,
+        mut game.auto
+    );
+    if bay {
+        removeFlight(mut game.mission.others, index);
+        resetTool(mut game.ed);
+        game.screen = playScreen(inFlight);
+    }
+    resetFlightClock(mut game);
+}
+fn cycleFlight(game: mut Game, forward: bool) -> unit {
+    var store: read FlightStore = read game.mission.others;
+    if flightCount(read store) == 0usize {
+        return;
+    }
+    var id: u64 = game.mission.current.id;
+    var best: usize = 0usize;
+    var i: usize = 1usize;
+    while i < flightCount(read store) {
+        var nextId: u64 = storedFlight(read store, i).info.id;
+        var chosen: u64 = storedFlight(read store, best).info.id;
+        var after: bool = (nextId > id) == forward;
+        var already: bool = (chosen > id) == forward;
+        if (after && !already) || (after == already && (nextId < chosen) == forward) {
+            best = i;
+        }
+        i = i + 1usize;
+    }
+    drop store;
+    selectFlight(mut game, best);
+}
+fn rosterCommand(game: mut Game, cmd: Command) -> unit {
+    var page: i32 = game.screen.kind;
+    if cmd.kind == cmdFocusFlight {
+        if page == inFlights || (activeFlight(game.screen) && game.w.phase != padReady) {
+            selectFlight(mut game, cmd.flightIndex);
+        }
+    } else if page == inFlights && cmd.kind == cmdAction && cmd.action == actCancel {
+        game.screen = playScreen(inAssembly);
+    }
+}
