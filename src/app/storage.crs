@@ -1,15 +1,179 @@
-fn storeVehicle(jobs: read Executor, game: mut Game, save: bool) -> unit {
-    var plan: Design = game.plan;
-    let value(notice) = craftFile(mut plan, read game.catalog, save) else error(problem) {
-        game.notice = problem;
+fn openDesigns(game: mut Game, browser: mut ShipBrowser, save: bool) -> unit {
+    let value(folder) = preferencePath("") else error(e) {
+        diagnose(read e);
+        game.notice = caption("CANNOT OPEN SAVE DIRECTORY");
         return;
     }
-    if !save {
-        remember(mut game.ed, read game.plan);
-        game.plan = plan;
-        resetTool(mut game.ed);
-        rebuild(mut game);
-        reloadPrograms(read jobs, mut game.auto, read game.plan.scripts);
+    openDesignsAt(mut game, mut browser, move folder, save);
+}
+fn openDesignsAt(game: mut Game, browser: mut ShipBrowser, folder: Bytes, save: bool) -> unit {
+    let value(library) = shipLibrary(move folder, !save) else error(e) {
+        diagnose(read e);
+        game.notice = caption("CANNOT LIST VEHICLES");
+        return;
     }
-    game.notice = notice;
+    replaceLibrary(mut browser.library, move library);
+    browser.first = 0i32;
+    browser.cursor = -1i32;
+    browser.notice = caption("");
+    game.notice = caption("");
+    if save {
+        game.screen = make Screen {
+            kind: inSaveShip
+        };
+        browser.name = game.ed.name;
+        browser.selected = browser.name.size > 0usize;
+    } else {
+        game.screen = make Screen {
+            kind: inLoadShip
+        };
+        browser.ready = false;
+        focusShip(mut browser, read game.catalog, false, 0i32);
+    }
+}
+fn closeDesigns(game: mut Game, browser: mut ShipBrowser) -> unit {
+    browser.ready = false;
+    replaceLibrary(mut browser.library, emptyLibrary());
+    game.screen = playScreen(inAssembly);
+}
+fn scrollShips(browser: mut ShipBrowser, book: read Catalog, page: i32, wheel: i32) -> unit {
+    if page == inLoadShip {
+        var index: i32 = browser.cursor - wheel;
+        focusShip(mut browser, read book, false, index);
+    } else if page == inSaveShip {
+        var first: i32 = browser.first - wheel;
+        if first > browser.library.count - shipRows {
+            first = browser.library.count - shipRows;
+        }
+        if first < 0i32 {
+            first = 0i32;
+        }
+        browser.first = first;
+    }
+}
+fn focusShip(browser: mut ShipBrowser, book: read Catalog, save: bool, index: i32) -> unit {
+    if browser.library.count == 0i32 {
+        return;
+    }
+    if index < 0i32 {
+        index = 0i32;
+    }
+    if index >= browser.library.count {
+        index = browser.library.count - 1i32;
+    }
+    browser.cursor = index;
+    if index < browser.first {
+        browser.first = index;
+    }
+    if index >= browser.first + shipRows {
+        browser.first = index - shipRows + 1i32;
+    }
+    var file: ShipFile = shipFile(read browser.library, index);
+    browser.name = file.name;
+    browser.selected = save;
+    browser.notice = caption("");
+    if !save {
+        previewShip(mut browser, read book, read file);
+    }
+}
+fn previewShip(browser: mut ShipBrowser, book: read Catalog, file: read ShipFile) -> unit {
+    browser.ready = false;
+    let value(path) = shipPath(read browser.library.folder, read file) else error(e) {
+        diagnose(read e);
+        browser.notice = caption("CANNOT OPEN DESIGN");
+        return;
+    }
+    let value(valid) = readShip(mut browser.plan, read path, read book) else error(e) {
+        diagnose(read e);
+        browser.notice = caption("CANNOT LOAD DESIGN   SEE LOG");
+        return;
+    }
+    var launch: Result!(bool, Label) = assemblePreview(
+        mut browser.library.preview,
+        read browser.plan,
+        read book
+    );
+    if !launch.ok {
+        browser.notice = launch.data.error;
+    }
+    browser.ready = true;
+}
+fn saveShip(game: mut Game, browser: mut ShipBrowser) -> unit {
+    if !validShipName(read browser.name) {
+        browser.notice = caption("ENTER A NAME WITHOUT OUTER SPACES");
+        return;
+    }
+    var file: ShipFile = make ShipFile {
+        name: browser.name,
+        origin: userShip
+    };
+    let value(path) = shipPath(read browser.library.folder, read file) else error(e) {
+        diagnose(read e);
+        browser.notice = caption("CANNOT OPEN SAVE PATH");
+        return;
+    }
+    var replace: bool = game.screen.kind == inReplaceShip;
+    if !replace {
+        let value(exists) = shipPresent(read path) else error(e) {
+            diagnose(read e);
+            browser.notice = caption("CANNOT CHECK SAVE FILE");
+            return;
+        }
+        if exists {
+            game.screen = make Screen {
+                kind: inReplaceShip
+            };
+            browser.notice = caption("");
+            return;
+        }
+    }
+    var data: DesignData = encode(read game.plan, read game.catalog);
+    let value(saved) = writeShip(read path, read data, replace) else error(e) {
+        diagnose(read e.problem);
+        game.screen = make Screen {
+            kind: inSaveShip
+        };
+        browser.notice = caption("SAVE FAILED   SEE LOG");
+        if e.installed {
+            browser.notice = caption("FILE WRITTEN   DIRECTORY SYNC FAILED");
+        }
+        return;
+    }
+    game.ed.name = browser.name;
+    closeDesigns(mut game, mut browser);
+    game.notice = caption("SAVED");
+}
+fn chooseShip(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    if game.screen.kind != inLoadShip {
+        saveShip(mut game, mut view.ships);
+        return;
+    }
+    if view.ships.ready {
+        installDesign(read jobs, mut game, read view.ships.plan, view.ships.name);
+        view.pan = 0f32;
+        view.bayZoom = 1f32;
+        closeDesigns(mut game, mut view.ships);
+        game.notice = caption("LOADED");
+    }
+}
+fn shipCommand(jobs: read Executor, game: mut Game, view: mut ViewState, cmd: Command) -> unit {
+    var page: i32 = game.screen.kind;
+    if cmd.kind == cmdShipRow && page != inReplaceShip {
+        focusShip(mut view.ships, read game.catalog, page == inSaveShip, cmd.shipRow);
+    } else if cmd.kind == cmdAction {
+        var action: u32 = cmd.action;
+        if action == actCancel {
+            if page == inReplaceShip {
+                game.screen = make Screen {
+                    kind: inSaveShip
+                };
+            } else {
+                closeDesigns(mut game, mut view.ships);
+            }
+        } else if action == actChooseShip {
+            chooseShip(read jobs, mut game, mut view);
+        } else if page == inSaveShip {
+            editShipName(mut view.ships, action);
+        }
+    }
 }

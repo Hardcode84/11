@@ -125,7 +125,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 
 ### Drive a rover
 
-1. In the bay, press **Shift+R**. You can also hold **Shift** and click **ROVER**.
+1. In the bay, press **L**. Select **Rover** in the **Stock** list and press **Enter**.
 2. Press **Enter** to go to the pad. Press **Space** to release the rover.
 3. Hold **W** to drive along the road. Use **S** for reverse. Use **A** and **D** to turn. Decrease speed before a sharp turn.
 4. Hold **B** to brake. Press **P** to set the parking brake. Press **P** again to release it.
@@ -170,7 +170,7 @@ Start at the crew pod. Add a tank and an engine for each liquid section. Put a s
 
 To install four boosters, do these steps.
 
-1. Press **R** to restore the preset. Press **Backspace** three times to remove the fins, boosters and side decouplers.
+1. Press **L**, select the stock **Rocket** and press **Enter**. Press **Backspace** three times to remove the fins, boosters and side decouplers.
 2. Select **Side Decoup.** on the first page. Point at the large tank on the lower stage.
 3. Press **X** until the indicator shows **4X**. Use **T** to turn the group in 15° steps. Move the pointer up or down to select one of five heights.
 4. Click the tank. Select **Booster** and click one of the four side decouplers. The editor installs a booster on each decoupler. You can also press **6** while the decoupler row is selected.
@@ -207,9 +207,9 @@ Side tanks supply the liquid engine in their section. The engine first takes equ
 | Esc | Cancel placement, clear the selection or close the stage list. When no tool or selection is active, return to the main menu. |
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
 | [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
-| C or R | Start a new vehicle or restore the rocket preset |
-| Shift+R | Load the four-wheel rover |
-| S or L | Save or load the vehicle, mounts, stage assignments, script paths and launch direction in the SDL preferences directory |
+| C | Start a new vehicle with one pod |
+| S | Save a design by name |
+| L | Preview and load a stock or saved design |
 | V | Switch between the vehicle list and the stage list |
 | G or Shift+G | Open the script picker or select manual control |
 | Enter or Space | Move the vehicle to the launch pad |
@@ -245,7 +245,13 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 
 ## Save files
 
-In the assembly bay, press **S** to save the vehicle or **L** to load it. The game stores the design in the SDL preferences directory.
+In the assembly bay, press **S** or click **Save**. Type a name and press **Enter**. Use 1 to 32 letters (A–Z or a–z), digits, spaces, hyphens or underscores. Do not start or end the name with a space. To replace a saved design, select its name and press **Enter**. Press **Enter** again to confirm or **Esc** to go back. To save a copy, type a different name. **Ctrl+A** selects the name.
+
+Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** and **Page Down** to select a design. Check the model, part count, mass and script count. Press **Enter** to load it or **Esc** to keep the current design. Press **U** after a load to restore the previous design.
+
+The **Stock** rows include **Rocket** and **Rover** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
+
+The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 
 The game uses the same procedure for a vehicle and a flight script. It writes a temporary file in the destination directory and calls `fsync` on the file. It closes the file, renames it to the destination and calls `fsync` on the directory. A failure before the rename leaves the original file in place. If the directory sync fails, the new file is visible but a power failure can cause data loss. Save again.
 

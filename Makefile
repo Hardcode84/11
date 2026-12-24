@@ -61,6 +61,9 @@ build/tests/parts: | build
 	ln -sfnT ../../../parts/stock $@/stock
 	cp tests/parts/*.crs $@/custom/
 
+build/designs: | build
+	ln -sfnT ../designs $@
+
 build/parts: | build
 	ln -sfnT ../parts $@
 
@@ -95,7 +98,7 @@ build/scripts.o: $(SCRIPT_SOURCES) build/script-interface.crs Makefile crust/sta
 crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | crust-toolchain
 	$(MAKE) -C crust script
 
-build/apsides: build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs $(SOURCES) Makefile .gitmodules | bootstrap build
+build/apsides: build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs $(SOURCES) Makefile .gitmodules | bootstrap build build/designs
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all
@@ -145,6 +148,7 @@ smoke: all
 
 clean:
 	if test -L build/controllers; then unlink build/controllers; fi
+	if test -L build/designs; then unlink build/designs; fi
 	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
@@ -152,8 +156,8 @@ bundle: all
 	mkdir -p build/apsides-linux-x86_64/shaders build/apsides-linux-x86_64/sdl build/apsides-linux-x86_64/docs
 	mkdir -p build/apsides-linux-x86_64/controllers build/apsides-linux-x86_64/tests/controllers
 	cp $(FIXTURES) build/apsides-linux-x86_64/tests/controllers/
-	rm -rf build/apsides-linux-x86_64/parts
-	cp -R parts build/apsides-linux-x86_64/
+	rm -rf build/apsides-linux-x86_64/parts build/apsides-linux-x86_64/designs
+	cp -R parts designs build/apsides-linux-x86_64/
 	rm -rf build/apsides-linux-x86_64/tests/parts
 	cp -RL build/tests/parts tests/rejected-parts build/apsides-linux-x86_64/tests/
 	cp -R controllers/. build/apsides-linux-x86_64/controllers/

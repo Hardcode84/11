@@ -21,6 +21,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/app/` | Start a session. Route events, file operations and frame requests. |
 | `src/input/` | Map keys and modifiers to commands. Read the pilot axes and throttle. |
 | `controllers/` | Supply the selectable Crust programs. |
+| `designs/` | Supply [stock vehicle files](vehicle-files.md). |
 | `parts/` | Supply the stock and custom part definitions. |
 | `src/parts/` | Validate part data and register definitions. |
 | `src/controller/` | Bind flight controller operations. |
@@ -60,6 +61,9 @@ Run `make check-layers` to check the source dependencies. The compiler checks fo
 | Main menu | Open vehicle assembly or resume the suspended flight view. |
 | Options | Return to the main menu, vehicle assembly or the pause menu. Keep the suspended view. |
 | Vehicle assembly | Accept design changes. Enter flight only if the vehicle passes the launch checks. |
+| Load design | Preview a separate vehicle. On confirmation, put the current design in the undo history and load the selection. |
+| Save design | Enter a name or select a saved design. Ask for confirmation before replacement. |
+| Replace design | Write the file or return to the name field. |
 | Script picker | Keep the vehicle in view. Send input to the picker. |
 | Script editor | Return to the picker with the same selection and draft. |
 | Flight and map | Accept pilot commands and advance the simulation. |

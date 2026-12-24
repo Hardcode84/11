@@ -29,7 +29,7 @@ If a file fails to compile or run, the game stops before it opens the bay. Read 
 
 Use 1 to 47 lower-case letters, digits, periods, underscores or hyphens for the ID. Use 1 to 12 upper-case letters, digits, spaces, periods or hyphens for the name. Keep spaces inside the name.
 
-Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. The rocket preset and the flight script constants use eleven fixed stock IDs. The nose cones, landing legs and wheels use the same catalog lookup as custom parts. Keep the files in `parts/stock/`.
+Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. The [stock designs](../designs/) use the same file format as saved vehicles. The catalog reserves the first eleven positions for stock parts. The nose cones, landing legs and wheels use the same catalog lookup as custom parts. Keep the files in `parts/stock/`.
 
 ## Mount limits
 

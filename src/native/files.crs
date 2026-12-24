@@ -1,6 +1,7 @@
-fn craftPath() -> Result!(Bytes, Failure) {
-    return preferencePath("vehicle.txt");
+record ShipPreview {
+    data: Bytes;
 }
+opaque;
 fn preferencePath(name: *u8) -> Result!(Bytes, Failure) {
     var raw: *u8 = prefPath("FlightWorks", "Apsides");
     if raw == null(*u8) {
@@ -11,9 +12,6 @@ fn preferencePath(name: *u8) -> Result!(Bytes, Failure) {
         size: strSize(raw)
     };
     return join(dir.ptr, name);
-}
-fn saveDesign(path: read Bytes, data: read DesignData) -> Result!(bool, SaveFailure) {
-    return replaceContents(path.ptr, &data.bytes[0usize], data.size);
 }
 fn emptyData() -> DesignData {
     var data: DesignData = uninit;
@@ -33,4 +31,190 @@ fn designLiteral(textValue: *u8) -> DesignData {
 }
 fn vehicleData(bytes: read Bytes) -> DesignData {
     return designData(bytes.ptr, bytes.size);
+}
+fn noBytes() -> Bytes {
+    return make Bytes {
+        ptr: null(*u8),
+        size: 0usize
+    };
+}
+fn emptyLibrary() -> ShipLibrary {
+    return make ShipLibrary {
+        folder: noBytes(),
+        rows: noBytes(),
+        preview: make ShipPreview {
+            data: noBytes()
+        },
+        count: 0i32,
+        skipped: false
+    };
+}
+fn shipFile(library: read ShipLibrary, index: i32) -> ShipFile {
+    if index < 0i32 || index >= library.count {
+        trap;
+    }
+    var files: *ShipFile = library.rows.ptr as *ShipFile;
+    return files[index as usize];
+}
+fn shipPath(folder: read Bytes, entry: read ShipFile) -> Result!(Bytes, Failure) {
+    if entry.origin == previousShip {
+        return join(folder.ptr, "vehicle.txt");
+    }
+    if !validShipName(read entry.name) {
+        return err!(Bytes, Failure)(failure("Invalid ship name", 0i32));
+    }
+    var file: [u8; 38] = uninit;
+    copy(&file[0usize], &entry.name.bytes[0usize], entry.name.size);
+    copy(&file[entry.name.size], ".ship", 6usize);
+    if entry.origin == stockShip {
+        let value(dir) = assetPath(caption("designs/")) else error(e) {
+            return err!(Bytes, Failure)(move e);
+        }
+        return join(dir.ptr, &file[0usize]);
+    }
+    return join(folder.ptr, &file[0usize]);
+}
+fn compareShips(a: *u8, b: *u8) -> i32 {
+    var left: *ShipFile = a as *ShipFile;
+    var right: *ShipFile = b as *ShipFile;
+    if left -> origin != right -> origin {
+        return left -> origin - right -> origin;
+    }
+    return compareNames(&left -> name.bytes[0usize], &right -> name.bytes[0usize]);
+}
+fn appendShip(library: mut ShipLibrary, origin: i32, file: *u8) -> unit {
+    var name: ShipName = shipName("");
+    if origin == userShip && compareNames(file, "vehicle.txt") == 0i32 {
+        origin = previousShip;
+        name = shipName("Previous vehicle");
+    } else {
+        var n: usize = strSize(file);
+        if n < 5usize || compareNames(&file[n - 5usize], ".ship") != 0i32 {
+            return;
+        }
+        name.size = n - 5usize;
+        if name.size <= shipNameLimit {
+            copy(&name.bytes[0usize], file, name.size);
+        }
+        if !validShipName(read name) {
+            library.skipped = true;
+            puts("Unsupported ship file name");
+            puts(file);
+            return;
+        }
+    }
+    var rows: *ShipFile = library.rows.ptr as *ShipFile;
+    rows[library.count as usize] = make ShipFile {
+        name: name,
+        origin: origin
+    };
+    library.count = library.count + 1i32;
+}
+fn listShips(library: mut ShipLibrary, dir: read Bytes, origin: i32, pattern: *u8) -> Result!(
+    bool,
+    Failure
+) {
+    var count: i32 = 0i32;
+    var names: **u8 = globDirectory(dir.ptr, pattern, 0u32, &count);
+    if names == null(**u8) {
+        return err!(bool, Failure)(sdlFailure("List vehicle designs"));
+    }
+    var listing: Bytes = make Bytes {
+        ptr: names as *u8,
+        size: (count as usize + 1usize) * sizeof(*u8)
+    };
+    if count > 2147483647i32 - library.count {
+        return err!(bool, Failure)(failure("Too many vehicle designs", 0i32));
+    }
+    if count > 0i32 {
+        let value(rows) = array((library.count + count) as u32, sizeof(ShipFile)) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+        if library.count > 0i32 {
+            copy(
+                rows.ptr,
+                library.rows.ptr,
+                library.count as usize * sizeof(ShipFile)
+            );
+        }
+        library.rows = move rows;
+    }
+    var i: usize = 0usize;
+    while i < count as usize {
+        appendShip(mut library, origin, names[i]);
+        i = i + 1usize;
+    }
+    return ok!(bool, Failure)(true);
+}
+fn shipLibrary(folder: Bytes, loading: bool) -> Result!(ShipLibrary, Failure) {
+    var library: ShipLibrary = emptyLibrary();
+    var pattern: *u8 = "*.ship";
+    if loading {
+        pattern = "*";
+        let value(storage) = array(1u32, sizeof(World)) else error(e) {
+            return err!(ShipLibrary, Failure)(move e);
+        }
+        library.preview.data = move storage;
+        let value(dir) = assetPath(caption("designs/")) else error(e) {
+            return err!(ShipLibrary, Failure)(move e);
+        }
+        let value(added) = listShips(mut library, read dir, stockShip, "*.ship") else error(e) {
+            return err!(ShipLibrary, Failure)(move e);
+        }
+    }
+    let value(found) = listShips(mut library, read folder, userShip, pattern) else error(e) {
+        return err!(ShipLibrary, Failure)(move e);
+    }
+    if library.count > 1i32 {
+        sortRows(
+            library.rows.ptr,
+            library.count as usize,
+            sizeof(ShipFile),
+            compareShips
+        );
+    }
+    library.folder = move folder;
+    return ok!(ShipLibrary, Failure)(move library);
+}
+fn shipPresent(path: read Bytes) -> Result!(bool, Failure) {
+    let value(info) = saveTarget(currentDirectory, path.ptr) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    return ok!(bool, Failure)(info.mode != 0u32);
+}
+fn loadDesign(path: read Bytes) -> Result!(Bytes, Failure) {
+    let value(info) = saveTarget(currentDirectory, path.ptr) else error(e) {
+        return err!(Bytes, Failure)(move e);
+    }
+    if info.mode == 0u32 {
+        return err!(Bytes, Failure)(failure("Vehicle file missing", 0i32));
+    }
+    var details: PathInfo = uninit;
+    if !pathInfo(path.ptr, &details) {
+        return err!(Bytes, Failure)(sdlFailure("Check vehicle file size"));
+    }
+    if details.size > maxDesignBytes as u64 {
+        return err!(Bytes, Failure)(failure("Vehicle file too large", 0i32));
+    }
+    return loadBytes(read path);
+}
+fn writeShip(path: read Bytes, data: read DesignData, replace: bool) -> Result!(
+    bool,
+    SaveFailure
+) {
+    return commitContents(path.ptr, &data.bytes[0usize], data.size, replace);
+}
+fn previewWorld(shipModel: read ShipPreview) -> read World from shipModel {
+    var p: *World = shipModel.data.ptr as *World;
+    return read p[0usize];
+}
+fn assemblePreview(shipModel: mut ShipPreview, plan: read Design, book: read Catalog) -> Result!(
+    bool,
+    Label
+) {
+    var p: *World = shipModel.data.ptr as *World;
+    return assemble(mut p[0usize], read plan, read book);
+}
+fn replaceLibrary(target: mut ShipLibrary, source: ShipLibrary) -> unit {
+    target = move source;
 }

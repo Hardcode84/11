@@ -45,7 +45,7 @@ When you leave the editor after a save, the game reloads the file if the vehicle
 
 1. Copy `controllers/ascent.crs` to `controllers/test.crs`.
 2. In the copy, set `target_periapsis` to `26000f32`.
-3. Select the preset. Press **G**. Click `test.crs`. Press **Enter** to confirm.
+3. In the bay, press **L**, select the stock **Rocket** and press **Enter**. Press **G**. Click `test.crs`. Press **Enter** to confirm.
 4. Press **Enter** to go to the pad. Press **Space** for the first stage.
 5. Press **M** to see the orbit. Check the periapsis at cutoff.
 
