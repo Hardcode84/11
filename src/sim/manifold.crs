@@ -1,0 +1,93 @@
+record SupportAnchor {
+    arm: Vec;
+    axis: Vec;
+    push: Vec;
+    roll: Vec;
+}
+record Manifold {
+    points: [SupportAnchor; 5];
+    count: usize;
+    interval: f64;
+}
+fn startContact(
+    b: read Body,
+    motion: mut Twist,
+    foot: mut Footprint,
+    old: mut Manifold,
+    dt: f64
+) -> bool {
+    var nearest: usize = old.count;
+    var limit: f64 = sq(restDepth);
+    var i: usize = 0usize;
+    while i < old.count {
+        var anchor: read SupportAnchor = read old.points[i];
+        var delta: Vec = sub(anchor.arm, foot.arm);
+        var distance: f64 = inner(delta, delta);
+        if distance < limit && inner(anchor.axis, foot.axis) > 0.9999f64 {
+            nearest = i;
+            limit = distance;
+        }
+        i = i + 1usize;
+    }
+    if nearest == old.count {
+        return false;
+    }
+    var a: SupportAnchor = old.points[nearest];
+    old.count = old.count - 1usize;
+    old.points[nearest] = old.points[old.count];
+    var scale: f64 = lesser64(1f64, dt / old.interval);
+    var push: Vec = mul(a.push, scale);
+    foot.pressure = inner(push, foot.axis);
+    foot.grip = sub(push, mul(foot.axis, foot.pressure));
+    foot.roll = mul(
+        sub(a.roll, mul(foot.axis, inner(foot.axis, a.roll))),
+        scale
+    );
+    applyPush(mut motion, read b, foot.arm, push);
+    motion.angular = add(motion.angular, global(read b.inv, foot.roll));
+    return true;
+}
+fn warmSupports(w: mut World, plan: read TickPlan, g: mut ContactGroup, active: u64) -> u64 {
+    var warmBodies: u64 = 0u64;
+    var k: usize = 0usize;
+    while k < g.feet.count {
+        var foot: mut Footprint = mut g.feet.points[k];
+        var part: usize = foot.part;
+        var id: usize = w.parts[part].body as usize;
+        if plan.spans[id].group == (1u64 << id as u64) && foot.softness == 0f64 && w.contacts[
+            part
+        ].count > 0usize {
+            var body: read Body = read w.bodies[id];
+            if mag(body.vel) + mag(body.spin) * body.hullRadius <= impactSpeed && startContact(
+                read body,
+                mut g.motion[id],
+                mut foot,
+                mut w.contacts[part],
+                plan.spans[id].seconds
+            ) {
+                warmBodies = warmBodies | (1u64 << id as u64);
+            }
+        }
+        k = k + 1usize;
+    }
+    k = 0usize;
+    while k < w.n as usize {
+        if (active & (1u64 << w.parts[k].body as u64)) != 0u64 {
+            w.contacts[k].count = 0usize;
+        }
+        k = k + 1usize;
+    }
+    return warmBodies;
+}
+fn rememberSupport(m: mut Manifold, foot: read Footprint, dt: f64) -> unit {
+    if foot.pressure > 0f64 && foot.softness == 0f64 {
+        m.interval = dt;
+        m.points[m.count] = make SupportAnchor {
+            arm: foot.arm,
+            axis: foot.axis,
+            push: surfacePush(read foot),
+            roll: foot.roll
+        };
+        m.count = m.count + 1usize;
+    }
+}

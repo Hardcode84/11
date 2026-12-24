@@ -137,6 +137,7 @@ fn touchdown(
     body.vel = global(read body.pose, v.linear);
     body.spin = v.angular;
     body.quiet = 0f64;
+    body.support = 0f64;
     return mountReactions(mut w, id, true);
 }
 fn wakeBody(b: mut Body) -> unit {
@@ -154,10 +155,19 @@ fn finishSurface(
 ) -> bool {
     var supportingLeg: i32 = updateSuspension(read land, mut w, id);
     var b: mut Body = mut w.bodies[id as usize];
-    if hit.gap < 0f32 {
-        b.pos = sub(b.pos, mul(global(read b.pose, hit.axis), hit.gap as f64));
-    }
     var vn: f64 = contactSpeed(read b, read hit);
+    if hit.gap < 0f32 {
+        var limit: f64 = overlapLimit(read w.parts[hit.part as usize]);
+        var depth: f64 = -hit.gap as f64;
+        var keep: f64 = lesser64(
+            limit,
+            depth * exp64(-overlapDecayPerTick * t * tickRate as f64)
+        );
+        if b.support == 0f64 || vn < -impactSpeed {
+            keep = 0f64;
+        }
+        b.pos = add(b.pos, mul(global(read b.pose, hit.axis), depth - keep));
+    }
     if hit.gap <= 1e-6f32 && (vn < -impactSpeed || (vn < -1e-6f64 && b.support == 0f64)) {
         return touchdown(read land, mut cache, mut w, id, read hit);
     }
@@ -166,9 +176,9 @@ fn finishSurface(
 }
 fn settleBody(w: mut World, id: i32, hit: read Contact, supportingLeg: i32, t: f64) -> unit {
     var b: mut Body = mut w.bodies[id as usize];
-    if b.support <= 0f64 || (supportingLeg < 0i32 && hit.gap > supportSkin as f32) || mag(b.vel) > 0.002f64 || mag(
-        b.spin
-    ) > 0.002f64 {
+    if hit.gap < -restDepth as f32 || b.support <= 0f64 || (
+        supportingLeg < 0i32 && hit.gap > supportSkin as f32
+    ) || mag(b.vel) > 0.002f64 || mag(b.spin) > 0.002f64 {
         b.quiet = 0f64;
         return;
     }
@@ -260,9 +270,11 @@ fn terrainTime(land: read Atlas, cache: mut FloorCache, w: read World, id: i32, 
     while i < w.n as usize {
         var p: read Part = read w.parts[i];
         if p.body == id {
-            var trace: GroundTrace = terrainTrace(read p, read b, i, t, false);
-            scanGround(read land, mut cache, read b, mut trace);
-            t = trace.time;
+            if !slowSupport(read p, read b, t) {
+                var trace: GroundTrace = terrainTrace(read p, read b, i, t, false);
+                scanGround(read land, mut cache, read b, mut trace);
+                t = trace.time;
+            }
             if p.travel > 0u32 && footSurface(read land, read b, legEnd(read p)).height > supportSkin {
                 var shoe: GroundTrace = terrainTrace(read p, read b, i, t, true);
                 scanGround(read land, mut cache, read b, mut shoe);
@@ -272,4 +284,15 @@ fn terrainTime(land: read Atlas, cache: mut FloorCache, w: read World, id: i32, 
         i = i + 1usize;
     }
     return t;
+}
+
+fn slowSupport(p: read Part, b: read Body, t: f64) -> bool {
+    if b.support <= 0f64 {
+        return false;
+    }
+    var speedBound: f64 = mag(b.vel) + 2f64 * mag(b.force) * t / b.mass + partReach(
+        read p,
+        b.center
+    ) * (mag(b.spin) + mag(angularAccel(read b)) * t);
+    return speedBound <= impactSpeed && speedBound * t <= overlapLimit(read p) - restDepth;
 }

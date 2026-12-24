@@ -43,6 +43,9 @@ fn joinContact(
     }
     var at: Vec = add(a.pos, mul(patch.sum, 1f64 / patch.count));
     if approachSpeed(read a, read b, at, gap.axis) > impactSpeed {
+        if plan.spans[x.body as usize].offset == plan.cursor && w.phase == flying {
+            plan.strikeAtCursor = true;
+        }
         return;
     }
     group.pairs[group.count] = make SupportPair {
@@ -232,6 +235,7 @@ fn applySupportGroup(w: mut World, plan: read TickPlan, g: read ContactGroup) ->
         var foot: read Footprint = read g.feet.points[i];
         var owner: usize = w.parts[foot.part].body as usize;
         var dt: f64 = plan.spans[owner].seconds;
+        rememberSupport(mut w.contacts[foot.part], read foot, dt);
         var force: Vec = mul(surfacePush(read foot), 1f64 / dt);
         w.bodies[owner].support = w.bodies[owner].support + foot.pressure / dt;
         supportLoad(mut w, foot.part, foot.arm, force);
@@ -240,25 +244,6 @@ fn applySupportGroup(w: mut World, plan: read TickPlan, g: read ContactGroup) ->
         w.bodies[owner].torque = add(w.bodies[owner].torque, moment);
         i = i + 1usize;
     }
-}
-fn nearBalance(w: read World, g: read ContactGroup, mask: u64) -> bool {
-    var i: usize = 0usize;
-    while i < w.nb as usize {
-        if (mask & (1u64 << i as u64)) != 0u64 && g.start[i] < g.start[i + 1usize] {
-            var v: read Twist = read g.motion[i];
-            var speed2: f64 = inner(v.linear, v.linear);
-            var spin2: f64 = inner(v.angular, v.angular);
-            var limit: f64 = 0.002f64;
-            if i == 0usize {
-                limit = idleSpin;
-            }
-            if speed2 + spin2 < sq(0.01f64) && (speed2 > sq(0.002f64) || spin2 > sq(limit)) {
-                return true;
-            }
-        }
-        i = i + 1usize;
-    }
-    return false;
 }
 fn solveSupports(
     land: read Atlas,
@@ -303,6 +288,7 @@ fn solveSupports(
         g.start[i + 1usize] = g.feet.count;
         i = i + 1usize;
     }
+    var warmBodies: u64 = warmSupports(mut w, read plan, mut g, active);
     if g.feet.count == 0usize && g.count == 0usize {
         return false;
     }
@@ -310,7 +296,7 @@ fn solveSupports(
     while active != 0u64 {
         if (active & (1u64 << i as u64)) != 0u64 {
             var group: u64 = plan.spans[i].group;
-            balanceSupports(read w, mut g, group, i);
+            balanceSupports(read w, mut g, group, i, (warmBodies & group) != 0u64);
             active = active & ~group;
         }
         i = i + 1usize;
@@ -322,38 +308,20 @@ fn solveSupports(
     return false;
 }
 
-fn balanceSupports(w: read World, g: mut ContactGroup, mask: u64, id: usize) -> unit {
+fn balanceSupports(w: read World, g: mut ContactGroup, mask: u64, id: usize, warm: bool) -> unit {
     var alone: bool = mask == (1u64 << id as u64);
     if alone && g.start[id] == g.start[id + 1usize] {
         return;
     }
     var pass: usize = 0usize;
-    while pass < 4096usize {
-        var before: Twist = g.motion[id];
-        var change: f64 = groupSweep(read w, mut g, mask);
-        if change < 1e-14f64 {
+    var budget: usize = 64usize;
+    if warm {
+        budget = 32usize;
+    }
+    while pass < budget {
+        if groupSweep(read w, mut g, mask) < 1e-14f64 {
             break;
         }
         pass = pass + 1usize;
-        if pass % 64usize == 0usize {
-            if !nearBalance(read w, read g, mask) {
-                break;
-            }
-            if alone && balancedMotion(
-                read w.bodies[id],
-                before,
-                g.motion[id],
-                change
-            ) {
-                break;
-            }
-        }
     }
-}
-fn balancedMotion(b: read Body, before: Twist, after: Twist, change: f64) -> bool {
-    var dv: Vec = sub(before.linear, after.linear);
-    var dw: Vec = sub(before.angular, after.angular);
-    return change < sq(b.mass * 1e-7f64) && inner(dv, dv) + inner(dw, dw) * sq(b.hullRadius) < sq(
-        1e-10f64
-    );
 }

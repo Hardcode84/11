@@ -5,6 +5,11 @@ record GroundTrace {
     time: f64;
     interval: f64;
     curve: f64;
+    turnCurve: f64;
+    translationCurve: f64;
+    endPose: Axes;
+    shift: Vec;
+    overlap: f64;
     site: Vec;
     span: Vec;
     shoe: bool;
@@ -19,17 +24,13 @@ fn shoeHull(p: read Part, b: read Body, origin: Vec) -> ContactHull {
     );
     return h;
 }
-fn trialHull(p: read Part, b: read Body, shoe: bool, t: f64) -> ContactHull {
-    var body: Body = b;
-    if t > 0f64 {
-        advance(mut body, t);
-    }
+fn trialHull(p: read Part, body: read Body, shoe: bool, origin: Vec) -> ContactHull {
     if shoe {
-        return shoeHull(read p, read body, b.pos);
+        return shoeHull(read p, read body, origin);
     }
     var rigid: Part = p;
     rigid.travel = 0u32;
-    return contactHull(read rigid, read body, b.pos);
+    return contactHull(read rigid, read body, origin);
 }
 fn hullRange(h: read ContactHull, n: Vec, shoe: bool) -> f64 {
     if shoe {
@@ -58,15 +59,30 @@ fn terrainTrace(p: read Part, b: read Body, index: usize, t: f64, shoe: bool) ->
         arm: zero()
     };
     var alpha: f64 = mag(angularAccel(read b));
-    var bend: f64 = mag(b.force) / b.mass + partReach(read p, b.center) * (
-        sq(mag(b.spin) + alpha * t) + alpha
-    ) * 0.5f64;
+    var last: Body = b;
+    if t > 0f64 {
+        advance(mut last, t);
+    }
+    var acc: f64 = mag(b.force) / b.mass;
+    var spin: f64 = mag(b.spin) + alpha * t;
+    var velocity: f64 = mag(b.vel) + 2f64 * acc * t;
+    var turn: f64 = 0.5f64 * (sq(spin) + alpha);
+    var start: ContactHull = trialHull(read p, read b, shoe, b.pos);
+    var finish: ContactHull = start;
+    if t > 0f64 {
+        finish = trialHull(read p, read last, shoe, b.pos);
+    }
     var q: GroundTrace = make GroundTrace {
-        start: trialHull(read p, read b, shoe, 0f64),
-        finish: trialHull(read p, read b, shoe, t),
+        start: start,
+        finish: finish,
         time: t,
         interval: t,
-        curve: bend,
+        curve: acc + partReach(read p, b.center) * turn,
+        turnCurve: turn,
+        translationCurve: acc + spin * velocity + turn * velocity * t,
+        endPose: last.pose,
+        shift: sub(b.pos, last.pos),
+        overlap: overlapLimit(read p),
         site: zero(),
         span: zero(),
         shoe: shoe,
@@ -112,11 +128,11 @@ fn shoeGap(f: read TerrainFace, pos: Vec) -> Gap {
     }
     return gap;
 }
-fn traceGap(h: read ContactHull, f: read TerrainFace, shoe: bool) -> Gap {
+fn traceGap(h: read ContactHull, f: read TerrainFace, shoe: bool, range: f64) -> Gap {
     if shoe {
         return shoeGap(read f, h.center);
     }
-    return facetGap(read h, read f);
+    return facetGap(read h, read f, range);
 }
 fn spanGap(h: read ContactHull, f: read TerrainFace, axis: Vec, shoe: bool) -> f64 {
     return -hullRange(read h, mul(axis, -1f64), shoe) - faceMax(read f, axis);
@@ -144,30 +160,35 @@ fn trialGap(b: read Body, q: read GroundTrace, f: read TerrainFace, t: f64) -> G
         c: global(read b.pose, local(read trial.pose, add(f.c, shift))),
         up: global(read b.pose, local(read trial.pose, f.up))
     };
-    var gap: Gap = traceGap(read q.start, read moved, q.shoe);
-    gap.axis = global(read trial.pose, local(read b.pose, gap.axis));
-    return gap;
+    return traceGap(read q.start, read moved, q.shoe, strikeSkin);
 }
 fn crossFacet(b: read Body, q: mut GroundTrace, f: read TerrainFace, gap: Gap) -> unit {
     var lo: f64 = 0f64;
+    var reach: f64 = sqrt64(
+        greater64(
+            inner(f.a, f.a),
+            greater64(inner(f.b, f.b), inner(f.c, f.c))
+        )
+    );
+    var curve: f64 = q.translationCurve + reach * q.turnCurve;
     while lo < q.time {
         if gap.meters <= strikeSkin {
             q.time = lo;
             return;
         }
-        var end: f64 = spanGap(read q.finish, read f, gap.axis, q.shoe);
+        var axis: Vec = global(read q.endPose, local(read b.pose, gap.axis));
+        var end: f64 = -hullRange(read q.start, mul(gap.axis, -1f64), q.shoe) - faceMax(
+            read f,
+            axis
+        ) - inner(q.shift, axis);
         var width: f64 = q.interval - lo;
-        var bend: f64 = q.curve * sq(width);
+        var bend: f64 = curve * sq(width);
         var drop: f64 = gap.meters - end + bend;
-        if drop <= 0f64 || (end > 0f64 && drop >= 2f64 * bend) {
-            return;
-        }
         var det: f64 = sq(drop) - 4f64 * bend * gap.meters;
-        if det < 0f64 {
+        if drop <= 0f64 || (end > 0f64 && drop >= 2f64 * bend) || det < 0f64 {
             return;
         }
-        var fraction: f64 = 2f64 * gap.meters / (drop + sqrt64(det));
-        var safe: f64 = lo + width * fraction;
+        var safe: f64 = lo + width * 2f64 * gap.meters / (drop + sqrt64(det));
         if safe >= q.time {
             return;
         }
@@ -221,7 +242,7 @@ fn recordFloor(q: mut GroundTrace, b: read Body, f: read TerrainFace, gap: Gap) 
     }
 }
 fn traceFace(b: read Body, q: mut GroundTrace, f: read TerrainFace) -> unit {
-    var gap: Gap = traceGap(read q.start, read f, q.shoe);
+    var gap: Gap = traceGap(read q.start, read f, q.shoe, supportSkin);
     if q.interval == 0f64 {
         recordFloor(mut q, read b, read f, gap);
         return;
@@ -255,8 +276,8 @@ fn supportInterval(
         i = i + 1usize;
     }
     var lower: f64 = endGap(read b, read q, read f, gap.axis, t) - q.curve * sq(t);
-    if lower < -supportSkin {
-        t = t * (gap.meters + supportSkin) / (gap.meters - lower);
+    if lower < -q.overlap {
+        t = t * (gap.meters + q.overlap) / (gap.meters - lower);
     }
     if closing + 2f64 * q.curve * t > impactSpeed {
         if closing >= impactSpeed {

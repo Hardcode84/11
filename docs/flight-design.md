@@ -677,7 +677,10 @@ Use four directions in the local horizontal plane to select the outer [support p
 
 | Parameter | Value |
 | --- | ---: |
-| Ground contact tolerance | 0.5 mm |
+| Maximum gap for rigid support | 0.5 mm |
+| Maximum overlap for sleep | 2 mm |
+| Temporary overlap limit | 10 mm or 10% of the smaller of part height and diameter, whichever is less |
+| Overlap correction per flight tick | 30% |
 | Coefficient of static friction | 0.75 |
 | Coefficient of sliding friction | 0.55 |
 | Rolling resistance moment arm | 20 mm |
@@ -685,11 +688,15 @@ Use four directions in the local horizontal plane to select the outer [support p
 
 For parts that stay in contact near the ground, [solve their normal reactions](../src/sim/resting.crs) together with the ground reactions. Follow the contacts from each supported body to the bodies that rest on it. Solve each connected group separately. Use the shortest step in the group to calculate the support forces. Apply rolling resistance in the tangent plane of each contact. Limit the moment to the normal force multiplied by 20 mm.
 
-Near rest, allow up to 4,096 passes for the reactions to balance. Check each group after every 64 passes. For a single body, two adjacent points can exchange load with very little change in motion. Stop if both the change in contact impulses and the change in motion are small. The sum of the squared impulse corrections must be less than `(mass × 10⁻⁷)²`. The squared change in velocity plus the squared change in spin times the squared hull radius must be less than `10⁻²⁰ m²/s²`.
+Keep up to five [contact points](../src/sim/manifold.crs) for each rigid part. For a single supported body, use the previous impulses if the speed at the rim is at most 0.3 m/s. Match each point once. The distance between points must be less than 2 mm. The scalar product of the two unit normals must exceed 0.9999. Decrease each impulse in proportion to a shorter step. Keep the same impulse for a longer step.
+
+Allow up to 32 passes after a match. Allow up to 64 passes for new support, connected bodies and suspension without rigid contact. Stop earlier when the reactions balance. Clear the stored points when the body loses support, wakes or takes an impact. Solve the springs from their current travel and compression.
+
+For slow support, remove 30% of the overlap in one tick. For part of a tick, multiply the depth by `0.7^(60 Δt)`, with `Δt` in seconds. Remove any depth above the temporary limit immediately. Move the body along the contact normal. Keep velocity and spin unchanged during this correction. Use the physical impulses and support forces to check the mount loads. For a new impact, remove the full overlap and use the incoming velocity.
 
 Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. When a tilted rim turns about the surface normal, limit the movement of its support point to half the rolling resistance moment arm. For an impact, allow 48 passes to balance the impulses. If rotation moves the rim by at most 0.5 mm per tick, allow up to 512 passes. Check that a vertical impact on the pad keeps the spin of each fragment below 0.00005 rad/s.
 
-Put a body to sleep after 0.4 s of continuous ground support with no thrust or steering input. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
+Start the rest timer when the overlap is at most 2 mm. Put a body to sleep after 0.4 s of continuous ground support with no thrust or steering input. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
 
 Set velocity and spin to zero. Keep the pose, spring compression and support loads. Report the landing of the main vehicle once. Skip force, support and motion calculations for each body at rest. The clock can advance directly while the other bodies coast or stay at rest. Keep the scheduled times for script callbacks.
 

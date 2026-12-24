@@ -43,6 +43,7 @@ record VesselStep {
 record TickPlan {
     start: f64;
     cursor: f64;
+    strikeAtCursor: bool;
     duration: f64;
     spans: [VesselStep; 48];
     paired: [u64; 48];
@@ -132,11 +133,15 @@ fn needsLoads(span: read VesselStep) -> bool {
 fn nearbyBodies(land: read Atlas, w: mut World, first: i32, plan: mut TickPlan) -> u64 {
     var id: i32 = first;
     var active: u64 = 0u64;
+    var continuing: u64 = 0u64;
     while id < w.nb {
         var span: VesselStep = plan.spans[id as usize];
         if needsLoads(read span) {
             plan.spans[id as usize].group = 1u64 << id as u64;
             totalForces(mut w, id);
+            if w.bodies[id as usize].support > 0f64 {
+                continuing = continuing | (1u64 << id as u64);
+            }
             w.bodies[id as usize].support = 0f64;
             if span.seconds > 0f64 && nearSurface(
                 read land,
@@ -155,7 +160,11 @@ fn nearbyBodies(land: read Atlas, w: mut World, first: i32, plan: mut TickPlan) 
     }
     var part: usize = 0usize;
     while part < w.n as usize {
-        if plan.spans[w.parts[part].body as usize].prepared == 0f64 {
+        var owner: usize = w.parts[part].body as usize;
+        if plan.spans[owner].prepared == 0f64 {
+            if (continuing & (1u64 << owner as u64)) == 0u64 {
+                w.contacts[part].count = 0usize;
+            }
             plan.paired[part] = 0u64;
         }
         part = part + 1usize;
@@ -169,9 +178,10 @@ fn prepareLoads(
     first: i32,
     plan: mut TickPlan
 ) -> bool {
+    plan.strikeAtCursor = false;
     var active: u64 = nearbyBodies(read land, mut w, first, mut plan);
     if active != 0u64 && supportGroup(read land, mut maps, mut w, mut plan, active) {
-        discardLoads(mut plan, w.nb);
+        discardLoads(mut plan, w.nb, false);
         return true;
     }
     var id: i32 = first;
@@ -182,13 +192,15 @@ fn prepareLoads(
             if forceLoads(mut w, id) {
                 broken = true;
             }
-            span.seconds = contactTime(
-                read land,
-                mut maps.blocks[id as usize],
-                mut w,
-                id,
-                span.seconds
-            );
+            if !plan.strikeAtCursor || span.offset < plan.cursor {
+                span.seconds = contactTime(
+                    read land,
+                    mut maps.blocks[id as usize],
+                    mut w,
+                    id,
+                    span.seconds
+                );
+            }
         }
         id = id + 1i32;
     }
@@ -199,11 +211,13 @@ fn prepareLoads(
     }
     return broken;
 }
-fn discardLoads(plan: mut TickPlan, n: i32) -> unit {
+fn discardLoads(plan: mut TickPlan, n: i32, split: bool) -> unit {
     var id: usize = 0usize;
     while id < n as usize {
         var span: mut VesselStep = mut plan.spans[id];
-        if span.motion == localMotion {
+        if span.motion == localMotion && (
+            split || span.offset >= plan.cursor || span.prepared == 0f64
+        ) {
             span.prepared = 0f64;
             span.seconds = span.left;
         }
@@ -237,7 +251,7 @@ fn groupDuration(plan: read TickPlan, group: u64, t: f64) -> f64 {
     return t;
 }
 fn splitFailed(w: mut World, plan: mut TickPlan) -> unit {
-    discardLoads(mut plan, w.nb);
+    discardLoads(mut plan, w.nb, true);
     var index: usize = 1usize;
     var next: usize = w.nb as usize;
     while index < w.n as usize {
@@ -302,7 +316,7 @@ fn stepBodies(
         resumeAtStrike(read w, mut plan, hit.first, hit.time);
         resumeAtStrike(read w, mut plan, hit.second, hit.time);
         if hit.time == 0f64 {
-            discardLoads(mut plan, w.nb);
+            discardLoads(mut plan, w.nb, false);
             if resolveStrike(mut w, hit, eventTime) {
                 splitFailed(mut w, mut plan);
             }
@@ -322,7 +336,7 @@ fn stepBodies(
     var fractured: bool = hit.hit && resolveStrike(mut w, hit, eventTime);
     var pending: bool = remainingSteps(mut plan, read w);
     if hit.hit {
-        discardLoads(mut plan, w.nb);
+        discardLoads(mut plan, w.nb, false);
     }
     if broken || fractured {
         splitFailed(mut w, mut plan);
