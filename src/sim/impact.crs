@@ -22,15 +22,20 @@ fn strikeFeet(
     id: i32,
     patch: mut SurfacePatch
 ) -> unit {
-    var b: read Body = read w.bodies[id as usize];
+    var b: read Body = atRead!(Body)(read w.bodies, id as usize);
     if !nearSurface(read land, read b, 0f64) {
         return;
     }
-    var hit: Contact = ground(read land, mut maps.blocks[id as usize], read w, id);
+    var hit: Contact = ground(
+        read land,
+        mut maps.blocks[id as usize % groundLanes],
+        read w,
+        id
+    );
     if hit.gap <= supportSkin as f32 && contactSpeed(read b, read hit) >= -impactSpeed {
         collectFeet(
             read land,
-            mut maps.blocks[id as usize],
+            mut maps.blocks[id as usize % groundLanes],
             read w,
             id,
             mut patch,
@@ -80,23 +85,23 @@ fn strikePart(
     patch: read SurfacePatch,
     energy: f64
 ) -> bool {
-    var id: i32 = w.parts[index].body;
+    var id: i32 = atRead!(Part)(read w.parts, index).body;
     var total: Vec = push;
     var torque: Vec = wedge(arm, push);
     var i: usize = 0usize;
     while i < patch.count {
-        var f: read Footprint = read patch.points[i];
+        var f: read Footprint = bufferRead!(Footprint)(read patch.points, i);
         var force: Vec = surfacePush(read f);
         total = add(total, force);
         torque = add(torque, add(wedge(f.arm, force), f.roll));
         i = i + 1usize;
     }
-    var dv: Vec = mul(total, 1f64 / w.bodies[id as usize].mass);
-    var dw: Vec = global(read w.bodies[id as usize].inv, torque);
+    var dv: Vec = mul(total, 1f64 / atRead!(Body)(read w.bodies, id as usize).mass);
+    var dw: Vec = global(read atRead!(Body)(read w.bodies, id as usize).inv, torque);
     impulseResiduals(mut w, id, dv, dw);
-    subtractImpulse(mut w.parts[index], push, wedge(arm, push));
+    subtractImpulse(atMut!(Part)(mut w.parts, index), push, wedge(arm, push));
     subtractFeet(mut w, read patch, 0usize, patch.count);
-    var body: mut Body = mut w.bodies[id as usize];
+    var body: mut Body = atMut!(Body)(mut w.bodies, id as usize);
     body.vel = add(body.vel, global(read body.pose, dv));
     body.spin = add(body.spin, dw);
     wakeBody(mut body);
@@ -121,10 +126,10 @@ fn strikeSolution(
     patch: mut SurfacePatch,
     second: mut SurfacePatch
 ) -> StrikeImpulse {
-    var i: i32 = w.parts[hit.first].body;
-    var k: i32 = other.parts[hit.second].body;
-    var a: read Body = read w.bodies[i as usize];
-    var b: read Body = read other.bodies[k as usize];
+    var i: i32 = atRead!(Part)(read w.parts, hit.first).body;
+    var k: i32 = atRead!(Part)(read other.parts, hit.second).body;
+    var a: read Body = atRead!(Body)(read w.bodies, i as usize);
+    var b: read Body = atRead!(Body)(read other.bodies, k as usize);
     var vn: f64 = approachSpeed(read a, read b, hit.position, hit.axis);
 
     var bias: f64 = greater64(rebound * vn, 0.15f64 * hit.depth * tickRate as f64);
@@ -182,10 +187,12 @@ fn recordImpact(
     };
     if !w.crashed {
         w.event = evDebris;
-        if w.parts[first].body == 0i32 || (other == 0u64 && w.parts[second].body == 0i32) {
+        if atRead!(Part)(read w.parts, first).body == 0i32 || (
+            other == 0u64 && atRead!(Part)(read w.parts, second).body == 0i32
+        ) {
             w.event = evCollision;
             var part: usize = first;
-            if w.parts[first].body != 0i32 {
+            if atRead!(Part)(read w.parts, first).body != 0i32 {
                 part = second;
             }
             logImpact(mut w, part);
@@ -231,8 +238,8 @@ fn resolveStrike(
     hit: Strike,
     time: f64
 ) -> bool {
-    var patch: SurfacePatch = blankPatch();
-    var second: SurfacePatch = blankPatch();
+    var patch: SurfacePatch = blankPatch(read w, false);
+    var second: SurfacePatch = blankPatch(read w, true);
     var impact: StrikeImpulse = strikeSolution(
         read land,
         mut maps,
@@ -251,12 +258,12 @@ fn resolveStrike(
     return brokenA || brokenB;
 }
 fn resumeAtStrike(w: read World, plan: mut TickPlan, part: usize, time: f64) -> unit {
-    var id: usize = w.parts[part].body as usize;
+    var id: usize = atRead!(Part)(read w.parts, part).body as usize;
     if !refining(read plan) {
-        plan.spans[id].struck = true;
+        bufferMut!(VesselStep)(mut plan.spans, id).struck = true;
     }
-    if w.bodies[id].grounded {
-        var span: mut VesselStep = mut plan.spans[id];
+    if atRead!(Body)(read w.bodies, id).grounded {
+        var span: mut VesselStep = bufferMut!(VesselStep)(mut plan.spans, id);
         span.offset = time;
         span.left = plan.duration - time;
         span.seconds = 0f64;
@@ -266,33 +273,38 @@ fn resumeAtStrike(w: read World, plan: mut TickPlan, part: usize, time: f64) -> 
     }
 }
 
-fn contactMask(w: read World, plan: read TickPlan, part: usize) -> u64 {
-    var id: usize = w.parts[part].body as usize;
-    return plan.spans[id].group | (1u64 << id as u64);
+fn contactGroupId(w: read World, plan: read TickPlan, part: usize) -> usize {
+    var id: usize = atRead!(Part)(read w.parts, part).body as usize;
+    if bufferValue!(VesselStep)(read plan.spans, id).coupled {
+        return bufferValue!(VesselStep)(read plan.spans, id).group;
+    }
+    return id;
 }
 fn limitContact(w: read World, plan: mut TickPlan, hit: Strike) -> unit {
-    var involved: u64 = 0u64;
+    var first: usize = w.nb as usize;
+    var second: usize = first;
     if hit.hit {
-        involved = contactMask(read w, read plan, hit.first) | contactMask(
-            read w,
-            read plan,
-            hit.second
-        );
+        first = contactGroupId(read w, read plan, hit.first);
+        second = contactGroupId(read w, read plan, hit.second);
     }
-    limitMotion(read w, mut plan, hit.time, involved);
+    limitMotion(read w, mut plan, hit.time, first, second);
 }
-fn limitMotion(w: read World, plan: mut TickPlan, time: f64, involved: u64) -> unit {
+fn limitMotion(w: read World, plan: mut TickPlan, time: f64, first: usize, second: usize) -> unit {
     plan.cursor = time;
     if time == 0f64 || time >= plan.duration {
         return;
     }
     var id: usize = 0usize;
     while id < w.nb as usize {
-        var span: mut VesselStep = mut plan.spans[id];
+        var span: mut VesselStep = bufferMut!(VesselStep)(mut plan.spans, id);
         if span.left > 0f64 && span.offset + span.seconds > time {
             span.seconds = 0f64;
             span.entry = false;
-            if (involved & (1u64 << id as u64)) != 0u64 {
+            var root: usize = id;
+            if span.coupled {
+                root = span.group;
+            }
+            if root == first || root == second {
                 span.seconds = time - span.offset;
             }
         }

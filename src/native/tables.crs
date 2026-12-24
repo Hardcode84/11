@@ -1,0 +1,194 @@
+extern fn resizeTable(data: *u8, n: usize) -> *u8 = "realloc";
+resource Table!(T) {
+    base: *T;
+    capacity: usize;
+}
+opaque drop dropTable!(T);
+fn dropTable!(T)(a: mut Table!(T)) -> unit {
+    releaseCatalogMemory(a.base as *u8);
+}
+fn emptyTable!(T)() -> Table!(T) {
+    return make Table!(T) {
+        base: null(*T),
+        capacity: 0usize
+    };
+}
+fn growTable!(T)(a: mut Table!(T), n: usize) -> Result!(bool, Label) {
+    if n > (~0usize) / sizeof(T) {
+        return err!(bool, Label)(caption("TABLE SIZE OVERFLOW"));
+    }
+    if n > a.capacity {
+        var p: *u8 = resizeTable(a.base as *u8, n * sizeof(T));
+        if p == null(*u8) {
+            return err!(bool, Label)(caption("OUT OF MEMORY"));
+        }
+        clear(&p[a.capacity * sizeof(T)], (n - a.capacity) * sizeof(T));
+        a.base = p as *T;
+        a.capacity = n;
+    }
+    return ok!(bool, Label)(true);
+}
+fn atRead!(T)(a: read Table!(T), i: usize) -> read T from a {
+    if i >= a.capacity {
+        trap;
+    }
+    return read a.base[i];
+}
+fn atMut!(T)(a: mut Table!(T), i: usize) -> mut T from a {
+    if i >= a.capacity {
+        trap;
+    }
+    return mut a.base[i];
+}
+extern fn copyTableBytes(dst: *u8, src: *u8, n: usize) -> *u8 = "memcpy";
+extern fn tableError(msg: *u8) -> i32 = "puts";
+fn ensureTable!(T)(a: mut Table!(T), n: usize) -> unit {
+    if n > a.capacity {
+        var next: usize = n;
+        if next < 2usize * a.capacity {
+            next = 2usize * a.capacity;
+        }
+        let value(grown) = growTable!(T)(mut a, next) else error(e) {
+            tableError(e.text);
+            trap;
+        }
+    }
+}
+fn sizedTable!(T)(n: usize) -> Table!(T) {
+    var a: Table!(T) = emptyTable!(T)();
+    ensureTable!(T)(mut a, n);
+    return move a;
+}
+fn copyTable!(T)(src: read Table!(T)) -> Table!(T) {
+    var dst: Table!(T) = sizedTable!(T)(src.capacity);
+    if src.capacity != 0usize {
+        copyTableBytes(dst.base as *u8, src.base as *u8, src.capacity * sizeof(T));
+    }
+    return move dst;
+}
+fn tableValue!(T)(a: read Table!(T), i: usize) -> T {
+    if i >= a.capacity {
+        trap;
+    }
+    return a.base[i];
+}
+fn putValue!(T)(a: mut Table!(T), i: usize, v: T) -> unit {
+    if i >= a.capacity {
+        trap;
+    }
+    a.base[i] = v;
+}
+fn planSpace(plan: mut Design, rows: usize) -> unit {
+    ensureTable!(PartKey)(mut plan.items, rows);
+    ensureTable!(Mount)(mut plan.mounts, rows);
+}
+fn copyDesign(plan: read Design) -> Design {
+    return make Design {
+        root: plan.root,
+        scripts: plan.scripts,
+        schedule: copySchedule(read plan.schedule),
+        course: plan.course,
+        items: copyTable!(PartKey)(read plan.items),
+        mounts: copyTable!(Mount)(read plan.mounts),
+        n: plan.n
+    };
+}
+fn copySchedule(s: read Schedule) -> Schedule {
+    var result: Schedule = blankSchedule();
+    result.custom = s.custom;
+    if s.custom {
+        var i: usize = 0usize;
+        while i < s.rows.capacity {
+            copyGroups(mut result, i, read s, i);
+            i = i + 1usize;
+        }
+    }
+    return move result;
+}
+fn groupAt(s: read Schedule, row: usize, slot: usize) -> u32 {
+    if row >= s.rows.capacity || slot >= s.rows.base[row].count {
+        return 0u32;
+    }
+    return s.groups.base[s.rows.base[row].offset + slot];
+}
+fn setGroup(s: mut Schedule, row: usize, slot: usize, value: u32) -> unit {
+    ensureTable!(StageRange)(mut s.rows, row + 1usize);
+    var r: *StageRange = &s.rows.base[row];
+    if slot >= r -> count {
+        var n: usize = slot + 1usize;
+        if n < r -> count * 2usize {
+            n = r -> count * 2usize;
+        }
+        ensureTable!(u32)(mut s.groups, s.used + n);
+        if r -> count != 0usize {
+            copyTableBytes(
+                &s.groups.base[s.used] as *u8,
+                &s.groups.base[r -> offset] as *u8,
+                r -> count * sizeof(u32)
+            );
+        }
+        r -> offset = s.used;
+        r -> count = n;
+        s.used = s.used + n;
+    }
+    s.groups.base[r -> offset + slot] = value;
+}
+fn resetRow(s: mut Schedule, row: usize) -> unit {
+    if row < s.rows.capacity {
+        s.rows.base[row].count = 0usize;
+    }
+}
+fn copyGroups(dst: mut Schedule, row: usize, src: read Schedule, fromRow: usize) -> unit {
+    resetRow(mut dst, row);
+    if !src.custom || fromRow >= src.rows.capacity {
+        return;
+    }
+    var n: usize = src.rows.base[fromRow].count;
+    if n == 0usize {
+        return;
+    }
+    setGroup(mut dst, row, n - 1usize, 0u32);
+    copyTableBytes(
+        &dst.groups.base[dst.rows.base[row].offset] as *u8,
+        &src.groups.base[src.rows.base[fromRow].offset] as *u8,
+        n * sizeof(u32)
+    );
+}
+fn replaceDesign(dest: mut Design, value: Design) -> unit {
+    var p: *Design = &dest;
+    var old: Design = move p[0usize];
+    p[0usize] = move value;
+    drop old;
+}
+fn replaceSchedule(dest: mut Schedule, value: Schedule) -> unit {
+    var p: *Schedule = &dest;
+    var old: Schedule = move p[0usize];
+    p[0usize] = move value;
+    drop old;
+}
+fn replaceWorld(dest: mut World, value: World) -> unit {
+    var p: *World = &dest;
+    var old: World = move p[0usize];
+    p[0usize] = move value;
+    drop old;
+}
+fn takeWorld(w: mut World) -> World {
+    var p: *World = &w;
+    var old: World = move p[0usize];
+    p[0usize] = blankWorld();
+    return move old;
+}
+fn editManifold(a: mut Table!(u8), i: usize) -> mut Manifold from a {
+    if i >= a.capacity / sizeof(Manifold) {
+        trap;
+    }
+    var ptr: *Manifold = a.base as *Manifold;
+    return mut ptr[i];
+}
+fn getManifold(a: read Table!(u8), i: usize) -> read Manifold from a {
+    if i >= a.capacity / sizeof(Manifold) {
+        trap;
+    }
+    var ptr: *Manifold = a.base as *Manifold;
+    return read ptr[i];
+}

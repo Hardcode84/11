@@ -2,15 +2,17 @@ const stagePage: usize = 11usize;
 record StageItem {
     row: usize;
     slot: usize;
-    group: u8;
+    group: u32;
 }
 record StageList {
-    items: [StageItem; 96];
+    items: Table!(StageItem);
     count: usize;
-    last: u8;
+    last: u32;
 }
 fn stagePart(plan: read Design, item: StageItem) -> usize {
-    var index: usize = item.slot / actionStride(plan.items[item.row].features);
+    var index: usize = item.slot / actionStride(
+        tableValue!(PartKey)(read plan.items, item.row).features
+    );
     var row: usize = 0usize;
     while row < item.row {
         index = index + rowCopies(read plan, row) as usize;
@@ -25,21 +27,23 @@ fn stageItems(plan: read Design) -> StageList {
     while row < plan.n as usize {
         var slot: usize = 0usize;
         while slot < actionCount(read plan, row) {
-            var group: u8 = schedule.rows[row].groups[slot];
+            var group: u32 = groupAt(read schedule, row, slot);
+            ensureTable!(StageItem)(mut list.items, list.count + 1usize);
             var i: usize = list.count;
-            while i > 0usize && group != 0u8 {
-                var prev: StageItem = list.items[i - 1usize];
-                if prev.group > 0u8 && prev.group <= group {
+            while i > 0usize && group != 0u32 {
+                var prev: StageItem = tableValue!(StageItem)(read list.items, i - 1usize);
+                if prev.group > 0u32 && prev.group <= group {
                     break;
                 }
-                list.items[i] = prev;
+                putValue!(StageItem)(mut list.items, i, prev);
                 i = i - 1usize;
             }
-            list.items[i] = make StageItem {
+            var insert: StageItem = make StageItem {
                 row: row,
                 slot: slot,
                 group: group
             };
+            putValue!(StageItem)(mut list.items, i, insert);
             list.count = list.count + 1usize;
             if group > list.last {
                 list.last = group;
@@ -48,44 +52,44 @@ fn stageItems(plan: read Design) -> StageList {
         }
         row = row + 1usize;
     }
-    return list;
+    return move list;
 }
 fn compactStages(plan: mut Design) -> unit {
     if !plan.schedule.custom {
         return;
     }
     var list: StageList = stageItems(read plan);
-    var prior: u8 = 0u8;
-    var group: u8 = 0u8;
+    var prior: u32 = 0u32;
+    var group: u32 = 0u32;
     var i: usize = 0usize;
     while i < list.count {
-        var item: StageItem = list.items[i];
-        if item.group == 0u8 {
+        var item: StageItem = tableValue!(StageItem)(read list.items, i);
+        if item.group == 0u32 {
             break;
         }
         if item.group != prior {
             prior = item.group;
-            group = group + 1u8;
+            group = group + 1u32;
         }
-        plan.schedule.rows[item.row].groups[item.slot] = group;
+        setGroup(mut plan.schedule, item.row, item.slot, group);
         i = i + 1usize;
     }
 }
-fn stageDestination(action: u32, group: u8, last: u8) -> u8 {
+fn stageDestination(action: u32, group: u32, last: u32) -> u32 {
     if action == actToggleItem {
-        if group == 0u8 {
-            return last + 1u8;
+        if group == 0u32 {
+            return last + 1u32;
         }
-        return 0u8;
+        return 0u32;
     }
-    if group == 0u8 {
+    if group == 0u32 {
         return group;
     }
-    if (action == actEarlier || action == actGroupEarlier) && group > 1u8 {
-        return group - 1u8;
+    if (action == actEarlier || action == actGroupEarlier) && group > 1u32 {
+        return group - 1u32;
     }
     if action == actSplit || ((action == actLater || action == actGroupLater) && group < last) {
-        return group + 1u8;
+        return group + 1u32;
     }
     return group;
 }
@@ -94,14 +98,14 @@ fn moveStageItem(
     list: read StageList,
     item: StageItem,
     action: u32,
-    dst: u8
+    dst: u32
 ) -> unit {
     var i: usize = 0usize;
     while i < list.count {
-        var other: StageItem = list.items[i];
-        var group: u8 = other.group;
+        var other: StageItem = tableValue!(StageItem)(read list.items, i);
+        var group: u32 = other.group;
         if action == actSplit && group >= dst {
-            group = group + 1u8;
+            group = group + 1u32;
         }
         if action == actGroupEarlier || action == actGroupLater {
             if group == dst {
@@ -113,7 +117,7 @@ fn moveStageItem(
         if item.row == other.row && item.slot == other.slot {
             group = dst;
         }
-        plan.schedule.rows[other.row].groups[other.slot] = group;
+        setGroup(mut plan.schedule, other.row, other.slot, group);
         i = i + 1usize;
     }
     plan.schedule.custom = true;
@@ -128,7 +132,7 @@ fn editStages(game: mut Game, action: u32) -> unit {
     }
     if action == actStageDefault {
         remember(mut game.ed, read game.plan);
-        game.plan.schedule = blankSchedule();
+        replaceSchedule(mut game.plan.schedule, blankSchedule());
         game.ed.item = 0usize;
         rebuild(mut game);
         return;
@@ -142,8 +146,8 @@ fn editStages(game: mut Game, action: u32) -> unit {
         game.notice = caption("NO ACTIONS");
         return;
     }
-    var item: StageItem = list.items[game.ed.item];
-    var dst: u8 = stageDestination(action, item.group, list.last);
+    var item: StageItem = tableValue!(StageItem)(read list.items, game.ed.item);
+    var dst: u32 = stageDestination(action, item.group, list.last);
     if dst == item.group {
         game.notice = caption("NO CHANGE");
         return;
@@ -151,10 +155,14 @@ fn editStages(game: mut Game, action: u32) -> unit {
     remember(mut game.ed, read game.plan);
     moveStageItem(mut game.plan, read list, item, action, dst);
     rebuild(mut game);
+    drop list;
     list = stageItems(read game.plan);
     var i: usize = 0usize;
     while i < list.count {
-        if list.items[i].row == item.row && list.items[i].slot == item.slot {
+        if tableValue!(StageItem)(read list.items, i).row == item.row && tableValue!(StageItem)(
+            read list.items,
+            i
+        ).slot == item.slot {
             game.ed.item = i;
             return;
         }

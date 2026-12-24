@@ -10,11 +10,12 @@ record SupportPair {
     bias: f64;
 }
 record ContactGroup {
-    motion: [Twist; 48];
+    index: SupportIndex;
+    motion: WorkBuffer!(Twist);
     count: usize;
-    start: [usize; 49];
+    start: WorkBuffer!(usize);
     feet: SurfacePatch;
-    pairs: [SupportPair; 1128];
+    pairs: WorkBuffer!(SupportPair);
 }
 fn contactPair(
     a: read Body,
@@ -55,10 +56,14 @@ fn joinContact(
     i: usize,
     k: usize
 ) -> unit {
-    var x: read Part = read w.parts[i];
-    var y: read Part = read w.parts[k];
-    var a: read Body = read w.bodies[x.body as usize];
-    var b: read Body = read w.bodies[y.body as usize];
+    if !pairSpace(read plan) {
+        plan.work = contactBudget;
+        return;
+    }
+    var x: read Part = atRead!(Part)(read w.parts, i);
+    var y: read Part = atRead!(Part)(read w.parts, k);
+    var a: read Body = atRead!(Body)(read w.bodies, x.body as usize);
+    var b: read Body = atRead!(Body)(read w.bodies, y.body as usize);
     var d: Vec = sub(partTravel(read a, read x), partTravel(read b, read y));
     if inner(d, d) > sq(hullExtent(read x) + hullExtent(read y) + supportSkin) {
         return;
@@ -81,7 +86,7 @@ fn joinContact(
     }
     var at: Vec = add(a.pos, mul(patch.sum, 1f64 / patch.count));
     if approachSpeed(read a, read b, at, gap.axis) > impactSpeed {
-        if refining(read plan) && plan.spans[x.body as usize].offset == plan.cursor && w.phase == flying {
+        if refining(read plan) && bufferValue!(VesselStep)(read plan.spans, x.body as usize).offset == plan.cursor && w.phase == flying {
             plan.strikeAtCursor = true;
         }
         return;
@@ -90,9 +95,13 @@ fn joinContact(
     if gap.meters > contactSkin {
         bias = -gap.meters;
     }
-    group.pairs[group.count] = contactPair(read a, read b, i, k, at, gap.axis, bias);
+    bufferPut!(SupportPair)(
+        mut group.pairs,
+        group.count,
+        contactPair(read a, read b, i, k, at, gap.axis, bias)
+    );
     group.count = group.count + 1usize;
-    plan.paired[i] = plan.paired[i] | (1u64 << k as u64);
+    linkPair(mut plan, i, k);
 }
 fn connectSupport(
     w: read World,
@@ -112,45 +121,63 @@ fn supportNeighbors(
     plan: mut TickPlan,
     group: mut ContactGroup,
     i: usize,
-    seen: u64
-) -> u64 {
-    var a: usize = w.parts[i].body as usize;
-    var adjacent: u64 = 0u64;
-    var k: usize = 0usize;
-    while k < w.n as usize {
-        var b: usize = w.parts[k].body as usize;
-        var bit: u64 = 1u64 << b as u64;
-        var span: VesselStep = plan.spans[b];
-        if a != b && (seen & bit) == 0u64 && span.motion == localMotion && span.prepared == 0f64 && span.seconds > 0f64 && span.offset == plan.spans[
-            a
-        ].offset {
-            var count: usize = group.count;
-            connectSupport(read w, mut plan, mut group, i, k);
-            if count != group.count {
-                adjacent = adjacent | bit;
-            }
-        }
-        k = k + 1usize;
+    node: usize,
+    low: usize,
+    high: usize
+) -> unit {
+    var part: read Part = atRead!(Part)(read w.parts, i);
+    var a: usize = part.body as usize;
+    var bounds: SupportBox = bufferValue!(SupportBox)(read group.index.nodes, node);
+    if bounds.owner == part.body {
+        return;
     }
-    return adjacent;
+    var pos: Vec = partTravel(atRead!(Body)(read w.bodies, a), read part);
+    if missesSupport(bounds, pos, hullExtent(read part) + supportSkin) {
+        return;
+    }
+    if high - low > 1usize {
+        var mid: usize = (low + high) / 2usize;
+        supportNeighbors(read w, mut plan, mut group, i, 2usize * node, low, mid);
+        supportNeighbors(read w, mut plan, mut group, i, 2usize * node + 1usize, mid, high);
+        return;
+    }
+    var b: usize = bounds.owner as usize;
+    var span: VesselStep = bufferValue!(VesselStep)(read plan.spans, b);
+    if !span.seen && span.motion == localMotion && span.prepared == 0f64 && span.seconds > 0f64 && span.offset == bufferValue!(
+        VesselStep
+    )(read plan.spans, a).offset {
+        var count: usize = group.count;
+        connectSupport(read w, mut plan, mut group, i, low);
+        if count != group.count {
+            bufferMut!(VesselStep)(mut plan.spans, b).active = true;
+        }
+    }
 }
-fn pairSupports(w: read World, plan: mut TickPlan, group: mut ContactGroup, active: u64) -> u64 {
-    var seen: u64 = 0u64;
-    while active != seen {
-        var id: u64 = 0u64;
-        while ((active & ~seen) & (1u64 << id)) == 0u64 {
-            id = id + 1u64;
-        }
-        seen = seen | (1u64 << id);
-        var i: usize = 0usize;
-        while i < w.n as usize {
-            if w.parts[i].body as u64 == id {
-                active = active | supportNeighbors(read w, mut plan, mut group, i, seen);
+fn pairSupports(w: read World, plan: mut TickPlan, group: mut ContactGroup) -> unit {
+    indexSupports(read w, mut group.index);
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        var span: VesselStep = bufferValue!(VesselStep)(read plan.spans, id);
+        if span.active && !span.seen {
+            bufferMut!(VesselStep)(mut plan.spans, id).seen = true;
+            var i: usize = bufferValue!(usize)(read group.index.first, id);
+            while i < w.n as usize {
+                supportNeighbors(
+                    read w,
+                    mut plan,
+                    mut group,
+                    i,
+                    1usize,
+                    0usize,
+                    w.n as usize
+                );
+                i = bufferValue!(usize)(read group.index.next, i);
             }
-            i = i + 1usize;
+            id = 0usize;
+        } else {
+            id = id + 1usize;
         }
     }
-    return active;
 }
 fn alignSupports(w: read World, plan: mut TickPlan, g: mut ContactGroup) -> unit {
     var changed: bool = true;
@@ -158,18 +185,29 @@ fn alignSupports(w: read World, plan: mut TickPlan, g: mut ContactGroup) -> unit
         changed = false;
         var i: usize = 0usize;
         while i < g.count {
-            var pair: read SupportPair = read g.pairs[i];
-            var a: usize = w.parts[pair.first].body as usize;
-            var b: usize = w.parts[pair.second].body as usize;
-            var dt: f64 = lesser64(plan.spans[a].seconds, plan.spans[b].seconds);
-            var mask: u64 = plan.spans[a].group | plan.spans[b].group;
-            if plan.spans[a].seconds != plan.spans[b].seconds || plan.spans[a].group != plan.spans[
+            var pair: read SupportPair = bufferRead!(SupportPair)(read g.pairs, i);
+            var a: usize = atRead!(Part)(read w.parts, pair.first).body as usize;
+            var b: usize = atRead!(Part)(read w.parts, pair.second).body as usize;
+            var dt: f64 = lesser64(
+                bufferValue!(VesselStep)(read plan.spans, a).seconds,
+                bufferValue!(VesselStep)(read plan.spans, b).seconds
+            );
+            var mask: usize = bufferValue!(VesselStep)(read plan.spans, a).group;
+            if bufferValue!(VesselStep)(read plan.spans, b).group < mask {
+                mask = bufferValue!(VesselStep)(read plan.spans, b).group;
+            }
+            bufferMut!(VesselStep)(mut plan.spans, a).coupled = true;
+            bufferMut!(VesselStep)(mut plan.spans, b).coupled = true;
+            if bufferValue!(VesselStep)(read plan.spans, a).seconds != bufferValue!(VesselStep)(
+                read plan.spans,
                 b
-            ].group {
-                plan.spans[a].group = mask;
-                plan.spans[b].group = mask;
-                plan.spans[a].seconds = dt;
-                plan.spans[b].seconds = dt;
+            ).seconds || bufferValue!(VesselStep)(read plan.spans, a).group != bufferValue!(
+                VesselStep
+            )(read plan.spans, b).group {
+                bufferMut!(VesselStep)(mut plan.spans, a).group = mask;
+                bufferMut!(VesselStep)(mut plan.spans, b).group = mask;
+                bufferMut!(VesselStep)(mut plan.spans, a).seconds = dt;
+                bufferMut!(VesselStep)(mut plan.spans, b).seconds = dt;
                 changed = true;
             }
             i = i + 1usize;
@@ -186,28 +224,33 @@ fn pairTarget(w: read World, pair: read SupportPair, dt: f64) -> f64 {
     if share >= 1f64 {
         return target;
     }
-    var a: read Part = read w.parts[pair.first];
-    var b: read Part = read w.parts[pair.second];
+    var a: read Part = atRead!(Part)(read w.parts, pair.first);
+    var b: read Part = atRead!(Part)(read w.parts, pair.second);
     var vn: f64 = supportSpeed(
-        read w.bodies[a.body as usize],
+        atRead!(Body)(read w.bodies, a.body as usize),
         read a,
         pair.armA,
         pair.axisA
-    ) + supportSpeed(read w.bodies[b.body as usize], read b, pair.armB, pair.axisB);
+    ) + supportSpeed(
+        atRead!(Body)(read w.bodies, b.body as usize),
+        read b,
+        pair.armB,
+        pair.axisB
+    );
     return share * target + (1f64 - share) * lesser64(vn, target);
 }
 fn pairFlex(g: read ContactGroup, id: usize, index: usize, arm: Vec, axis: Vec) -> f64 {
-    if !g.motion[id].flexible {
+    if !bufferValue!(Twist)(read g.motion, id).flexible {
         return 0f64;
     }
-    return bendMass(read g.feet.shape.parts[index], arm, axis);
+    return bendMass(bufferRead!(Trial)(read g.feet.shape.parts, index), arm, axis);
 }
 fn preparePairs(w: read World, plan: read TickPlan, g: mut ContactGroup) -> unit {
     var i: usize = 0usize;
     while i < g.count {
-        var p: SupportPair = g.pairs[i];
-        var first: usize = w.parts[p.first].body as usize;
-        var second: usize = w.parts[p.second].body as usize;
+        var p: SupportPair = bufferValue!(SupportPair)(read g.pairs, i);
+        var first: usize = atRead!(Part)(read w.parts, p.first).body as usize;
+        var second: usize = atRead!(Part)(read w.parts, p.second).body as usize;
         var extra: f64 = pairFlex(read g, first, p.first, p.armA, p.axisA) + pairFlex(
             read g,
             second,
@@ -215,18 +258,30 @@ fn preparePairs(w: read World, plan: read TickPlan, g: mut ContactGroup) -> unit
             p.armB,
             p.axisB
         );
-        g.pairs[i].bias = pairTarget(read w, read p, plan.spans[first].seconds);
-        g.pairs[i].mass = p.mass / (1f64 + p.mass * extra);
+        bufferMut!(SupportPair)(mut g.pairs, i).bias = pairTarget(
+            read w,
+            read p,
+            bufferValue!(VesselStep)(read plan.spans, first).seconds
+        );
+        bufferMut!(SupportPair)(mut g.pairs, i).mass = p.mass / (1f64 + p.mass * extra);
         i = i + 1usize;
     }
 }
 fn pairIncrement(pair: mut SupportPair, a: read Twist, b: read Twist, shape: read Shapes) -> f64 {
     var speedA: f64 = inner(
-        footVelocity(read a, read shape.parts[pair.first], pair.armA),
+        footVelocity(
+            read a,
+            bufferRead!(Trial)(read shape.parts, pair.first),
+            pair.armA
+        ),
         pair.axisA
     );
     var speedB: f64 = inner(
-        footVelocity(read b, read shape.parts[pair.second], pair.armB),
+        footVelocity(
+            read b,
+            bufferRead!(Trial)(read shape.parts, pair.second),
+            pair.armB
+        ),
         pair.axisB
     );
     var j: f64 = (pair.bias - speedA - speedB) * pair.mass;
@@ -237,61 +292,67 @@ fn pairIncrement(pair: mut SupportPair, a: read Twist, b: read Twist, shape: rea
     return j;
 }
 fn solveSupportPair(w: read World, g: mut ContactGroup, index: usize) -> f64 {
-    var pair: mut SupportPair = mut g.pairs[index];
-    var i: usize = w.parts[pair.first].body as usize;
-    var k: usize = w.parts[pair.second].body as usize;
+    var pair: mut SupportPair = bufferMut!(SupportPair)(mut g.pairs, index);
+    var i: usize = atRead!(Part)(read w.parts, pair.first).body as usize;
+    var k: usize = atRead!(Part)(read w.parts, pair.second).body as usize;
     var j: f64 = pairIncrement(
         mut pair,
-        read g.motion[i],
-        read g.motion[k],
+        bufferRead!(Twist)(read g.motion, i),
+        bufferRead!(Twist)(read g.motion, k),
         read g.feet.shape
     );
     pushFoot(
-        mut g.motion[i],
-        read w.bodies[i],
-        read g.feet.shape.parts[pair.first],
+        bufferMut!(Twist)(mut g.motion, i),
+        atRead!(Body)(read w.bodies, i),
+        bufferRead!(Trial)(read g.feet.shape.parts, pair.first),
         pair.armA,
         mul(pair.axisA, j)
     );
     pushFoot(
-        mut g.motion[k],
-        read w.bodies[k],
-        read g.feet.shape.parts[pair.second],
+        bufferMut!(Twist)(mut g.motion, k),
+        atRead!(Body)(read w.bodies, k),
+        bufferRead!(Trial)(read g.feet.shape.parts, pair.second),
         pair.armB,
         mul(pair.axisB, j)
     );
     return sq(j);
 }
 fn supportLoad(w: mut World, index: usize, arm: Vec, force: Vec) -> unit {
-    var p: mut Part = mut w.parts[index];
-    var b: mut Body = mut w.bodies[p.body as usize];
+    var p: mut Part = atMut!(Part)(mut w.parts, index);
+    var b: mut Body = atMut!(Body)(mut w.bodies, p.body as usize);
     p.force = add(p.force, force);
     p.torque = add(p.torque, wedge(sub(add(arm, b.center), p.pos), force));
     b.force = add(b.force, force);
     b.torque = add(b.torque, wedge(arm, force));
 }
-fn groupSweep(w: read World, g: mut ContactGroup, mask: u64) -> f64 {
+fn groupSweep(w: read World, g: mut ContactGroup, plan: read TickPlan, mask: usize) -> f64 {
     var errorSum: f64 = 0f64;
     var i: usize = 0usize;
     while i < g.count {
-        var id: u64 = w.parts[g.pairs[i].first].body as u64;
-        if (mask & (1u64 << id)) != 0u64 {
+        var id: u64 = atRead!(Part)(
+            read w.parts,
+            bufferValue!(SupportPair)(read g.pairs, i).first
+        ).body as u64;
+        if bufferValue!(VesselStep)(read plan.spans, id as usize).group == mask {
             errorSum = errorSum + solveSupportPair(read w, mut g, i);
         }
         i = i + 1usize;
     }
     i = 0usize;
     while i < w.nb as usize {
-        if (mask & (1u64 << i as u64)) == 0u64 {
+        if !bufferValue!(VesselStep)(read plan.spans, i).active || bufferValue!(VesselStep)(
+            read plan.spans,
+            i
+        ).group != mask {
             i = i + 1usize;
             continue;
         }
         errorSum = errorSum + sweepFeet(
-            read w.bodies[i],
-            mut g.motion[i],
+            atRead!(Body)(read w.bodies, i),
+            bufferMut!(Twist)(mut g.motion, i),
             mut g.feet,
-            g.start[i],
-            g.start[i + 1usize]
+            bufferValue!(usize)(read g.start, i),
+            bufferValue!(usize)(read g.start, i + 1usize)
         );
         i = i + 1usize;
     }
@@ -300,31 +361,37 @@ fn groupSweep(w: read World, g: mut ContactGroup, mask: u64) -> f64 {
 fn applySupportGroup(w: mut World, plan: read TickPlan, g: read ContactGroup) -> unit {
     var i: usize = 0usize;
     while i < g.count {
-        var pair: read SupportPair = read g.pairs[i];
-        var id: usize = w.parts[pair.first].body as usize;
-        var load: f64 = pair.push / plan.spans[id].seconds;
+        var pair: read SupportPair = bufferRead!(SupportPair)(read g.pairs, i);
+        var id: usize = atRead!(Part)(read w.parts, pair.first).body as usize;
+        var load: f64 = pair.push / bufferValue!(VesselStep)(read plan.spans, id).seconds;
         supportLoad(mut w, pair.first, pair.armA, mul(pair.axisA, load));
         supportLoad(mut w, pair.second, pair.armB, mul(pair.axisB, load));
         i = i + 1usize;
     }
     i = 0usize;
     while i < g.feet.count {
-        var foot: read Footprint = read g.feet.points[i];
-        var owner: usize = w.parts[foot.part].body as usize;
-        var dt: f64 = plan.spans[owner].seconds;
-        rememberSupport(mut w.contacts[foot.part], read foot, dt);
+        var foot: read Footprint = bufferRead!(Footprint)(read g.feet.points, i);
+        var owner: usize = atRead!(Part)(read w.parts, foot.part).body as usize;
+        var dt: f64 = bufferValue!(VesselStep)(read plan.spans, owner).seconds;
+        rememberSupport(editManifold(mut w.contacts, foot.part), read foot, dt);
         var force: Vec = mul(surfacePush(read foot), 1f64 / dt);
-        w.bodies[owner].support = w.bodies[owner].support + foot.pressure / dt;
-        if foot.softness > 0f64 && w.parts[foot.part].mesh == wheelMesh {
-            w.parts[foot.part].axle.traction = inner(
+        var supported: mut Body = atMut!(Body)(mut w.bodies, owner);
+        supported.support = supported.support + foot.pressure / dt;
+        drop supported;
+        if foot.softness > 0f64 && atRead!(Part)(read w.parts, foot.part).mesh == wheelMesh {
+            atMut!(Part)(mut w.parts, foot.part).axle.traction = inner(
                 force,
-                g.feet.tires[foot.part].forward
+                bufferValue!(Tire)(read g.feet.tires, foot.part).forward
             );
         }
         supportLoad(mut w, foot.part, foot.arm, force);
         var moment: Vec = mul(foot.roll, 1f64 / dt);
-        w.parts[foot.part].torque = add(w.parts[foot.part].torque, moment);
-        w.bodies[owner].torque = add(w.bodies[owner].torque, moment);
+        var loadedPart: mut Part = atMut!(Part)(mut w.parts, foot.part);
+        loadedPart.torque = add(loadedPart.torque, moment);
+        drop loadedPart;
+        var loadedBody: mut Body = atMut!(Body)(mut w.bodies, owner);
+        loadedBody.torque = add(loadedBody.torque, moment);
+        drop loadedBody;
         i = i + 1usize;
     }
 }
@@ -333,45 +400,44 @@ fn solveSupports(
     maps: mut GroundMaps,
     w: mut World,
     plan: mut TickPlan,
-    active: u64,
     g: mut ContactGroup
 ) -> bool {
     if w.nb > 1i32 {
-        active = pairSupports(read w, mut plan, mut g, active);
+        pairSupports(read w, mut plan, mut g);
         alignSupports(read w, mut plan, mut g);
     }
-    var flexible: u64 = 0u64;
+    bufferPut!(usize)(mut g.start, 0usize, 0usize);
     var i: usize = 0usize;
     while i < w.nb as usize {
-        if (active & (1u64 << i as u64)) != 0u64 {
-            if prepareSupport(read land, mut maps.blocks[i], mut w, mut plan, mut g, i) {
+        if bufferValue!(VesselStep)(read plan.spans, i).active {
+            if prepareSupport(
+                read land,
+                mut maps.blocks[i % groundLanes],
+                mut w,
+                mut plan,
+                mut g,
+                i
+            ) {
                 return true;
             }
-            if g.motion[i].flexible {
-                flexible = flexible | (1u64 << i as u64);
+            if bufferValue!(Twist)(read g.motion, i).flexible {
+                var root: usize = bufferValue!(VesselStep)(read plan.spans, i).group;
+                bufferMut!(VesselStep)(mut plan.spans, root).flexible = true;
             }
         }
-        g.start[i + 1usize] = g.feet.count;
+        bufferPut!(usize)(mut g.start, i + 1usize, g.feet.count);
         i = i + 1usize;
     }
     preparePairs(read w, read plan, mut g);
-    var warmBodies: u64 = warmSupports(mut w, read plan, mut g, active);
+    warmSupports(mut w, mut plan, mut g);
     if g.feet.count == 0usize && g.count == 0usize {
         return false;
     }
     i = 0usize;
-    while active != 0u64 {
-        if (active & (1u64 << i as u64)) != 0u64 {
-            var group: u64 = plan.spans[i].group;
-            balanceSupports(
-                read w,
-                mut g,
-                group,
-                i,
-                (warmBodies & group) != 0u64,
-                (flexible & group) != 0u64
-            );
-            active = active & ~group;
+    while i < w.nb as usize {
+        var span: VesselStep = bufferValue!(VesselStep)(read plan.spans, i);
+        if span.active && span.group == i {
+            balanceSupports(read w, mut g, read plan, i, span.warm, span.flexible);
         }
         i = i + 1usize;
     }
@@ -385,13 +451,16 @@ fn solveSupports(
 fn balanceSupports(
     w: read World,
     g: mut ContactGroup,
-    mask: u64,
+    plan: read TickPlan,
     id: usize,
     warm: bool,
     flexible: bool
 ) -> unit {
-    var alone: bool = mask == (1u64 << id as u64);
-    if alone && g.start[id] == g.start[id + 1usize] {
+    var alone: bool = !bufferValue!(VesselStep)(read plan.spans, id).coupled;
+    if alone && bufferValue!(usize)(read g.start, id) == bufferValue!(usize)(
+        read g.start,
+        id + 1usize
+    ) {
         return;
     }
     var pass: usize = 0usize;
@@ -403,7 +472,7 @@ fn balanceSupports(
         budget = 128usize;
     }
     while pass < budget {
-        if groupSweep(read w, mut g, mask) < 1e-14f64 {
+        if groupSweep(read w, mut g, read plan, id) < 1e-14f64 {
             break;
         }
         pass = pass + 1usize;
@@ -425,10 +494,10 @@ fn prepareSupport(
     i: usize
 ) -> bool {
     var hit: Contact = ground(read land, mut cache, read w, i as i32);
-    var closing: f64 = -contactSpeed(read w.bodies[i], read hit);
+    var closing: f64 = -contactSpeed(atRead!(Body)(read w.bodies, i), read hit);
     var rigid: bool = hit.gap <= supportSkin as f32 && closing <= impactSpeed;
     var strike: bool = hit.gap <= strikeSkin as f32 && closing > impactSpeed;
-    if strike || (rigid && w.bodies[i].support == 0f64) {
+    if strike || (rigid && atRead!(Body)(read w.bodies, i).support == 0f64) {
         if touchdown(read land, mut cache, mut w, i as i32, read hit, 0f64) {
             splitFailed(mut w, mut plan);
             return true;
@@ -437,24 +506,34 @@ fn prepareSupport(
             return true;
         }
     }
-    w.bodies[i].support = 0f64;
-    var b: read Body = read w.bodies[i];
-    var t: f64 = plan.spans[i].seconds;
-    g.motion[i] = make Twist {
-        flexible: false,
-        modal: zero(),
-        linear: add(local(read b.pose, b.vel), mul(b.force, t / b.mass)),
-        angular: supportSpin(read b, t)
-    };
+    atMut!(Body)(mut w.bodies, i).support = 0f64;
+    var b: read Body = atRead!(Body)(read w.bodies, i);
+    var t: f64 = bufferValue!(VesselStep)(read plan.spans, i).seconds;
+    bufferPut!(Twist)(
+        mut g.motion,
+        i,
+        make Twist {
+            flexible: false,
+            modal: zero(),
+            linear: add(local(read b.pose, b.vel), mul(b.force, t / b.mass)),
+            angular: supportSpin(read b, t)
+        }
+    );
     g.feet.interval = t;
     collectFeet(read land, mut cache, read w, i as i32, mut g.feet, rigid);
     if b.compliance > 0f64 && (
-        g.start[i] < g.feet.count || plan.spans[i].group != 1u64 << i as u64
+        bufferValue!(usize)(read g.start, i) < g.feet.count || bufferValue!(VesselStep)(
+            read plan.spans,
+            i
+        ).coupled
     ) {
         supportFeet(mut w, mut g, i, t);
     }
-    if g.start[i] < g.feet.count && t < 1f64 / tickRate as f64 && hasAttachments(read w, i) {
-        relaxContacts(read w, mut g.feet, g.start[i], t);
+    if bufferValue!(usize)(read g.start, i) < g.feet.count && t < 1f64 / tickRate as f64 && hasAttachments(
+        read w,
+        i
+    ) {
+        relaxContacts(read w, mut g.feet, bufferValue!(usize)(read g.start, i), t);
     }
     return false;
 }
@@ -462,7 +541,7 @@ fn prepareSupport(
 fn hasAttachments(w: read World, id: usize) -> bool {
     var i: usize = 0usize;
     while i < w.n as usize {
-        if w.parts[i].body as usize == id && w.parts[i].parent >= 0i32 {
+        if atRead!(Part)(read w.parts, i).body as usize == id && atRead!(Part)(read w.parts, i).parent >= 0i32 {
             return true;
         }
         i = i + 1usize;
@@ -473,10 +552,10 @@ fn hasAttachments(w: read World, id: usize) -> bool {
 fn relaxContacts(w: read World, patch: mut SurfacePatch, j: usize, t: f64) -> unit {
     var rest: f64 = 1f64 - t * tickRate as f64;
     while j < patch.count {
-        var f: mut Footprint = mut patch.points[j];
+        var f: mut Footprint = bufferMut!(Footprint)(mut patch.points, j);
         if f.softness == 0f64 {
-            var p: read Part = read w.parts[f.part];
-            var b: read Body = read w.bodies[p.body as usize];
+            var p: read Part = atRead!(Part)(read w.parts, f.part);
+            var b: read Body = atRead!(Body)(read w.bodies, p.body as usize);
             var vn: f64 = supportSpeed(read b, read p, f.arm, f.axis);
             if vn < 0f64 && vn >= -bounceSpeed {
                 f.biasImpulse = f.biasImpulse + rest * vn * f.normalMass;

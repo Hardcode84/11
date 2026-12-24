@@ -68,7 +68,8 @@ var count: u32 = 0u32;
 var last_stage: u32 = 0u32;
 
 fn empty(e: *FlightEvent) -> unit {
-    var source: PartInfo = flight.parts[e -> part as usize];
+    var source: PartInfo = uninit;
+    readPart(e -> part as usize, &source);
     if source.attached && source.activation <= e -> stage {
         count = count + 1u32;
         last_stage = e -> stage;
@@ -117,11 +118,13 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.stage`, `flight.next` | `u32` | Last stage activated and next stage with attached parts. Zero means no stage. |
 | `flight.actions` | `u32` | Bit mask for the next stage. Test the bits `actionIgnite`, `actionRelease` and `actionDeploy`. |
 | `flight.canStage` | `bool` | The next stage exists and meets the parachute deployment limits. |
-| `flight.partCount`, `flight.parts` | `i32`, `[PartInfo; 48]` | Number of parts at launch and their current data. Indices stay the same after separation. |
+| `flight.partCount` | `i32` | Number of parts at launch. Indices stay the same after separation. |
 | `e -> kind`, `e -> stage` | `u32` | Event type and last stage activated when the source became empty. |
 | `e -> part`, `e -> engine` | `i32` | Source and engine indices. A solid motor supplies its own fuel. |
 
-Read `flight.parts[e -> part as usize]` to identify a source. The `kind` field gives the catalog index at launch. A saved flight keeps this value when you load it. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
+Use `readPart(i, &info)` to copy the current data for one part into a `PartInfo` variable. Use this call in place of `flight.parts[i]` in older scripts. The index must be less than `flight.partCount as usize`. An invalid index causes a script fault. The copy stays in the memory of the script. Call the function again to get new data.
+
+Use `readPart(e -> part as usize, &info)` to identify a source. The `kind` field gives the catalog index at launch. A saved flight keeps this value when you load it. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
 
 The `activation` field gives the ignition stage for a fuel source or engine. For a parachute it gives the deployment stage. The `release` field gives the separation stage. Zero means no assignment. The release number gives the first assigned stage that disconnects this part from the pod. It includes all decouplers on the path to the pod. Use `sideCoupler` to identify a stock side decoupler. The `lit` flag records engine ignition. The `attached` flag identifies parts of the controlled vehicle.
 

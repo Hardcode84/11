@@ -68,10 +68,13 @@ fn remember(ed: mut Editor, plan: read Design) -> unit {
     ed.future = 0i32;
     var index: usize = ((ed.start + ed.used) % historySize) as usize;
     var slot: mut Revision = revisionSlot(mut ed.history, index);
-    slot = make Revision {
-        plan: plan,
-        name: ed.name
-    };
+    replaceRevision(
+        mut slot,
+        make Revision {
+            plan: copyDesign(read plan),
+            name: ed.name
+        }
+    );
     if ed.used < historySize {
         ed.used = ed.used + 1i32;
     } else {
@@ -82,13 +85,10 @@ fn undo(jobs: read Executor, game: mut Game) -> unit {
     revise(read jobs, mut game, false);
 }
 fn exchangeRevision(slot: mut Revision, plan: mut Design, name: mut ShipName) -> unit {
-    var saved: Revision = slot;
-    slot = make Revision {
-        plan: plan,
-        name: name
-    };
-    plan = saved.plan;
-    name = saved.name;
+    swapDesign(mut slot.plan, mut plan);
+    var oldName: ShipName = slot.name;
+    slot.name = name;
+    name = oldName;
 }
 fn revise(jobs: read Executor, game: mut Game, forward: bool) -> unit {
     var ed: mut Editor = mut game.ed;
@@ -137,25 +137,27 @@ fn acceptGroup(game: mut Game, plan: read Design, row: i32) -> unit {
 }
 fn tryGroup(game: mut Game, plan: read Design, row: i32) -> Result!(bool, Label) {
     if !fitsVehicle(read plan) {
-        return err!(bool, Label)(caption("48 PART LIMIT"));
+        return err!(bool, Label)(caption("PART INDEX OVERFLOW"));
     }
-    var candidate: Design = plan;
+    var candidate: Design = copyDesign(read plan);
     compactStages(mut candidate);
     var test: World = blankWorld();
-    var launch: Result!(bool, Label) = assemble(mut test, read candidate, read game.catalog);
+    let value(built) = buildVehicle(mut test, read candidate, read game.catalog) else error(e) {
+        return err!(bool, Label)(move e);
+    }
     if !test.fit.ok {
         return err!(bool, Label)(test.fit.data.error);
     }
     remember(mut game.ed, read game.plan);
-    game.plan = candidate;
-    game.w = test;
-    game.launch = move launch;
+    replaceDesign(mut game.plan, move candidate);
+    game.launch = launchCheck(read test);
+    replaceWorld(mut game.w, move test);
     selectRow(mut game, row);
     return ok!(bool, Label)(true);
 }
 fn symmetryRow(plan: read Design, row: i32) -> i32 {
-    while onBranch(read plan, row) && plan.mounts[row as usize].count == 0i32 {
-        row = plan.mounts[row as usize].parent;
+    while onBranch(read plan, row) && tableValue!(Mount)(read plan.mounts, row as usize).count == 0i32 {
+        row = tableValue!(Mount)(read plan.mounts, row as usize).parent;
     }
     return row;
 }
@@ -176,8 +178,8 @@ fn selectRow(game: mut Game, row: i32) -> unit {
     }
     scrollVehicle(mut game.ed, game.plan.n, 0i32);
     row = symmetryRow(read game.plan, row);
-    if row > 0i32 && game.plan.mounts[row as usize].count > 0i32 {
-        game.ed.count = game.plan.mounts[row as usize].count;
+    if row > 0i32 && tableValue!(Mount)(read game.plan.mounts, row as usize).count > 0i32 {
+        game.ed.count = tableValue!(Mount)(read game.plan.mounts, row as usize).count;
     }
 }
 fn previousCount(n: i32) -> i32 {
@@ -197,13 +199,13 @@ fn cycleCount(n: i32, action: u32) -> i32 {
 }
 fn cycleGroup(game: mut Game, row: i32, action: u32) -> unit {
     var selected: i32 = game.ed.selected;
-    var plan: Design = game.plan;
-    var start: i32 = plan.mounts[row as usize].count;
+    var plan: Design = copyDesign(read game.plan);
+    var start: i32 = tableValue!(Mount)(read plan.mounts, row as usize).count;
     var count: i32 = cycleCount(start, action);
     var first: i32 = count;
     while count != start {
-        plan = game.plan;
-        var m: Mount = plan.mounts[row as usize];
+        replaceDesign(mut plan, copyDesign(read game.plan));
+        var m: Mount = tableValue!(Mount)(read plan.mounts, row as usize);
         m.count = count;
         setMount(mut plan, row as usize, m);
         let value(accepted) = tryGroup(mut game, read plan, selected) else error(problem) {
@@ -219,7 +221,10 @@ fn cycleGroup(game: mut Game, row: i32, action: u32) -> unit {
 }
 fn symmetry(game: mut Game, action: u32) -> unit {
     var row: i32 = symmetryRow(read game.plan, game.ed.selected);
-    var attached: bool = row > 0i32 && game.ed.tool == 0i32 && game.plan.mounts[row as usize].count > 0i32;
+    var attached: bool = row > 0i32 && game.ed.tool == 0i32 && tableValue!(Mount)(
+        read game.plan.mounts,
+        row as usize
+    ).count > 0i32;
     if action == actMoreCopies || action == actFewerCopies {
         if attached {
             cycleGroup(mut game, row, action);
@@ -242,23 +247,25 @@ fn symmetry(game: mut Game, action: u32) -> unit {
         game.ed.twist = (game.ed.twist + turn) % mountSlots;
         return;
     }
-    var plan: Design = game.plan;
+    var plan: Design = copyDesign(read game.plan);
     var selected: i32 = game.ed.selected;
-    if plan.items[selected as usize].features == noseMount {
+    if tableValue!(PartKey)(read plan.items, selected as usize).features == noseMount {
         var spec: PartSpec = definition(
             read game.catalog,
-            plan.items[selected as usize].index
+            tableValue!(PartKey)(read plan.items, selected as usize).index
         );
         if spec.spec.mesh == flushMesh {
             row = selected;
         }
     }
-    plan.mounts[row as usize].slot = (plan.mounts[row as usize].slot + turn) % mountSlots;
+    var m: mut Mount = atMut!(Mount)(mut plan.mounts, row as usize);
+    m.slot = (m.slot + turn) % mountSlots;
+    drop m;
     acceptGroup(mut game, read plan, selected);
 }
 fn installDesign(jobs: read Executor, game: mut Game, plan: read Design, name: ShipName) -> unit {
     remember(mut game.ed, read game.plan);
-    game.plan = plan;
+    replaceDesign(mut game.plan, copyDesign(read plan));
     game.ed.name = name;
     game.ed.firstRow = 0i32;
     resetTool(mut game.ed);

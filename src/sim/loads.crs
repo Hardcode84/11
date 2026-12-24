@@ -57,10 +57,10 @@ fn checkMount(p: mut Part, axis: Vec, bend: Vec, impact: bool, elasticMoment: f6
     return true;
 }
 fn residuals(w: mut World, id: i32, a: Vec, alpha: Vec, spin: Vec) -> unit {
-    var centerOfMass: Vec = w.bodies[id as usize].center;
+    var centerOfMass: Vec = atRead!(Body)(read w.bodies, id as usize).center;
     var i: i32 = 0i32;
     while i < w.n {
-        var p: mut Part = mut w.parts[i as usize];
+        var p: mut Part = atMut!(Part)(mut w.parts, i as usize);
         i = i + 1i32;
         if p.body == id {
             var arm: Vec = sub(p.pos, centerOfMass);
@@ -81,16 +81,16 @@ fn residuals(w: mut World, id: i32, a: Vec, alpha: Vec, spin: Vec) -> unit {
     }
 }
 fn recover(w: mut World, id: i32, a: Vec, alpha: Vec) -> bool {
-    var spin: Vec = w.bodies[id as usize].spin;
+    var spin: Vec = atRead!(Body)(read w.bodies, id as usize).spin;
     residuals(mut w, id, a, alpha, spin);
     return mountReactions(mut w, id, false);
 }
 fn subtractFeet(w: mut World, patch: read SurfacePatch, i: usize, end: usize) -> unit {
     while i < end {
-        var f: read Footprint = read patch.points[i];
+        var f: read Footprint = bufferRead!(Footprint)(read patch.points, i);
         var push: Vec = surfacePush(read f);
         subtractImpulse(
-            mut w.parts[f.part],
+            atMut!(Part)(mut w.parts, f.part),
             push,
             add(wedge(f.arm, push), f.roll)
         );
@@ -102,10 +102,10 @@ fn subtractImpulse(p: mut Part, push: Vec, torque: Vec) -> unit {
     p.moment = sub(p.moment, torque);
 }
 fn impulseResiduals(w: mut World, id: i32, dv: Vec, dw: Vec) -> unit {
-    var cg: Vec = w.bodies[id as usize].center;
+    var cg: Vec = atRead!(Body)(read w.bodies, id as usize).center;
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: mut Part = mut w.parts[i];
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
         if p.body == id {
             var arm: Vec = sub(p.pos, cg);
             p.residual = mul(add(dv, wedge(dw, arm)), p.mass);
@@ -118,11 +118,14 @@ fn impulseResiduals(w: mut World, id: i32, dv: Vec, dw: Vec) -> unit {
     }
 }
 fn bendingMoment(w: read World, i: usize, axis: Vec, impact: bool) -> f64 {
-    var p: read Part = read w.parts[i];
+    var p: read Part = atRead!(Part)(read w.parts, i);
     if impact || p.beam.bending == 0f64 {
         return 0f64;
     }
-    var angle: Vec = sub(p.flex.turn, w.parts[p.parent as usize].flex.turn);
+    var angle: Vec = sub(
+        p.flex.turn,
+        atRead!(Part)(read w.parts, p.parent as usize).flex.turn
+    );
     return p.beam.bending * mag(wedge(axis, angle));
 }
 fn mountReactions(w: mut World, id: i32, impact: bool) -> bool {
@@ -133,16 +136,21 @@ fn sumReactions(w: mut World, id: i32, impact: bool, check: bool) -> bool {
     var i: i32 = w.n;
     while i > 0i32 {
         i = i - 1i32;
-        if w.parts[i as usize].body == id && w.parts[i as usize].parent >= 0i32 {
+        if atRead!(Part)(read w.parts, i as usize).body == id && atRead!(Part)(
+            read w.parts,
+            i as usize
+        ).parent >= 0i32 {
             if check && checkReaction(mut w, id, i as usize, impact) {
                 failed = true;
             }
-            var p: read Part = read w.parts[i as usize];
+            var p: read Part = atRead!(Part)(read w.parts, i as usize);
             var parentIndex: usize = p.parent as usize;
             var reaction: Vec = p.residual;
             var moment: Vec = p.moment;
-            w.parts[parentIndex].residual = add(w.parts[parentIndex].residual, reaction);
-            w.parts[parentIndex].moment = add(w.parts[parentIndex].moment, moment);
+            var parentPart: mut Part = atMut!(Part)(mut w.parts, parentIndex);
+            parentPart.residual = add(parentPart.residual, reaction);
+            parentPart.moment = add(parentPart.moment, moment);
+            drop parentPart;
         }
     }
     return failed;
@@ -150,10 +158,13 @@ fn sumReactions(w: mut World, id: i32, impact: bool, check: bool) -> bool {
 fn checkReaction(w: mut World, id: i32, i: usize, impact: bool) -> bool {
     var axis: Vec = beamFrame(read w, i).y;
     var elasticMoment: f64 = bendingMoment(read w, i, axis, impact);
-    var p: mut Part = mut w.parts[i];
+    var p: mut Part = atMut!(Part)(mut w.parts, i);
     var bend: Vec = sub(
         p.moment,
-        wedge(sub(p.joint, w.bodies[id as usize].center), p.residual)
+        wedge(
+            sub(p.joint, atRead!(Body)(read w.bodies, id as usize).center),
+            p.residual
+        )
     );
     var failed: bool = checkMount(mut p, axis, bend, impact, elasticMoment);
     if id == 0i32 && !impact {
@@ -163,7 +174,7 @@ fn checkReaction(w: mut World, id: i32, i: usize, impact: bool) -> bool {
 }
 // A free rotation can skip load checks while all possible mount reactions stay below their limits.
 fn safeRotation(w: read World, id: usize) -> bool {
-    var b: read Body = read w.bodies[id];
+    var b: read Body = atRead!(Body)(read w.bodies, id);
     var rate: f64 = inner(b.spin, b.spin);
     if rate == 0f64 {
         return true;
@@ -175,7 +186,7 @@ fn safeRotation(w: read World, id: usize) -> bool {
     var moment: f64 = 1e300f64;
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: read Part = read w.parts[i];
+        var p: read Part = atRead!(Part)(read w.parts, i);
         if p.body == id as i32 {
             var reach: f64 = partReach(read p, b.center);
             if reach > extent {

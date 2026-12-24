@@ -1,8 +1,9 @@
 record WatchBatch {
     world: *World;
-    bands: [FlightBand; 48];
+    bands: *FlightBand;
+    start: usize;
     count: usize;
-    results: [Result!(EncounterWatch, Problem); 48];
+    results: [Result!(EncounterWatch, Problem); 64];
 }
 opaque;
 fn scanApproaches(batch: read WatchBatch, first: usize) -> Result!(EncounterWatch, Problem) {
@@ -27,43 +28,50 @@ fn scanApproaches(batch: read WatchBatch, first: usize) -> Result!(EncounterWatc
 }
 fn watchLane(data: *u8, index: usize) -> unit {
     var batch: *WatchBatch = data as *WatchBatch;
-    batch -> results[index] = scanApproaches(read batch[0usize], index);
+    batch -> results[index] = scanApproaches(read batch[0usize], batch -> start + index);
 }
 fn refreshWatch(jobs: read Executor, w: mut World) -> Result!(bool, Label) {
     if w.watch.through > w.ticks {
         return ok!(bool, Label)(true);
     }
     var batch: WatchBatch = uninit;
+    batch.bands = workViews(read w).bands.base;
+    batch.start = 0usize;
     batch.count = 0usize;
     var i: usize = 0usize;
     while i < w.nb as usize {
-        if w.bodies[i].track.mode != localMotion {
+        if w.bodies.base[i].track.mode != localMotion {
             batch.bands[batch.count] = flightBand(read w, i);
             batch.count = batch.count + 1usize;
         }
         i = i + 1usize;
     }
     batch.world = &w;
-    if batch.count == 2usize {
-        batch.results[0usize] = scanApproaches(read batch, 0usize);
-    } else if batch.count > 2usize {
-        if runBatch(read jobs, batch.count - 1usize, &batch as *u8, watchLane) != TASK_OK {
-            return err!(bool, Label)(caption("ENCOUNTER TASK FAILED"));
-        }
-    }
     var best: EncounterWatch = make EncounterWatch {
         origin: w.ticks,
         through: forever,
         pass: noApproach()
     };
-    i = 0usize;
-    while i + 1usize < batch.count {
-        var result: Result!(EncounterWatch, Problem) = batch.results[i];
-        if !result.ok {
-            return err!(bool, Label)(encounterError(read result.data.error));
+    while batch.start + 1usize < batch.count {
+        var lanes: usize = batch.count - 1usize - batch.start;
+        if lanes > 64usize {
+            lanes = 64usize;
         }
-        mergeWatch(mut best, read result.data.value);
-        i = i + 1usize;
+        if lanes == 1usize {
+            watchLane(&batch as *u8, 0usize);
+        } else if runBatch(read jobs, lanes, &batch as *u8, watchLane) != TASK_OK {
+            return err!(bool, Label)(caption("ENCOUNTER TASK FAILED"));
+        }
+        i = 0usize;
+        while i < lanes {
+            var result: Result!(EncounterWatch, Problem) = batch.results[i];
+            if !result.ok {
+                return err!(bool, Label)(encounterError(read result.data.error));
+            }
+            mergeWatch(mut best, read result.data.value);
+            i = i + 1usize;
+        }
+        batch.start = batch.start + lanes;
     }
     w.watch = best;
     return ok!(bool, Label)(true);
@@ -72,115 +80,242 @@ fn refreshWatch(jobs: read Executor, w: mut World) -> Result!(bool, Label) {
 record ContactBatch {
     world: *World;
     other: *World;
-    shapes: [ShapeMotion; 96];
-    offset: usize;
-    count: usize;
-    candidates: [u64; 48];
-    rows: [usize; 48];
+    first: [ShapeMotion; 64];
+    second: [ShapeMotion; 64];
+    strikes: [Strike; 64];
     lanes: usize;
     start: f64;
     end: f64;
-    strikes: [Strike; 48];
+    same: bool;
 }
 opaque;
-fn contactShapes(
-    w: read World,
-    plan: read TickPlan,
-    batch: mut ContactBatch,
-    offset: usize
-) -> usize {
-    var i: usize = 0usize;
-    var count: usize = 0usize;
-    while i < w.n as usize {
-        var id: usize = w.parts[i].body as usize;
-        if !plan.spans[id].struck && (
-            plan.spans[id].left > 0f64 || w.bodies[id].grounded
-        ) {
-            batch.shapes[offset + count] = shapeMotion(read w, read plan, i);
-            count = count + 1usize;
-        }
-        i = i + 1usize;
-    }
-    return count;
+record SweepList {
+    entries: *SweepBound;
+    count: usize;
+    extent: f64;
+    spread: Vec;
 }
-fn contactCandidates(
-    w: read World,
-    plan: read TickPlan,
-    other: read World,
-    second: read TickPlan,
-    batch: mut ContactBatch
-) -> unit {
-    batch.lanes = 0usize;
-    batch.start = plan.cursor;
-    var n: usize = contactShapes(read w, read plan, mut batch, 0usize);
-    batch.count = n;
-    if batch.offset != 0usize {
-        batch.count = contactShapes(read other, read second, mut batch, batch.offset);
-    }
+opaque;
+fn contactShapes(w: read World, plan: read TickPlan, end: f64) -> SweepList {
+    var list: SweepList = make SweepList {
+        entries: workViews(read w).shapes.base,
+        count: 0usize,
+        extent: 0f64,
+        spread: zero()
+    };
+    var low: Vec = zero();
+    var high: Vec = zero();
     var i: usize = 0usize;
-    while i < n {
-        var x: ShapeMotion = batch.shapes[i];
-        var mask: u64 = 0u64;
-        var j: usize = 0usize;
-        if batch.offset == 0usize {
-            j = i + 1usize;
-        }
-        while j < batch.count {
-            var y: ShapeMotion = batch.shapes[batch.offset + j];
-            var separate: bool = batch.offset != 0usize || (
-                x.body != y.body && (plan.paired[x.part] & (1u64 << y.part as u64)) == 0u64
+    while i < w.n as usize {
+        var p: read Part = read w.parts.base[i];
+        var id: usize = p.body as usize;
+        var b: read Body = read w.bodies.base[id];
+        var span: read VesselStep = read plan.spans.base[id];
+        if !span.struck && (span.left > 0f64 || b.grounded) {
+            var path: ShapeMotion = shapeMotion(read w, read plan, i);
+            var v: Vec = mul(b.vel, path.motionScale);
+            var c: Vec = add(
+                partTravel(read b, read p),
+                mul(v, end * 0.5f64 - path.offset)
             );
-            if separate &&!(
-                w.bodies[x.body].grounded && other.bodies[y.body].grounded
-            ) && closeParts(read w, read other, x, y, batch.end) {
-                mask = mask | (1u64 << j as u64);
+            var r: f64 = hullExtent(read p) + contactSkin + end * (
+                path.turn * path.reach + 0.5f64 * mag(v)
+            ) + 0.5f64 * sq(end) * path.curvature;
+            list.entries[list.count] = make SweepBound {
+                path: path,
+                position: c,
+                extent: r,
+                lower: 0f64
+            };
+            if list.count == 0usize {
+                low = c;
+                high = c;
             }
-            j = j + 1usize;
-        }
-        if mask != 0u64 {
-            batch.candidates[i] = mask;
-            batch.rows[batch.lanes] = i;
-            batch.lanes = batch.lanes + 1usize;
+            low = vec(
+                lesser64(low.x, c.x),
+                lesser64(low.y, c.y),
+                lesser64(low.z, c.z)
+            );
+            high = vec(
+                greater64(high.x, c.x),
+                greater64(high.y, c.y),
+                greater64(high.z, c.z)
+            );
+            list.extent = greater64(list.extent, r);
+            list.count = list.count + 1usize;
         }
         i = i + 1usize;
+    }
+    list.spread = sub(high, low);
+    return list;
+}
+fn siftBounds(entries: *SweepBound, index: usize, n: usize) -> unit {
+    var parent: SweepBound = entries[index];
+    while index * 2usize + 1usize < n {
+        var child: usize = index * 2usize + 1usize;
+        if child + 1usize < n && entries[child].lower < entries[child + 1usize].lower {
+            child = child + 1usize;
+        }
+        if parent.lower >= entries[child].lower {
+            break;
+        }
+        entries[index] = entries[child];
+        index = child;
+    }
+    entries[index] = parent;
+}
+fn sortBounds(list: read SweepList, axis: Vec) -> unit {
+    var i: usize = list.count;
+    while i != 0usize {
+        i = i - 1usize;
+        list.entries[i].lower = inner(list.entries[i].position, axis) - list.entries[i].extent;
+        if i < list.count / 2usize {
+            siftBounds(list.entries, i, list.count);
+        }
+    }
+    i = list.count;
+    while i > 1usize {
+        i = i - 1usize;
+        var first: SweepBound = list.entries[0usize];
+        list.entries[0usize] = list.entries[i];
+        list.entries[i] = first;
+        siftBounds(list.entries, 0usize, i);
     }
 }
 fn contactLane(data: *u8, index: usize) -> unit {
     var batch: *ContactBatch = data as *ContactBatch;
-    var i: usize = batch -> rows[index];
-    var j: usize = 0usize;
-    var best: Strike = clearInterval(batch -> end);
-    while j < batch -> count {
-        if (batch -> candidates[i] & (1u64 << j as u64)) != 0u64 {
-            var hit: Strike = clearInterval(batch -> end);
-            if batch -> offset != 0usize {
-                scanTraffic(
-                    read batch -> world[0usize],
-                    read batch -> other[0usize],
-                    batch -> shapes[i],
-                    batch -> shapes[batch -> offset + j],
-                    batch -> start,
-                    batch -> end,
-                    mut hit
-                );
-            } else {
-                scanContact(
-                    read batch -> world[0usize],
-                    read batch -> world[0usize],
-                    batch -> shapes[i],
-                    batch -> shapes[j],
-                    batch -> start,
-                    batch -> end,
-                    mut hit
-                );
-            }
-            if hit.hit && (!best.hit || hit.time < best.time) {
-                best = hit;
-            }
-        }
-        j = j + 1usize;
+    var hit: Strike = clearInterval(batch -> end);
+    var a: ShapeMotion = batch -> first[index];
+    var b: ShapeMotion = batch -> second[index];
+    if batch -> same {
+        scanContact(
+            read batch -> world[0usize],
+            read batch -> other[0usize],
+            a,
+            b,
+            batch -> start,
+            batch -> end,
+            mut hit
+        );
+    } else {
+        scanTraffic(
+            read batch -> world[0usize],
+            read batch -> other[0usize],
+            a,
+            b,
+            batch -> start,
+            batch -> end,
+            mut hit
+        );
     }
-    batch -> strikes[index] = best;
+    batch -> strikes[index] = hit;
+}
+fn earlierContact(a: Strike, b: Strike) -> bool {
+    if !a.hit {
+        return false;
+    }
+    if !b.hit || a.time != b.time {
+        return !b.hit || a.time < b.time;
+    }
+    return a.first < b.first || (a.first == b.first && a.second < b.second);
+}
+fn flushContacts(jobs: read Executor, batch: mut ContactBatch, best: mut Strike) -> bool {
+    if batch.lanes == 0usize {
+        return true;
+    }
+    if batch.lanes == 1usize {
+        contactLane(&batch as *u8, 0usize);
+    } else if runBatch(read jobs, batch.lanes, &batch as *u8, contactLane) != TASK_OK {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < batch.lanes {
+        if earlierContact(batch.strikes[i], best) {
+            best = batch.strikes[i];
+        }
+        i = i + 1usize;
+    }
+    batch.lanes = 0usize;
+    return true;
+}
+fn queueContact(
+    batch: mut ContactBatch,
+    plan: read TickPlan,
+    x: ShapeMotion,
+    y: ShapeMotion
+) -> unit {
+    if batch.same {
+        if x.body == y.body {
+            return;
+        }
+        if x.part > y.part {
+            var tmp: ShapeMotion = x;
+            x = y;
+            y = tmp;
+        }
+        if linkedPair(read plan, x.part, y.part) {
+            return;
+        }
+    }
+    if batch.world -> bodies.base[x.body].grounded && batch.other -> bodies.base[y.body].grounded {
+        return;
+    }
+    if closeParts(
+        read batch.world[0usize],
+        read batch.other[0usize],
+        x,
+        y,
+        batch.end
+    ) {
+        batch.first[batch.lanes] = x;
+        batch.second[batch.lanes] = y;
+        batch.lanes = batch.lanes + 1usize;
+    }
+}
+fn sweepContacts(
+    jobs: read Executor,
+    batch: mut ContactBatch,
+    plan: read TickPlan,
+    a: read SweepList,
+    b: read SweepList,
+    best: mut Strike
+) -> bool {
+    var axis: Vec = vec(1f64, 0f64, 0f64);
+    var spread: Vec = add(a.spread, b.spread);
+    if spread.y > spread.x {
+        axis = vec(0f64, 1f64, 0f64);
+    }
+    if spread.z > greater64(spread.x, spread.y) {
+        axis = vec(0f64, 0f64, 1f64);
+    }
+    sortBounds(read a, axis);
+    if !batch.same {
+        sortBounds(read b, axis);
+    }
+    var i: usize = 0usize;
+    var first: usize = 0usize;
+    while i < a.count {
+        var x: SweepBound = a.entries[i];
+        if batch.same {
+            first = i + 1usize;
+        }
+        while first < b.count && b.entries[first].lower + 2f64 * b.extent < x.lower {
+            first = first + 1usize;
+        }
+        var j: usize = first;
+        while j < b.count && b.entries[j].lower <= x.lower + 2f64 * x.extent {
+            var y: SweepBound = b.entries[j];
+            if y.lower + 2f64 * y.extent >= x.lower {
+                queueContact(mut batch, read plan, x.path, y.path);
+                if batch.lanes == 64usize && !flushContacts(read jobs, mut batch, mut best) {
+                    return false;
+                }
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return flushContacts(read jobs, mut batch, mut best);
 }
 fn searchLocal(jobs: read Executor, w: read World, plan: read TickPlan) -> Result!(Strike, Label) {
     var best: Strike = clearInterval(intervalEnd(read w, read plan));
@@ -206,29 +341,17 @@ fn searchPairs(
     batch.world = &w;
     batch.other = &other;
     batch.end = end;
-    batch.offset = 0usize;
+    batch.start = plan.cursor;
+    batch.lanes = 0usize;
+    batch.same = same;
+    var a: SweepList = contactShapes(read w, read plan, end);
+    var b: SweepList = a;
     if !same {
-        batch.offset = 48usize;
+        b = contactShapes(read other, read second, end);
     }
-    contactCandidates(read w, read plan, read other, read second, mut batch);
-    if batch.lanes == 0usize {
-        return ok!(Strike, Label)(best);
-    }
-    if batch.lanes == 1usize {
-        contactLane(&batch as *u8, 0usize);
-    } else if runBatch(read jobs, batch.lanes, &batch as *u8, contactLane) != TASK_OK {
+    if !sweepContacts(read jobs, mut batch, read plan, read a, read b, mut best) {
         return err!(Strike, Label)(caption("CONTACT TASK FAILED"));
     }
-    best = batch.strikes[0usize];
-    var i: usize = 1usize;
-    while i < batch.lanes {
-        var hit: Strike = batch.strikes[i];
-        if hit.hit && (!best.hit || hit.time < best.time) {
-            best = hit;
-        }
-        i = i + 1usize;
-    }
-
     return ok!(Strike, Label)(best);
 }
 

@@ -1,5 +1,5 @@
 fn createPart(w: mut World, entry: read PartSpec, parent: i32, pos: Vec, joint: Vec) -> unit {
-    var p: mut Part = mut w.parts[w.n as usize];
+    var p: mut Part = atMut!(Part)(mut w.parts, w.n as usize);
     p.definition = entry.index;
     p.launchKind = entry.index;
     p.features = entry.spec.features;
@@ -29,25 +29,43 @@ fn createPart(w: mut World, entry: read PartSpec, parent: i32, pos: Vec, joint: 
     w.n = w.n + 1i32;
 }
 fn assemble(w: mut World, plan: read Design, book: read Catalog) -> Result!(bool, Label) {
-    w = blankWorld();
+    let value(built) = buildVehicle(mut w, read plan, read book) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    return launchCheck(read w);
+}
+fn buildVehicle(w: mut World, plan: read Design, book: read Catalog) -> Result!(bool, Label) {
+    var count: usize = vehicleSize(read plan);
+    if count == 0usize {
+        return err!(bool, Label)(caption("PART INDEX OVERFLOW"));
+    }
+    let value(ready) = resetWorld(mut w, count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
     w.impact = -1i32;
     w.failed = -1i32;
     w.event = evReady;
     w.throttle = 1f32;
     w.nb = 1i32;
 
-    var root: PartSpec = definition(read book, plan.items[0usize].index);
+    var root: PartSpec = definition(
+        read book,
+        tableValue!(PartKey)(read plan.items, 0usize).index
+    );
     var schedule: Schedule = stagePlan(read plan);
     var i: i32 = 0i32;
     var top: f64 = root.spec.heightM / 2f64;
     w.top = top as f32;
     while i < plan.n {
         var first: i32 = w.n;
-        var entry: PartSpec = definition(read book, plan.items[i as usize].index);
+        var entry: PartSpec = definition(
+            read book,
+            tableValue!(PartKey)(read plan.items, i as usize).index
+        );
         var k: i32 = entry.spec.features;
         if i == 0i32 {
             createPart(mut w, read entry, -1i32, zero(), vec(0f64, top, 0f64));
-        } else if k == recovery && plan.mounts[i as usize].count == 0i32 {
+        } else if k == recovery && tableValue!(Mount)(read plan.mounts, i as usize).count == 0i32 {
             createPart(
                 mut w,
                 read entry,
@@ -56,7 +74,7 @@ fn assemble(w: mut World, plan: read Design, book: read Catalog) -> Result!(bool
                 vec(0f64, top, 0f64)
             );
         } else {
-            var m: Mount = plan.mounts[i as usize];
+            var m: Mount = tableValue!(Mount)(read plan.mounts, i as usize);
             if (k == noseMount || upperMount(m)) && !exposedTank(read plan, m.parent) {
                 w.fit = err!(bool, Label)(caption("TANK TOP COVERED"));
             }
@@ -65,21 +83,22 @@ fn assemble(w: mut World, plan: read Design, book: read Catalog) -> Result!(bool
         var slot: usize = 0usize;
         while first < w.n {
             assignStage(
-                mut w.parts[first as usize],
-                read schedule.rows[i as usize],
+                atMut!(Part)(mut w.parts, first as usize),
+                read schedule,
+                i as usize,
                 slot
             );
             slot = slot + actionStride(k);
             if overlaps(read w, first as usize) {
                 w.fit = err!(bool, Label)(caption("MOUNTS OVERLAP"));
             }
-            w.parts[first as usize].row = i;
+            atMut!(Part)(mut w.parts, first as usize).row = i;
             first = first + 1i32;
         }
         i = i + 1i32;
     }
     placeOnPad(mut w, -top);
-    return launchCheck(read w);
+    return ok!(bool, Label)(true);
 }
 fn placeOnPad(w: mut World, base: f64) -> unit {
     connectSources(mut w);
@@ -87,9 +106,9 @@ fn placeOnPad(w: mut World, base: f64) -> unit {
     if roverReady(read w) {
         var i: i32 = 0i32;
         while i < w.n {
-            if (w.parts[i as usize].features & landingGear) != 0i32 {
-                w.parts[i as usize].gear = gearDown;
-                w.parts[i as usize].travel = legTravelTicks;
+            if (atRead!(Part)(read w.parts, i as usize).features & landingGear) != 0i32 {
+                atMut!(Part)(mut w.parts, i as usize).gear = gearDown;
+                atMut!(Part)(mut w.parts, i as usize).travel = legTravelTicks;
             }
             i = i + 1i32;
         }
@@ -97,7 +116,7 @@ fn placeOnPad(w: mut World, base: f64) -> unit {
 
     var i: i32 = 0i32;
     while i < w.n {
-        var p: read Part = read w.parts[i as usize];
+        var p: read Part = atRead!(Part)(read w.parts, i as usize);
         var pos: Vec = boundsCenter(read p);
         if pos.y - p.half < base {
             base = pos.y - p.half;
@@ -110,7 +129,7 @@ fn placeOnPad(w: mut World, base: f64) -> unit {
     }
     w.bottom = base as f32;
     properties(mut w, 0i32);
-    var core: mut Body = mut w.bodies[0usize];
+    var core: mut Body = atMut!(Body)(mut w.bodies, 0usize);
     core.pose = identity();
     core.pos = vec(0f64, radius as f64 + core.center.y - base, 0f64);
 }
@@ -153,18 +172,24 @@ fn insideStructure(q: read GroundTrace, origin: Vec, piece: SiteBox) -> bool {
     return false;
 }
 fn clearOfSite(w: read World) -> bool {
-    var b: read Body = read w.bodies[0usize];
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     if !nearSite(read b, 0f64) {
         return true;
     }
     var i: usize = 0usize;
     while i < w.n as usize {
-        var q: GroundTrace = terrainTrace(read w.parts[i], read b, i, 0f64, false);
+        var q: GroundTrace = terrainTrace(
+            atRead!(Part)(read w.parts, i),
+            read b,
+            i,
+            0f64,
+            false
+        );
         if blockedHull(read q, b.pos) {
             return false;
         }
-        if w.parts[i].mesh == wheelMesh && w.parts[i].travel > 0u32 {
-            tireTrace(read b, read w.parts[i], mut q);
+        if atRead!(Part)(read w.parts, i).mesh == wheelMesh && atRead!(Part)(read w.parts, i).travel > 0u32 {
+            tireTrace(read b, atRead!(Part)(read w.parts, i), mut q);
             if blockedHull(read q, b.pos) {
                 return false;
             }

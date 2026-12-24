@@ -5,26 +5,26 @@ record Deflection {
 const quietBend: f64 = 1e-8f64;
 const quietRate: f64 = 1e-7f64;
 fn unloadCoast(w: mut World, id: usize) -> bool {
-    if w.bodies[id].compliance == 0f64 {
+    if atRead!(Body)(read w.bodies, id).compliance == 0f64 {
         return false;
     }
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: mut Part = mut w.parts[i];
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
         if p.body == id as i32 {
             p.force = zero();
             p.torque = zero();
         }
         i = i + 1usize;
     }
-    w.bodies[id].force = zero();
-    w.bodies[id].torque = zero();
+    atMut!(Body)(mut w.bodies, id).force = zero();
+    atMut!(Body)(mut w.bodies, id).torque = zero();
     if forceLoads(mut w, id as i32) {
         return true;
     }
     elasticResponse(mut w, id as i32, 0f64);
     measureHull(mut w, id as i32);
-    return w.bodies[id].vibrating;
+    return atRead!(Body)(read w.bodies, id).vibrating;
 }
 fn undeformed() -> Deflection {
     return make Deflection {
@@ -95,10 +95,10 @@ fn removeRigid(a: Deflection, rigid: Deflection, arm: Vec) -> Deflection {
     return sumMotion(a, scaleMotion(atOffset(rigid, arm), -1f64));
 }
 fn beamFrame(w: read World, i: usize) -> Axes {
-    if !w.parts[i].sideLink {
+    if !atRead!(Part)(read w.parts, i).sideLink {
         return identity();
     }
-    var axis: Vec = w.parts[i].radialDir;
+    var axis: Vec = atRead!(Part)(read w.parts, i).radialDir;
     var up: Vec = vec(0f64, 1f64, 0f64);
     return axes(mul(up, -1f64), axis, wedge(axis, up));
 }
@@ -131,12 +131,12 @@ record Bending {
     damping: f64;
 }
 fn jointTrial(w: read World, i: usize, modes: mut Bending, impact: bool) -> Trial {
-    var p: read Part = read w.parts[i];
+    var p: read Part = atRead!(Part)(read w.parts, i);
     if p.parent < 0i32 || p.beam.bending == 0f64 {
         return blankTrial();
     }
-    var b: read Body = read w.bodies[p.body as usize];
-    var parent: read Part = read w.parts[p.parent as usize];
+    var b: read Body = atRead!(Body)(read w.bodies, p.body as usize);
+    var parent: read Part = atRead!(Part)(read w.parts, p.parent as usize);
     var frame: Axes = beamFrame(read w, i);
     var k: Beam = p.beam;
     var weight: f64 = 1f64 / (k.bending * b.compliance);
@@ -180,7 +180,7 @@ fn jointTrial(w: read World, i: usize, modes: mut Bending, impact: bool) -> Tria
     return trial;
 }
 record Shapes {
-    parts: [Trial; 48];
+    parts: WorkBuffer!(Trial);
 }
 fn trialShapes(
     w: read World,
@@ -189,21 +189,30 @@ fn trialShapes(
     shape: mut Shapes,
     impact: bool
 ) -> Trial {
-    var b: read Body = read w.bodies[id as usize];
+    var b: read Body = atRead!(Body)(read w.bodies, id as usize);
     var sum: Trial = blankTrial();
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: read Part = read w.parts[i];
+        var p: read Part = atRead!(Part)(read w.parts, i);
         if p.body == id {
             var a: Trial = jointTrial(read w, i, mut modes, impact);
             if p.parent >= 0i32 {
                 var j: usize = p.parent as usize;
-                var d: Vec = sub(p.pos, w.parts[j].pos);
-                a.x = sumMotion(a.x, atOffset(shape.parts[j].x, d));
-                a.z = sumMotion(a.z, atOffset(shape.parts[j].z, d));
-                a.steady = sumMotion(a.steady, atOffset(shape.parts[j].steady, d));
+                var d: Vec = sub(p.pos, atRead!(Part)(read w.parts, j).pos);
+                a.x = sumMotion(
+                    a.x,
+                    atOffset(bufferValue!(Trial)(read shape.parts, j).x, d)
+                );
+                a.z = sumMotion(
+                    a.z,
+                    atOffset(bufferValue!(Trial)(read shape.parts, j).z, d)
+                );
+                a.steady = sumMotion(
+                    a.steady,
+                    atOffset(bufferValue!(Trial)(read shape.parts, j).steady, d)
+                );
             }
-            shape.parts[i] = a;
+            bufferPut!(Trial)(mut shape.parts, i, a);
             collectMotion(mut sum.x, read p, b.center, a.x);
             collectMotion(mut sum.z, read p, b.center, a.z);
             collectMotion(mut sum.steady, read p, b.center, a.steady);
@@ -234,10 +243,13 @@ fn projectShapes(w: read World, id: i32, shape: mut Shapes, rigid: Trial) -> Mod
     };
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: read Part = read w.parts[i];
+        var p: read Part = atRead!(Part)(read w.parts, i);
         if p.body == id {
-            var a: mut Trial = mut shape.parts[i];
-            var d: Vec = sub(p.pos, w.bodies[id as usize].center);
+            var a: mut Trial = bufferMut!(Trial)(mut shape.parts, i);
+            var d: Vec = sub(
+                p.pos,
+                atRead!(Body)(read w.bodies, id as usize).center
+            );
             a.x = removeRigid(a.x, rigid.x, d);
             a.z = removeRigid(a.z, rigid.z, d);
             a.steady = removeRigid(a.steady, rigid.steady, d);
@@ -319,17 +331,23 @@ fn elasticResponse(w: mut World, id: i32, t: f64) -> unit {
     solveElastic(mut w, id, t, false, 0f64);
 }
 fn elasticImpact(w: mut World, id: i32, energy: f64) -> unit {
-    if w.bodies[id as usize].compliance > 0f64 {
+    if atRead!(Body)(read w.bodies, id as usize).compliance > 0f64 {
         solveElastic(mut w, id, 0f64, true, energy);
     }
 }
 fn solveElastic(w: mut World, id: i32, t: f64, impact: bool, energy: f64) -> unit {
     var modes: Bending = restingModes();
-    var shape: Shapes = blankShapes();
+    var shape: Shapes = blankShapes(read w);
     var rigid: Trial = trialShapes(read w, id, mut modes, mut shape, impact);
     var m: ModalMass = projectShapes(read w, id, mut shape, rigid);
     var prior: Vec = modes.speed;
-    solveBending(m, 1f64 / w.bodies[id as usize].compliance, mut modes, t, impact);
+    solveBending(
+        m,
+        1f64 / atRead!(Body)(read w.bodies, id as usize).compliance,
+        mut modes,
+        t,
+        impact
+    );
     if impact {
         modes.speed = boundImpulse(m, prior, modes.speed, energy);
     }
@@ -356,12 +374,12 @@ fn writeBending(
         correction = zero();
         modes.speed = zero();
     }
-    w.bodies[id as usize].vibrating = moving;
+    atMut!(Body)(mut w.bodies, id as usize).vibrating = moving;
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: mut Part = mut w.parts[i];
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
         if p.body == id {
-            var a: read Trial = read shape.parts[i];
+            var a: read Trial = bufferRead!(Trial)(read shape.parts, i);
             if !impact {
                 p.flex = sumMotion(a.steady, fromModes(read a, correction));
             }

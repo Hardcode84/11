@@ -25,7 +25,7 @@ fn legState(p: read Part) -> u32 {
 fn legStatus(w: read World) -> u32 {
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: read Part = read w.parts[i];
+        var p: read Part = atRead!(Part)(read w.parts, i);
         if p.body == 0i32 && (p.features & landingGear) != 0i32 && p.gear != gearFailed {
             return legState(read p);
         }
@@ -83,19 +83,19 @@ fn advanceLegs(w: mut World, ticks: u32) -> unit {
     var completed: u32 = gearFailed;
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: mut Part = mut w.parts[i];
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
         if legState(read p) != p.gear {
             var previous: u32 = p.travel;
             moveLeg(mut p, ticks);
             if !legPathClear(
-                read w.bodies[p.body as usize],
+                atRead!(Body)(read w.bodies, p.body as usize),
                 read p,
                 previous,
                 p.travel
             ) {
-                failLeg(mut p, mut w.event, mut w.changes, i);
+                failLeg(mut p, mut w.event);
             }
-            w.bodies[p.body as usize].quiet = 0f64;
+            atMut!(Body)(mut w.bodies, p.body as usize).quiet = 0f64;
             if p.body == 0i32 && p.gear != gearFailed && legState(read p) == p.gear {
                 completed = p.gear;
             }
@@ -137,14 +137,14 @@ fn gearCommand(land: read Atlas, w: mut World) -> unit {
     }
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: mut Part = mut w.parts[i];
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
         if p.body == 0i32 && (p.features & landingGear) != 0i32 && p.gear != gearFailed {
             p.gear = next;
         }
         i = i + 1usize;
     }
-    if w.bodies[0usize].grounded {
-        wakeBody(mut w.bodies[0usize]);
+    if atRead!(Body)(read w.bodies, 0usize).grounded {
+        wakeBody(atMut!(Body)(mut w.bodies, 0usize));
     }
     w.watch.through = 0u64;
     var code: u32 = gearEvent(legStatus(read w));
@@ -170,11 +170,11 @@ fn footSurface(land: read Atlas, b: read Body, end: Vec) -> SurfacePlane {
     return lyraSurface(read land, pos);
 }
 fn gearClear(land: read Atlas, w: read World, extend: bool) -> bool {
-    var b: read Body = read w.bodies[0usize];
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
 
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: read Part = read w.parts[i];
+        var p: read Part = atRead!(Part)(read w.parts, i);
         if p.body == 0i32 && (p.features & landingGear) != 0i32 && p.gear != gearFailed {
             var target: u32 = 0u32;
             var end: Vec = legEnd(read p);
@@ -211,27 +211,33 @@ fn springFoot(
         return;
     }
     var arm: Vec = sub(shoePosition(read p), b.center);
-    patch.tires[index] = tireAt(read p, axis, dt);
+    bufferPut!(Tire)(mut patch.tires, index, tireAt(read p, axis, dt));
     var response: f64 = dt * (p.leg.damping + dt * p.leg.spring);
     var effective: f64 = pointMass(read b, arm, axis);
     var scale: f64 = effective / (along * effective + response);
     var drive: Vec = legSpeed(read p);
-    patch.points[patch.count] = make Footprint {
-        axis: axis,
-        drive: drive,
-        part: index,
-        arm: arm,
-        normalMass: response * scale,
-        biasImpulse: -dt * (gap * p.leg.spring + inner(drive, axis) * p.leg.damping) * scale,
-        softness: along * scale,
-        pressure: 0f64,
-        grip: zero(),
-        roll: zero()
-    };
+    bufferPut!(Footprint)(
+        mut patch.points,
+        patch.count,
+        make Footprint {
+            axis: axis,
+            drive: drive,
+            part: index,
+            arm: arm,
+            normalMass: response * scale,
+            biasImpulse: -dt * (
+                gap * p.leg.spring + inner(drive, axis) * p.leg.damping
+            ) * scale,
+            softness: along * scale,
+            pressure: 0f64,
+            grip: zero(),
+            roll: zero()
+        }
+    );
     patch.count = patch.count + 1usize;
 }
-fn failLeg(p: mut Part, event: mut u32, changes: mut PartEvents, index: usize) -> unit {
-    changes.collapsed = changes.collapsed | (1u64 << index as u64);
+fn failLeg(p: mut Part, event: mut u32) -> unit {
+    p.legBroke = true;
     p.gear = gearFailed;
     p.travel = 0u32;
     p.compression = 0f64;
@@ -274,12 +280,12 @@ fn compressionAt(
     return high;
 }
 fn updateSuspension(land: read Atlas, w: mut World, id: i32) -> i32 {
-    var b: read Body = read w.bodies[id as usize];
+    var b: read Body = atRead!(Body)(read w.bodies, id as usize);
     var high: f64 = 0f64;
     var support: i32 = -1i32;
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: mut Part = mut w.parts[i];
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
         if p.body == id && p.travel > 0u32 {
             var surface: SurfacePlane = suspensionSurface(read land, read b, read p, 0f64);
             var gap: f64 = surface.height;
@@ -298,7 +304,7 @@ fn updateSuspension(land: read Atlas, w: mut World, id: i32) -> i32 {
             if p.compression > p.leg.strokeM * legProgress(p.travel) || (
                 along <= 0f64 && sideStrike(read b, read p, axis, gap)
             ) {
-                failLeg(mut p, mut w.event, mut w.changes, i);
+                failLeg(mut p, mut w.event);
             } else if gap <= supportSkin && p.legLoad > high {
                 high = p.legLoad;
                 support = i as i32;
@@ -309,7 +315,7 @@ fn updateSuspension(land: read Atlas, w: mut World, id: i32) -> i32 {
     return support;
 }
 fn legCrossing(w: read World, id: i32, t: f64) -> f64 {
-    var b: read Body = read w.bodies[id as usize];
+    var b: read Body = atRead!(Body)(read w.bodies, id as usize);
     var surface: SurfacePlane = launchPlane(b.pos);
     if !padRegion(read b, t) {
         surface = datumPlane(read b);
@@ -317,7 +323,7 @@ fn legCrossing(w: read World, id: i32, t: f64) -> f64 {
     var n: Vec = local(read b.pose, surface.up);
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: read Part = read w.parts[i];
+        var p: read Part = atRead!(Part)(read w.parts, i);
         if p.body == id && p.travel > 0u32 && inner(n, partUp(read p)) > 0f64 {
             var gap: f64 = legGap(read p, read b, n, surface.height);
             if gap > supportSkin {
@@ -336,12 +342,15 @@ fn collapseOverloaded(w: mut World, plan: read TickPlan, patch: read SurfacePatc
     var failed: bool = false;
     var i: usize = 0usize;
     while i < patch.count {
-        var f: read Footprint = read patch.points[i];
+        var f: read Footprint = bufferRead!(Footprint)(read patch.points, i);
         if f.softness > 0f64 {
-            var p: mut Part = mut w.parts[f.part];
-            p.legLoad = f.pressure / plan.spans[p.body as usize].seconds;
+            var p: mut Part = atMut!(Part)(mut w.parts, f.part);
+            p.legLoad = f.pressure / bufferValue!(VesselStep)(
+                read plan.spans,
+                p.body as usize
+            ).seconds;
             if p.legLoad > p.leg.capacityN {
-                failLeg(mut p, mut w.event, mut w.changes, f.part);
+                failLeg(mut p, mut w.event);
                 failed = true;
             }
         }

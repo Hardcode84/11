@@ -24,8 +24,8 @@ record SurfacePatch {
     interval: f64;
     count: usize;
 
-    tires: [Tire; 48];
-    points: [Footprint; 528];
+    tires: WorkBuffer!(Tire);
+    points: WorkBuffer!(Footprint);
     shape: Shapes;
 }
 record Twist {
@@ -57,18 +57,22 @@ fn addFoot(patch: mut SurfacePatch, b: read Body, part: usize, arm: Vec) -> unit
         target = -0.12f64 * vn;
     }
     var effective: f64 = pointMass(read b, arm, patch.axis);
-    patch.points[patch.count] = make Footprint {
-        axis: patch.axis,
-        drive: zero(),
-        part: part,
-        arm: arm,
-        normalMass: effective,
-        biasImpulse: effective * target,
-        softness: 0f64,
-        pressure: 0f64,
-        grip: zero(),
-        roll: zero()
-    };
+    bufferPut!(Footprint)(
+        mut patch.points,
+        patch.count,
+        make Footprint {
+            axis: patch.axis,
+            drive: zero(),
+            part: part,
+            arm: arm,
+            normalMass: effective,
+            biasImpulse: effective * target,
+            softness: 0f64,
+            pressure: 0f64,
+            grip: zero(),
+            roll: zero()
+        }
+    );
     patch.count = patch.count + 1usize;
 }
 const capAlignment: f64 = 0.99f64;
@@ -95,7 +99,7 @@ fn rollingRim(
     var rate: f64 = inner(tangent, wedge(n, b.spin)) / inner(n, side);
     var rimDrift: Vec = mul(tangent, -radiusM * rate);
     while first < patch.count {
-        var foot: mut Footprint = mut patch.points[first];
+        var foot: mut Footprint = bufferMut!(Footprint)(mut patch.points, first);
         if patch.height + inner(foot.arm, n) <= supportSkin && lowSlip(read b, foot.arm) {
             var motion: Vec = add(wedge(b.spin, foot.arm), rimDrift);
             var shift: Vec = mul(motion, 0.5f64 * patch.interval);
@@ -162,7 +166,7 @@ fn collectFeet(
     patch: mut SurfacePatch,
     rigid: bool
 ) -> unit {
-    var b: read Body = read w.bodies[id as usize];
+    var b: read Body = atRead!(Body)(read w.bodies, id as usize);
     var flat: bool = padRegion(read b, 0f64);
     var surface: SurfacePlane = launchPlane(b.pos);
     if !flat && openSea(read land, read b, 0f64) {
@@ -173,42 +177,52 @@ fn collectFeet(
     var axis: Vec = local(read b.pose, surface.up);
     var i: usize = 0usize;
     while i < w.n as usize {
-        if w.parts[i].body == id {
+        if atRead!(Part)(read w.parts, i).body == id {
             var first: usize = patch.count;
             if rigid {
                 if flat {
                     patch.axis = axis;
                     patch.height = surface.height;
-                    partFeet(mut patch, read b, read w.parts[i], i);
+                    partFeet(mut patch, read b, atRead!(Part)(read w.parts, i), i);
                 } else {
                     terrainFeet(
                         read land,
                         mut cache,
                         mut patch,
                         read b,
-                        read w.parts[i],
+                        atRead!(Part)(read w.parts, i),
                         i
                     );
                 }
             }
             if structures {
                 var trace: GroundTrace = terrainTrace(
-                    read w.parts[i],
+                    atRead!(Part)(read w.parts, i),
                     read b,
                     i,
                     0f64,
                     false
                 );
-                scanRigidSite(read b, read w.parts[i], mut trace);
+                scanRigidSite(read b, atRead!(Part)(read w.parts, i), mut trace);
                 traceFeet(mut patch, read b, read trace);
             }
-            if patch.interval > 0f64 && w.parts[i].travel > 0u32 {
-                springFoot(read land, mut patch, read b, read w.parts[i], i);
+            if patch.interval > 0f64 && atRead!(Part)(read w.parts, i).travel > 0u32 {
+                springFoot(
+                    read land,
+                    mut patch,
+                    read b,
+                    atRead!(Part)(read w.parts, i),
+                    i
+                );
             }
             if b.vibrating && patch.interval == 0f64 {
                 while first < patch.count {
-                    var foot: mut Footprint = mut patch.points[first];
-                    var v: Vec = surfaceVibration(read w.parts[i], read b, foot.arm);
+                    var foot: mut Footprint = bufferMut!(Footprint)(mut patch.points, first);
+                    var v: Vec = surfaceVibration(
+                        atRead!(Part)(read w.parts, i),
+                        read b,
+                        foot.arm
+                    );
                     foot.drive = add(foot.drive, v);
                     foot.biasImpulse = foot.biasImpulse - foot.normalMass * inner(foot.axis, v);
                     first = first + 1usize;
@@ -324,14 +338,14 @@ fn resistRoll(
 fn sweepFeet(b: read Body, v: mut Twist, patch: mut SurfacePatch, i: usize, end: usize) -> f64 {
     var errorSum: f64 = 0f64;
     while i < end {
-        var owner: usize = patch.points[i].part;
+        var owner: usize = bufferValue!(Footprint)(read patch.points, i).part;
         errorSum = errorSum + solveFoot(
             mut v,
             read b,
-            patch.points[i].axis,
-            read patch.shape.parts[owner],
-            mut patch.points[i],
-            read patch.tires[owner]
+            bufferValue!(Footprint)(read patch.points, i).axis,
+            bufferRead!(Trial)(read patch.shape.parts, owner),
+            bufferMut!(Footprint)(mut patch.points, i),
+            bufferRead!(Tire)(read patch.tires, owner)
         );
         i = i + 1usize;
     }

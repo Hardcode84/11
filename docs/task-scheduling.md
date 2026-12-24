@@ -8,6 +8,14 @@ The test checks the number of bodies, the tick count, the mount condition, both 
 
 All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
 
+## Task storage during powered flight
+
+The [executor](../src/native/jobs.crs) opens one scope for synchronous task groups. It submits up to 64 tasks at a time. It waits for each task in this group before it submits the next group. If a submission fails, the host waits for all the tasks that it submitted. The host can then release the input and output buffers. GPU transfers use a separate scope.
+
+Use the [vehicle size check](vehicle-physics.md#vehicle-size-check) to measure heap allocations. In a single-worker run, count calls to `malloc`, `calloc`, `realloc`, `aligned_alloc` and `posix_memalign` between the two clock readings for each operation.
+
+With one scope per group, the 60 powered ticks used 120 allocations for 48 to 500 parts. They used 121 allocations for 1,000 parts. With one scope for the executor, the powered ticks, stage release and joint failures used zero allocations at all six sizes. The first debris tick used 80 allocations for the motion of the new bodies.
+
 ## Powered flight at 200×
 
 At 200× and 60 frames per second, each frame requires 200 ticks. The warp test calls `simulateFlight` once for each full update. It includes the exhaust calculations for the last 144 ticks of each update. It completes the final 100 ticks for the orbit checks. It excludes this short update from the measurements.
@@ -195,7 +203,7 @@ The old lock in `crust/lib/tasks/storage.crs` repeatedly read the lock until it 
 
 ## Cost of a task group
 
-In `src/native/jobs.crs`, `runBatch` opens a scope, submits each task, closes the scope and waits for completion. In `crust/lib/tasks/queues.crs`, the host puts each task into an inbox and signals an idle worker if one is available. The worker searches the queues again before it sleeps. The host can also sleep in `event_join`.
+In this earlier test, `runBatch` opened a scope for each group. It submitted each task, closed the scope and waited for completion. In `crust/lib/tasks/queues.crs`, the host puts each task into an inbox and signals an idle worker if one is available. The worker searches the queues again before it sleeps. The host can also sleep in `event_join`.
 
 The following measurements used Crust `934992e` and CPUs 8 through 16. A diagnostic build recorded the counter before and after each operation in `runBatch`. The table gives mean host times in milliseconds per flight after warm-up. Submission and wait times include work that workers did at the same time.
 

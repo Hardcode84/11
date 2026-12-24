@@ -1,0 +1,193 @@
+record WorkBuffer!(T) {
+    base: *T;
+    capacity: usize;
+}
+opaque;
+record WorkCursor {
+    base: *u8;
+    bytes: usize;
+}
+opaque;
+fn reserveBuffer!(T)(cursor: mut WorkCursor, n: usize) -> WorkBuffer!(T) {
+    var offset: usize = cursor.bytes;
+    cursor.bytes = offset + ((n * sizeof(T) + 7usize) & ~7usize);
+    var ptr: *T = null(*T);
+    if cursor.base != null(*u8) {
+        ptr = &cursor.base[offset] as *T;
+    }
+    return make WorkBuffer!(T) {
+        base: ptr,
+        capacity: n
+    };
+}
+fn bufferRead!(T)(a: read WorkBuffer!(T), i: usize) -> read T from a {
+    if i >= a.capacity {
+        trap;
+    }
+    return read a.base[i];
+}
+fn bufferMut!(T)(a: mut WorkBuffer!(T), i: usize) -> mut T from a {
+    if i >= a.capacity {
+        trap;
+    }
+    return mut a.base[i];
+}
+fn bufferValue!(T)(a: read WorkBuffer!(T), i: usize) -> T {
+    if i >= a.capacity {
+        trap;
+    }
+    return a.base[i];
+}
+fn bufferPut!(T)(a: mut WorkBuffer!(T), i: usize, v: T) -> unit {
+    if i >= a.capacity {
+        trap;
+    }
+    a.base[i] = v;
+}
+record PairLink {
+    part: usize;
+    next: usize;
+}
+record WorkViews {
+    spans: WorkBuffer!(VesselStep);
+    ids: WorkBuffer!(usize);
+    fields: WorkBuffer!(ForceField);
+    active: WorkBuffer!(bool);
+    heads: WorkBuffer!(usize);
+    links: WorkBuffer!(PairLink);
+    motion: WorkBuffer!(Twist);
+    start: WorkBuffer!(usize);
+    pairs: WorkBuffer!(SupportPair);
+    trials: WorkBuffer!(Trial);
+    first: SurfacePatch;
+    second: SurfacePatch;
+    bands: WorkBuffer!(FlightBand);
+    shapes: WorkBuffer!(SweepBound);
+    support: SupportIndex;
+}
+opaque;
+fn reservePatch(c: mut WorkCursor, n: usize) -> SurfacePatch {
+    var p: SurfacePatch = uninit;
+    clear(&p as *u8, sizeof(SurfacePatch));
+    p.tires = reserveBuffer!(Tire)(mut c, n);
+    p.points = reserveBuffer!(Footprint)(mut c, 11usize * n);
+    p.shape.parts = reserveBuffer!(Trial)(mut c, n);
+    return p;
+}
+fn layoutWork(c: mut WorkCursor, n: usize) -> WorkViews {
+    var v: WorkViews = uninit;
+    v.spans = reserveBuffer!(VesselStep)(mut c, n);
+    v.ids = reserveBuffer!(usize)(mut c, n);
+    v.fields = reserveBuffer!(ForceField)(mut c, n);
+    v.active = reserveBuffer!(bool)(mut c, n);
+    v.heads = reserveBuffer!(usize)(mut c, n);
+    var contacts: usize = n * 8usize + contactBudget;
+    v.links = reserveBuffer!(PairLink)(mut c, contacts);
+    v.motion = reserveBuffer!(Twist)(mut c, n);
+    v.start = reserveBuffer!(usize)(mut c, n + 1usize);
+    v.pairs = reserveBuffer!(SupportPair)(mut c, contacts);
+    v.trials = reserveBuffer!(Trial)(mut c, n);
+    v.first = reservePatch(mut c, n);
+    v.second = reservePatch(mut c, n);
+    v.bands = reserveBuffer!(FlightBand)(mut c, n);
+    v.shapes = reserveBuffer!(SweepBound)(mut c, n);
+    v.support.nodes = reserveBuffer!(SupportBox)(mut c, 4usize * n);
+    v.support.first = reserveBuffer!(usize)(mut c, n);
+    v.support.next = reserveBuffer!(usize)(mut c, n);
+    return v;
+}
+fn workBytes(n: usize) -> usize {
+    var cursor: WorkCursor = make WorkCursor {
+        base: null(*u8),
+        bytes: 0usize
+    };
+    layoutWork(mut cursor, n);
+    return cursor.bytes;
+}
+fn workViews(w: read World) -> WorkViews {
+    var cursor: WorkCursor = make WorkCursor {
+        base: w.scratch.base,
+        bytes: 0usize
+    };
+    var work: WorkViews = layoutWork(mut cursor, w.n as usize);
+    if cursor.bytes > w.scratch.capacity {
+        trap;
+    }
+    return work;
+}
+fn blankShapes(w: read World) -> Shapes {
+    return make Shapes {
+        parts: workViews(read w).trials
+    };
+}
+fn resetPatch(p: mut SurfacePatch) -> unit {
+    clear(p.tires.base as *u8, p.tires.capacity * sizeof(Tire));
+    clear(p.shape.parts.base as *u8, p.shape.parts.capacity * sizeof(Trial));
+}
+fn blankPatch(w: read World, second: bool) -> SurfacePatch {
+    var work: WorkViews = workViews(read w);
+    var p: SurfacePatch = work.first;
+    if second {
+        p = work.second;
+    }
+    resetPatch(mut p);
+    return p;
+}
+fn supportGroup(land: read Atlas, maps: mut GroundMaps, w: mut World, plan: mut TickPlan) -> bool {
+    var work: WorkViews = workViews(read w);
+    var group: ContactGroup = make ContactGroup {
+        index: work.support,
+        motion: work.motion,
+        start: work.start,
+        count: 0usize,
+        pairs: work.pairs,
+        feet: work.first
+    };
+    clear(work.motion.base as *u8, w.nb as usize * sizeof(Twist));
+    resetPatch(mut group.feet);
+    return solveSupports(read land, mut maps, mut w, mut plan, mut group);
+}
+fn forgetPairs(plan: mut TickPlan, i: usize) -> unit {
+    var slot: usize = plan.heads.base[i];
+    while slot != 0usize {
+        var next: usize = plan.links.base[slot - 1usize].next;
+        plan.links.base[slot - 1usize].next = plan.freePair;
+        plan.freePair = slot;
+        slot = next;
+    }
+    plan.heads.base[i] = 0usize;
+}
+fn linkPair(plan: mut TickPlan, i: usize, k: usize) -> unit {
+    var slot: usize = plan.freePair;
+    if slot != 0usize {
+        plan.freePair = plan.links.base[slot - 1usize].next;
+    } else {
+        plan.usedPairs = plan.usedPairs + 1usize;
+        slot = plan.usedPairs;
+    }
+    plan.links.base[slot - 1usize] = make PairLink {
+        part: k,
+        next: plan.heads.base[i]
+    };
+    plan.heads.base[i] = slot;
+}
+fn pairSpace(plan: read TickPlan) -> bool {
+    return plan.freePair != 0usize || plan.usedPairs < plan.links.capacity;
+}
+fn linkedPair(plan: read TickPlan, i: usize, k: usize) -> bool {
+    var slot: usize = plan.heads.base[i];
+    while slot != 0usize {
+        var link: PairLink = plan.links.base[slot - 1usize];
+        if link.part == k {
+            return true;
+        }
+        slot = link.next;
+    }
+    return false;
+}
+record SweepBound {
+    path: ShapeMotion;
+    position: Vec;
+    extent: f64;
+    lower: f64;
+}

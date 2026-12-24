@@ -28,16 +28,23 @@ fn buildLayer(data: *u8, i: usize) -> unit {
         read batch -> preview
     );
 }
-fn collectInstances(plan: mut FramePlan, layer: mut Canvas) -> unit {
+fn collectInstances(plan: mut FramePlan, layer: mut Canvas) -> bool {
     var i: usize = 0usize;
     while i < layer.instances {
         var item: mut Placement = mut layer.storage.placements[i];
         var j: usize = 0usize;
-        while j < plan.groupCount && plan.groups[j].mesh != item.mesh {
+        while j < plan.groupCount && plan.groups.base[j].mesh != item.mesh {
             j = j + 1usize;
         }
         if j == plan.groupCount {
-            plan.groups[j] = make MeshGroup {
+            if j == plan.groups.capacity {
+                let value(grown) = growTable!(MeshGroup)(mut plan.groups, 2usize * j + 1usize) else error(
+                    e
+                ) {
+                    return false;
+                }
+            }
+            plan.groups.base[j] = make MeshGroup {
                 mesh: item.mesh,
                 first: 0usize,
                 count: 0usize
@@ -45,10 +52,11 @@ fn collectInstances(plan: mut FramePlan, layer: mut Canvas) -> unit {
             plan.groupCount = j + 1usize;
         }
         item.groupIndex = j;
-        item.ordinal = plan.groups[j].count;
-        plan.groups[j].count = item.ordinal + 1usize;
+        item.ordinal = plan.groups.base[j].count;
+        plan.groups.base[j].count = item.ordinal + 1usize;
         i = i + 1usize;
     }
+    return true;
 }
 fn display(
     jobs: read Executor,
@@ -114,7 +122,9 @@ fn packFrame(lists: mut DrawLists, batch: read DrawBatch, count: usize) -> Resul
         if layer.storage.failed {
             return err!(bool, Failure)(failure("Draw layer allocation failed", 0i32));
         }
-        collectInstances(mut plan, mut layer);
+        if !collectInstances(mut plan, mut layer) {
+            return err!(bool, Failure)(failure("Allocate mesh groups", 0i32));
+        }
         if layer.particles {
             layer.storage.offset = plan.skyCount + plan.particleCount;
             plan.particleCount = plan.particleCount + layer.n;
@@ -122,8 +132,8 @@ fn packFrame(lists: mut DrawLists, batch: read DrawBatch, count: usize) -> Resul
         i = i + 1usize;
     }
     assignInstances(mut plan);
-    if plan.instances > instanceLimit {
-        return err!(bool, Failure)(failure("Instance capacity exceeded", 0i32));
+    if plan.instances > 4294967295usize {
+        return err!(bool, Failure)(failure("Vulkan instance index overflow", 0i32));
     }
     plan.vertices = plan.skyCount + plan.particleCount;
     i = 0usize;
@@ -135,7 +145,7 @@ fn packFrame(lists: mut DrawLists, batch: read DrawBatch, count: usize) -> Resul
         }
         i = i + 1usize;
     }
-    if plan.vertices > vertexCount {
+    if plan.vertices > 4294967295usize {
         return err!(bool, Failure)(failure("Vertex capacity exceeded", 0i32));
     }
     return ok!(bool, Failure)(true);
@@ -148,15 +158,15 @@ opaque;
 fn copyLayer(data: *u8, i: usize) -> unit {
     var batch: *Transfers = data as *Transfers;
     var layer: read Canvas = read batch -> lists -> storage.layers[i];
-    var out: *Transform = &batch -> output[vertexCount] as *Transform;
+    var out: *Transform = &batch -> output[batch -> lists -> plan.vertices] as *Transform;
     if i == 0usize && batch -> lists -> plan.terrainCount != 0usize {
-        var cameraPtr: *TerrainCamera = &out[instanceLimit] as *TerrainCamera;
+        var cameraPtr: *TerrainCamera = &out[batch -> lists -> plan.instances] as *TerrainCamera;
         cameraPtr[0usize] = batch -> lists -> plan.cameraData;
     }
     var j: usize = 0usize;
     while j < layer.instances {
         var item: read Placement = read layer.storage.placements[j];
-        out[batch -> lists -> plan.groups[item.groupIndex].first + item.ordinal] = item.transform;
+        out[batch -> lists -> plan.groups.base[item.groupIndex].first + item.ordinal] = item.transform;
         j = j + 1usize;
     }
     if layer.skyCount != 0usize {
@@ -174,10 +184,34 @@ fn copyLayer(data: *u8, i: usize) -> unit {
         );
     }
 }
-fn uploadFirst(jobs: read Executor, canvas: mut Upload, lists: read DrawLists) -> Result!(
-    bool,
-    Failure
-) {
+fn growUpload(dev: read Device, canvas: mut Upload, needed: u64) -> Result!(bool, Failure) {
+    var bytes: u64 = canvas.bytes;
+    while bytes < needed {
+        bytes = bytes * 2u64;
+    }
+    let value(larger) = newUpload(read dev, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) else error(
+        e
+    ) {
+        return err!(bool, Failure)(move e);
+    }
+    var ptr: *Upload = &canvas;
+    var old: Upload = move ptr[0usize];
+    ptr[0usize] = move larger;
+    drop old;
+    return ok!(bool, Failure)(true);
+}
+fn uploadFirst(
+    jobs: read Executor,
+    dev: read Device,
+    canvas: mut Upload,
+    lists: read DrawLists
+) -> Result!(bool, Failure) {
+    var needed: u64 = frameBytes(read lists.plan);
+    if needed > canvas.bytes {
+        let value(grown) = growUpload(read dev, mut canvas, needed) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+    }
     var batch: Transfers = make Transfers {
         lists: &lists,
         output: canvas.mapping.data as *Vertex
@@ -231,6 +265,21 @@ fn frameCycle(
     if next != frameReady {
         return ok!(u32, Failure)(next);
     }
+    frames.slots.useSecond = !frames.slots.useSecond;
+    var target: *FrameSlot = activeSlot(read frames.slots);
+    var wait: bool = frames.slots.filled;
+    var needed: u64 = frameBytes(read lists.plan);
+    if needed > target -> canvas.bytes {
+        if wait {
+            let value(retired) = retireGPU(read gfx, read target[0usize]) else error(e) {
+                return err!(u32, Failure)(move e);
+            }
+            wait = false;
+        }
+        let value(grown) = growUpload(read gfx.dev, mut target -> canvas, needed) else error(e) {
+            return err!(u32, Failure)(move e);
+        }
+    }
     let value(scope) = scope_open(read jobs.pool) else error(code) {
         return err!(u32, Failure)(failure("GPU scope", code as i32));
     }
@@ -239,7 +288,6 @@ fn frameCycle(
         return err!(u32, Failure)(failure("GPU admission", code as i32));
     }
 
-    frames.slots.useSecond = !frames.slots.useSecond;
     var slot: read FrameSlot = read activeSlot(read frames.slots)[0usize];
     var batch: Transfers = make Transfers {
         lists: &lists,
@@ -249,7 +297,7 @@ fn frameCycle(
     var status: usize = enqueueUploads(read ctx, read pair, mut batch);
     var finish: Event = scope_finish(mut scope);
     var gpu: Result!(bool, Failure) = ok!(bool, Failure)(false);
-    if frames.slots.filled {
+    if wait {
         gpu = retireGPU(read gfx, read slot);
     }
     frames.slots.filled = true;

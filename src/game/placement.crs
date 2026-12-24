@@ -9,7 +9,7 @@ record Pick {
 }
 fn snapMount(game: read Game, pick: Pick) -> Mount {
     var ed: read Editor = read game.ed;
-    var p: read Part = read game.w.parts[pick.part as usize];
+    var p: read Part = atRead!(Part)(read game.w.parts, pick.part as usize);
     var delta: Vec = sub(pick.spot, p.pos);
     var angle: f64 = atan2_64(delta.z, delta.x);
     if onBranch(read game.plan, pick.row) {
@@ -36,10 +36,10 @@ fn snapMount(game: read Game, pick: Pick) -> Mount {
 }
 fn appendRow(plan: mut Design, k: PartKey) -> unit {
     var row: i32 = plan.n;
-    var empty: Schedule = blankSchedule();
-    plan.schedule.rows[row as usize] = empty.rows[0usize];
-    plan.items[row as usize] = k;
-    plan.mounts[row as usize] = socket(0i32);
+    planSpace(mut plan, row as usize + 1usize);
+    resetRow(mut plan.schedule, row as usize);
+    putValue!(PartKey)(mut plan.items, row as usize, k);
+    putValue!(Mount)(mut plan.mounts, row as usize, socket(0i32));
     plan.n = plan.n + 1i32;
 }
 fn mountCount(game: read Game, parent: i32) -> i32 {
@@ -66,7 +66,7 @@ fn placeAxial(
     if target < 0i32 {
         target = stackEnd(read plan, 0i32, row);
     }
-    var k: i32 = plan.items[target as usize].features;
+    var k: i32 = tableValue!(PartKey)(read plan.items, target as usize).features;
     if !sideJoint(k) && !axial(k) {
         return err!(i32, Label)(caption("PICK A STACK SOCKET"));
     }
@@ -76,7 +76,7 @@ fn placeAxial(
             return err!(i32, Label)(caption("BOTTOM SOCKET OCCUPIED"));
         }
         m.level = topLevel;
-    } else if upperMount(plan.mounts[target as usize]) {
+    } else if upperMount(tableValue!(Mount)(read plan.mounts, target as usize)) {
         return err!(i32, Label)(caption("PICK THE TOP SOCKET"));
     }
     var child: i32 = socketOccupant(read plan, target, above);
@@ -97,7 +97,7 @@ fn placeAxial(
 fn tankTop(plan: read Design, row: i32) -> i32 {
     var next: i32 = socketOccupant(read plan, row, true);
     while next >= 0i32 {
-        if !reservoir(plan.items[next as usize].features) {
+        if !reservoir(tableValue!(PartKey)(read plan.items, next as usize).features) {
             return -1i32;
         }
         row = next;
@@ -129,15 +129,15 @@ fn attachNose(plan: mut Design, entry: PartKey, selected: i32, parent: i32, turn
     }
     var m: Mount = socket(parent);
     if selected > 0i32 {
-        turn = turn + plan.mounts[selected as usize].slot;
+        turn = turn + tableValue!(Mount)(read plan.mounts, selected as usize).slot;
     }
     m.slot = turn % mountSlots;
     return attach(mut plan, entry, selected, m);
 }
 fn propose(game: read Game, pick: Pick, plan: mut Design) -> Result!(i32, Label) {
     var ed: read Editor = read game.ed;
-    if ed.selected <= 0i32 && plan.n == maxParts {
-        return err!(i32, Label)(caption("48 PART LIMIT"));
+    if ed.selected <= 0i32 && plan.n == 2147483647i32 {
+        return err!(i32, Label)(caption("PART INDEX OVERFLOW"));
     }
     var entry: PartKey = partKey(read game.catalog, ed.tool);
     var target: i32 = pick.row;
@@ -172,10 +172,12 @@ fn mountAt(
         return attachNose(mut plan, entry, row, target, game.ed.twist);
     }
     var wall: bool = pick.face == faceWall && directMount(entry.features) && target > 0i32 && cylindrical(
-        plan.items[target as usize].features
+        tableValue!(PartKey)(read plan.items, target as usize).features
     );
     if wall || radial(entry.features) || (entry.features == recovery && target > 0i32) {
-        if target <= 0i32 || !cylindrical(plan.items[target as usize].features) {
+        if target <= 0i32 || !cylindrical(
+            tableValue!(PartKey)(read plan.items, target as usize).features
+        ) {
             return err!(i32, Label)(caption("PICK A CYLINDER"));
         }
         var m: Mount = snapMount(read game, pick);
@@ -197,7 +199,7 @@ fn socket(parent: i32) -> Mount {
     };
 }
 fn placeGroup(game: mut Game, pick: Pick) -> unit {
-    var plan: Design = game.plan;
+    var plan: Design = copyDesign(read game.plan);
     let value(row) = propose(read game, pick, mut plan) else error(e) {
         game.notice = e;
         return;
@@ -206,20 +208,19 @@ fn placeGroup(game: mut Game, pick: Pick) -> unit {
 }
 
 fn previewPlacement(game: read Game, pick: Pick, candidate: mut World) -> Result!(i32, Label) {
-    var plan: Design = game.plan;
+    var plan: Design = copyDesign(read game.plan);
     let value(row) = propose(read game, pick, mut plan) else error(e) {
         return err!(i32, Label)(move e);
     }
-    if !fitsVehicle(read plan) {
-        return err!(i32, Label)(caption("48 PART LIMIT"));
+    let value(built) = buildVehicle(mut candidate, read plan, read game.catalog) else error(e) {
+        return err!(i32, Label)(move e);
     }
-    assemble(mut candidate, read plan, read game.catalog);
     return ok!(i32, Label)(row);
 }
 fn setMount(plan: mut Design, row: usize, m: Mount) -> unit {
-    var before: Mount = plan.mounts[row];
+    var before: Mount = tableValue!(Mount)(read plan.mounts, row);
     var old: i32 = rowCopies(read plan, row);
-    plan.mounts[row] = m;
+    putValue!(Mount)(mut plan.mounts, row, m);
     if !plan.schedule.custom || !fitsVehicle(read plan) {
         return;
     }
@@ -231,12 +232,13 @@ fn setMount(plan: mut Design, row: usize, m: Mount) -> unit {
     if before.parent == m.parent && m.parent > 0i32 {
         parents = rowCopies(read plan, m.parent as usize);
     }
+    var prior: Schedule = copySchedule(read plan.schedule);
     var i: usize = row;
     while i < plan.n as usize {
         if below(read plan, i as i32, row as i32) {
             var n: usize = actionCount(read plan, i);
             var stride: usize = n / count as usize;
-            var prior: StageRow = plan.schedule.rows[i];
+
             var slot: usize = 0usize;
             while slot < n {
                 var member: i32 = (slot / stride) as i32;
@@ -246,7 +248,12 @@ fn setMount(plan: mut Design, row: usize, m: Mount) -> unit {
                     localIndex = 0i32;
                 }
                 var source: usize = (parent * (old / parents) + localIndex) as usize;
-                plan.schedule.rows[i].groups[slot] = prior.groups[source * stride + slot % stride];
+                setGroup(
+                    mut plan.schedule,
+                    i,
+                    slot,
+                    groupAt(read prior, i, source * stride + slot % stride)
+                );
                 slot = slot + 1usize;
             }
         }

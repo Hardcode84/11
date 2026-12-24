@@ -203,10 +203,13 @@ Press **/** to select 1×. If the vehicle is upright and the engine still has fu
 
 ## Assemble a vehicle
 
-Start at the crew pod. The vehicle can have up to 48 parts. Each copy
+Start at the crew pod. Each copy
 in a symmetry group counts as one part. The counter above the vehicle
 list shows the total. If the list has more than 16 rows, turn the mouse
 wheel over it to see the other rows.
+
+Large vehicles use more memory. If the computer cannot complete all
+physics steps at the selected speed, the game slows the simulation.
 You can put a separator below the pod or below an unpowered payload.
 Read the amber warnings before you press **Enter**. You can take a
 vehicle to the pad with an empty side decoupler, a part below an engine,
