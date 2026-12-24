@@ -16,6 +16,29 @@ record ContactGroup {
     start: [usize; 49];
     pairs: [SupportPair; 1128];
 }
+fn contactPair(
+    a: read Body,
+    b: read Body,
+    i: usize,
+    k: usize,
+    at: Vec,
+    axis: Vec,
+    bias: f64
+) -> SupportPair {
+    return make SupportPair {
+        first: i,
+        second: k,
+        armA: local(read a.pose, sub(at, a.pos)),
+        armB: local(read b.pose, sub(at, b.pos)),
+        axisA: local(read a.pose, mul(axis, -1f64)),
+        axisB: local(read b.pose, axis),
+        mass: 1f64 / (
+            contactInverseMass(read a, at, axis) + contactInverseMass(read b, at, axis)
+        ),
+        push: 0f64,
+        bias: bias
+    };
+}
 fn joinContact(
     w: read World,
     plan: mut TickPlan,
@@ -48,23 +71,15 @@ fn joinContact(
         }
         return;
     }
-    group.pairs[group.count] = make SupportPair {
-        first: i,
-        second: k,
-        armA: local(read a.pose, sub(at, a.pos)),
-        armB: local(read b.pose, sub(at, b.pos)),
-        axisA: local(read a.pose, mul(gap.axis, -1f64)),
-        axisB: local(read b.pose, gap.axis),
-        mass: 1f64 / (
-            contactInverseMass(read a, at, gap.axis) + contactInverseMass(
-                read b,
-                at,
-                gap.axis
-            )
-        ),
-        push: 0f64,
-        bias: greater64(0f64, -0.15f64 * (gap.meters + supportSkin))
-    };
+    group.pairs[group.count] = contactPair(
+        read a,
+        read b,
+        i,
+        k,
+        at,
+        gap.axis,
+        greater64(0f64, -0.15f64 * (gap.meters + supportSkin))
+    );
     group.count = group.count + 1usize;
     plan.paired[i] = plan.paired[i] | (1u64 << k as u64);
 }
@@ -157,17 +172,21 @@ fn alignSupports(w: read World, plan: mut TickPlan, g: mut ContactGroup) -> unit
         i = i + 1usize;
     }
 }
-fn solveSupportPair(w: read World, g: mut ContactGroup, index: usize) -> f64 {
-    var pair: SupportPair = g.pairs[index];
-    var i: usize = w.parts[pair.first].body as usize;
-    var k: usize = w.parts[pair.second].body as usize;
-    var speedA: f64 = inner(atFoot(read g.motion[i], pair.armA), pair.axisA);
-    var speedB: f64 = inner(atFoot(read g.motion[k], pair.armB), pair.axisB);
+fn pairIncrement(pair: mut SupportPair, a: read Twist, b: read Twist) -> f64 {
+    var speedA: f64 = inner(atFoot(read a, pair.armA), pair.axisA);
+    var speedB: f64 = inner(atFoot(read b, pair.armB), pair.axisB);
     var j: f64 = (pair.bias - speedA - speedB) * pair.mass;
     if j < -pair.push {
         j = -pair.push;
     }
-    g.pairs[index].push = pair.push + j;
+    pair.push = pair.push + j;
+    return j;
+}
+fn solveSupportPair(w: read World, g: mut ContactGroup, index: usize) -> f64 {
+    var pair: mut SupportPair = mut g.pairs[index];
+    var i: usize = w.parts[pair.first].body as usize;
+    var k: usize = w.parts[pair.second].body as usize;
+    var j: f64 = pairIncrement(mut pair, read g.motion[i], read g.motion[k]);
     applyPush(
         mut g.motion[i],
         read w.bodies[i],
@@ -206,16 +225,13 @@ fn groupSweep(w: read World, g: mut ContactGroup, mask: u64) -> f64 {
             i = i + 1usize;
             continue;
         }
-        var k: usize = g.start[i];
-        while k < g.start[i + 1usize] {
-            errorSum = errorSum + solveFoot(
-                mut g.motion[i],
-                read w.bodies[i],
-                g.feet.points[k].axis,
-                mut g.feet.points[k]
-            );
-            k = k + 1usize;
-        }
+        errorSum = errorSum + sweepFeet(
+            read w.bodies[i],
+            mut g.motion[i],
+            mut g.feet,
+            g.start[i],
+            g.start[i + 1usize]
+        );
         i = i + 1usize;
     }
     return errorSum;

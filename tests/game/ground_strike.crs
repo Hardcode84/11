@@ -1,0 +1,170 @@
+// Motor and side decoupler at the first contact in tick 25,777 of the six-booster recovery.
+fn pinchedDecoupler(w: mut World, dt: f64) -> Strike {
+    var i: usize = 1usize;
+    while i < w.n as usize && !isBooster(w.parts[i].features) {
+        i = i + 1usize;
+    }
+    expect(
+        i < w.n as usize && w.parts[i].parent >= 0i32,
+        "Use a motor with its own side decoupler"
+    );
+    var mount: usize = w.parts[i].parent as usize;
+    expect(
+        sideJoint(w.parts[mount].features),
+        "Detach the side decoupler with the motor"
+    );
+    w.parts[i].fuel = 0f64;
+    w.parts[i].mass = w.parts[i].dryMass;
+    w.parts[i].fail = true;
+    w.parts[mount].fail = true;
+    release(mut w, false);
+    w.phase = flying;
+    var a: mut Body = mut w.bodies[1usize];
+    a.pos = vec(149886.0947084655f64, 48290.99326306676f64, 87879.04785274841f64);
+    a.pose = axes(
+        vec(0.848345494971f64, 0.341147144149f64, 0.404880904960f64),
+        vec(-0.524956230408f64, 0.442651672552f64, 0.726966610610f64),
+        vec(0.068781373337f64, -0.829263602738f64, 0.554608871058f64)
+    );
+    a.vel = vec(1.169322891943f64, -3.378815687185f64, 0.367570860239f64);
+    a.spin = vec(1.345359881111f64, -10.406335340065f64, 0.355053098085f64);
+    var b: mut Body = mut w.bodies[2usize];
+    b.pos = vec(149886.0730114554f64, 48292.176168829545f64, 87879.69258042343f64);
+    b.pose = axes(
+        vec(0.040038518012f64, 0.680877838470f64, -0.731301775025f64),
+        vec(-0.527259064439f64, 0.636093736134f64, 0.563367231757f64),
+        vec(0.848760741341f64, 0.363029100667f64, 0.384467262621f64)
+    );
+    b.vel = vec(-0.462671749876f64, -2.471788987747f64, -0.383001929491f64);
+    b.spin = vec(0.467980072502f64, -1.119526457104f64, 0.552829089490f64);
+    var plan: TickPlan = beginStep(read w, dt);
+    var contact: Strike = clearInterval(dt);
+    var gap: Gap = contactAt(
+        read w,
+        shapeMotion(read w, read plan, mount),
+        shapeMotion(read w, read plan, i),
+        0f64,
+        mut contact
+    );
+    expect(contact.hit, "Start with the motor against the decoupler");
+    return contact;
+}
+fn checkDescendingPair(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    dt: f64
+) -> unit {
+    var up: Vec = normal(w.bodies[1usize].pos);
+    var i: usize = 1usize;
+    while i <= 2usize {
+        w.bodies[i].pos = add(w.bodies[i].pos, mul(up, supportSkin * 0.5f64));
+        w.bodies[i].vel = sub(w.bodies[i].vel, mul(up, 12f64));
+        var c: Contact = ground(read land, mut maps.blocks[i], read w, i as i32);
+        expect(
+            c.gap > strikeSkin as f32 && c.gap < supportSkin as f32,
+            "Start the falling pair just above the ground"
+        );
+        i = i + 1usize;
+    }
+    var origin: Vec = w.bodies[1usize].pos;
+    var before: Budget = pairBudget(read w, origin, zero());
+    var plan: TickPlan = beginStep(read w, dt);
+    let value(finished) = stepBodies(read land, mut maps, read jobs, mut w, mut plan) else error(
+        e
+    ) {
+        trap;
+    }
+    var after: Budget = pairBudget(read w, origin, zero());
+    expect(
+        !finished && w.collision.count == 1u64 && w.collision.time < 1e-8f64 && mag(
+            sub(after.linear, before.linear)
+        ) < 1e-6f64,
+        "Keep the falling pair in free flight until touchdown"
+    );
+}
+fn checkImpulseBalance(part: read Part) -> unit {
+    expect(
+        mag(part.residual) < 1e-7f64 && mag(part.moment) < 1e-7f64,
+        "Balance both ground and collision impulses and moments"
+    );
+}
+fn checkPinch(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var dt: f64 = 1f64 / tickRate as f64;
+    var contact: Strike = pinchedDecoupler(mut game.w, dt);
+    var land: read Atlas = planetData(read game.planet.atlas);
+    var maps: mut GroundMaps = groundMaps(mut game.planet.maps);
+    var falling: World = game.w;
+    checkDescendingPair(read land, mut maps, read jobs, mut falling, dt);
+    var before: Budget = pairBudget(read game.w, game.w.bodies[1usize].pos, zero());
+    var plan: TickPlan = beginStep(read game.w, dt);
+    let value(firstFinished) = stepBodies(
+        read land,
+        mut maps,
+        read jobs,
+        mut game.w,
+        mut plan
+    ) else error(e) {
+        trap;
+    }
+    var hit: ImpactReport = game.w.collision;
+    report("Coupled impulse", hit.impulse as f32, 5i32);
+    var after: Budget = pairBudget(read game.w, game.w.bodies[1usize].pos, zero());
+    expect(
+        !firstFinished && hit.count == 1u64 && hit.time < 1e-8f64 && near(
+            hit.speed,
+            2.16108f64,
+            0.001f64
+        ),
+        "Resolve the recorded debris contact at the start of the step"
+    );
+    var closing: f64 = approachSpeed(
+        read game.w.bodies[1usize],
+        read game.w.bodies[2usize],
+        contact.position,
+        contact.axis
+    );
+    expect(
+        near(closing, -rebound * hit.speed, 0.001f64),
+        "Use the initial closing speed for restitution"
+    );
+    expect(
+        hit.first == contact.first && hit.second == contact.second && near(
+            hit.impulse,
+            633.19f64,
+            1f64
+        ),
+        "Report the total motor impulse"
+    );
+    checkImpulseBalance(read game.w.parts[hit.first]);
+    checkImpulseBalance(read game.w.parts[hit.second]);
+    expect(
+        after.energy < before.energy && game.w.event == evDebris && !game.w.crashed,
+        "Dissipate energy in the debris collision"
+    );
+    var n: usize = 1usize;
+    while true {
+        let value(finished) = stepBodies(
+            read land,
+            mut maps,
+            read jobs,
+            mut game.w,
+            mut plan
+        ) else error(e) {
+            trap;
+        }
+        n = n + 1usize;
+        if finished {
+            break;
+        }
+        expect(n < 32usize, "Bound the number of steps for trapped debris");
+    }
+    report("Trapped debris steps", n as f32, 0i32);
+    report("Trapped debris impacts", game.w.collision.count as f32, 0i32);
+    expect(
+        game.w.collision.count == 1u64 && !game.w.crashed,
+        "Resolve the ground and the motor in one collision event"
+    );
+}

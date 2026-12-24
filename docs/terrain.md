@@ -119,4 +119,19 @@ For the second comparison, start with independent support groups. Run the same s
 
 Both runs reached the same reported periapsis and inclination. All recovered debris came to rest. In both runs the same three mounts failed under axial load at ticks 24,550, 24,811 and 24,872. Only the first run had a fourth failure. At tick 25,707, the calculated shear load on part 18 reached 50.18 times its limit at a body speed of 0.80 m/s. The first run ended with 12 bodies and the second with 11.
 
-A separate test used a saved state from an intermediate build. Two parts hit each other 74 times at the same instant during ground contact. The solver took 235 steps. With the terrain blocks in the cache, the median time for that tick was 29.76 ms. The repeated impulses still exceed the time available at 60 Hz.
+### Debris impact during ground contact
+
+At tick 25,777 of a flight from an intermediate build, a 430 kg motor struck a 20 kg side decoupler against the ground. Each ground reaction pushed the decoupler back into the motor. The clock stayed at 1.238328 ms from the start of the tick for 74 collisions.
+
+Start both builds from the same saved state. Record the first run. Then record the median of three runs with the terrain blocks in the cache.
+
+| Measurement at tick 25,777 | Separate solutions | Combined solution |
+| --- | ---: | ---: |
+| Collision events | 74 | 1 |
+| Calls to `stepBodies` | 235 | 89 |
+| First run | 36.97 ms | 12.05 ms |
+| Median with cached terrain | 30.05 ms | 6.25 ms |
+
+The [ground impact test](../tests/game/ground_strike.crs) uses the positions and velocities at the first contact. Check the total impulse, the separation speed and the balance of impulses and moments on each part. Repeat with both parts above the surface and an additional downward speed of 12 m/s. Check that the collision conserves linear momentum before touchdown.
+
+At tick 24,550, the high speed strike on the terrain required 62 steps in both builds. With the terrain blocks in the cache, this tick took 19.33 ms and 19.80 ms respectively. There was no collision between bodies in this tick.

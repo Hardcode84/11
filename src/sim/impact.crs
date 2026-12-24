@@ -13,18 +13,97 @@ fn contactInverseMass(b: read Body, at: Vec, n: Vec) -> f64 {
     var lever: Vec = local(read b.pose, wedge(sub(at, b.pos), n));
     return 1f64 / b.mass + inner(lever, global(read b.inv, lever));
 }
-fn strikePart(w: mut World, index: usize, at: Vec, j: Vec) -> bool {
-    var id: usize = w.parts[index].body as usize;
-    var b: read Body = read w.bodies[id];
-    var push: Vec = local(read b.pose, j);
-    var joint: Vec = add(b.center, local(read b.pose, sub(at, b.pos)));
-    var broken: bool = impactLoads(mut w, index, joint, push);
-    impulse(mut w.bodies[id], joint, push);
-    wakeBody(mut w.bodies[id]);
-    w.bodies[id].track.mode = localMotion;
-    return broken;
+fn strikeFeet(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: read World,
+    id: i32,
+    patch: mut SurfacePatch
+) -> unit {
+    var b: read Body = read w.bodies[id as usize];
+    if !nearSurface(read land, read b, 0f64) {
+        return;
+    }
+    var hit: Contact = ground(read land, mut maps.blocks[id as usize], read w, id);
+    if hit.gap <= supportSkin as f32 && contactSpeed(read b, read hit) >= -impactSpeed {
+        collectFeet(
+            read land,
+            mut maps.blocks[id as usize],
+            read w,
+            id,
+            mut patch,
+            true
+        );
+    }
 }
-fn resolveStrike(w: mut World, hit: Strike, time: f64) -> bool {
+fn solveStrike(
+    a: read Body,
+    b: read Body,
+    pair: mut SupportPair,
+    patch: mut SurfacePatch,
+    split: usize
+) -> unit {
+    var x: Twist = make Twist {
+        linear: local(read a.pose, a.vel),
+        angular: a.spin
+    };
+    var y: Twist = make Twist {
+        linear: local(read b.pose, b.vel),
+        angular: b.spin
+    };
+    var pass: usize = 0usize;
+    var count: usize = patch.count;
+    while pass < 512usize {
+        var j: f64 = pairIncrement(mut pair, read x, read y);
+        applyPush(mut x, read a, pair.armA, mul(pair.axisA, j));
+        applyPush(mut y, read b, pair.armB, mul(pair.axisB, j));
+        var change: f64 = sq(j) + sweepFeet(read a, mut x, mut patch, 0usize, split);
+        change = change + sweepFeet(read b, mut y, mut patch, split, count);
+        if change < 1e-14f64 {
+            break;
+        }
+        pass = pass + 1usize;
+    }
+}
+fn strikePart(
+    w: mut World,
+    index: usize,
+    arm: Vec,
+    push: Vec,
+    patch: read SurfacePatch,
+    first: usize,
+    end: usize
+) -> bool {
+    var id: i32 = w.parts[index].body;
+    var total: Vec = push;
+    var torque: Vec = wedge(arm, push);
+    var i: usize = first;
+    while i < end {
+        var f: read Footprint = read patch.points[i];
+        var force: Vec = surfacePush(read f);
+        total = add(total, force);
+        torque = add(torque, add(wedge(f.arm, force), f.roll));
+        i = i + 1usize;
+    }
+    var dv: Vec = mul(total, 1f64 / w.bodies[id as usize].mass);
+    var dw: Vec = global(read w.bodies[id as usize].inv, torque);
+    impulseResiduals(mut w, id, dv, dw);
+    subtractImpulse(mut w.parts[index], push, wedge(arm, push));
+    subtractFeet(mut w, read patch, first, end);
+    var body: mut Body = mut w.bodies[id as usize];
+    body.vel = add(body.vel, global(read body.pose, dv));
+    body.spin = add(body.spin, dw);
+    wakeBody(mut body);
+    body.track.mode = localMotion;
+    return mountReactions(mut w, id, true);
+}
+fn resolveStrike(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: mut World,
+    hit: Strike,
+    time: f64
+) -> bool {
     var i: i32 = w.parts[hit.first].body;
     var k: i32 = w.parts[hit.second].body;
     var a: read Body = read w.bodies[i as usize];
@@ -33,15 +112,42 @@ fn resolveStrike(w: mut World, hit: Strike, time: f64) -> bool {
     if vn <= 0f64 {
         return false;
     }
-    var denom: f64 = contactInverseMass(read a, hit.position, hit.axis) + contactInverseMass(
+    var pair: SupportPair = contactPair(
+        read a,
         read b,
+        hit.first,
+        hit.second,
         hit.position,
-        hit.axis
+        hit.axis,
+        rebound * vn
     );
-    var magnitude: f64 = (1f64 + rebound) * vn / denom;
-    var push: Vec = mul(hit.axis, magnitude);
-    var brokenA: bool = strikePart(mut w, hit.first, hit.position, mul(push, -1f64));
-    var brokenB: bool = strikePart(mut w, hit.second, hit.position, push);
+    var patch: SurfacePatch = blankPatch();
+    strikeFeet(read land, mut maps, read w, i, mut patch);
+    var split: usize = patch.count;
+    strikeFeet(read land, mut maps, read w, k, mut patch);
+    if patch.count > 0usize {
+        solveStrike(read a, read b, mut pair, mut patch, split);
+    } else {
+        pair.push = (1f64 + rebound) * vn * pair.mass;
+    }
+    var brokenA: bool = strikePart(
+        mut w,
+        hit.first,
+        pair.armA,
+        mul(pair.axisA, pair.push),
+        read patch,
+        0usize,
+        split
+    );
+    var brokenB: bool = strikePart(
+        mut w,
+        hit.second,
+        pair.armB,
+        mul(pair.axisB, pair.push),
+        read patch,
+        split,
+        patch.count
+    );
     w.watch.through = 0u64;
     w.collision = make ImpactReport {
         count: w.collision.count + 1u64,
@@ -49,7 +155,7 @@ fn resolveStrike(w: mut World, hit: Strike, time: f64) -> bool {
         second: hit.second,
         time: time,
         speed: vn,
-        impulse: magnitude
+        impulse: pair.push
     };
     if !w.crashed {
         w.event = evDebris;

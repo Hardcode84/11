@@ -663,9 +663,11 @@ During flight, check parts on different bodies. Include a released part immediat
 
 Limit the [search interval](../src/sim/sweep.crs) to the next change of motion. Reject pairs whose bounding spheres stay apart. For each remaining pair, test the face normals and the cross products of the edges. If a plane keeps the shapes apart for the full interval, skip that interval. Also test a plane that turns with the first body. If necessary, divide the interval and check the first half first. Use a contact tolerance of 1 µm and a minimum closing speed of 1 µm/s.
 
-Search pairs in parallel. Select the earliest hit. Use part order for equal times. Advance the two bodies to contact. Keep each other body on its own step until its next event. Apply [opposite impulses](../src/sim/impact.crs) at the same point along the contact normal. Use a coefficient of restitution of 0.2 and zero friction.
+Search pairs in parallel. Select the earliest hit. Use part order for equal times. Advance the two bodies to contact. Keep each other body on its own step until its next event. Apply [opposite impulses](../src/sim/impact.crs) at the same point along the contact normal. Set the target separation speed to 0.2 times the initial closing speed. Use zero friction between the two parts.
 
-Calculate the [mount reactions](../src/sim/loads.crs) from the changes in linear and angular momentum. Open all mounts that exceed their [impact limits](parts.md#mount-limits) in the same event. Keep the position and velocity of each part at release. Check the remainder of the step again. Replace the affected orbits and the close approach prediction.
+If either body has rigid ground support, solve the impact and the ground reactions together. Include ground friction and rolling resistance. Use the same target separation speed for all passes. Stop when the impulses stabilize or after 512 passes. Report one collision with the total impulse between the two parts. Calculate suspension forces only during steps that advance time.
+
+Sum the contact impulses and their moments on each body. Calculate the [mount reactions](../src/sim/loads.crs) once for each body from the changes in linear and angular momentum and the impulses on each part. Open all mounts that exceed their [impact limits](parts.md#mount-limits) in the same event. Keep the position and velocity of each part at release. Check the remainder of the step again. Replace the affected orbits and the close approach prediction.
 
 For the 6 km/s crossing, require both booster mounts to break within one tick. Repeat with a lateral offset of 15 m. Require both mounts to stay intact. Repeat both runs with the main engine on. Require equal position, velocity, attitude and spin of the main vehicle in the two runs.
 
