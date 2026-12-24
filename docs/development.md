@@ -51,6 +51,22 @@ Run `make check-layers` to check the source dependencies. The compiler checks fo
 3. Check the game and the simulation with the same exclusions.
 4. Check the graphics and storage code without the views, key bindings or application loop.
 
+## Game screens
+
+`Game.screen` identifies the active screen. Define screen transitions in [screens.crs](../src/game/screens.crs). Map keys and clicks to commands in [menus.crs](../src/input/menus.crs). Keep window operations, camera changes and file operations in the application layer.
+
+| Screen | Transition or effect |
+| --- | --- |
+| Main menu | Open vehicle assembly or resume the suspended flight view. |
+| Options | Return to the main menu, vehicle assembly or the pause menu. Keep the suspended view. |
+| Vehicle assembly | Accept design changes. Enter flight only if the vehicle passes the launch checks. |
+| Script picker | Keep the vehicle in view. Send input to the picker. |
+| Script editor | Return to the picker with the same selection and draft. |
+| Flight and map | Accept pilot commands and advance the simulation. |
+| Pause menu | Keep the flight or map in view. Stop the simulation and controller callbacks. |
+
+Use `activeFlight` to check if the simulation can advance. Use `visibleScene` to select the camera and draw the scene behind a menu. The [screen tests](../tests/game/screens.crs) check input, draw requests, the mission clock and the return paths.
+
 ## Task execution
 
 The application starts one Crust task pool. The pool width is the number of logical CPUs, up to eight. This count includes the host. At width eight, seven worker threads can take tasks from the host queue. Use `--single-worker` as the first argument to run all tasks on the host.
@@ -96,7 +112,7 @@ Run `make test` without a display. It runs the flight checks with the default po
 
 The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
-Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test installs four boosters in the bay, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
+Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. Run `make bundle` to make the binary package in `build/`.
 
 ### Rebuild the shaders
 

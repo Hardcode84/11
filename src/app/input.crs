@@ -14,28 +14,79 @@ fn handleKey(
     h: read InputState,
     key: i32
 ) -> unit {
-    var cmd: Command = keyboard(read game, read h, key);
+    var cmd: Command = keyboard(read game, read view, read h, key);
     handleCommand(read jobs, mut game, mut view, cmd);
 }
 fn handleCommand(jobs: read Executor, game: mut Game, view: mut ViewState, cmd: Command) -> unit {
+    if game.screen.kind == inOptions && optionsCommand(mut view, cmd) {
+        return;
+    }
     if cmd.kind == cmdAction {
         var action: u32 = cmd.action;
         if action == actNone {
             return;
         }
-        if action == actSave || action == actLoad {
-            storeVehicle(read jobs, mut game, action == actSave);
+        if action == actMenuPrevious || action == actMenuNext {
+            menuStep(mut view, game.screen.kind, action);
             return;
         }
-        if action == actNew || action == actPreset {
-            view.pan = 0f32;
-            view.bayZoom = 1f32;
-        }
-        if action == actRetry || (action == actGoToPad && game.launch.ok) {
-            padView(mut view);
+        if game.screen.kind == inAssembly {
+            if action == actSave || action == actLoad {
+                storeVehicle(read jobs, mut game, action == actSave);
+                return;
+            }
+            if action == actNew || action == actPreset {
+                view.pan = 0f32;
+                view.bayZoom = 1f32;
+            }
         }
     }
+    dispatchView(read jobs, mut game, mut view, cmd);
+}
+fn dispatchView(jobs: read Executor, game: mut Game, view: mut ViewState, cmd: Command) -> unit {
+    var previous: i32 = game.screen.kind;
     dispatch(read jobs, mut game, cmd);
+    if previous != game.screen.kind {
+        enterView(mut view, game.screen.kind);
+    }
+    if game.screen.kind == inFlight && cmd.kind == cmdAction && (
+        cmd.action == actRetry || (cmd.action == actGoToPad && previous == inAssembly)
+    ) {
+        padView(mut view);
+    }
+}
+fn menuStep(view: mut ViewState, page: i32, action: u32) -> unit {
+    var direction: i32 = 1i32;
+    if action == actMenuPrevious {
+        direction = -1i32;
+    }
+    if page == inOptions {
+        moveGpuCursor(
+            view.graphics.cursor + direction,
+            mut view.graphics,
+            view.gpus.list.count
+        );
+    } else {
+        var count: i32 = menuSize(page);
+        view.menuCursor = (view.menuCursor + direction + count) % count;
+    }
+}
+fn enterView(view: mut ViewState, page: i32) -> unit {
+    view.menuCursor = 0i32;
+    if page == inOptions {
+        view.graphics = initialOptions();
+        moveGpuCursor(view.gpus.preferred, mut view.graphics, view.gpus.list.count);
+    }
+}
+fn screenMotion(game: mut Game, view: mut ViewState, h: mut InputState) -> unit {
+    h.details = held(keyTab);
+    if game.screen.kind == inMain {
+        clearMotion(mut h);
+    } else if game.screen.kind == inOptions {
+        graphicsMotion(mut view.graphics, view.gpus.list.count, mut h);
+    } else {
+        panelMotion(mut game, mut h);
+    }
 }
 fn pump(
     jobs: read Executor,
@@ -45,7 +96,7 @@ fn pump(
     game: mut Game
 ) -> Result!(bool, Failure) {
     while true {
-        var editing: bool = sourceOpen(read game.picker.source);
+        var editing: bool = game.screen.kind == inSource;
         var event: InputEvent = poll(mut h, mut game.picker.source);
         if editing {
             if event.kind == quitEvent && sourceCanClose(mut game.picker.source) {
@@ -63,12 +114,7 @@ fn pump(
             }
             continue;
         }
-        h.details = held(keyTab);
-        if view.graphics.open {
-            graphicsMotion(mut view.graphics, view.gpus.list.count, mut h);
-        } else {
-            panelMotion(mut game, mut h);
-        }
+        screenMotion(mut game, mut view, mut h);
         if event.kind == idleEvent {
             return ok!(bool, Failure)(true);
         }
@@ -88,7 +134,7 @@ fn pump(
         if !running {
             return ok!(bool, Failure)(false);
         }
-        if sourceOpen(read game.picker.source) {
+        if game.screen.kind == inSource {
             fitSource(mut game.picker.source, h.area);
             let value(started) = textMode(read win, true) else error(e) {
                 return err!(bool, Failure)(move e);
@@ -104,24 +150,14 @@ fn gameInput(
     game: mut Game,
     event: InputEvent
 ) -> Result!(bool, Failure) {
-    if game.mode == inAssembly && !game.picker.open && graphicsInput(mut view, read h, event) {
-        return ok!(bool, Failure)(true);
-    }
     if event.kind == clickEvent {
         handleClick(read jobs, mut game, mut view, read h);
-        return ok!(bool, Failure)(true);
+        return ok!(bool, Failure)(game.screen.kind != exiting);
     }
     if event.kind != keyEvent {
         trap;
     }
     var key: i32 = event.key;
-    if key == keyEscape && game.mode == inAssembly {
-        if editingBay(read game) {
-            dispatch(read jobs, mut game, press(actCancel));
-            return ok!(bool, Failure)(true);
-        }
-        return ok!(bool, Failure)(false);
-    }
     if key == keyFullscreen {
         let value(toggled) = toggleFullscreen(read win) else error(e) {
             return err!(bool, Failure)(move e);
@@ -129,25 +165,19 @@ fn gameInput(
     } else {
         handleKey(read jobs, mut game, mut view, read h, key);
     }
-    return ok!(bool, Failure)(true);
-}
-fn editingBay(game: read Game) -> bool {
-    return game.picker.open || game.ed.staging || game.ed.tool != 0i32 || game.ed.selected >= 0i32;
+    return ok!(bool, Failure)(game.screen.kind != exiting);
 }
 fn pickerMotion(picker: mut ScriptPicker, h: mut InputState) -> unit {
     if h.wheel != 0i32 {
         scrollScripts(mut picker, h.wheel);
     }
-    h.wheel = 0i32;
-    h.drag = 0f32;
-    h.lift = 0f32;
-    h.pan = 0f32;
+    clearMotion(mut h);
 }
 
 fn panelMotion(game: mut Game, h: mut InputState) -> unit {
-    if game.picker.open {
+    if game.screen.kind == inPicker {
         pickerMotion(mut game.picker, mut h);
-    } else if game.mode == inAssembly && h.wheel != 0i32 && inside(
+    } else if game.screen.kind == inAssembly && h.wheel != 0i32 && inside(
         read h,
         24f32 - h.area.extraX,
         88f32 - h.area.extraY,

@@ -1,0 +1,185 @@
+const inAssembly: i32 = 0i32;
+const inFlight: i32 = 1i32;
+const inOrbit: i32 = 2i32;
+const inMain: i32 = 3i32;
+const inOptions: i32 = 4i32;
+const inPause: i32 = 5i32;
+const inPicker: i32 = 6i32;
+const inSource: i32 = 7i32;
+const exiting: i32 = 8i32;
+
+record OptionsOrigin {
+    page: i32;
+    scene: i32;
+}
+record Screen {
+    kind: i32;
+    next: i32 when kind == inMain;
+    suspended: i32 when kind == inPause;
+    origin: OptionsOrigin when kind == inOptions;
+}
+fn mainMenu(next: i32) -> Screen {
+    return make Screen {
+        kind: inMain,
+        next: next
+    };
+}
+fn pauseMenu(scene: i32) -> Screen {
+    return make Screen {
+        kind: inPause,
+        suspended: scene
+    };
+}
+fn playScreen(scene: i32) -> Screen {
+    if scene == inAssembly {
+        return make Screen {
+            kind: inAssembly
+        };
+    }
+    if scene == inFlight {
+        return make Screen {
+            kind: inFlight
+        };
+    }
+    if scene == inOrbit {
+        return make Screen {
+            kind: inOrbit
+        };
+    }
+    trap;
+}
+fn optionsScreen(page: i32, scene: i32) -> Screen {
+    return make Screen {
+        kind: inOptions,
+        origin: make OptionsOrigin {
+            page: page,
+            scene: scene
+        }
+    };
+}
+fn leaveOptions(origin: OptionsOrigin) -> Screen {
+    if origin.page == inMain {
+        return mainMenu(origin.scene);
+    }
+    if origin.page == inPause {
+        return pauseMenu(origin.scene);
+    }
+    if origin.page == inAssembly {
+        return playScreen(inAssembly);
+    }
+    trap;
+}
+fn activeFlight(screen: Screen) -> bool {
+    return screen.kind == inFlight || screen.kind == inOrbit;
+}
+fn visibleScene(screen: Screen) -> i32 {
+    if screen.kind == inPause {
+        return screen.suspended;
+    }
+    if screen.kind == inPicker {
+        return inAssembly;
+    }
+    return screen.kind;
+}
+fn alternateView(scene: i32) -> i32 {
+    if scene == inOrbit {
+        return inFlight;
+    }
+    return inOrbit;
+}
+fn menuTransition(screen: Screen, action: u32) -> Screen {
+    if screen.kind == inMain {
+        if action == actContinue {
+            return playScreen(screen.next);
+        }
+        if action == actOptions {
+            return optionsScreen(inMain, screen.next);
+        }
+        if action == actQuit {
+            return make Screen {
+                kind: exiting
+            };
+        }
+    }
+    if screen.kind == inPause {
+        if action == actPause {
+            return playScreen(screen.suspended);
+        }
+        if action == actMap {
+            return pauseMenu(alternateView(screen.suspended));
+        }
+        if action == actOptions {
+            return optionsScreen(inPause, screen.suspended);
+        }
+        if action == actMainMenu {
+            return mainMenu(screen.suspended);
+        }
+    }
+    if screen.kind == inOptions {
+        if action == actCancel {
+            return leaveOptions(screen.origin);
+        }
+    }
+    return screen;
+}
+fn dispatch(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
+    var page: i32 = game.screen.kind;
+    if page == inAssembly || page == inPicker {
+        game.notice = caption("");
+        if page == inPicker {
+            pickerCommand(read jobs, mut game, cmd);
+        } else {
+            assemblyCommand(read jobs, mut game, cmd);
+        }
+        return;
+    }
+    if cmd.kind == cmdAction {
+        if activeFlight(game.screen) || page == inPause {
+            flightTransition(read jobs, mut game, cmd.action);
+        } else {
+            game.screen = menuTransition(game.screen, cmd.action);
+        }
+    } else if cmd.kind == cmdToggleScript && activeFlight(game.screen) && !game.w.crashed {
+        toggleScript(mut game, cmd.script);
+    }
+}
+fn assemblyCommand(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
+    if cmd.kind != cmdAction {
+        editVehicle(mut game, cmd);
+        return;
+    }
+    var action: u32 = cmd.action;
+    if action == actMainMenu {
+        game.screen = mainMenu(inAssembly);
+    } else if action == actOptions {
+        game.screen = optionsScreen(inAssembly, inAssembly);
+    } else if action == actGoToPad {
+        enterPad(read jobs, mut game);
+    } else if action == actGuidance {
+        openPicker(read jobs, mut game);
+    } else {
+        editAssembly(read jobs, mut game, action);
+    }
+}
+fn flightTransition(jobs: read Executor, game: mut Game, action: u32) -> unit {
+    if action == actReturnToBay || action == actRetry {
+        retireScripts(mut game);
+        game.screen = playScreen(inAssembly);
+        rebuild(mut game);
+        if action == actRetry {
+            startOnPad(read jobs, mut game);
+        } else {
+            reloadPrograms(read jobs, mut game.auto, read game.plan.scripts);
+        }
+    } else if game.screen.kind == inPause {
+        game.screen = menuTransition(game.screen, action);
+    } else if action == actPause {
+        game.screen = pauseMenu(game.screen.kind);
+        game.limited = false;
+        game.actual = 0f32;
+    } else if action == actMap {
+        game.screen = playScreen(alternateView(game.screen.kind));
+    } else {
+        flightAction(mut game, action);
+    }
+}

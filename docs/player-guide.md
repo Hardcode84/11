@@ -26,9 +26,19 @@ After you pull changes, run `git submodule update --init` before you build. This
 
 On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Version 1.22.0 generates the code but reports the `deprecated-since` and `frozen` attributes as unknown.
 
+### Use the menus
+
+Select an item with the mouse, or use **Up** and **Down** and press **Enter**.
+
+- On the main menu, select **Vehicle Assembly** to enter the vehicle assembly building (VAB). Select **Quit** or press **Q** to close the game.
+- In the VAB, select **Menu** to return to the main menu. The vehicle stays in the VAB.
+- In flight or on the map, press **Esc** to pause. You can move the camera and press **M** to change the view while the flight is paused.
+- Select **Main Menu** to suspend the flight. Select **Resume Flight** to continue from the same view. The game keeps the flight in memory until you quit or end the flight.
+- Select **Return to VAB** to end the flight and edit the vehicle. Select **Retry from Pad** to start the flight again.
+
 ### Select a GPU
 
-Open **Graphics** next to the frame rate in the assembly bay. **Active** shows the GPU in use. Click a GPU name to save it, or use the arrow keys and press **Enter**. Press **Esc** to close the list. Restart the game to apply the selection.
+Select **Options** or press **O** on the main menu, in the VAB or on the pause menu. **Active** shows the GPU in use. Click a GPU name to save it, or use the arrow keys and press **Enter**. Press **Esc** to return to the previous screen. Restart the game to apply the selection.
 
 **Automatic** gives priority to discrete GPUs, then integrated GPUs. It uses software rendering last. For devices of the same type, it uses the first compatible device in driver order. If the saved GPU is unavailable, the game gives a warning and uses automatic selection for that run.
 
@@ -53,7 +63,7 @@ Vulkan uses vertical synchronization (FIFO). The game limits the frame rate to t
 
 ## First flight
 
-1. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
+1. Select **Vehicle Assembly**. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
 2. Press **Enter** to move the vehicle to the pad. Drag with the right mouse button to look around the rocket.
 3. Press **Space** or click **Ignite**. Check that the mission clock starts and the altitude increases.
 4. Press **M** to see the map. Press **.** three times for 10× time acceleration.
@@ -194,7 +204,7 @@ Side tanks supply the liquid engine in their section. The engine first takes equ
 | Delete or the X that appears when you point at a row | Remove the part or group. The editor also removes all groups attached to that part. |
 | Backspace | Remove the last row |
 | Ctrl+Z or U | Undo an edit |
-| Esc | Cancel placement or clear the selection. With no selection, exit. |
+| Esc | Cancel placement, clear the selection or close the stage list. When no tool or selection is active, return to the main menu. |
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
 | [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
 | C or R | Start a new vehicle or restore the rocket preset |
