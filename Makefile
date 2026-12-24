@@ -28,7 +28,11 @@ crust-toolchain: | build
 bootstrap: | crust-toolchain
 	$(MAKE) -C crust build/libcrust0_host.a
 	@test -f SDL/CMakeLists.txt || git submodule update --init SDL
-	cmake -S SDL -B build/sdl -GNinja -DCMAKE_BUILD_TYPE=Release -DSDL_TEST_LIBRARY=OFF -DSDL_X11_XTEST=OFF -DSDL_WAYLAND_LIBDECOR=OFF > build/sdl-config.log || { cat build/sdl-config.log; exit 1; }
+	cmake -S SDL -B build/sdl -GNinja -DCMAKE_BUILD_TYPE=Release -DSDL_TEST_LIBRARY=OFF -DSDL_X11_XTEST=OFF -DSDL_WAYLAND_LIBDECOR=ON > build/sdl-config.log || { cat build/sdl-config.log; exit 1; }
+	@config=build/sdl/include-config-release/build_config/SDL_build_config.h; \
+	if grep -q '^#define SDL_VIDEO_DRIVER_WAYLAND 1$$' "$$config" && ! grep -q '^#define HAVE_LIBDECOR_H 1$$' "$$config"; then \
+		echo "Wayland window decorations require the libdecor development package (libdecor-0-dev on Ubuntu)." >&2; exit 1; \
+	fi
 	cmake --build build/sdl --parallel $(JOBS)
 
 build:

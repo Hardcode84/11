@@ -8,9 +8,13 @@ Use Linux on x86-64. Use a Vulkan 1.2 driver with 32-bit float controls. The dis
 
 For the binary package, extract the archive. Run `./apsides` in the package directory.
 
+On GNOME Wayland, install libdecor and its GTK plugin for the title bar and window borders. On Ubuntu, the packages are `libdecor-0-0` and `libdecor-0-plugin-1-gtk`.
+
 ### Build from source
 
-For a source build, install Git, GCC, GNU Make, binutils, Python 3, libffi development files, CMake, Ninja and the Vulkan loader. Install the [SDL3 build dependencies](https://wiki.libsdl.org/SDL3/README-linux) for your display system. Run this command in the repository root.
+For a source build, install Git, GCC, GNU Make, binutils, Python 3, libffi development files, CMake, Ninja and the Vulkan loader. Install the [SDL3 build dependencies](https://wiki.libsdl.org/SDL3/README-linux) for your display system. For Wayland, install the libdecor development package (`libdecor-0-dev` on Ubuntu).
+
+Run this command in the repository root.
 
 ```sh
 make run
