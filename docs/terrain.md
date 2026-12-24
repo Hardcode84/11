@@ -51,13 +51,15 @@ For a supported body, calculate an upper bound on the speed of each rigid part. 
 
 Each body has a separate [cache](../src/sim/terrain_cache.crs) of terrain blocks. Each block contains 4 by 4 cells. Its key includes the cube face and both grid coordinates. The motion tasks share the planet data. Each task can write only to the cache of its own body. The display has a separate tile cache.
 
+For a body in free flight, project the motion of the centre of each part onto the cube face. Visit the rows and columns of blocks in the direction of travel. An early strike reduces the time available for contact in the remaining cells. Keep the same set of blocks and the same order of cells in each block. Keep the grid order for a check at a single instant or for a body with ground support. For a check at a single instant, project the hull only once on each axis. Both ends of the interval have the same position and attitude.
+
 Bodies that support each other move as a group. Use the shortest step in the group. Advance the groups in time order. If a collision occurs between groups, advance both groups to the time of impact. Keep the forces, support loads and sweep results for each group that waits. Discard them when that group moves. If two parts already touch and approach faster than 0.3 m/s, check for collisions at the current time before further terrain sweeps. After impact, keep the results for waiting groups whose steps started earlier. Clear all pending local results after a structural failure.
 
 The [ground solver](flight-design.md#ground-contact-and-relaunch) uses the normal at each contact. Each landing leg has its own point of support. The solver measures leg compression along the vehicle axis. The launch tower, road and buildings are scenery.
 
 ## Verification
 
-Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket moves 13 m in one tick. Both ends of the step are clear of a ridge. Check that the engine rim hits the uphill slope before the tick ends. Repeat with the vehicle at the point of impact. For a landing on a slope, check the load and position of each foot. Advance ten minutes and check that the vehicle stays at rest.
+Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket moves 13 m in one tick. Both ends of the step are clear of a ridge. Check that the engine rim hits the uphill slope before the tick ends. Repeat with the vehicle at the point of impact. Then start at the far end of the step. Reverse the velocity and add a sideways speed of 25 m/s and a roll rate of 2.87 rad/s. Check that the engine rim hits the other side of the ridge at 5.331 ms with a normal approach speed of 349.86 m/s. For a landing on a slope, check the load and position of each foot. Advance ten minutes and check that the vehicle stays at rest.
 
 The sliding test starts an empty motor at its recorded position and speed at tick 28,918. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
 
@@ -135,3 +137,27 @@ Start both builds from the same saved state. Record the first run. Then record t
 The [ground impact test](../tests/game/ground_strike.crs) uses the positions and velocities at the first contact. Check the total impulse, the separation speed and the balance of impulses and moments on each part. Repeat with both parts above the surface and an additional downward speed of 12 m/s. Check that the collision conserves linear momentum before touchdown.
 
 At tick 24,550, the high speed strike on the terrain required 62 steps in both builds. With the terrain blocks in the cache, this tick took 19.33 ms and 19.80 ms respectively. There was no collision between bodies in this tick.
+
+### Terrain block order
+
+For the next comparison, use the combined impact solver. Save the state before each of the three mount failures in the six-booster flight. Run each build separately from each saved state. Record the first run and the median of three more runs with the terrain blocks in the cache.
+
+At tick 24,550, both builds made 11,680 block checks. In 2,921 of these checks, the solver also had to examine individual cells. The change in order reduced the number of triangle checks from 3,652 to 2,546. The number of trial poses fell from 17,515 to 5,938. Each build took 51 steps. The complete simulation state after each of the three ticks was identical in both builds and with one worker.
+
+| Tick | First run in grid order (ms) | First run in travel order (ms) | Median in grid order (ms) | Median in travel order (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 24,550 | 24.109 | 15.182 | 18.801 | 11.421 |
+| 24,811 | 14.272 | 13.013 | 10.619 | 9.310 |
+| 24,872 | 10.892 | 10.032 | 6.101 | 5.096 |
+
+Run the complete flight twice with each build. Reverse the order of the builds for the second pair of runs. Measure the physics time from tick 23,000 through tick 28,501.
+
+| Measurement | Grid order | Travel order and projection reuse |
+| --- | ---: | ---: |
+| Maximum tick time in the first run | 20.393 ms | 12.463 ms |
+| Maximum tick time in the second run | 20.025 ms | 12.764 ms |
+| Ticks above 16.67 ms per run | 1 | 0 |
+| Total physics time in the first run | 5.572 s | 5.558 s |
+| Total physics time in the second run | 5.583 s | 5.507 s |
+
+All four runs took 91,308 steps. The same three mounts failed at the same ticks. The reported load ratios, events and body counts agreed.
