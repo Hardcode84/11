@@ -95,7 +95,7 @@ build/apsides: build/scripts.o build/vim.o build/highlight.o crust/build/libcrus
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all
-	./build/apsides
+	./build/apsides $(if $(strip $(GPU)),--gpu "$$GPU")
 
 # Each fixture must fail at the expected ownership rule.
 .PHONY: check-ownership

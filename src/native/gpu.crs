@@ -1,0 +1,278 @@
+record GpuEntry {
+    gpu: *u8;
+    family: u32;
+    kind: u32;
+    vendor: u32;
+    name: [u8; 256];
+    uuid: [u8; 33];
+}
+opaque;
+record GpuList {
+    entries: Bytes;
+    count: i32;
+}
+fn emptyGpus() -> GpuList {
+    return make GpuList {
+        entries: make Bytes {
+            ptr: null(*u8),
+            size: 0usize
+        },
+        count: 0i32
+    };
+}
+fn queueFamily(surface: read Surface, candidate: *u8, info: *GpuEntry) -> Result!(u32, Failure) {
+    var deviceId: VkPhysicalDeviceIDProperties = uninit;
+    clear(&deviceId as *u8, sizeof(VkPhysicalDeviceIDProperties));
+    deviceId.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+    var fp: VkPhysicalDeviceFloatControlsProperties = uninit;
+    clear(&fp as *u8, sizeof(VkPhysicalDeviceFloatControlsProperties));
+    fp.pNext = &deviceId as *u8;
+    fp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
+
+    var props2: VkPhysicalDeviceProperties2 = uninit;
+    clear(&props2 as *u8, sizeof(VkPhysicalDeviceProperties2));
+    props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    props2.pNext = &fp as *u8;
+
+    vkGetPhysicalDeviceProperties2(candidate, &props2);
+    if props2.properties.apiVersion < 4202496u32 || fp.shaderSignedZeroInfNanPreserveFloat32 == 0u32 || fp.shaderRoundingModeRTEFloat32 == 0u32 {
+        return ok!(u32, Failure)(~0u32);
+    }
+    let value(swap) = supportsSwapchain(candidate) else error(e) {
+        return err!(u32, Failure)(move e);
+    }
+    if !swap {
+        return ok!(u32, Failure)(~0u32);
+    }
+    info -> gpu = candidate;
+    info -> kind = props2.properties.deviceType;
+    info -> vendor = props2.properties.vendorID;
+    errorText(
+        &info -> name[0usize],
+        &props2.properties.deviceName[0usize],
+        256usize
+    );
+    var i: usize = 0usize;
+    while i < 16usize {
+        var b: u8 = deviceId.deviceUUID[i];
+        info -> uuid[2usize * i] = "0123456789abcdef"[(b >> 4u8) as usize];
+        info -> uuid[2usize * i + 1usize] = "0123456789abcdef"[(b & 15u8) as usize];
+        i = i + 1usize;
+    }
+    info -> uuid[32usize] = 0u8;
+    return presentationFamily(read surface, candidate);
+}
+fn supportsSwapchain(candidate: *u8) -> Result!(bool, Failure) {
+    var n: u32 = uninit;
+    var status: i32 = vkEnumerateDeviceExtensionProperties(
+        candidate,
+        null(*u8),
+        &n,
+        null(*VkExtensionProperties)
+    );
+    if status != 0i32 {
+        return err!(bool, Failure)(failure("vkEnumerateDeviceExtensionProperties", status));
+    }
+    if n == 0u32 {
+        return ok!(bool, Failure)(false);
+    }
+    let value(storage) = array(n, sizeof(VkExtensionProperties)) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    var props: *VkExtensionProperties = storage.ptr as *VkExtensionProperties;
+    status = vkEnumerateDeviceExtensionProperties(candidate, null(*u8), &n, props);
+    if status != 0i32 {
+        return err!(bool, Failure)(failure("vkEnumerateDeviceExtensionProperties", status));
+    }
+    var i: u32 = 0u32;
+    while i < n {
+        if compareNames(&props[i as usize].extensionName[0usize], "VK_KHR_swapchain") == 0i32 {
+            return ok!(bool, Failure)(true);
+        }
+        i = i + 1u32;
+    }
+    return ok!(bool, Failure)(false);
+}
+fn presentationFamily(surface: read Surface, candidate: *u8) -> Result!(u32, Failure) {
+    var n: u32 = uninit;
+    vkGetPhysicalDeviceQueueFamilyProperties(candidate, &n, null(*VkQueueFamilyProperties));
+    let value(storage) = array(n, sizeof(VkQueueFamilyProperties)) else error(e) {
+        return err!(u32, Failure)(move e);
+    }
+    var props: *VkQueueFamilyProperties = storage.ptr as *VkQueueFamilyProperties;
+    vkGetPhysicalDeviceQueueFamilyProperties(candidate, &n, props);
+    var family: u32 = 0u32;
+    while family < n {
+        var supported: u32 = uninit;
+        var status: i32 = vkGetPhysicalDeviceSurfaceSupportKHR(
+            candidate,
+            family,
+            surface.ptr,
+            &supported
+        );
+        if status != 0i32 {
+            return err!(u32, Failure)(failure("vkGetPhysicalDeviceSurfaceSupportKHR", status));
+        }
+        if supported != 0u32 && (props[family as usize].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0u32 {
+            let value(fmtInfo) = surfaceFormat(candidate, read surface) else error(e) {
+                return err!(u32, Failure)(move e);
+            }
+            if fmtInfo.format == 0u32 {
+                break;
+            }
+            return ok!(u32, Failure)(family);
+        }
+        family = family + 1u32;
+    }
+    return ok!(u32, Failure)(~0u32);
+}
+fn findGpus(inst: read Instance, surface: read Surface) -> Result!(GpuList, Failure) {
+    var n: u32 = uninit;
+    var status: i32 = vkEnumeratePhysicalDevices(inst.ptr, &n, null(**u8));
+    if status != 0i32 {
+        return err!(GpuList, Failure)(failure("vkEnumeratePhysicalDevices", status));
+    }
+    let value(storage) = array(n, sizeof(*u8)) else error(e) {
+        return err!(GpuList, Failure)(move e);
+    }
+    var gpus: **u8 = storage.ptr as **u8;
+    status = vkEnumeratePhysicalDevices(inst.ptr, &n, gpus);
+    if status != 0i32 {
+        return err!(GpuList, Failure)(failure("vkEnumeratePhysicalDevices", status));
+    }
+
+    let value(entries) = array(n, sizeof(GpuEntry)) else error(e) {
+        return err!(GpuList, Failure)(move e);
+    }
+    var data: *GpuEntry = entries.ptr as *GpuEntry;
+    var count: usize = 0usize;
+    var i: u32 = 0u32;
+    while i < n {
+        let value(family) = queueFamily(read surface, gpus[i as usize], &data[count]) else error(
+            e
+        ) {
+            return err!(GpuList, Failure)(move e);
+        }
+        if family != ~0u32 {
+            data[count].family = family;
+            count = count + 1usize;
+        }
+        i = i + 1u32;
+    }
+    if count == 0usize {
+        return err!(GpuList, Failure)(
+            failure(
+                "Need Vulkan 1.2 with float controls and an RGBA8 or BGRA8 UNORM swapchain",
+                0i32
+            )
+        );
+    }
+    return ok!(GpuList, Failure)(
+        make GpuList {
+            entries: move entries,
+            count: count as i32
+        }
+    );
+}
+fn gpuEntry(list: read GpuList, index: i32) -> *GpuEntry {
+    if index < 0i32 || index >= list.count {
+        trap;
+    }
+    return &(list.entries.ptr as *GpuEntry)[index as usize];
+}
+fn gpuName(list: read GpuList, index: i32) -> Label {
+    var entry: *GpuEntry = gpuEntry(read list, index);
+    return caption(&entry -> name[0usize]);
+}
+fn newDevice(list: read GpuList, index: i32) -> Result!(Device, Failure) {
+    var entry: *GpuEntry = gpuEntry(read list, index);
+    puts("Vulkan device");
+    puts(&entry -> name[0usize]);
+    return openDevice(entry -> gpu, entry -> family);
+}
+fn gpuType(kind: u32) -> *u8 {
+    if kind == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU {
+        return "discrete";
+    }
+    if kind == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU {
+        return "integrated";
+    }
+    if kind == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU {
+        return "virtual";
+    }
+    if kind == VK_PHYSICAL_DEVICE_TYPE_CPU {
+        return "software";
+    }
+    return "other";
+}
+fn listGpus() -> Result!(i32, Failure) {
+    let value(screen) = openDisplay(true) else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    let value(list) = findGpus(read screen.instance, read screen.surface) else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    var i: i32 = 0i32;
+    while i < list.count {
+        var entry: *GpuEntry = gpuEntry(read list, i);
+        var lineBuf: [u8; 320] = uninit;
+        var linePtr: *u8 = intText(i, &lineBuf[0usize], 10i32);
+        var n: usize = strSize(linePtr);
+        n = n + errorText(&linePtr[n], "  ", 3usize);
+        n = n + errorText(&linePtr[n], &entry -> name[0usize], 256usize);
+        n = n + errorText(&linePtr[n], "  ", 3usize);
+        errorText(&linePtr[n], gpuType(entry -> kind), 16usize);
+        puts(linePtr);
+        i = i + 1i32;
+    }
+    return ok!(i32, Failure)(0i32);
+}
+fn gpuKind(list: read GpuList, index: i32) -> u32 {
+    return gpuEntry(read list, index) -> kind;
+}
+fn gpuVendor(list: read GpuList, index: i32) -> u32 {
+    return gpuEntry(read list, index) -> vendor;
+}
+fn matchesGpuIndex(arg: Label, index: i32) -> bool {
+    var buf: [u8; 16] = uninit;
+    return compareNames(arg.text, intText(index, &buf[0usize], 10i32)) == 0i32;
+}
+fn gpuArgument(arg: Label, name: *u8) -> bool {
+    return compareNames(arg.text, name) == 0i32;
+}
+fn loadGpuChoice(path: read Bytes, list: read GpuList) -> Result!(i32, Failure) {
+    let value(info) = saveTarget(currentDirectory, path.ptr) else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    if info.mode == 0u32 {
+        return ok!(i32, Failure)(automaticGpu);
+    }
+    let value(file) = loadBytes(read path) else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    if file.size == 4usize && compareNames(file.ptr, "auto") == 0i32 {
+        return ok!(i32, Failure)(automaticGpu);
+    }
+    if file.size == 32usize {
+        var i: i32 = 0i32;
+        while i < list.count {
+            var entry: *GpuEntry = gpuEntry(read list, i);
+            if compareBytes(file.ptr, &entry -> uuid[0usize], 32usize) == 0i32 {
+                return ok!(i32, Failure)(i);
+            }
+            i = i + 1i32;
+        }
+    }
+    puts("Saved GPU unavailable or invalid. Select a new GPU in Graphics.");
+    return ok!(i32, Failure)(missingGpu);
+}
+fn writeGpuChoice(path: read Bytes, list: read GpuList, choice: i32) -> Result!(
+    bool,
+    SaveFailure
+) {
+    if choice == automaticGpu {
+        return replaceContents(path.ptr, "auto", 4usize);
+    }
+    var entry: *GpuEntry = gpuEntry(read list, choice);
+    return replaceContents(path.ptr, &entry -> uuid[0usize], 32usize);
+}

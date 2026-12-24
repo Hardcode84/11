@@ -22,6 +22,23 @@ After you pull changes, run `git submodule update --init` before you build. This
 
 On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Version 1.22.0 generates the code but reports the `deprecated-since` and `frozen` attributes as unknown.
 
+### Select a GPU
+
+Open **Graphics** next to the frame rate in the assembly bay. **Active** shows the GPU in use. Click a GPU name to save it, or use the arrow keys and press **Enter**. Press **Esc** to close the list. Restart the game to apply the selection.
+
+**Automatic** gives priority to discrete GPUs, then integrated GPUs. It uses software rendering last. For devices of the same type, it uses the first compatible device in driver order. If the saved GPU is unavailable, the game gives a warning and uses automatic selection for that run.
+
+To select a GPU for one run, use `make run GPU=amd`, `make run GPU=intel` or `make run GPU=nvidia`. Use `make run GPU=auto` to ignore the saved selection for one run.
+
+To select a specific device, run these commands from a terminal in your desktop session. Replace `1` with the number from the list. The numbers start at zero and can change when the driver order changes.
+
+```sh
+./build/apsides --list-gpus
+./build/apsides --gpu 1
+```
+
+For the binary package, use `./apsides` in place of `./build/apsides`.
+
 ### Display
 
 Resize the window or press **F11** to switch to full screen. The scene fills the display area. The controls stay at the edges of the window. A wider window shows more of the scene on each side. A taller window shows more above and below the vehicle.
