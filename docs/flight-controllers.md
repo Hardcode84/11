@@ -15,6 +15,10 @@ Use the mouse wheel to scroll. Use **Up**, **Down**, **Page Up** and **Page Down
 
 Keep the program in `controllers/` or a subdirectory, for example `controllers/custom/soft-start.crs`. Use a relative path of at most 223 printable ASCII characters after `controllers/`. Use `/` between names. Exclude colons, backslashes, empty names, `.` and `..`. Give the file a name and the lowercase extension `.crs`.
 
+## Resume a saved flight
+
+[Save Mission](player-guide.md#save-files) keeps each flight's script source, instance state and callback list. On load, each script continues at its next scheduled callback. Scripts that you disabled stay off. A conflict or trap keeps its effect. **Retry from Pad** runs initialization again with the saved source. To use an edited script, start a new flight from the bay.
+
 ## Edit a script in the bay
 
 Press **G**, highlight a file and press **E** or click **Edit**. CrVim opens the selected file. The editor keeps the draft list and the selected row. While the editor is open, the keyboard and mouse control the editor.
@@ -117,7 +121,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `e -> kind`, `e -> stage` | `u32` | Event type and last stage activated when the source became empty. |
 | `e -> part`, `e -> engine` | `i32` | Source and engine indices. A solid motor supplies its own fuel. |
 
-Read `flight.parts[e -> part as usize]` to identify a source. The `kind` field gives the catalog index. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
+Read `flight.parts[e -> part as usize]` to identify a source. The `kind` field gives the catalog index at launch. A saved flight keeps this value when you load it. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
 
 The `activation` field gives the ignition stage for a fuel source or engine. For a parachute it gives the deployment stage. The `release` field gives the separation stage. Zero means no assignment. The release number gives the first assigned stage that disconnects this part from the pod. It includes all decouplers on the path to the pod. Use `sideCoupler` to identify a stock side decoupler. The `lit` flag records engine ignition. The `attached` flag identifies parts of the controlled vehicle.
 

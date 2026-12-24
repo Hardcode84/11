@@ -1,0 +1,207 @@
+fn saveVector(io: mut Archive, v: mut Vec) -> unit {
+    saveF64(mut io, mut v.x);
+    saveF64(mut io, mut v.y);
+    saveF64(mut io, mut v.z);
+}
+fn saveAxes(io: mut Archive, m: mut Axes) -> unit {
+    saveVector(mut io, mut m.x);
+    saveVector(mut io, mut m.y);
+    saveVector(mut io, mut m.z);
+}
+fn savePose(io: mut Archive, m: mut Axes) -> unit {
+    saveAxes(mut io, mut m);
+    if io.loading && (
+        absolute(inner(m.x, m.x) - 1f64) > 1e-5f64 || absolute(inner(m.y, m.y) - 1f64) > 1e-5f64 || absolute(
+            inner(m.x, m.y)
+        ) > 1e-5f64 || mag(sub(wedge(m.x, m.y), m.z)) > 1e-5f64
+    ) {
+        rejectSave(mut io, caption("INVALID ATTITUDE"));
+    }
+}
+fn saveCoast(io: mut Archive, c: mut FlightCoast, ticks: u64) -> unit {
+    saveU32(mut io, mut c.mode);
+    if c.mode == localMotion {
+        return;
+    }
+    saveU64(mut io, mut c.epoch);
+    saveF64(mut io, mut c.elapsed);
+    saveVector(mut io, mut c.arc.initial.pos);
+    saveVector(mut io, mut c.arc.initial.vel);
+    saveF64(mut io, mut c.airStep);
+    saveU64(mut io, mut c.rotationStart);
+    savePose(mut io, mut c.pose);
+    saveVector(mut io, mut c.spin);
+    if io.loading {
+        if c.mode > freeOrbit || c.epoch > ticks || c.rotationStart > ticks || mag(
+            c.arc.initial.pos
+        ) < (radius + airTop) as f64 || (
+            c.airStep >= 0f64 && c.airStep < (ticks - c.epoch) as f64
+        ) {
+            rejectSave(mut io, caption("INVALID ORBIT"));
+            return;
+        }
+        c.arc = conic(mu(), instant(0u64), c.arc.initial);
+    }
+}
+fn saveBody(io: mut Archive, b: mut Body, ticks: u64) -> unit {
+    saveFlag(mut io, mut b.grounded);
+    saveF64(mut io, mut b.quiet);
+    saveF64(mut io, mut b.support);
+    saveVector(mut io, mut b.pos);
+    saveVector(mut io, mut b.vel);
+    savePose(mut io, mut b.pose);
+    saveVector(mut io, mut b.spin);
+    saveCoast(mut io, mut b.track, ticks);
+    var mass: f64 = b.mass;
+    var first: Vec = b.first;
+    var inertia: Axes = b.originI;
+    saveF64(mut io, mut b.mass);
+    saveVector(mut io, mut b.first);
+    saveAxes(mut io, mut b.originI);
+    if io.loading && !sameMoments(read b, first, read inertia) {
+        rejectSave(mut io, caption("INVALID BODY INERTIA"));
+    }
+    if io.loading && (
+        b.mass <= 0f64 || absolute(b.mass - mass) > mass * 1e-8f64 || mag(b.pos) < radius as f64 * 0.5f64 || (
+            b.grounded && b.track.mode != localMotion
+        )
+    ) {
+        rejectSave(mut io, caption("INVALID BODY STATE"));
+    }
+}
+fn sameMoments(b: read Body, first: Vec, inertia: read Axes) -> bool {
+    var reach: f64 = greater64(1f64, mag(b.center) + b.hullRadius);
+    var moment: f64 = b.mass * reach * 1e-8f64;
+    var limit: f64 = moment * reach;
+    return mag(sub(b.first, first)) <= moment && mag(sub(b.originI.x, inertia.x)) <= limit && mag(
+        sub(b.originI.y, inertia.y)
+    ) <= limit && mag(sub(b.originI.z, inertia.z)) <= limit;
+}
+fn saveContacts(io: mut Archive, m: mut Manifold) -> unit {
+    saveSize(mut io, mut m.count, 10usize);
+    if m.count == 0usize {
+        return;
+    }
+    saveF64(mut io, mut m.interval);
+    if m.interval <= 0f64 {
+        rejectSave(mut io, caption("INVALID SUPPORT INTERVAL"));
+        return;
+    }
+    var i: usize = 0usize;
+    while i < m.count {
+        var p: mut SupportAnchor = mut m.points[i];
+        saveVector(mut io, mut p.arm);
+        saveVector(mut io, mut p.axis);
+        saveVector(mut io, mut p.push);
+        saveVector(mut io, mut p.roll);
+        i = i + 1usize;
+    }
+}
+fn saveGear(io: mut Archive, p: mut Part) -> unit {
+    saveU32(mut io, mut p.gear);
+    saveU32(mut io, mut p.travel);
+    saveF64(mut io, mut p.legLoad);
+    saveF64(mut io, mut p.compression);
+    if p.gear > gearFailed || p.travel > legTravelTicks {
+        rejectSave(mut io, caption("INVALID LANDING GEAR"));
+        return;
+    }
+    if p.mesh == wheelMesh {
+        saveF64(mut io, mut p.axle.rate);
+        saveF64(mut io, mut p.axle.angle);
+        saveVector(mut io, mut p.axle.heading);
+        saveF64(mut io, mut p.axle.motorForce);
+        saveF64(mut io, mut p.axle.brakeForce);
+        saveF64(mut io, mut p.axle.traction);
+    }
+}
+fn savePart(io: mut Archive, p: mut Part) -> unit {
+    saveI32(mut io, mut p.body);
+    saveI32(mut io, mut p.launchKind);
+    if p.launchKind < 0i32 || (
+        (p.launchKind < stockSlots || p.definition < stockSlots) && p.launchKind != p.definition
+    ) {
+        rejectSave(mut io, caption("INVALID LAUNCH PART TYPE"));
+        return;
+    }
+    saveFlag(mut io, mut p.lit);
+    var capacity: f64 = p.fuel;
+    saveF64(mut io, mut p.fuel);
+    saveF32(mut io, mut p.power);
+    saveF32(mut io, mut p.load);
+    saveU32(mut io, mut p.failure.component);
+    saveFlag(mut io, mut p.failure.impact);
+    saveF64(mut io, mut p.failure.load);
+    saveF64(mut io, mut p.failure.limit);
+    if (p.features & landingGear) != 0i32 {
+        saveGear(mut io, mut p);
+    }
+    if io.loading {
+        if p.fuel < 0f64 || p.fuel > capacity || p.power < 0f32 || p.power > 1f32 {
+            rejectSave(mut io, caption("INVALID ENGINE STATE"));
+        }
+        p.mass = p.dryMass + p.fuel;
+    }
+}
+fn restoreStructure(io: mut Archive, w: mut World) -> unit {
+    var roots: u64 = 1u64;
+    if w.parts[0usize].body != 0i32 {
+        rejectSave(mut io, caption("INVALID ROOT BODY"));
+        return;
+    }
+    var i: usize = 1usize;
+    while i < w.n as usize {
+        var p: read Part = read w.parts[i];
+        if p.body < 0i32 || p.body >= w.nb {
+            rejectSave(mut io, caption("INVALID BODY INDEX"));
+            return;
+        }
+        var parent: usize = p.parent as usize;
+        if w.parts[parent].body != p.body {
+            var bit: u64 = 1u64 << p.body as u64;
+            if (roots & bit) != 0u64 {
+                rejectSave(mut io, caption("DISCONNECTED BODY"));
+                return;
+            }
+            roots = roots | bit;
+            if p.features == noseMount {
+                w.parts[parent].capped = false;
+            }
+            w.parts[i].parent = -1i32;
+        }
+        i = i + 1usize;
+    }
+    if roots != (1u64 << w.nb as u64) - 1u64 {
+        rejectSave(mut io, caption("EMPTY BODY"));
+        return;
+    }
+    scan(mut w);
+}
+fn saveVehicles(io: mut Archive, w: mut World) -> unit {
+    saveI32(mut io, mut w.nb);
+    if w.nb < 1i32 || w.nb > w.n {
+        rejectSave(mut io, caption("INVALID BODY COUNT"));
+        return;
+    }
+    var i: usize = 0usize;
+    while i < w.n as usize && !io.failed {
+        savePart(mut io, mut w.parts[i]);
+        saveContacts(mut io, mut w.contacts[i]);
+        i = i + 1usize;
+    }
+    if io.loading && !io.failed {
+        restoreStructure(mut io, mut w);
+    }
+    i = 0usize;
+    while i < w.nb as usize && !io.failed {
+        if io.loading {
+            properties(mut w, i as i32);
+        }
+        saveBody(mut io, mut w.bodies[i], w.ticks);
+        if io.loading && !io.failed {
+            principal(mut w.bodies[i]);
+            measureHull(mut w, i as i32);
+        }
+        i = i + 1usize;
+    }
+}

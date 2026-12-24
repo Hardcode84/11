@@ -1,0 +1,230 @@
+fn savePlan(io: mut Archive, book: read Catalog, name: mut ShipName, plan: mut Design) -> unit {
+    saveTitle(mut io, mut name);
+    var data: DesignData = emptyData();
+    if !io.loading {
+        data = encode(read plan, read book);
+    }
+    saveDesignBytes(mut io, mut data);
+    if io.failed {
+        return;
+    }
+    if io.loading {
+        let value(parsedPlan) = decode(mut plan, read book, data) else error(e) {
+            diagnose(read e);
+            rejectSave(mut io, caption("INVALID VEHICLE OR MISSING PART"));
+            return;
+        }
+    }
+    var i: usize = 0usize;
+    while i < plan.n as usize {
+        var entry: PartSpec = definition(read book, plan.items[i].index);
+        checkBlueprint(mut io, read entry.spec);
+        i = i + 1usize;
+    }
+}
+fn saveLaunch(
+    io: mut Archive,
+    book: read Catalog,
+    info: mut Launch,
+    w: mut World,
+    auto: mut Autopilot
+) -> unit {
+    saveU64(mut io, mut info.id);
+    savePlan(mut io, read book, mut info.name, mut info.plan);
+    if io.failed {
+        return;
+    }
+    saveFlightState(mut io, mut w);
+    writePrograms(mut io, read auto);
+    saveControllers(mut io, mut auto, mut w);
+}
+fn writeOther(io: mut Archive, book: read Catalog, craft: mut StoredFlight) -> unit {
+    saveLaunch(mut io, read book, mut craft.info, mut craft.w, mut craft.auto);
+}
+record MissionHeader {
+    scene: i32;
+    ticks: u64;
+    serial: u64;
+    warp: i32;
+    fraction: u64;
+    nearTraffic: bool;
+    count: usize;
+}
+fn saveHeader(io: mut Archive, head: mut MissionHeader) -> unit {
+    missionHeader(mut io);
+    saveI32(mut io, mut head.scene);
+    saveU64(mut io, mut head.ticks);
+    saveU64(mut io, mut head.serial);
+    saveI32(mut io, mut head.warp);
+    saveU64(mut io, mut head.fraction);
+    saveFlag(mut io, mut head.nearTraffic);
+    saveSize(mut io, mut head.count, 2147483647usize);
+    if head.scene < inAssembly || head.scene > inOrbit || head.warp < 0i32 || head.warp > maxWarpIndex || head.fraction >= 1000000u64 || head.count as u64 > head.serial || head.serial == forever || head.ticks == forever {
+        rejectSave(mut io, caption("INVALID MISSION HEADER"));
+    }
+}
+fn saveMission(game: mut Game, path: read Bytes, scene: i32, replace: bool) -> Result!(
+    bool,
+    Label
+) {
+    var io: Archive = archive(noBytes(), false);
+    var head: MissionHeader = make MissionHeader {
+        scene: scene,
+        ticks: game.mission.ticks,
+        serial: game.mission.serial,
+        warp: game.warp,
+        fraction: game.tickFraction,
+        nearTraffic: game.mission.nearTraffic,
+        count: flightCount(read game.mission.others)
+    };
+    saveHeader(mut io, mut head);
+    savePlan(mut io, read game.catalog, mut game.ed.name, mut game.plan);
+    var i: usize = 0usize;
+    while i < head.count && !io.failed {
+        writeOther(mut io, read game.catalog, editFlight(mut game.mission.others, i));
+        i = i + 1usize;
+    }
+    if scene != inAssembly && !io.failed {
+        saveLaunch(
+            mut io,
+            read game.catalog,
+            mut game.mission.current,
+            mut game.w,
+            mut game.auto
+        );
+    }
+    return writeMissionFile(read path, mut io, replace);
+}
+fn validLaunchId(mission: read MissionState, id: u64) -> bool {
+    if id == 0u64 || id > mission.serial {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < flightCount(read mission.others) {
+        if storedFlight(read mission.others, i).info.id == id {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+fn readLaunch(
+    jobs: read Executor,
+    io: mut Archive,
+    book: read Catalog,
+    mission: mut MissionState,
+    focus: bool
+) -> unit {
+    var info: Launch = make Launch {
+        id: 0u64,
+        name: shipName(""),
+        plan: blankDesign()
+    };
+    saveU64(mut io, mut info.id);
+    if !validLaunchId(read mission, info.id) {
+        rejectSave(mut io, caption("INVALID LAUNCH ID"));
+        return;
+    }
+    savePlan(mut io, read book, mut info.name, mut info.plan);
+    if io.failed {
+        return;
+    }
+    var w: World = blankWorld();
+    let value(ready) = assemble(mut w, read info.plan, read book) else error(e) {
+        rejectSave(mut io, e);
+        return;
+    }
+    w.course = info.plan.course as f32 * pi / 180f32;
+    saveFlightState(mut io, mut w);
+    if io.failed {
+        return;
+    }
+    if w.ticks > mission.ticks || (!focus && w.phase == padReady) {
+        rejectSave(mut io, caption("INVALID FLIGHT CLOCK"));
+        return;
+    }
+    var auto: Autopilot = emptyAutopilot();
+    readPrograms(read jobs, mut io, mut auto, read info.plan.scripts);
+    saveControllers(mut io, mut auto, mut w);
+    if io.failed {
+        return;
+    }
+    let value(space) = reserveFlight(mut mission.others) else error(e) {
+        diagnose(read e);
+        rejectSave(mut io, caption("MISSION ALLOCATION FAILED"));
+        return;
+    }
+    storeFlight(mut mission.others, read info, read w, mut auto);
+}
+fn installMission(
+    jobs: read Executor,
+    game: mut Game,
+    mission: MissionState,
+    head: MissionHeader,
+    draft: read Revision
+) -> unit {
+    replaceMission(mut game.mission, move mission);
+    game.ed = startEditor();
+    game.ed.name = draft.name;
+    game.plan = draft.plan;
+    resetFlightClock(mut game);
+    if head.scene == inAssembly {
+        retireScripts(mut game);
+        rebuild(mut game);
+        reloadPrograms(read jobs, mut game.auto, read game.plan.scripts);
+        game.screen = playScreen(inAssembly);
+    } else {
+        exchangeFlight(
+            mut game.mission.others,
+            head.count,
+            mut game.mission.current,
+            mut game.w,
+            mut game.auto
+        );
+        removeFlight(mut game.mission.others, head.count);
+        game.warp = head.warp;
+        game.tickFraction = head.fraction;
+        game.screen = pauseMenu(head.scene);
+    }
+}
+fn loadMission(jobs: read Executor, game: mut Game, path: read Bytes) -> Result!(bool, Label) {
+    let value(file) = readMissionFile(read path) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var io: Archive = archive(move file, true);
+    var head: MissionHeader = make MissionHeader {
+        scene: inAssembly,
+        ticks: 0u64,
+        serial: 0u64,
+        warp: 0i32,
+        fraction: 0u64,
+        nearTraffic: false,
+        count: 0usize
+    };
+    saveHeader(mut io, mut head);
+    var draft: Revision = make Revision {
+        name: shipName(""),
+        plan: blankDesign()
+    };
+    savePlan(mut io, read game.catalog, mut draft.name, mut draft.plan);
+    var mission: MissionState = newMission();
+    mission.ticks = head.ticks;
+    mission.serial = head.serial;
+    mission.nearTraffic = head.nearTraffic;
+    var i: usize = 0usize;
+    while i < head.count && !io.failed {
+        readLaunch(read jobs, mut io, read game.catalog, mut mission, false);
+        i = i + 1usize;
+    }
+    if head.scene != inAssembly && !io.failed {
+        readLaunch(read jobs, mut io, read game.catalog, mut mission, true);
+    }
+    if io.failed {
+        return err!(bool, Label)(io.reason);
+    }
+    if !archiveEnd(read io) {
+        return err!(bool, Label)(caption("EXTRA MISSION DATA"));
+    }
+    installMission(read jobs, mut game, move mission, head, read draft);
+    return ok!(bool, Label)(true);
+}

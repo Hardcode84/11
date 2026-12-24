@@ -1,0 +1,301 @@
+record Archive {
+    bytes: Bytes;
+    pos: usize;
+    loading: bool;
+    failed: bool;
+    reason: Label;
+}
+fn archive(bytes: Bytes, loading: bool) -> Archive {
+    return make Archive {
+        bytes: move bytes,
+        pos: 0usize,
+        loading: loading,
+        failed: false,
+        reason: caption("")
+    };
+}
+fn rejectSave(io: mut Archive, reason: Label) -> unit {
+    if !io.failed {
+        io.failed = true;
+        io.reason = reason;
+    }
+}
+fn reserveSave(io: mut Archive, n: usize) -> bool {
+    if io.failed {
+        return false;
+    }
+    if n <= io.bytes.size - io.pos {
+        return true;
+    }
+    if io.loading || n > ~0usize - io.pos {
+        rejectSave(mut io, caption("INVALID MISSION LENGTH"));
+        return false;
+    }
+    var size: usize = io.pos + n;
+    if size < 4096usize {
+        size = 4096usize;
+    }
+    if size < io.bytes.size * 2usize {
+        size = io.bytes.size * 2usize;
+    }
+    var data: *u8 = resizeBytes(io.bytes.ptr, size);
+    if data == null(*u8) {
+        rejectSave(mut io, caption("MISSION ALLOCATION FAILED"));
+        return false;
+    }
+    io.bytes.ptr = data;
+    io.bytes.size = size;
+    return true;
+}
+fn saveField(io: mut Archive, field: *u8, n: usize) -> unit {
+    if !reserveSave(mut io, n) {
+        return;
+    }
+    var pos: *u8 = &io.bytes.ptr[io.pos];
+    if io.loading {
+        copy(field, pos, n);
+    } else {
+        copy(pos, field, n);
+    }
+    io.pos = io.pos + n;
+}
+fn saveU64(io: mut Archive, x: mut u64) -> unit {
+    saveField(mut io, &x as *u8, 8usize);
+}
+fn saveU32(io: mut Archive, x: mut u32) -> unit {
+    saveField(mut io, &x as *u8, 4usize);
+}
+fn saveI32(io: mut Archive, x: mut i32) -> unit {
+    saveField(mut io, &x as *u8, 4usize);
+}
+fn saveF64(io: mut Archive, x: mut f64) -> unit {
+    saveField(mut io, &x as *u8, 8usize);
+    if!(x >= -1e300f64 && x <= 1e300f64) {
+        rejectSave(mut io, caption("INVALID MISSION NUMBER"));
+    }
+}
+fn saveF32(io: mut Archive, x: mut f32) -> unit {
+    saveField(mut io, &x as *u8, 4usize);
+    if!(x >= -3.40282346e38f32 && x <= 3.40282346e38f32) {
+        rejectSave(mut io, caption("INVALID MISSION NUMBER"));
+    }
+}
+fn saveFlag(io: mut Archive, x: mut bool) -> unit {
+    var valueByte: u8 = 0u8;
+    if x {
+        valueByte = 1u8;
+    }
+    saveField(mut io, &valueByte, 1usize);
+    if valueByte > 1u8 {
+        rejectSave(mut io, caption("INVALID MISSION FLAG"));
+    }
+    if io.loading {
+        x = valueByte == 1u8;
+    }
+}
+fn saveSize(io: mut Archive, x: mut usize, limit: usize) -> unit {
+    var n: u64 = x as u64;
+    saveU64(mut io, mut n);
+    if n > limit as u64 {
+        rejectSave(mut io, caption("INVALID MISSION COUNT"));
+        return;
+    }
+    if io.loading {
+        x = n as usize;
+    }
+}
+fn matchSave(io: mut Archive, expected: *u8, n: usize, msg: Label) -> unit {
+    if !io.loading {
+        saveField(mut io, expected, n);
+        return;
+    }
+    if !reserveSave(mut io, n) {
+        return;
+    }
+    if compareBytes(&io.bytes.ptr[io.pos], expected, n) != 0i32 {
+        rejectSave(mut io, msg);
+        return;
+    }
+    io.pos = io.pos + n;
+}
+fn writeSource(io: mut Archive, bank: read Controllers, i: usize) -> unit {
+    var c: read Controller = read bank.slots[i];
+    var n: usize = c.size;
+    saveSize(mut io, mut n, ~0usize - 1usize);
+    saveField(mut io, c.source, n);
+}
+fn readSource(io: mut Archive, bank: mut Controllers, i: usize, name: read ScriptName) -> Result!(
+    bool,
+    Label
+) {
+    var n: usize = 0usize;
+    saveSize(mut io, mut n, ~0usize - 1usize);
+    if n == 0usize || !reserveSave(mut io, n) {
+        return err!(bool, Label)(caption("INVALID SCRIPT SOURCE"));
+    }
+    let value(file) = array(1u32, n + 1usize) else error(e) {
+        diagnose(read e);
+        return err!(bool, Label)(caption("SCRIPT ALLOCATION FAILED"));
+    }
+    file.size = n;
+    saveField(mut io, file.ptr, n);
+    return prepareController(mut bank, i, move file, read name);
+}
+fn saveInstance(io: mut Archive, bank: mut Controllers, i: usize) -> unit {
+    var c: mut Controller = mut bank.slots[i];
+    var n: usize = 0usize;
+    if !io.loading {
+        n = ctlSnapshotSize(c.state);
+    }
+    saveSize(mut io, mut n, ~0usize);
+    if n == 0usize {
+        rejectSave(mut io, caption("INVALID SCRIPT SNAPSHOT"));
+        return;
+    }
+    if !reserveSave(mut io, n) {
+        return;
+    }
+    var problem: *u8 = null(*u8);
+    if io.loading {
+        problem = ctlRestore(c.state, &io.bytes.ptr[io.pos], n, queryAngle);
+    } else {
+        problem = ctlSnapshot(c.state, &io.bytes.ptr[io.pos], n);
+    }
+    if problem != null(*u8) {
+        puts(&c.name.bytes[0usize]);
+        puts(problem);
+        rejectSave(mut io, caption("INCOMPATIBLE SCRIPT SNAPSHOT"));
+        return;
+    }
+    io.pos = io.pos + n;
+}
+fn saveTitle(io: mut Archive, name: mut ShipName) -> unit {
+    saveSize(mut io, mut name.size, shipNameLimit);
+    saveField(mut io, &name.bytes[0usize], name.size);
+    if io.loading && name.size > 0usize && !validShipName(read name) {
+        rejectSave(mut io, caption("INVALID VEHICLE NAME"));
+    }
+}
+fn saveDesignBytes(io: mut Archive, data: mut DesignData) -> unit {
+    saveSize(mut io, mut data.size, maxDesignBytes);
+    saveField(mut io, &data.bytes[0usize], data.size);
+}
+fn saveDiagnostic(io: mut Archive, slot: mut ScriptState) -> unit {
+    var n: usize = strSize(&slot.problem[0usize]);
+    saveSize(mut io, mut n, 639usize);
+    saveField(mut io, &slot.problem[0usize], n);
+    if io.loading {
+        slot.problem[n] = 0u8;
+    }
+}
+fn checkBlueprint(io: mut Archive, part: read Blueprint) -> unit {
+    var reason: Label = caption("PART DEFINITION CHANGED");
+    matchSave(mut io, &part.leg as *u8, sizeof(LegSpec), reason);
+    matchSave(mut io, &part.wheel as *u8, sizeof(WheelSpec), reason);
+    matchSave(mut io, &part.strength as *u8, sizeof(MountLimits), reason);
+    matchSave(mut io, &part.shock as *u8, sizeof(MountLimits), reason);
+    matchSave(mut io, &part.dryKg as *u8, 8usize, reason);
+    matchSave(mut io, &part.propellantKg as *u8, 8usize, reason);
+    matchSave(mut io, &part.heightM as *u8, 8usize, reason);
+    matchSave(mut io, &part.radiusM as *u8, 8usize, reason);
+    matchSave(mut io, &part.engine as *u8, sizeof(EngineSpec), reason);
+    matchSave(mut io, &part.features as *u8, 4usize, reason);
+    matchSave(mut io, &part.mesh as *u8, 4usize, reason);
+}
+fn missionHeader(io: mut Archive) -> unit {
+    matchSave(mut io, "APSMIS01", 8usize, caption("UNSUPPORTED MISSION VERSION"));
+}
+fn writeMissionFile(path: read Bytes, io: mut Archive, replace: bool) -> Result!(bool, Label) {
+    if io.failed {
+        return err!(bool, Label)(io.reason);
+    }
+    var sum: u32 = checksumBytes(0u32, io.bytes.ptr, io.pos);
+    saveU32(mut io, mut sum);
+    if io.failed {
+        return err!(bool, Label)(io.reason);
+    }
+    let value(committed) = commitFile(path.ptr, io.bytes.ptr, io.pos, replace, true) else error(e) {
+        diagnose(read e.problem);
+        if e.installed {
+            return err!(bool, Label)(caption("SAVED BUT DIRECTORY SYNC FAILED"));
+        }
+        return err!(bool, Label)(caption("MISSION SAVE FAILED"));
+    }
+    return ok!(bool, Label)(true);
+}
+extern fn readFd(fd: i32, data: *u8, n: usize) -> isize = "read";
+extern fn fileStatus(fd: i32, info: *FileStatus) -> i32 = "fstat";
+resource MissionFile {
+    fd: i32;
+}
+opaque drop closeMission;
+fn closeMission(file: mut MissionFile) -> unit {
+    if closeFd(file.fd) != 0i32 {
+        cleanupError("Close mission");
+    }
+}
+fn readPrivateMission(file: read MissionFile) -> Result!(Bytes, Label) {
+    var info: FileStatus = uninit;
+    if fileStatus(file.fd, &info) != 0i32 {
+        cleanupError("Inspect mission");
+        return err!(Bytes, Label)(caption("CANNOT INSPECT MISSION"));
+    }
+    if !privateSave(read info) || info.length < 0isize {
+        return err!(Bytes, Label)(caption("MISSION FILE MUST BE PRIVATE"));
+    }
+    let value(data) = array(1u32, info.length as usize) else error(e) {
+        diagnose(read e);
+        return err!(Bytes, Label)(caption("MISSION ALLOCATION FAILED"));
+    }
+    var pos: usize = 0usize;
+    while pos < data.size {
+        var count: isize = readFd(file.fd, &data.ptr[pos], data.size - pos);
+        if count == 0isize {
+            return err!(Bytes, Label)(caption("INCOMPLETE MISSION FILE"));
+        }
+        if count < 0isize {
+            if *currentError() != interrupted {
+                cleanupError("Read mission");
+                return err!(Bytes, Label)(caption("CANNOT READ MISSION"));
+            }
+        } else {
+            pos = pos + count as usize;
+        }
+    }
+    return ok!(Bytes, Label)(move data);
+}
+const readNoFollowNonblocking: i32 = 0xa0800i32;
+fn readMissionFile(path: read Bytes) -> Result!(Bytes, Label) {
+    var fd: i32 = openAt(currentDirectory, path.ptr, readNoFollowNonblocking, 0u32);
+    if fd < 0i32 {
+        if *currentError() == noEntry {
+            return err!(Bytes, Label)(caption("NO SAVED MISSION"));
+        }
+        cleanupError("Open mission");
+        return err!(Bytes, Label)(caption("CANNOT ACCESS MISSION"));
+    }
+    var input: MissionFile = make MissionFile {
+        fd: fd
+    };
+    let value(file) = readPrivateMission(read input) else error(e) {
+        return err!(Bytes, Label)(move e);
+    }
+    if file.size < 12usize {
+        return err!(Bytes, Label)(caption("INCOMPLETE MISSION FILE"));
+    }
+    file.size = file.size - 4usize;
+    var sum: u32 = checksumBytes(0u32, file.ptr, file.size);
+    if compareBytes(&sum as *u8, &file.ptr[file.size], 4usize) != 0i32 {
+        return err!(Bytes, Label)(caption("MISSION CHECKSUM FAILED"));
+    }
+    return ok!(Bytes, Label)(move file);
+}
+fn archiveEnd(io: read Archive) -> bool {
+    return io.pos == io.bytes.size;
+}
+fn replaceMission(target: mut MissionState, source: MissionState) -> unit {
+    var p: *MissionState = &target;
+    var old: MissionState = move p[0usize];
+    p[0usize] = move source;
+    drop old;
+}

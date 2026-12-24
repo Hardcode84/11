@@ -1,0 +1,189 @@
+fn saveControls(io: mut Archive, w: mut World) -> unit {
+    saveFlag(mut io, mut w.parking);
+    saveFlag(mut io, mut w.braking);
+    saveF32(mut io, mut w.throttle);
+    saveVector(mut io, mut w.stick);
+    saveVector(mut io, mut w.command);
+    saveVector(mut io, mut w.rollRef);
+    saveFlag(mut io, mut w.invertSas);
+    saveVector(mut io, mut w.target);
+    saveI32(mut io, mut w.hold);
+    saveFlag(mut io, mut w.deployed);
+    if w.throttle < 0f32 || w.throttle > 1f32 || w.hold < -1i32 || w.hold > stability {
+        rejectSave(mut io, caption("INVALID PILOT CONTROLS"));
+    }
+}
+fn saveDamage(io: mut Archive, w: mut World) -> unit {
+    saveFlag(mut io, mut w.crashed);
+    saveF32(mut io, mut w.peak);
+    saveI32(mut io, mut w.impact);
+    saveI32(mut io, mut w.failed);
+    saveF64(mut io, mut w.failureTime);
+    if w.impact < -1i32 || w.impact >= w.n || w.failed < -1i32 || w.failed >= w.n {
+        rejectSave(mut io, caption("INVALID DAMAGED PART"));
+        return;
+    }
+    var hit: mut ImpactReport = mut w.collision;
+    saveU64(mut io, mut hit.count);
+    if hit.count > 0u64 {
+        saveU64(mut io, mut hit.tick);
+        saveU64(mut io, mut hit.other);
+        saveSize(mut io, mut hit.first, w.n as usize - 1usize);
+        saveSize(mut io, mut hit.second, maxParts as usize - 1usize);
+        saveF64(mut io, mut hit.time);
+        saveF64(mut io, mut hit.speed);
+        saveF64(mut io, mut hit.impulse);
+    }
+}
+fn saveEncounter(io: mut Archive, w: mut World) -> unit {
+    var watch: mut EncounterWatch = mut w.watch;
+    saveU64(mut io, mut watch.through);
+    if watch.through <= w.ticks {
+        return;
+    }
+    saveU64(mut io, mut watch.origin);
+    var pass: mut Approach = mut watch.pass;
+    saveU64(mut io, mut pass.enter.ticks);
+    if pass.enter.ticks == forever {
+        return;
+    }
+    saveSize(mut io, mut pass.first, w.nb as usize - 1usize);
+    saveSize(mut io, mut pass.second, w.nb as usize - 1usize);
+    saveU64(mut io, mut pass.leave.ticks);
+    saveU64(mut io, mut pass.closest.ticks);
+    saveF64(mut io, mut pass.distance);
+    saveVector(mut io, mut pass.position);
+    if watch.origin > w.ticks || pass.first == pass.second || pass.enter.ticks > pass.closest.ticks || pass.closest.ticks > pass.leave.ticks {
+        rejectSave(mut io, caption("INVALID ENCOUNTER"));
+    }
+}
+fn saveFlightState(io: mut Archive, w: mut World) -> unit {
+    saveI32(mut io, mut w.phase);
+    saveU64(mut io, mut w.ticks);
+    saveF64(mut io, mut w.elapsed);
+    saveU32(mut io, mut w.event);
+    saveU32(mut io, mut w.completed);
+    if w.phase < padReady || w.phase > flying || w.elapsed < 0f64 || w.completed > 96u32 {
+        rejectSave(mut io, caption("INVALID FLIGHT STATE"));
+        return;
+    }
+    saveControls(mut io, mut w);
+    saveDamage(mut io, mut w);
+    saveVehicles(mut io, mut w);
+    if io.failed {
+        return;
+    }
+    saveEncounter(mut io, mut w);
+    saveSize(mut io, mut w.emptyCount, w.n as usize);
+    var i: usize = 0usize;
+    while i < w.emptyCount {
+        saveI32(mut io, mut w.emptied[i]);
+        if w.emptied[i] < 0i32 || w.emptied[i] >= w.n {
+            rejectSave(mut io, caption("INVALID FUEL EVENT"));
+            return;
+        }
+        i = i + 1usize;
+    }
+}
+fn saveSubscriptions(io: mut Archive, table: mut Subscriptions) -> unit {
+    saveSize(mut io, mut table.count, 32usize);
+    if table.count == 0usize {
+        rejectSave(mut io, caption("NO SCRIPT CALLBACKS"));
+        return;
+    }
+    var i: usize = 0usize;
+    while i < table.count {
+        var subItem: mut Subscription = mut table.entries[i];
+        saveU32(mut io, mut subItem.kind);
+        saveU32(mut io, mut subItem.period);
+        saveU64(mut io, mut subItem.handler);
+        var timer: bool = subItem.kind == 0u32 && subItem.period > 0u32;
+        var event: bool = subItem.kind == FUEL_EMPTY && subItem.period == 0u32;
+        if (!timer && !event) || subItem.handler == 0u64 {
+            rejectSave(mut io, caption("INVALID SCRIPT CALLBACK"));
+            return;
+        }
+        i = i + 1usize;
+    }
+}
+fn writePrograms(io: mut Archive, auto: read Autopilot) -> unit {
+    var i: usize = 0usize;
+    while i < auto.count && !io.failed {
+        var status: u32 = auto.slots[i].status;
+        saveU32(mut io, mut status);
+        if status != scriptLoadError {
+            writeSource(mut io, read auto.controllers, i);
+        }
+        i = i + 1usize;
+    }
+}
+fn readPrograms(
+    jobs: read Executor,
+    io: mut Archive,
+    auto: mut Autopilot,
+    names: read ScriptSet
+) -> unit {
+    auto.count = names.count;
+    var states: [u32; 8] = make [u32; 8] {
+        0u32,
+        0u32,
+        0u32,
+        0u32,
+        0u32,
+        0u32,
+        0u32,
+        0u32
+    };
+    var i: usize = 0usize;
+    while i < auto.count && !io.failed {
+        saveU32(mut io, mut states[i]);
+        if states[i] < scriptOn || states[i] > scriptLoadError {
+            rejectSave(mut io, caption("INVALID SCRIPT STATUS"));
+            return;
+        }
+        if states[i] != scriptLoadError {
+            prepareProgram(
+                mut auto.slots[i],
+                readSource(mut io, mut auto.controllers, i, read names.names[i])
+            );
+        }
+        i = i + 1usize;
+    }
+    if io.failed {
+        return;
+    }
+    compilePrograms(read jobs, mut auto);
+    i = 0usize;
+    while i < auto.count {
+        if auto.slots[i].status == scriptLoadError {
+            rejectSave(mut io, caption("FLIGHT SCRIPT UNAVAILABLE"));
+            return;
+        }
+        auto.slots[i].status = states[i];
+        i = i + 1usize;
+    }
+}
+fn saveScriptState(io: mut Archive, auto: mut Autopilot, i: usize) -> unit {
+    var slot: mut ScriptState = mut auto.slots[i];
+    if slot.status == scriptLoadError || slot.status == scriptTrapped {
+        saveDiagnostic(mut io, mut slot);
+        return;
+    }
+    saveFlag(mut io, mut slot.steering);
+    saveFlag(mut io, mut slot.skipEvents);
+    saveSubscriptions(mut io, mut slot.subscriptions);
+    if !io.failed {
+        saveInstance(mut io, mut auto.controllers, i);
+    }
+}
+fn saveControllers(io: mut Archive, auto: mut Autopilot, w: mut World) -> unit {
+    saveF32(mut io, mut auto.tilt);
+    var i: usize = 0usize;
+    while i < auto.count && !io.failed {
+        saveScriptState(mut io, mut auto, i);
+        i = i + 1usize;
+    }
+    if io.loading && !io.failed {
+        updatePilot(mut w, mut auto);
+    }
+}

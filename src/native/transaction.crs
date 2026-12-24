@@ -24,7 +24,9 @@ record FileStatus {
     uid: u32;
     gid: u32;
     padding: u32;
-    tail: [u64; 13];
+    specialDevice: u64;
+    length: isize;
+    tail: [u64; 11];
 }
 opaque;
 record SaveFailure {
@@ -163,18 +165,41 @@ fn saveTarget(dir: i32, name: *u8) -> Result!(FileStatus, Failure) {
     }
     return ok!(FileStatus, Failure)(info);
 }
-fn installContents(tx: mut Transaction, name: *u8, data: *u8, n: usize, replace: bool) -> Result!(
+extern fn effectiveUser() -> u32 = "geteuid";
+fn privateSave(info: read FileStatus) -> bool {
+    return info.uid == effectiveUser() && (info.mode & 0xfe3fu32) == 0x8000u32 && info.links == 1u64;
+}
+fn checkReplacement(old: read FileStatus, replace: bool, restricted: bool) -> Result!(
     bool,
     Failure
 ) {
+    if old.mode == 0u32 {
+        return ok!(bool, Failure)(true);
+    }
+    if !replace {
+        return err!(bool, Failure)(failure("Save target already exists", 0i32));
+    }
+    if restricted && !privateSave(read old) {
+        return err!(bool, Failure)(failure("Mission file must be private", 0i32));
+    }
+    if (old.mode & 128u32) == 0u32 {
+        return err!(bool, Failure)(failure("File is read-only", 0i32));
+    }
+    return ok!(bool, Failure)(true);
+}
+fn installContents(
+    tx: mut Transaction,
+    name: *u8,
+    data: *u8,
+    n: usize,
+    replace: bool,
+    restricted: bool
+) -> Result!(bool, Failure) {
     let value(old) = saveTarget(tx.dir, name) else error(e) {
         return err!(bool, Failure)(move e);
     }
-    if old.mode != 0u32 && !replace {
-        return err!(bool, Failure)(failure("Save target already exists", 0i32));
-    }
-    if old.mode != 0u32 && (old.mode & 128u32) == 0u32 {
-        return err!(bool, Failure)(failure("File is read-only", 0i32));
+    let value(allowed) = checkReplacement(read old, replace, restricted) else error(e) {
+        return err!(bool, Failure)(move e);
     }
     let value(created) = stageFile(mut tx) else error(e) {
         return err!(bool, Failure)(move e);
@@ -205,6 +230,12 @@ fn replaceContents(path: *u8, data: *u8, n: usize) -> Result!(bool, SaveFailure)
     return commitContents(path, data, n, true);
 }
 fn commitContents(path: *u8, data: *u8, n: usize, replace: bool) -> Result!(bool, SaveFailure) {
+    return commitFile(path, data, n, replace, false);
+}
+fn commitFile(path: *u8, data: *u8, n: usize, replace: bool, restricted: bool) -> Result!(
+    bool,
+    SaveFailure
+) {
     var offset: usize = strSize(path);
     while offset != 0usize && path[offset - 1usize] != 47u8 {
         offset = offset - 1usize;
@@ -217,7 +248,14 @@ fn commitContents(path: *u8, data: *u8, n: usize, replace: bool) -> Result!(bool
             }
         );
     }
-    let value(installed) = installContents(mut tx, &path[offset], data, n, replace) else error(e) {
+    let value(installed) = installContents(
+        mut tx,
+        &path[offset],
+        data,
+        n,
+        replace,
+        restricted
+    ) else error(e) {
         return err!(bool, SaveFailure)(
             make SaveFailure {
                 problem: move e,

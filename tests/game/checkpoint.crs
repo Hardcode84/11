@@ -1,0 +1,189 @@
+fn checkControllerSnapshot(jobs: read Executor) -> unit {
+    var game: Game = scriptedFlight(
+        read jobs,
+        caption(
+            "var n:u32=0u32; fn a()->unit {n=n+1u32; if n==4u32||flight.step!=n as u64 {trap;} throttle(0.25f32*n as f32);} eachNthTick(1u32,a);"
+        )
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(game.w.throttle == 0.5f32, "Advance the script before the save");
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    toggleScript(mut game, 0usize);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        game.auto.slots[0usize].status == scriptOff && !game.w.pilot,
+        "Restore a disabled controller"
+    );
+    dispatch(read jobs, mut game, press(actPause));
+    toggleScript(mut game, 0usize);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.throttle == 0.75f32 && game.w.pilot,
+        "Continue with the stored script counter"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.slots[0usize].status == scriptTrapped,
+        "Trap on the fourth callback"
+    );
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    toggleScript(mut game, 0usize);
+    expect(
+        game.auto.slots[0usize].status == scriptTrapped && !game.w.pilot,
+        "A trapped script stays disabled after load"
+    );
+    dispatch(read jobs, mut game, press(actRetry));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.throttle == 0.25f32 && game.w.pilot,
+        "Retry starts the archived script from the beginning"
+    );
+}
+fn saveCustomLaunch(jobs: read Executor, path: read Bytes) -> i32 {
+    var game: Game = partsGame(read jobs);
+    var name: ScriptName = scriptName("demo.medium");
+    var index: i32 = findPart(read game.catalog, read name);
+    quickAdd(mut game, index);
+    quickAdd(mut game, motor);
+    expect(game.launch.ok, "Build a custom rocket");
+    game.plan.scripts = singleScript(scriptName("custom.crs"));
+    startTestScript(
+        read jobs,
+        mut game,
+        caption(
+            "var original:i32=flight.parts[1usize].kind; fn tick()->unit{if flight.parts[1usize].kind!=original {trap;} throttle(0.75f32);} eachNthTick(1u32,tick);"
+        )
+    );
+    expect(game.w.pilot, "Initialize the controller on the pad");
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    return index;
+}
+fn checkReorderedParts(jobs: read Executor) -> unit {
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    var original: i32 = saveCustomLaunch(read jobs, read path);
+    let value(book) = loadPartDirectory(read jobs, caption("tests/parts/")) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    reorderCustomParts(mut book);
+    var plan: Design = testDesign(read book);
+    var game: Game = createGame(read jobs, move book, testPlanet(read jobs), plan);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    var name: ScriptName = scriptName("demo.medium");
+    var index: i32 = findPart(read game.catalog, read name);
+    expect(
+        index != original && game.w.parts[1usize].definition == index && game.w.phase == padReady,
+        "Resolve the current mesh and preserve launch hold"
+    );
+    dispatch(read jobs, mut game, press(actPause));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.pilot && game.w.throttle == 0.75f32,
+        "Keep the original part kind for saved script comparisons"
+    );
+}
+fn checkpointAscent(jobs: read Executor, path: read Bytes) -> Body {
+    var game: Game = roverPreset(read jobs);
+    var view: ViewState = startViews();
+    parkAway(read jobs, mut game, mut view);
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    dispatch(read jobs, mut game, press(actUndo));
+    dispatch(read jobs, mut game, press(actGoToPad));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 330i32));
+    expect(
+        game.w.pilot && game.w.ticks == 330u64,
+        "Start the guided launch before saving"
+    );
+    game.warp = 2i32;
+    game.tickFraction = 4711u64;
+    dispatch(read jobs, mut game, press(actMap));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(saveMission(mut game, read path, inOrbit, false));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 7170i32));
+    return game.w.bodies[0usize];
+}
+fn checkRejectedMission(
+    jobs: read Executor,
+    game: mut Game,
+    files: read SaveFixture,
+    path: read Bytes
+) -> unit {
+    fixtureAccess(read files, 420u32);
+    var exposed: Result!(bool, Label) = loadMission(read jobs, mut game, read path);
+    var unsafeWrite: Result!(bool, Label) = saveMission(mut game, read path, inOrbit, true);
+    expect(
+        !exposed.ok && !unsafeWrite.ok,
+        "Reject an exposed mission file on read and write"
+    );
+    fixtureAccess(read files, 384u32);
+    damageLastSnapshot(read path);
+    var damaged: Result!(bool, Label) = loadMission(read jobs, mut game, read path);
+    expect(
+        !damaged.ok && game.w.ticks == 330u64 && flightCount(read game.mission.others) == 1usize,
+        "Reject an invalid controller snapshot after reading the rover"
+    );
+}
+fn checkMissionSave(jobs: read Executor) -> unit {
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    var reference: Body = checkpointAscent(read jobs, read path);
+    var game: Game = titleGame(read jobs);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        game.screen.kind == inPause && visibleScene(game.screen) == inOrbit && game.mission.current.id == 2u64 && game.mission.ticks == 1125u64 && game.warp == 2i32 && game.tickFraction == 4711u64,
+        "Recover the focus, clocks and suspended map in a new game"
+    );
+    expect(
+        game.w.pilot && game.auto.slots[0usize].status == scriptOn && flightCount(
+            read game.mission.others
+        ) == 1usize,
+        "Recover the controller and the parked rover"
+    );
+    checkRejectedMission(read jobs, mut game, read files, read path);
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 7170i32));
+    sameCoast(read reference, read game.w.bodies[0usize]);
+    expect(game.w.nb > 1i32, "A restored controller stages the rocket");
+    var id: u64 = fixtureIdentity(read files);
+    requireSuccess(saveMission(mut game, read path, inOrbit, true));
+    expect(fixtureIdentity(read files) != id, "Install a new mission by rename");
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    sameCoast(read reference, read game.w.bodies[0usize]);
+    expect(
+        game.w.bodies[0usize].track.epoch == reference.track.epoch && game.w.nb > 1i32,
+        "Recover the coast epoch and detached bodies"
+    );
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    dispatch(read jobs, mut game, press(actNew));
+    requireSuccess(saveMission(mut game, read path, inAssembly, true));
+    dispatch(read jobs, mut game, press(actUndo));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        game.screen.kind == inAssembly && game.plan.n == 1i32 && flightCount(
+            read game.mission.others
+        ) == 2usize,
+        "Restore a draft independently of the two launched designs"
+    );
+    dispatch(read jobs, mut game, press(actFlights));
+    selectFlight(mut game, 0usize);
+    expect(
+        game.w.wheels == 4i32 && game.w.parking && game.w.bodies[0usize].grounded,
+        "Resume a parked rover after a load"
+    );
+    var oldId: u64 = game.mission.current.id;
+    fixtureSeed(read files, "APSMIS01damaged file");
+    var failed: Result!(bool, Label) = loadMission(read jobs, mut game, read path);
+    expect(
+        !failed.ok && game.mission.current.id == oldId && game.w.parking,
+        "Reject a damaged save without losing the live mission"
+    );
+}

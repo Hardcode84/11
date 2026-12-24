@@ -35,7 +35,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
 | `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |
-| `src/storage/` | Encode, validate, save and load vehicle designs. |
+| `src/storage/` | Encode, validate, save and load vehicle designs and missions. |
 | `src/native/` | Supply the trusted platform, data and graphics adapters. |
 | `tests/game/` | Exercise the game with `--test` and `--smoke`. |
 | `src/terrain/` | Generate Lyra and query the physical surface. |
@@ -59,6 +59,7 @@ Run `make check-layers` to check the source dependencies. The compiler checks fo
 | Screen | Transition or effect |
 | --- | --- |
 | Main menu | Open vehicle assembly or resume the suspended flight view. |
+| Mission confirmation | Save or load a mission. On cancellation, return to the menu that opened the prompt. |
 | Options | Return to the main menu, vehicle assembly or the pause menu. Keep the suspended view. |
 | Vehicle assembly | Accept design changes. Enter flight only if the vehicle passes the launch checks. |
 | Load design | Preview a separate vehicle. On confirmation, put the current design in the undo history and load the selection. |
@@ -84,6 +85,14 @@ The pad test compares the hull sphere of the new vehicle with each body from oth
 For individual ticks, the flight store reserves one motion plan per launch. The solver selects the earliest contact across all plans. It advances the two bodies to contact and applies the impulses before either body moves again. Each flight has its own ground contacts and mount loads. The impact report gives the time and parts for the largest impulse in the last tick with a collision. A zero value in `other` identifies a collision within one launch. Any other value is the ID of the other launch.
 
 The [collision tests](../tests/game/traffic.crs) drive a rover into a parked rover. They compare contact times and impulses for two vehicles in opposite orbits with and without time warp. They repeat the test with a third vehicle selected and check a close pass more than two hours after launch.
+
+The [mission file](../src/storage/mission.crs) stores the bay design, clocks, time multiplier, background flights and selected flight. Each launch has its own design and [physics state](../src/storage/physics.crs). On load, the game checks the part definitions and assembles each vehicle. It restores the body assignments, contact points, mass moments and orbit epochs. It replaces the live mission only after it reads the complete file and restores all controllers.
+
+Save between simulation ticks after all controller tasks finish. The [controller records](../src/storage/flight.crs) include the source for each compiled program, its status and its callback registrations. The [runtime](../src/controller/runtime.crs) restores each live Crust instance with new host bindings and a new poll function. It skips global initialization. A trapped script has a diagnostic and no live instance. Retry starts a new instance from the saved source.
+
+Use the private SDL preference file for local saves only. The file contains script source and Crust instance data. The file checksum detects accidental damage. It cannot verify the origin of the file. The [file adapter](../src/native/checkpoint.crs) checks the owner, access mode and link count on the open file.
+
+The [save tests](../tests/game/checkpoint.crs) compare a restored ascent with an uninterrupted ascent. They also check that the current flight can continue after a load fails in the last script snapshot.
 
 The [mission replay](../tests/game/mission.crs) parks a rover, launches a rocket, changes focus during ascent and checks the orbit after a coast and a second drive. It also checks the pad interlock, map selection, controller deadlines, retry and flight removal.
 

@@ -33,7 +33,7 @@ Select an item with the mouse, or use **Up** and **Down** and press **Enter**.
 - On the main menu, select **Vehicle Assembly** to enter the vehicle assembly building (VAB). Select **Quit** or press **Q** to close the game.
 - In the VAB, select **Menu** to return to the main menu. The vehicle stays in the VAB.
 - In flight or on the map, press **Esc** to pause. You can move the camera and press **M** to change the view while the flight is paused.
-- Select **Main Menu** to suspend the flight. Select **Resume Flight** to continue from the same view. The game keeps the flight in memory until you quit or end the flight.
+- Select **Main Menu** to suspend the flight. Select **Resume Flight** to continue from the same view. Before you quit, select **Save Mission** to keep your progress.
 - Select **Return to VAB** to keep a launched vehicle in the mission and edit the design in the bay. If you have not pressed the stage button, this cancels the pad visit.
 - Select **Retry from Pad** to restart only the selected flight with its original design and full tanks. The mission clock keeps its value.
 - To remove the selected flight and its detached stages, select **Discard Flight** on the pause menu. Press **Enter** to confirm or **Esc** to cancel.
@@ -152,7 +152,7 @@ The mission clock advances during flight and on the map. It stops in the bay and
 
 The pad must be clear of other vehicles and detached stages before launch. Vehicles and loose parts from different launches can collide. An impact can move a parked vehicle or break a mount. These checks continue when you select a different vehicle. Time warp switches to individual physics steps before a close pass.
 
-The game keeps the mission in memory until you quit. Use **Save** in the bay to keep the [design](#save-files) for another session.
+Use [Save Mission](#save-files) to keep all flights and the design in the bay for another session.
 
 ### Launch and staging
 
@@ -263,6 +263,19 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 
 ## Save files
 
+### Save or load a mission
+
+1. Open the main menu or press **Esc** during flight.
+2. Select **Save Mission** (**S**) or **Load Mission** (**L**).
+3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
+4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
+
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script version it used at launch. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+
+Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
+
+### Save or load a vehicle design
+
 In the assembly bay, press **S** or click **Save**. Type a name and press **Enter**. Use 1 to 32 letters (A–Z or a–z), digits, spaces, hyphens or underscores. Do not start or end the name with a space. To replace a saved design, select its name and press **Enter**. Press **Enter** again to confirm or **Esc** to go back. To save a copy, type a different name. **Ctrl+A** selects the name.
 
 Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** and **Page Down** to select a design. Check the model, part count, mass and script count. Press **Enter** to load it or **Esc** to keep the current design. Press **U** after a load to restore the previous design.
@@ -271,6 +284,6 @@ The **Stock** rows include **Rocket** and **Rover** from `designs/`. You can sav
 
 The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 
-The game uses the same procedure for a vehicle and a flight script. It writes a temporary file in the destination directory and calls `fsync` on the file. It closes the file, renames it to the destination and calls `fsync` on the directory. A failure before the rename leaves the original file in place. If the directory sync fails, the new file is visible but a power failure can cause data loss. Save again.
+The game uses the same procedure to save a mission, a vehicle design or a flight script. It writes a temporary file in the destination directory and calls `fsync` on the file. It closes the file, renames it to the destination and calls `fsync` on the directory. A failure before the rename leaves the original file in place. If the directory sync fails, the new file is visible but a power failure can cause data loss. Save again.
 
 Use a regular file that you own and can write. The game rejects symbolic links, files with multiple hard links and files with special permission bits.
