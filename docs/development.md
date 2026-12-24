@@ -95,6 +95,13 @@ seconds, an event code and a subject number. A flight with no entries
 omits the log. The loader reads an older `APSMIS02` flight with this bit
 clear as a flight with an empty log.
 
+The last pilot control field contains the [parachute states](../src/sim/recovery.crs)
+in part order. Each parachute uses one byte. The values are 0 for packed,
+1 for open, 2 for armed and 3 for spent. A vehicle without parachutes uses
+one zero byte. The [recovery tests](../tests/game/recovery.crs) save and load
+a flight after separation. They check the two landings and the state of
+each parachute.
+
 Save between simulation ticks after all controller tasks finish. The [controller records](../src/storage/flight.crs) include the source for each compiled program, its status and its callback registrations. The [runtime](../src/controller/runtime.crs) restores each live Crust instance with new host bindings and a new poll function. It skips global initialization. A trapped script has a diagnostic and no live instance. Retry starts a new instance from the saved source.
 
 Use the private SDL preference file for local saves only. The file contains script source and Crust instance data. The file checksum detects accidental damage. It cannot verify the origin of the file. The [file adapter](../src/native/checkpoint.crs) checks the owner, access mode and link count on the open file.

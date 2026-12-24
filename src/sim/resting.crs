@@ -175,13 +175,26 @@ fn alignSupports(w: read World, plan: mut TickPlan, g: mut ContactGroup) -> unit
             i = i + 1usize;
         }
     }
-    var i: usize = 0usize;
-    while i < g.count {
-        var pair: mut SupportPair = mut g.pairs[i];
-        var id: usize = w.parts[pair.first].body as usize;
-        pair.bias = lesser64(0.1f64, pair.bias / plan.spans[id].seconds);
-        i = i + 1usize;
+}
+fn supportSpeed(b: read Body, p: read Part, arm: Vec, axis: Vec) -> f64 {
+    var velocity: Vec = add(local(read b.pose, b.vel), wedge(b.spin, arm));
+    return inner(axis, add(velocity, surfaceVibration(read p, read b, arm)));
+}
+fn pairTarget(w: read World, pair: read SupportPair, dt: f64) -> f64 {
+    var target: f64 = lesser64(0.1f64, pair.bias / dt);
+    var share: f64 = dt * tickRate as f64;
+    if share >= 1f64 {
+        return target;
     }
+    var a: read Part = read w.parts[pair.first];
+    var b: read Part = read w.parts[pair.second];
+    var vn: f64 = supportSpeed(
+        read w.bodies[a.body as usize],
+        read a,
+        pair.armA,
+        pair.axisA
+    ) + supportSpeed(read w.bodies[b.body as usize], read b, pair.armB, pair.axisB);
+    return share * target + (1f64 - share) * lesser64(vn, target);
 }
 fn pairFlex(g: read ContactGroup, id: usize, index: usize, arm: Vec, axis: Vec) -> f64 {
     if !g.motion[id].flexible {
@@ -189,7 +202,7 @@ fn pairFlex(g: read ContactGroup, id: usize, index: usize, arm: Vec, axis: Vec) 
     }
     return bendMass(read g.feet.shape.parts[index], arm, axis);
 }
-fn supportPairMass(w: read World, g: mut ContactGroup) -> unit {
+fn preparePairs(w: read World, plan: read TickPlan, g: mut ContactGroup) -> unit {
     var i: usize = 0usize;
     while i < g.count {
         var p: SupportPair = g.pairs[i];
@@ -202,6 +215,7 @@ fn supportPairMass(w: read World, g: mut ContactGroup) -> unit {
             p.armB,
             p.axisB
         );
+        g.pairs[i].bias = pairTarget(read w, read p, plan.spans[first].seconds);
         g.pairs[i].mass = p.mass / (1f64 + p.mass * extra);
         i = i + 1usize;
     }
@@ -340,7 +354,7 @@ fn solveSupports(
         g.start[i + 1usize] = g.feet.count;
         i = i + 1usize;
     }
-    supportPairMass(read w, mut g);
+    preparePairs(read w, read plan, mut g);
     var warmBodies: u64 = warmSupports(mut w, read plan, mut g, active);
     if g.feet.count == 0usize && g.count == 0usize {
         return false;
@@ -463,14 +477,7 @@ fn relaxContacts(w: read World, patch: mut SurfacePatch, j: usize, t: f64) -> un
         if f.softness == 0f64 {
             var p: read Part = read w.parts[f.part];
             var b: read Body = read w.bodies[p.body as usize];
-            var velocity: Vec = add(
-                local(read b.pose, b.vel),
-                wedge(b.spin, f.arm)
-            );
-            var vn: f64 = inner(
-                f.axis,
-                add(velocity, surfaceVibration(read p, read b, f.arm))
-            );
+            var vn: f64 = supportSpeed(read b, read p, f.arm, f.axis);
             if vn < 0f64 && vn >= -bounceSpeed {
                 f.biasImpulse = f.biasImpulse + rest * vn * f.normalMass;
             }

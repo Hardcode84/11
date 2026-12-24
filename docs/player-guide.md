@@ -178,7 +178,7 @@ The vehicle stays on the pad until you press **Space** or click the stage button
 
 Each engine has its own exhaust plume. The liquid engines have blue flames. The solid boosters have orange flames and emit sparks. Smoke spreads across the pad and becomes thinner as air density decreases. The engines produce no smoke above 18 km.
 
-The first stage command keeps your program selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic control. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. Liquid engines use the current throttle setting. The game skips actions for released parts. An unsafe parachute blocks its entire group. Reduce speed and altitude before you try again.
+The first stage command keeps your program selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic control. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. Liquid engines use the current throttle setting. The stage button controls the parts that stay with the pod. A released stage can deploy its own parachutes. An unsafe manual deployment blocks its entire group. Reduce speed and altitude before you try again.
 
 ### Land and launch again
 
@@ -205,7 +205,15 @@ Press **/** to select 1×. If the vehicle is upright and the engine still has fu
 
 Start at the crew pod. The bay accepts 16 rows and 48 physical parts.
 You can put a separator below the pod or below an unpowered payload.
-Each liquid engine needs a fuel source in its own section.
+Read the amber warnings before you press **Enter**. You can take a
+vehicle to the pad with an empty side decoupler, a part below an engine,
+or an engine that has no fuel supply. The bay also warns you if the
+vehicle has no ignition sequence or releases an engine at or before
+ignition. A liquid engine without fuel gives zero thrust. The lift TWR
+includes only engines with fuel in the first group.
+
+Parts must fit together. An overlap, an obstruction at the launch site
+or a vehicle on the pad can prevent launch.
 
 To build a recoverable capsule, press **C**, **5**, **1**, **3**, **8**.
 This installs a separator, a tank, an engine and a parachute. To insert
@@ -213,13 +221,32 @@ a separator above a tank already attached to the pod, select **Separator**
 and click the pod. At separation, the tank and engine leave with the
 separator. The parachute stays with the pod.
 
+To recover the lower stage, press **8** again. This adds parachutes to
+the tank. To select a different position, select **Parachute** and
+click the side of a cylinder. Use **X** to change the number of copies.
+Use **M** to move a group. Click the pod to put one parachute on top.
+
+Press **V** to set the action for each parachute.
+
+* **Open** deploys the parachute with its group. You can put it in
+  the same group as a separator.
+* **Auto** appears if the parachute group comes after the release
+  of its stage. Separation arms the parachute. It opens when the
+  released stage descends at or below 6 km and at or below 290 m/s.
+* **Off** keeps the parachute closed after separation.
+
+Use **F3** to check the part numbers in the flight log. Each parachute
+applies drag at its mount. A single open parachute on one side can
+turn the vehicle. Keep the pod clear of the lower stage during descent.
+The parachutes on each body collapse when that body comes to rest.
+
 To install four boosters, do these steps.
 
 1. Press **L**, select the stock **Rocket** and press **Enter**. Press **Backspace** three times to remove the fins, boosters and side decouplers.
 2. Select **Side Decoup.** on the first page. Point at the large tank on the lower stage.
 3. Press **X** until the indicator shows **4X**. Use **T** to turn the group in 15° steps. Move the pointer up or down to select one of five heights.
 4. Click the tank. Select **Booster** and click one of the four side decouplers. The editor installs a booster on each decoupler. You can also press **6** while the decoupler row is selected.
-5. Check the top view and the thrust-to-weight ratio (TWR). A red preview shows an invalid position. An empty side decoupler prevents launch.
+5. Check the top view and the thrust-to-weight ratio (TWR). A red preview shows an invalid position. An empty side decoupler gives an amber warning.
 6. Press **Enter** to go to the pad. Press **Space** to launch.
 
 You can attach a side decoupler to any cylindrical part. Fit one cylinder to its outer face. You can then install another side decoupler on that cylinder. To try two side tanks with two outer boosters, press **C**, **2**, **3**, **9**, **1**, **9**, **6** on the first page.
