@@ -5,7 +5,7 @@ record Servo {
     individual: u32;
     throttle: f32;
 }
-fn gimbalDisk(v: Vec) -> Vec {
+fn limitMagnitude(v: Vec) -> Vec {
     var r: f64 = mag(v);
     if r > 1f64 {
         return mul(v, 1f64 / r);
@@ -73,7 +73,8 @@ fn contribution(p: read Part, arm: Vec, power: f64, matrix: mut Axes) -> Vec {
 fn wheelLimits() -> Vec {
     return vec(18000f64, 3500f64, 18000f64);
 }
-fn allocateTorque(w: read World, b: read Body, cmd: Vec) -> Vec {
+fn turnAuthority(w: read World, b: read Body, coasting: bool) -> TurnAuthority {
+    var travel: f64 = 0f64;
     var wheel: Vec = wheelLimits();
     var matrix: Axes = axes(
         vec(wheel.x, 0f64, 0f64),
@@ -85,8 +86,11 @@ fn allocateTorque(w: read World, b: read Body, cmd: Vec) -> Vec {
     while remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
         var p: read Part = atRead!(Part)(read w.parts, i);
-        if burnSource(read w, i as i32) < 0i32 {
+        if (coasting && liquid(p.features)) || burnSource(read w, i as i32) < 0i32 {
             continue;
+        }
+        if p.engine.gimbal > 0f64 && p.servo.direct == 0u32 {
+            travel = greater64(travel, p.engine.gimbal / p.engine.slewRate);
         }
         bias = add(
             bias,
@@ -98,9 +102,24 @@ fn allocateTorque(w: read World, b: read Body, cmd: Vec) -> Vec {
             )
         );
     }
+    return make TurnAuthority {
+        matrix: matrix,
+        inv: inverse(read matrix),
+        bias: bias,
+        slew: travel
+    };
+}
+fn allocateTorque(w: read World, b: read Body) -> Vec {
+    var drive: TurnAuthority = turnAuthority(read w, read b, false);
+    if w.pilot && w.controlMode == aimDirection {
+        return turnDemand(read b, read drive, w.command);
+    }
+    var cmd: Vec = control(read w, read b);
+    var matrix: Axes = drive.matrix;
+    var bias: Vec = drive.bias;
     var trim: bool = assist(read w) != 0i32;
     if w.pilot {
-        trim = w.controlMode == aimDirection || w.controlMode == aimRate;
+        trim = w.controlMode == aimTrack || w.controlMode == aimRate;
     }
     if !trim {
         bias = zero();
@@ -111,8 +130,7 @@ fn allocateTorque(w: read World, b: read Body, cmd: Vec) -> Vec {
         cmd.y * lesser64(matrix.y.y, gain / b.inv.y.y),
         cmd.z * lesser64(matrix.z.z, gain / b.inv.z.z)
     );
-    var inv: Axes = inverse(read matrix);
-    return global(read inv, sub(demand, bias));
+    return global(read drive.inv, sub(demand, bias));
 }
 fn torqueShare(col: Vec, solution: Vec) -> f64 {
     var r: f64 = mag(col);
@@ -125,7 +143,7 @@ fn actuate(w: mut World, dt: f64) -> unit {
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     var solution: Vec = zero();
     if !w.crashed && !driving(read w) {
-        solution = allocateTorque(read w, read b, control(read w, read b));
+        solution = allocateTorque(read w, read b);
     }
     w.wheelCommand = vec(
         clamp(solution.x as f32, -1f32, 1f32) as f64,
@@ -147,7 +165,7 @@ fn actuate(w: mut World, dt: f64) -> unit {
             p.servo.target = zero();
             if p.body == 0i32 && p.lit && drivePower(read p, w.throttle) > 0f32 {
                 var arm: Vec = engineArm(read p, b.center);
-                p.servo.target = gimbalDisk(
+                p.servo.target = limitMagnitude(
                     vec(
                         torqueShare(pitchColumn(read p, arm), solution),
                         0f64,

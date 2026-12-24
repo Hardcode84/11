@@ -1,0 +1,69 @@
+record TurnAuthority {
+    matrix: Axes;
+    inv: Axes;
+    bias: Vec;
+    slew: f64;
+}
+fn noseRotation(b: read Body, target: Vec) -> Vec {
+    var goal: Vec = local(read b.pose, target);
+    var axis: Vec = vec(goal.z, 0f64, -goal.x);
+    var transverse: f64 = mag(axis);
+    var angle: f64 = atan2_64(transverse, goal.y);
+    if transverse > 1e-12f64 {
+        return mul(axis, angle / transverse);
+    }
+    if goal.y > 0f64 {
+        return zero();
+    }
+    axis = vec(b.spin.x, 0f64, b.spin.z);
+    if mag(axis) > 1e-8f64 {
+        return mul(normal(axis), angle);
+    }
+    return vec(0f64, 0f64, -angle);
+}
+fn turnRate(b: read Body, drive: read TurnAuthority, rotationError: Vec) -> Vec {
+    var angle: f64 = mag(rotationError);
+    if angle == 0f64 {
+        return zero();
+    }
+    var axis: Vec = mul(rotationError, 1f64 / angle);
+    var perAccel: Vec = global(read drive.inv, global(read b.inertia, axis));
+    var acceleration: f64 = 0.78f64 / mag(perAccel);
+    var delay: f64 = 0.22f64 + drive.slew;
+    var limit: f64 = 2f64 * angle / (
+        sqrt64(sq(delay) + 2f64 * angle / acceleration) + delay
+    );
+    var rate: f64 = lesser64(0.65f64, lesser64(limit, angle * 1.8f64));
+    return mul(axis, rate);
+}
+fn turnDemand(b: read Body, drive: read TurnAuthority, rotationError: Vec) -> Vec {
+    var rate: Vec = turnRate(read b, read drive, rotationError);
+    var gain: f64 = 6f64 / (1f64 + 6f64 * drive.slew);
+    var torque: Vec = global(read b.inertia, mul(sub(rate, b.spin), gain));
+    var gyro: Vec = wedge(b.spin, global(read b.inertia, b.spin));
+    var trim: Vec = global(read drive.inv, sub(gyro, drive.bias));
+    var change: Vec = global(read drive.inv, torque);
+    return limitMagnitude(add(trim, limitMagnitude(change)));
+}
+fn turnDuration(w: read World, target: Vec, coasting: bool) -> f64 {
+    var b: Body = tableValue!(Body)(read w.bodies, 0usize);
+    var drive: TurnAuthority = turnAuthority(read w, read b, coasting);
+    if mag(global(read drive.inv, drive.bias)) > 1f64 {
+        return -1f64;
+    }
+    var elapsed: f64 = 0f64;
+    var steps: usize = 0usize;
+    while steps < 4096usize {
+        var offset: Vec = noseRotation(read b, target);
+        if mag(offset) < 0.0001f64 && mag(b.spin) < 0.0001f64 {
+            return elapsed;
+        }
+        var allocation: Vec = turnDemand(read b, read drive, offset);
+        var torque: Vec = add(drive.bias, global(read drive.matrix, allocation));
+        var dt: f64 = lesser64(0.08f64, turnLimit / greater64(1f64, mag(b.spin)));
+        turnBody(mut b, dt, torque);
+        elapsed = elapsed + dt;
+        steps = steps + 1usize;
+    }
+    return -1f64;
+}

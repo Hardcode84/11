@@ -1,0 +1,158 @@
+fn turnVehicle(jobs: read Executor, tanks: i32, asymmetric: bool) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    while tanks > 0i32 {
+        quickAdd(mut game, longTank);
+        tanks = tanks - 1i32;
+    }
+    quickAdd(mut game, motor);
+    if asymmetric {
+        game.ed.count = 1i32;
+        quickAdd(mut game, sideCoupler);
+        quickAdd(mut game, tank);
+    }
+    expect(game.launch.ok, "Assemble the vehicle with its connected engine");
+    setScripts(read jobs, mut game, singleScript(scriptName("maneuver.crs")));
+    return move game;
+}
+fn startTurnOrbit(jobs: read Executor, game: mut Game, spin: Vec, power: f32) -> unit {
+    dispatch(read jobs, mut game, press(actStage));
+    game.w.throttle = power;
+    game.w.phase = flying;
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    b.pose = identity();
+    b.pos = vec(0f64, 220000f64, 0f64);
+    b.vel = vec(sqrt64(mu() / 220000f64), 0f64, 0f64);
+    b.spin = spin;
+    b.grounded = false;
+    b.track.mode = localMotion;
+}
+fn checkNodeTurn(jobs: read Executor, tanks: i32) -> unit {
+    var game: Game = turnVehicle(read jobs, tanks, false);
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 120f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 120f64, vec(12f64, 0f64, 0f64));
+    if tanks == 1i32 {
+        requireSuccess(insertNode(mut game.w.nodes, 1usize, 220f64, 0f64));
+        reviseNode(mut game.w.nodes, 1usize, 220f64, vec(9000f64, 0f64, 0f64));
+    }
+    var leg: PlanLeg = firstPlanLeg(read game);
+    var target: Vec = normal(pathStateAt(read leg.path, leg.fraction).vel);
+    var z: Vec = vec(0f64, 0f64, 1f64);
+    var opposite: Vec = mul(target, -1f64);
+    atMut!(Body)(mut game.w.bodies, 0usize).pose = axes(wedge(opposite, z), opposite, z);
+    var seconds: f64 = turnDuration(read game.w, target, true);
+    report("Turn estimate", seconds as f32, 2i32);
+    expect(
+        leg.burn.status == BURN_READY && seconds > 0f64,
+        "Plan a reversal before ignition"
+    );
+    var start: i32 = (leg.burn.ignition * tickRate as f64 + 0.5f64) as i32;
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, start - 2160i32));
+    expect(
+        game.auto.steering == (tanks > 1i32),
+        "Turn the heavy vehicle first and let the light vehicle coast until needed"
+    );
+    requireSuccess(simulate(read jobs, mut game, 2100i32));
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    expect(
+        game.w.throttle == 0f32 && mag(sub(instrumentPose(read game.w).y, target)) < 0.0001f64 && mag(
+            b.spin
+        ) < 0.0001f64,
+        "Brake before the scheduled ignition"
+    );
+    drop b;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.throttle == 1f32 && game.w.pilot,
+        "Ignite on the planned tick after the reversal"
+    );
+    requireSuccess(simulate(read jobs, mut game, 600i32));
+    var logs: i32 = 3i32;
+    if tanks == 1i32 {
+        logs = 4i32;
+    }
+    expect(
+        game.w.throttle == 0f32 && !game.auto.steering && game.w.pilot && eventCount(
+            read game.w.history,
+            logMessage,
+            0i32
+        ) == logs,
+        "Complete the burn and report any blocked successor on its own tick"
+    );
+}
+fn checkTurnResponse(jobs: read Executor, asymmetric: bool, slow: bool) -> f64 {
+    var game: Game = turnVehicle(read jobs, 3i32, asymmetric);
+    let value(file) = assetBytes(caption("tests/controllers/turn.crs")) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    installTestProgram(read jobs, mut game, move file);
+    expect(game.w.pilot, "Compile the script with both turn queries");
+    var spin: Vec = zero();
+    var power: f32 = 0.65f32;
+    if asymmetric {
+        spin = vec(0.1f64, 0.2f64, -0.05f64);
+        power = 0f32;
+    }
+    startTurnOrbit(read jobs, mut game, spin, power);
+    if slow {
+        atMut!(Part)(mut game.w.parts, game.w.engine as usize).engine.slewRate = 0.15f64;
+    }
+    var target: Vec = vec(0f64, -1f64, 0f64);
+    var seconds: f64 = turnDuration(read game.w, target, false);
+    if asymmetric {
+        expect(
+            absolute(atRead!(Body)(read game.w.bodies, 0usize).inertia.x.y) > 10000f64,
+            "Use a vehicle with products of inertia"
+        );
+    } else {
+        expect(
+            seconds < turnDuration(read game.w, target, true),
+            "Use powered gimbals in addition to the wheels"
+        );
+    }
+    report("Predicted reversal", seconds as f32, 3i32);
+    var settled: bool = false;
+    while flightSeconds(read game.w) < seconds + 2f64 && !settled {
+        requireSuccess(simulate(read jobs, mut game, 6i32));
+        var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+        settled = mag(sub(instrumentPose(read game.w).y, target)) < 0.0001f64 && mag(b.spin) < 0.0001f64;
+    }
+    var elapsed: f64 = flightSeconds(read game.w);
+    report("Actual reversal", elapsed as f32, 3i32);
+    expect(
+        settled && near(elapsed, seconds, 1f64) && game.w.nb == 1i32 && game.auto.steering,
+        "Settle within one second of the estimate"
+    );
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    expect(
+        eventCount(read game.w.history, logMessage, 0i32) == 1i32 && mag(
+            sub(instrumentPose(read game.w).y, target)
+        ) < 0.0002f64,
+        "Keep the target after braking"
+    );
+    return elapsed;
+}
+fn checkTurns(jobs: read Executor) -> unit {
+    checkNodeTurn(read jobs, 1i32);
+    checkNodeTurn(read jobs, 6i32);
+    checkTurnResponse(read jobs, true, false);
+    var fast: f64 = checkTurnResponse(read jobs, false, false);
+    var slow: f64 = checkTurnResponse(read jobs, false, true);
+    expect(slow > fast + 2f64, "Allow time for slower nozzle travel");
+    checkScriptFault(
+        read jobs,
+        caption(
+            "fn f()->unit {var v:Vec=uninit;combine(&v,&flight.up,0f64,&flight.up,0f64);estimateTurnTime(&v);} wakeAfter(1u64,f);"
+        ),
+        caption("INVALID TURN DIRECTION")
+    );
+}

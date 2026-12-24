@@ -166,14 +166,28 @@ Check `burnStatus` separately. A vehicle can reach the node and have insufficien
 
 An event supplies `subscription`, `nodeId` and the current `index`. For a deletion, use only the ID and token. Moving a node changes the time of its pending alarms. Deletion cancels its pending alarms. An alarm that has fired stays inactive until the script registers a new alarm.
 
-The [maneuver script](../controllers/maneuver.crs) uses the predicted ignition time. It checks the node again before it turns the vehicle. It keeps the inertial direction through cutoff. It measures the velocity change along this direction and subtracts the contribution of gravity. It reduces power for the final step and releases steering at cutoff. The [flight tests](../tests/game/burn.crs) compare the actual position, velocity, timing and fuel consumption with the map. They also check cancellation and a load during a burn.
+The [maneuver script](../controllers/maneuver.crs) subtracts the estimated coast turn time from the predicted ignition time. It adds 5 percent of the turn time and one second to the lead time. If the vehicle rotates, the script also checks the time for a reversal. It uses the longer estimate for the first alarm. At the alarm, it checks the node and the turn time again. It can delay the start of the turn. It keeps the inertial direction through cutoff. It measures the velocity change along this direction and subtracts the contribution of gravity. It reduces power for the final step and releases steering at cutoff. The [flight tests](../tests/game/burn.crs) compare the actual position, velocity, timing and fuel consumption with the map. They also check cancellation and a load during a burn.
+
+## Turn time
+
+Give each query a nonzero direction in the planet frame. Both queries return an `f64` in seconds. They issue no control commands.
+
+| Query | Assumption |
+| --- | --- |
+| `estimateTurnTime(&direction)` | Keep current engine power and gimbal assignments. |
+| `estimateCoastTurnTime(&direction)` | Cut liquid thrust before the turn. Solid motors keep their thrust. |
+
+Use the coast query before a maneuver. Check for a negative result before you set an alarm. A result of −1 means that the available torque cannot balance the thrust or that the prediction reached its step limit. A result of zero means that the vehicle is already aligned and stable.
+
+The estimate includes acceleration and braking. It uses the current mass distribution, spin, wheel torque, engine geometry and gimbal speed. It assumes a rigid vehicle in free flight. Fuel consumption, changes to engine power, structural motion, air loads and contact can change the actual time. Check `pointingError(&direction)` and `mag(&flight.angularVelocity)` before ignition.
 
 ## Commands
 
 | Call | Effect |
 | --- | --- |
 | `stage()` | Activate the next group from the assembly bay. Use this command in an event or periodic handler. An absent or unsafe group causes a script error. |
-| `pointAt(&direction)` | Aim at a nonzero vector in the planet frame. |
+| `pointAt(&direction)` | Turn toward a fixed vector in the planet frame and brake to a stop. |
+| `trackDirection(&direction)` | Follow a moving direction. Update the vector as it changes, as in the ascent script. |
 | `setAngularRate(&rate)` | Request body rates in rad/s. |
 | `setControls(pitch, yaw, roll)` | Request direct control fractions from −1 to 1 as `f64`. Positive pitch, yaw and roll use +X, −Z and +Y. |
 | `releaseSteering()` | Release the steering command and this script's direct gimbal settings. |
@@ -184,7 +198,7 @@ The [maneuver script](../controllers/maneuver.crs) uses the predicted ignition t
 | `cutoff()` | Request zero throttle and switch this script off. |
 | `disengage()` | Switch this script off and keep the current throttle. |
 
-Request each control at most once per step. All four vehicle steering calls share one control. Each engine has separate controls for power and gimbal angle. A direct gimbal setting removes the engine from automatic steering allocation. A main throttle request resets the individual power settings. The same script can set individual power in the same step. Use a stop command alone. The pilot gives the first stage command.
+Request each control at most once per step. All vehicle steering commands share one control. Each engine has separate controls for power and gimbal angle. A direct gimbal setting removes the engine from automatic steering allocation. A main throttle request resets the individual power settings. The same script can set individual power in the same step. Use a stop command alone. The pilot gives the first stage command.
 
 A `Vec` has three `f64` fields, `x`, `y` and `z`. Use `pointingError(&direction)` to get the angle from the nose in radians. Use `dot(&a, &b)`, `mag(&a)` and `combine(&out, &a, k, &b, m)` for the dot product, length and weighted sum `k*a + m*b`. Use `sin`, `cos`, `exp`, `sqrt64` and `angle64(y, x)` with `f64` arguments. Use `sqrt` and `atan2(y, x)` for `f32`.
 
@@ -202,7 +216,7 @@ Move the pointer over a failed script to see its diagnostic. The console gives t
 
 A trap, an invalid command or an exhausted poll allowance gives the script the status **Trapped**. The game discards all its commands for this step before it checks for conflicts. This includes commands from earlier handlers in the step. The game destroys the instance. You cannot switch it on again during this flight. Other scripts and the simulation continue at the selected speed. Retry starts a new flight.
 
-The instance has a 64 KiB arena and 64 call frames. Initialization has an allowance of 8,192 polls. All handlers of one script share 2,048 polls per step. The JIT polls at function entries, backward branches and after imports. The poll allowance gives no time guarantee.
+The instance has a 64 KiB arena and 64 call frames. Initialization has an allowance of 8,192 polls. All handlers of one script share 2,048 polls per step. The JIT polls at function entries, backward branches and after imports. Each turn estimate uses 256 additional polls. The poll allowance gives no time guarantee.
 
 ## Host contract and verification
 

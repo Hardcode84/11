@@ -1,5 +1,4 @@
 // Execute planned burns in chronological order. All times use the flight clock.
-var lead: f64 = 35f64;
 var tolerance: f64 = 0.005f64;
 var selected: u64 = 0u64;
 var alarm: u64 = 0u64;
@@ -15,6 +14,13 @@ var active: bool = false;
 var lastEdit: u64 = 0u64;
 var lastStep: u64 = 0u64;
 
+fn alignmentLead(target: *Vec) -> f64 {
+    var seconds: f64 = estimateCoastTurnTime(target);
+    if seconds < 0f64 {
+        return -1f64;
+    }
+    return seconds * 1.05f64 + 1f64;
+}
 fn schedule() -> unit {
     selected = 0u64;
     alarm = 0u64;
@@ -34,6 +40,19 @@ fn schedule() -> unit {
             logMessage("NO BURN SOLUTION");
             return;
         }
+        var lead: f64 = alignmentLead(&item.inertialDeltaV);
+        if lead < 0f64 {
+            logMessage("NO TURN SOLUTION");
+            return;
+        }
+        if mag(&flight.angularVelocity) > 0.0001f64 {
+            var reverse: Vec = uninit;
+            combine(&reverse, &flight.forward, -1f64, &flight.forward, 0f64);
+            var reserve: f64 = alignmentLead(&reverse);
+            if reserve > lead {
+                lead = reserve;
+            }
+        }
         selected = id;
         alarm = onNode(id, item.ignition - item.epoch - lead, align);
         return;
@@ -49,7 +68,7 @@ fn stopBurn() -> unit {
 }
 fn finish() -> unit {
     stopBurn();
-    schedule();
+    alarm = wakeAfter(1u64, schedule);
 }
 fn planChanged(event: *FlightEvent) -> unit {
     if active && event -> nodeId != selected && event -> kind != SCRIPT_RESUMED {
@@ -62,7 +81,8 @@ fn planChanged(event: *FlightEvent) -> unit {
     if alarm != 0u64 {
         cancel(alarm);
     }
-    if active && event -> kind != SCRIPT_RESUMED {
+    var canceled: bool = active && event -> kind != SCRIPT_RESUMED;
+    if canceled {
         logMessage("BURN CANCELED");
     }
     if active && !firing {
@@ -72,20 +92,36 @@ fn planChanged(event: *FlightEvent) -> unit {
         active = false;
     }
     stopBurn();
-    schedule();
+    if canceled {
+        alarm = wakeAfter(1u64, schedule);
+    } else {
+        schedule();
+    }
 }
 fn align(event: *FlightEvent) -> unit {
     var item: NodeInfo = uninit;
     if event -> nodeId != selected || !readNode(selected, &item) {
         return;
     }
-    handled = item.epoch;
     remaining = mag(&item.inertialDeltaV);
     if item.burnStatus != BURN_READY || !flight.hasFuel || remaining <= tolerance {
+        handled = item.epoch;
         logMessage("NO BURN SOLUTION");
-        schedule();
+        alarm = wakeAfter(1u64, schedule);
         return;
     }
+    var lead: f64 = alignmentLead(&item.inertialDeltaV);
+    if lead < 0f64 || flight.time >= item.ignition {
+        handled = item.epoch;
+        logMessage("NO TURN SOLUTION");
+        alarm = wakeAfter(1u64, schedule);
+        return;
+    }
+    if flight.time + lead + flight.duration < item.ignition {
+        alarm = onNode(selected, item.ignition - item.epoch - lead, align);
+        return;
+    }
+    handled = item.epoch;
     ignition = item.ignition;
     deadline = item.cutoff + 1f64;
     combine(&direction, &item.inertialDeltaV, 1f64 / remaining, &item.velocity, 0f64);
@@ -107,7 +143,9 @@ fn guideBurn() -> unit {
         alarm = wakeAfter(1u64, guideBurn);
         return;
     }
-    if pointingError(&direction) > 0.02f64 {
+    if pointingError(&direction) > 0.02f64 || (
+        !firing && mag(&flight.angularVelocity) > 0.005f64
+    ) {
         logMessage("ALIGNMENT ERROR");
         finish();
         return;
@@ -139,4 +177,6 @@ onEvent(SCRIPT_RESUMED, planChanged);
 onEvent(NODE_ADDED, planChanged);
 onEvent(NODE_REMOVED, planChanged);
 onEvent(NODE_CHANGED, planChanged);
-schedule();
+if nodeCount() > 0usize {
+    alarm = wakeAfter(1u64, schedule);
+};

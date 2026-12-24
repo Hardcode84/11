@@ -122,10 +122,10 @@ You can fly manually or use a script. The map uses the actual vehicle state afte
 
 1. In the assembly bay, press **G**. Keep `ascent.crs` on the preset rocket. Select [maneuver.crs](../controllers/maneuver.crs), press **Space**, then press **Enter**.
 2. Launch and wait for the ascent script to cut thrust. Open the map. For a first test, put the node 150 s ahead and add 24 m/s prograde, 15 m/s normal and 5 m/s radial out.
-3. Check that the maneuver script is on. The script starts to turn the vehicle 35 s before ignition. It uses the ignition time from the map. Watch the flight log for alignment, ignition and cutoff.
+3. Check that the maneuver script is on. The script calculates when to start the turn from the ignition time on the map. A heavy vehicle can start much earlier than a light vehicle. Watch the flight log for alignment, ignition and cutoff.
 4. To cancel, delete the node or switch off the maneuver script. **X** cuts liquid thrust and switches off all scripts.
 
-Allow time to turn between burns. The script stops if the vehicle cannot align or supply thrust. It can execute subsequent nodes. It keeps the same stage.
+Allow time to turn and stop the rotation between burns. The script cuts liquid thrust for the turn. It checks the direction and rotation rate before it starts the engine. **NO TURN SOLUTION** indicates that the script cannot calculate the turn or that ignition time has passed. **ALIGNMENT ERROR** indicates too much rotation at ignition or a pointing error during the maneuver. Move the node to a later time and check the new plan. It can execute subsequent nodes. It keeps the same stage.
 
 **BLOCKED AT NODE** gives the first node with no solution. For **INSUFFICIENT FUEL**, decrease the velocity change. For **BURNS OVERLAP** or **IGNITION PASSED**, move the node to a later time. The path ends at atmospheric entry or at the map limit. If a node is beyond that point, change the previous maneuver or delete the node.
 
