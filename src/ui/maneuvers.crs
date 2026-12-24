@@ -1,8 +1,67 @@
-const plannedColor: u32 = 0xff9958u32;
+fn legChannel(hue: usize) -> f64 {
+    var ramp: f64 = absolute((hue % 1536usize) as f64 - 768f64) - 256f64;
+    return bounded(ramp / 256f64);
+}
+fn legColor(n: usize) -> u32 {
+    if n == 0usize {
+        return aqua;
+    }
+    var hue: usize = 96usize + (n - 1usize) * 949usize;
+    var rgb: Vec = vec(
+        legChannel(hue),
+        legChannel(hue + 1024usize),
+        legChannel(hue + 512usize)
+    );
+    var white: f64 = 0.36f64 + 0.25f64 * greater64(0f64, rgb.z - rgb.y);
+    return tonePixel(toneMix(rgb, vec(1f64, 1f64, 1f64), white));
+}
+fn plotTransfer(
+    g: mut Canvas,
+    m: read Camera,
+    leg: read PlanLeg,
+    tint: u32,
+    cursorPos: Vec,
+    hover: bool,
+    best: mut NodePick
+) -> Vec {
+    var hit: ArcHit = beginArcPick(read best);
+    var last: Vec = arcPoint(read m, read leg.path, leg.stop, 0usize);
+    var i: usize = 1usize;
+    while i <= mapSegments {
+        var next: Vec = arcPoint(read m, read leg.path, leg.stop, i);
+        if i % 10usize < 6usize {
+            mapLine(
+                mut g,
+                last,
+                next,
+                radius * m.scale,
+                tint,
+                (tint >> 1u32) & 0x7f7f7fu32,
+                2.6f32
+            );
+        }
+        if hover {
+            testSegment(mut hit, cursorPos, last, next, i);
+        }
+        last = next;
+        i = i + 1usize;
+    }
+    finishArcPick(read m, read leg, leg.stop, hit, mut best);
+    return last;
+}
+fn markInsertion(g: mut Canvas, p: Vec, tint: u32) -> unit {
+    var x: f32 = p.x as f32;
+    var y: f32 = p.y as f32;
+    g.layer = 0.12f32;
+    oval(mut g, x, y, 10f32, 10f32, 0f32, ink);
+    oval(mut g, x, y, 10f32, 10f32, 2f32, tint);
+    line(mut g, x - 5f32, y, x + 5f32, y, 2f32, paper);
+    line(mut g, x, y - 5f32, x, y + 5f32, 2f32, paper);
+}
 fn markNode(g: mut Canvas, p: Vec, n: usize, selected: bool) -> unit {
     var depth: f32 = g.layer;
     g.layer = 0.11f32;
-    var tint: u32 = nodeTint;
+    var tint: u32 = legColor(n);
     if selected {
         g.layer = 0.09f32;
         tint = paper;
@@ -33,34 +92,23 @@ fn planReading(g: mut Canvas, y: f32, title: Label, tint: u32, valueNumber: f64)
 }
 fn planApsides(g: mut Canvas, leg: read PlanLeg, now: f64) -> unit {
     var path: read LyraPath = read leg.path;
+    var tint: u32 = legColor(leg.index);
     var o: Orbit = stateElements(path.arc.initial);
     if o.apo < 0f32 {
-        text(mut g, 1036f32, 276f32, 1.5f32, plannedColor, caption("ESCAPE PATH"));
+        text(mut g, 1036f32, 276f32, 1.5f32, tint, caption("ESCAPE PATH"));
     } else {
-        planReading(
-            mut g,
-            276f32,
-            caption("AP KM"),
-            plannedColor,
-            o.apo as f64 / 1000f64
-        );
+        planReading(mut g, 276f32, caption("AP KM"), tint, o.apo as f64 / 1000f64);
     }
     if path.end.kind == airEntry {
         planReading(
             mut g,
             298f32,
             caption("AIR IN S"),
-            plannedColor,
+            tint,
             leg.start - now + pathSeconds(read path, 1f64)
         );
     } else {
-        planReading(
-            mut g,
-            298f32,
-            caption("PE KM"),
-            plannedColor,
-            o.peri as f64 / 1000f64
-        );
+        planReading(mut g, 298f32, caption("PE KM"), tint, o.peri as f64 / 1000f64);
     }
 }
 fn nodePanel(g: mut Canvas, nodes: read NodePlan, n: usize, now: f64, leg: read PlanLeg) -> unit {
@@ -74,12 +122,13 @@ fn nodePanel(g: mut Canvas, nodes: read NodePlan, n: usize, now: f64, leg: read 
         return;
     }
     var item: ImpulseNode = nodeAt(read nodes, n - 1usize);
+    var tint: u32 = legColor(n);
     wash(mut g, 1020f32, 87f32, 244f32, 278f32, ink, 0.64f32, 0.51f32);
-    text(mut g, 1036f32, 102f32, 1.7f32, nodeTint, caption("NODE"));
-    num(mut g, 1117f32, 102f32, 1.7f32, nodeTint, n as f32, 0i32);
+    text(mut g, 1036f32, 102f32, 1.7f32, tint, caption("NODE"));
+    num(mut g, 1117f32, 102f32, 1.7f32, tint, n as f32, 0i32);
     text(mut g, 1152f32, 103f32, 1.45f32, muted, caption("PREVIEW"));
     planReading(mut g, 130f32, caption("IN S"), paper, item.epoch - now);
-    planReading(mut g, 152f32, caption("DV M/S"), nodeTint, mag(item.delta));
+    planReading(mut g, 152f32, caption("DV M/S"), tint, mag(item.delta));
     planReading(
         mut g,
         181f32,
@@ -122,11 +171,26 @@ fn drawPlan(
     var m: Camera = editCamera(read game, read view);
     var now: f64 = flightSeconds(read game.w);
     var leg: PlanLeg = planLeg(read nodes, read path, now, 0usize);
+    var cursorPos: Vec = vec(h.mx as f64, h.my as f64, 0f64);
+    var hover: bool = tool.handle == 0usize && canEditNodes(
+        read game,
+        read view,
+        pilotClick(read game, read view, read h)
+    );
+    var best: NodePick = emptyNodePick();
+    var first: usize = leg.index;
+    if hover {
+        pickArc(read m, cursorPos, read leg, leg.stop, mut best);
+    }
     var active: Vec = zero();
     var found: bool = false;
     while leg.next {
         var p: Vec = mapPoint(read m, pathPoint(read leg.path, leg.fraction));
-        if tool.selected == leg.index + 1usize {
+        var selected: bool = tool.selected == leg.index + 1usize;
+        if hover && hitHandle(p, cursorPos, selected) != 0usize {
+            hover = false;
+        }
+        if selected {
             active = p;
             found = true;
         } else {
@@ -137,11 +201,27 @@ fn drawPlan(
             break;
         }
         leg = next;
-        var last: Vec = plotOrbit(mut g, read m, read leg.path, leg.stop, plannedArc);
+        var tint: u32 = legColor(leg.index);
+        var last: Vec = plotTransfer(
+            mut g,
+            read m,
+            read leg,
+            tint,
+            cursorPos,
+            hover,
+            mut best
+        );
         if !leg.next {
             var o: Orbit = stateElements(leg.path.arc.initial);
-            drawPathEnd(mut g, read m, read leg.path, read o, last, plannedColor, 9f32);
+            drawPathEnd(mut g, read m, read leg.path, read o, last, tint, 9f32);
         }
+    }
+    if hover && fitsEpoch(read nodes, best.index, best.index, best.epoch, now) {
+        var color: u32 = aqua;
+        if best.index != first {
+            color = legColor(best.index);
+        }
+        markInsertion(mut g, best.position, color);
     }
     if found {
         g.layer = 0.10f32;

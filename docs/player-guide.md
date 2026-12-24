@@ -90,10 +90,10 @@ Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indi
 
 ## Plan a maneuver
 
-1. Above 18 km, press **M**. Click the cyan path to add a node. Drag the numbered center along the path to change the time.
+1. Above 18 km, press **M**. Move the pointer near the cyan path. A circled plus shows where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
 2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. Drag back to decrease it.
-3. Check the orange dashed path. **IN S** gives the time to the selected node. **DV M/S** gives the magnitude of the velocity change. The final trajectory shows the predicted apsides in kilometers or the time to atmospheric entry.
-4. Click the orange path to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
+3. Check the dashed path. The first maneuver gives an orange path. Each subsequent maneuver changes the path color. The final apsides and the entry marker use the color of the last path. **IN S** gives the time to the selected node. **DV M/S** gives the magnitude of the velocity change. The final trajectory shows the predicted apsides in kilometers or the time to atmospheric entry.
+4. Click a dashed path to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
 5. Click a numbered center or use **Page Up** and **Page Down** to select a node. Press **Delete** to remove it. Click empty space to hide the handles.
 
 | Handle | Direction at the node |
