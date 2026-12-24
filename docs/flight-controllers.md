@@ -121,6 +121,10 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the surface and distance from the planet center in metres. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
+| `flight.targetId` | `u64` | Launch ID of the selected target. Zero means no target. |
+| `flight.relativePosition` | `Vec` | Target position minus own position in metres. |
+| `flight.relativeVelocity` | `Vec` | Target velocity minus own velocity in m/s. |
+| `flight.closingSpeed` | `f64` | Rate of decrease of range in m/s. Positive during approach. Zero at zero range. |
 | `flight.rcsEnabled`, `flight.rcsBlocks` | `bool`, `i32` | RCS switch position and number of attached blocks. |
 | `flight.monopropellant` | `f64` | Remaining monopropellant in all attached tanks in kg. |
 | `flight.mass`, `flight.thrust`, `flight.exhaust` | `f64` | Mass in kg, available liquid thrust in N and effective exhaust speed in m/s. |
@@ -137,6 +141,8 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.partCount` | `i32` | Number of parts at launch. Indices stay the same after separation. |
 | `e -> kind`, `e -> stage` | `u32` | Event type and last stage activated when the source became empty. |
 | `e -> part`, `e -> engine` | `i32` | Source and engine indices. A solid motor supplies its own fuel. A monopropellant tank gives −1 for the engine. |
+
+Check `flight.targetId` before you use the target data. All three readings are zero without a target. Both vectors use the same inertial axes as `flight.position`. Both vehicles have the same mission time at the sample. Use `mag(&flight.relativePosition)` for range and `mag(&flight.relativeVelocity)` for relative speed. The relative velocity ring on the attitude indicator points along your velocity minus the target velocity. This is the negative of `flight.relativeVelocity`. The **V** key changes the display and the holds. Script values keep the same axes and sign.
 
 Use `readPart(i, &info)` to copy the current data for one part into a `PartInfo` variable. Use this call in place of `flight.parts[i]` in older scripts. The index must be less than `flight.partCount as usize`. An invalid index causes a script fault. The copy stays in the memory of the script. Call the function again to get new data.
 

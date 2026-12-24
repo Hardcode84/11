@@ -1,0 +1,184 @@
+record Intercept {
+    seconds: f64;
+    position: Vec;
+    delta: State;
+}
+record Rendezvous {
+    active: bool;
+    target: Conic;
+    now: f64;
+    until: f64;
+    best: Intercept;
+}
+fn encounterHorizon(path: read LyraPath, limit: f64) -> f64 {
+    if path.end.kind == noChange {
+        return limit;
+    }
+    return lesser64(limit, pathSeconds(read path, 1f64));
+}
+fn beginRendezvous(w: read World, target: read LyraPath) -> Rendezvous {
+    var other: State = pathStateAt(read target, 0f64);
+    var ship: State = motionOf(read w);
+    return make Rendezvous {
+        active: true,
+        target: conic(mu(), instant(0u64), other),
+        now: flightSeconds(read w),
+        until: encounterHorizon(read target, 7200f64),
+        best: make Intercept {
+            seconds: 0f64,
+            position: ship.pos,
+            delta: relativeState(ship, other)
+        }
+    };
+}
+fn rendezvousSample(arc: read Conic, seconds: f64) -> State {
+    return universalSample(read arc, seconds * arc.speed / arc.radius);
+}
+fn interceptAt(search: read Rendezvous, ship: State, seconds: f64) -> Intercept {
+    var other: State = rendezvousSample(read search.target, seconds);
+    return make Intercept {
+        seconds: seconds,
+        position: ship.pos,
+        delta: relativeState(ship, other)
+    };
+}
+fn comparePass(search: mut Rendezvous, candidate: Intercept) -> unit {
+    var d: f64 = mag(candidate.delta.pos) - mag(search.best.delta.pos);
+    if d < -1e-7f64 || (
+        absolute(d) <= 1e-7f64 && candidate.seconds < search.best.seconds
+    ) {
+        search.best = candidate;
+    }
+}
+fn rangeSlope(p: read Intercept) -> f64 {
+    return inner(p.delta.pos, p.delta.vel);
+}
+fn refinePass(search: mut Rendezvous, arc: read Conic, start: f64, a: f64, b: f64) -> unit {
+    while b - a > 1e-7f64 {
+        var t: f64 = (a + b) * 0.5f64;
+        var p: Intercept = interceptAt(
+            read search,
+            rendezvousSample(read arc, t - start),
+            t
+        );
+        if rangeSlope(read p) < 0f64 {
+            a = t;
+        } else {
+            b = t;
+        }
+    }
+    var t: f64 = (a + b) * 0.5f64;
+    var candidate: Intercept = interceptAt(
+        read search,
+        rendezvousSample(read arc, t - start),
+        t
+    );
+    comparePass(mut search, candidate);
+}
+fn searchCoast(search: mut Rendezvous, leg: read PlanLeg) -> unit {
+    var start: f64 = leg.start - search.now;
+    var end: f64 = start + encounterHorizon(read leg.path, search.until - start);
+    if leg.next {
+        end = lesser64(end, leg.burn.ignition - search.now);
+    }
+    if end <= start {
+        return;
+    }
+    var arc: Conic = conic(mu(), instant(0u64), pathStateAt(read leg.path, 0f64));
+    var last: Intercept = interceptAt(read search, arc.initial, start);
+    comparePass(mut search, last);
+    while last.seconds < end {
+        var t: f64 = lesser64(last.seconds + 15f64, end);
+        var next: Intercept = interceptAt(
+            read search,
+            rendezvousSample(read arc, t - start),
+            t
+        );
+        if rangeSlope(read last) < 0f64 && rangeSlope(read next) >= 0f64 {
+            refinePass(mut search, read arc, start, last.seconds, t);
+        }
+        comparePass(mut search, next);
+        last = next;
+    }
+}
+fn searchPowered(search: mut Rendezvous, before: State, after: State, t: f64, dt: f64) -> unit {
+    if t >= search.until {
+        return;
+    }
+    var a: Intercept = interceptAt(read search, before, t);
+    var b: Intercept = interceptAt(read search, after, t + dt);
+    var change: Vec = sub(b.delta.pos, a.delta.pos);
+    var d: f64 = inner(change, change);
+    var f: f64 = 0f64;
+    if d > 0f64 {
+        f = greater64(
+            0f64,
+            lesser64(
+                lesser64(1f64, (search.until - t) / dt),
+                -inner(a.delta.pos, change) / d
+            )
+        );
+    }
+    var sample: State = motionState(
+        add(before.pos, mul(sub(after.pos, before.pos), f)),
+        add(before.vel, mul(sub(after.vel, before.vel), f))
+    );
+    var candidate: Intercept = interceptAt(read search, sample, t + dt * f);
+    comparePass(mut search, candidate);
+}
+fn planeCrossing(path: read LyraPath, axis: Vec) -> Vec {
+    var initial: State = path.arc.initial;
+    var h: Vec = wedge(initial.pos, initial.vel);
+    var e: Vec = sub(
+        mul(wedge(initial.vel, h), 1f64 / mu()),
+        normal(initial.pos)
+    );
+    var denominator: f64 = 1f64 + inner(axis, e);
+    if denominator <= 0f64 {
+        return zero();
+    }
+    var r: f64 = inner(h, h) / (mu() * denominator);
+    if path.end.kind != noChange {
+        var begin: Vec = normal(pathPoint(read path, 0f64));
+        var end: Vec = normal(pathPoint(read path, 1f64));
+        var pole: Vec = normal(h);
+        if sweptAngle(begin, axis, pole) > sweptAngle(begin, end, pole) {
+            return zero();
+        }
+    }
+    return mul(axis, r);
+}
+fn sweptAngle(a: Vec, b: Vec, pole: Vec) -> f64 {
+    var theta: f64 = atan2_64(inner(pole, wedge(a, b)), inner(a, b));
+    if theta < 0f64 {
+        return theta + fullCircle;
+    }
+    return theta;
+}
+record RelativePlane {
+    angle: f64;
+    ascending: Vec;
+}
+fn orbitPlane(ship: State, other: State) -> RelativePlane {
+    var a: Vec = wedge(ship.pos, ship.vel);
+    var b: Vec = wedge(other.pos, other.vel);
+    if mag(a) < 1e-7f64 || mag(b) < 1e-7f64 {
+        return make RelativePlane {
+            angle: -1f64,
+            ascending: zero()
+        };
+    }
+    a = normal(a);
+    b = normal(b);
+    var axis: Vec = wedge(b, a);
+    var angle: f64 = atan2_64(mag(axis), inner(a, b));
+    if mag(axis) > 1e-8f64 {
+        axis = normal(axis);
+    } else {
+        axis = zero();
+    }
+    return make RelativePlane {
+        angle: angle,
+        ascending: axis
+    };
+}

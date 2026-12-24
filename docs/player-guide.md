@@ -1,6 +1,6 @@
 # Apsides player guide
 
-[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [RCS](#use-the-reaction-control-system) · [Orbital map](#read-the-orbital-map) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
+[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [RCS](#use-the-reaction-control-system) · [Orbital map](#read-the-orbital-map) · [Rendezvous](#rendezvous) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
 
 ## Start the demo
 
@@ -88,10 +88,21 @@ The search covers up to two hours of coast above the atmosphere. The warning dis
 
 Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indicates a collision between released bodies. An impact can change the orbit and spin of each body. **MOUNT FAILED** indicates that a load or an impact broke an attachment. The loose parts can hit the vehicle again immediately.
 
+## Rendezvous
+
+1. Launch two vehicles. Use **BAY** to keep the first flight when you prepare the second vehicle.
+2. In the orbital map, hold **Alt** and click the other flight marker. A normal click transfers control to that flight. If markers overlap, press **Y** to go through the flights in launch order. After the last flight, **Y** clears the target. Each flight keeps its target when you switch vehicles or load a saved mission.
+3. Find the violet dashed orbit. **REL INC DEG** gives the angle between the two orbit planes. **AN** and **DN** show where your current orbit crosses the target plane in the ascending and descending directions. If the planes coincide, the map omits both marks. To decrease the angle, plan a normal or opposite normal burn at a crossing.
+4. Adjust your [maneuvers](#plan-a-maneuver). The violet **CA** ring and diamond show your position and the target position at the predicted closest approach. Read the time from now in **CA IN S**, the distance between the centers of mass in **MISS M** or **MISS KM**, and the relative speed at that time in **CA M/S**. Decrease both the distance and the speed.
+5. For the final approach, press **/** for 1×. Check **REL M/S**. A positive **CLOSING M/S** means the range decreases. Press **O** to point the nose at the target. This switches off the flight scripts. The violet diamond on the attitude indicator gives the target direction. A bar across the diamond means the target is behind you.
+6. Arm [RCS](#use-the-reaction-control-system) with **R**. Use short pulses to bring the cyan velocity ring toward the target diamond. Use **N** to brake when the nose points at the target. Reduce relative speed before the vehicles touch. A small closing speed can occur with a large sideways speed.
+
+The estimate covers up to two hours. Both vehicles must be above the atmosphere. The calculation includes your planned burns and assumes the target coasts. It stops at atmospheric entry or the map limit. If a node blocks the plan, correct or delete that node. Check the estimate again after either vehicle changes course.
+
 ## Plan a maneuver
 
 1. Above 18 km, press **M**. Move the pointer near the cyan path. A circled plus shows where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
-2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. Drag back to decrease it.
+2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. For fine adjustment, hold **Alt** when you start the drag. Each display unit then changes the velocity by 0.001 m/s. Drag back to decrease it.
 3. Check the solid yellow line. It shows the path from ignition to cutoff. The dashed path starts at cutoff. The first dashed path is orange. Each subsequent path has a different color. The final apsides and the entry marker have the color of the last path.
 4. Click a dashed path to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
 5. Click a numbered center or use **Page Up** and **Page Down** to select a node. Press **Delete** to remove it. Click empty space to hide the handles.
@@ -156,6 +167,10 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Hold F | Temporarily reverse the SAS setting during manual flight |
 | Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
 | 1 to 8 | Switch one script on or off |
+| Alt-click a flight marker | Select that target or clear the same target. |
+| Y | Select the next target or clear the last target. |
+| V | Switch the speed display, velocity ring and prograde and retrograde holds between orbital and target-relative velocity. |
+| O | Point at the target. Press again to release the hold. |
 | R or the RCS button | Arm or disarm the reaction control system (RCS). |
 | H or N | Move forward or backward along the vehicle axis. |
 | J or L | Move left or right. |

@@ -1,0 +1,247 @@
+fn checkMeeting(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    expect(
+        selectStockDesign(read jobs, mut game, mut view, read h, shipName("Surveyor")),
+        "Load the stock Surveyor"
+    );
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    var target: u64 = game.mission.current.id;
+    requireSuccess(simulate(read jobs, mut game, 18000i32));
+    var b: State = motionOf(read game.w);
+    var a: f64 = 1f64 / (2f64 / mag(b.pos) - inner(b.vel, b.vel) / mu());
+    var period: f64 = fullCircle * a / sqrt64(mu() / a);
+    var second: i32 = (period * tickRate as f64) as i32 + 4i32;
+    var delay: i32 = second - game.w.ticks as i32;
+    requireSuccess(simulate(read jobs, mut game, delay));
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    game.plan.scripts.count = 2usize;
+    game.plan.scripts.names[1usize] = scriptName("maneuver.crs");
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 18000i32));
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    var m: Camera = editCamera(read game, read view);
+    var p: Vec = flightMarker(
+        mapPoint(
+            read m,
+            motionOf(read storedFlight(read game.mission.others, 0usize).w).pos
+        ),
+        mapPoint(read m, motionOf(read game.w).pos)
+    );
+    h.mx = p.x as f32;
+    h.my = p.y as f32;
+    h.alt = true;
+    handleClick(read jobs, mut game, mut view, read h);
+    h.alt = false;
+    expect(
+        game.w.tracking.id == target && game.mission.current.id != target && game.w.tracking.relative,
+        "Select the offset marker and keep control of the second Surveyor"
+    );
+    var initial: State = game.w.tracking.delta;
+    expect(
+        mag(initial.pos) > 50f64 && mag(initial.pos) < 60f64 && mag(
+            add(navVelocity(read game.w), initial.vel)
+        ) < 1e-8f64,
+        "Show own velocity relative to the target"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyV);
+    expect(
+        !game.w.tracking.relative && mag(navVelocity(read game.w)) > 1000f64,
+        "Switch back to orbital velocity"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyY);
+    expect(
+        game.w.tracking.id == 0u64 && mag(game.w.tracking.delta.pos) == 0f64,
+        "Clear the last target"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyY);
+    checkCircularPass(read game.w);
+    checkIntercept(read jobs, mut game, read view, read h);
+    checkApproach(read jobs, mut game, mut view, read h, target);
+}
+fn checkIntercept(
+    jobs: read Executor,
+    game: mut Game,
+    view: read ViewState,
+    h: read InputState
+) -> unit {
+    var now: f64 = flightSeconds(read game.w);
+    var unpowered: Intercept = plannedPass(read game);
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, now + 30f64, now));
+    reviseNode(mut game.w.nodes, 0usize, now + 30f64, vec(-0.035f64, 0f64, 0f64));
+    var forecast: Intercept = plannedPass(read game);
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    report("Predicted miss m", mag(forecast.delta.pos) as f32, 5i32);
+    expect(
+        mag(unpowered.delta.pos) > 50f64 && mag(forecast.delta.pos) < 30f64 && forecast.seconds > 600f64 && absolute(
+            rangeSlope(read forecast)
+        ) < 1e-6f64,
+        "Find the minimum after the braking burn"
+    );
+    requireSuccess(
+        simulate(read jobs, mut game, (forecast.seconds * tickRate as f64 + 0.5f64) as i32)
+    );
+    var d: State = game.w.tracking.delta;
+    report("Measured miss m", mag(d.pos) as f32, 5i32);
+    expect(
+        eventCount(read game.w.history, logMessage, 1i32) == 3i32 && mag(
+            sub(d.pos, forecast.delta.pos)
+        ) < 0.2f64 && mag(sub(d.vel, forecast.delta.vel)) < 0.002f64,
+        "Meet the forecast after a live scripted maneuver on a different flight clock"
+    );
+}
+fn checkApproach(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: read InputState,
+    target: u64
+) -> unit {
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    handleKey(read jobs, mut game, mut view, read h, keyO);
+    handleKey(read jobs, mut game, mut view, read h, keyCloseBracket);
+    expect(
+        game.mission.current.id == target && game.w.tracking.id == 0u64,
+        "Keep independent targets on focus change"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyY);
+    requireSuccess(simulate(read jobs, mut game, 1200i32));
+    var reverse: State = game.w.tracking.delta;
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    handleKey(read jobs, mut game, mut view, read h, keyCloseBracket);
+    var track: Tracking = game.w.tracking;
+    expect(
+        track.id == target && track.relative && game.w.hold == pointTarget && mag(
+            add(reverse.pos, track.delta.pos)
+        ) < 1e-8f64 && mag(add(reverse.vel, track.delta.vel)) < 1e-8f64,
+        "Rebuild both targets at one epoch after reload"
+    );
+    expect(
+        inner(instrumentPose(read game.w).y, normal(track.delta.pos)) > 0.999f64,
+        "Track the other vehicle in the background"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyR);
+    var i: i32 = 0i32;
+    while i < 3600i32 {
+        var d: State = game.w.tracking.delta;
+        var approach: Vec = add(
+            mul(normal(d.pos), (mag(d.pos) - 8f64) * 0.065f64),
+            mul(d.vel, 0.8f64)
+        );
+        var pilot: PilotInput = idlePilot();
+        pilot.translation = local(
+            read atRead!(Body)(read game.w.bodies, 0usize).pose,
+            approach
+        );
+        applyPilotInput(mut game, pilot, 16667u64);
+        var n: i32 = scheduledAdvance(read jobs, mut game, 1i32);
+        i = i + n;
+    }
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    var reached: State = game.w.tracking.delta;
+    report("Rendezvous m", mag(reached.pos) as f32, 5i32);
+    report("Relative speed m/s", mag(reached.vel) as f32, 5i32);
+    expect(
+        !game.w.crashed && game.w.rcs.propellant < 320f64 && mag(reached.pos) > 7f64 && mag(
+            reached.pos
+        ) < 10f64 && mag(reached.vel) < 0.1f64,
+        "Match velocity within ten metres under RCS"
+    );
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    requireSuccess(saveMission(mut game, read path, inAssembly, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    var otherIndex: usize = targetSlot(read game.mission.others, target);
+    var restored: Tracking = storedFlight(read game.mission.others, otherIndex).w.tracking;
+    expect(
+        mag(add(restored.delta.pos, reached.pos)) < 1e-8f64 && storedFlight(
+            read game.mission.others,
+            restored.slot
+        ).info.id == restored.id,
+        "Restore target samples before the next launch from the bay"
+    );
+    dispatch(read jobs, mut game, press(actFlights));
+    dispatch(read jobs, mut game, focusCommand(otherIndex));
+    dispatch(read jobs, mut game, press(actPause));
+    dispatch(read jobs, mut game, press(actRevert));
+    dispatch(read jobs, mut game, press(actRevert));
+    var remaining: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    expect(
+        game.screen.kind == inAssembly && remaining.w.tracking.id == 0u64 && !remaining.w.tracking.relative && remaining.w.hold == 0i32,
+        "Release the hold when its target is discarded"
+    );
+}
+fn plannedPass(game: read Game) -> Intercept {
+    var targetPath: LyraPath = predictedPath(
+        read storedFlight(read game.mission.others, 0usize).w
+    );
+    var ownPath: LyraPath = predictedPath(read game.w);
+    var trace: BurnTrace = blankTrace();
+    trace.search = beginRendezvous(read game.w, read targetPath);
+    var leg: PlanLeg = planLeg(read game.w, read ownPath, mut trace);
+    while leg.next {
+        let value(next) = afterNode(read game.w, read leg, mut trace) else error(e) {
+            requireSuccess(err!(bool, Label)(move e));
+            trap;
+        }
+        leg = next;
+    }
+    return trace.search.best;
+}
+fn checkCircularPass(source: read World) -> unit {
+    var w: World = copyWorld(read source);
+    var r: f64 = 220000f64;
+    var outer: f64 = r + 20f64;
+    var v: f64 = sqrt64(mu() / r);
+    var slower: f64 = sqrt64(mu() / outer);
+    var seconds: f64 = 400.125f64;
+    var phase: Rotation = rotation((v / r - slower / outer) * seconds);
+    circularStage(atMut!(Body)(mut w.bodies, 0usize), r);
+    var other: mut Body = atMut!(Body)(mut w.bodies, 1usize);
+    circularStage(mut other, outer);
+    other.pos = vec(outer * phase.c, outer * phase.s, 0f64);
+    other.vel = vec(-slower * phase.s, slower * phase.c, 0f64);
+    drop other;
+    var path: LyraPath = predictedPath(read w);
+    var outerPath: LyraPath = vesselPath(read w, 1usize);
+    var trace: BurnTrace = blankTrace();
+    trace.search = beginRendezvous(read w, read outerPath);
+    var leg: PlanLeg = planLeg(read w, read path, mut trace);
+    var p: Intercept = trace.search.best;
+    expect(
+        near(p.seconds, seconds, 1e-4f64) && near(mag(p.delta.pos), 20f64, 1e-6f64) && near(
+            mag(p.delta.vel),
+            v - slower,
+            1e-7f64
+        ),
+        "Resolve the conjunction of two circular orbits between samples"
+    );
+    trace.search = beginRendezvous(read w, read outerPath);
+    trace.search.until = 300f64;
+    searchCoast(mut trace.search, read leg);
+    expect(
+        trace.search.best.seconds == 300f64 && closingSpeed(trace.search.best.delta) > 0f64,
+        "End the search while the range still decreases"
+    );
+    var level: State = path.arc.initial;
+    var tilted: State = level;
+    tilted.vel = vec(0f64, 0f64, v);
+    var plane: RelativePlane = orbitPlane(level, tilted);
+    var up: Vec = planeCrossing(read path, plane.ascending);
+    var down: Vec = planeCrossing(read path, mul(plane.ascending, -1f64));
+    expect(
+        near(plane.angle, fullCircle * 0.25f64, 1e-10f64) && near(up.x, -r, 1e-6f64) && near(
+            down.x,
+            r,
+            1e-6f64
+        ) && mag(orbitPlane(level, level).ascending) == 0f64,
+        "Distinguish ascending and descending nodes and hide coplanar nodes"
+    );
+}
