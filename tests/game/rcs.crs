@@ -1,0 +1,316 @@
+fn jetDesign(jobs: read Executor, count: i32) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    dispatch(read jobs, mut game, press(actManual));
+    var mono: ScriptName = scriptName("stock.mono");
+    var block: ScriptName = scriptName("stock.rcs");
+    var monoId: i32 = findPart(read game.catalog, read mono);
+    var blockId: i32 = findPart(read game.catalog, read block);
+    expect(monoId >= 0i32 && blockId >= 0i32, "Load both RCS definitions");
+    quickAdd(mut game, monoId);
+    game.ed.count = count;
+    quickAdd(mut game, blockId);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    expect(
+        game.launch.ok && game.w.rcs.blocks == count,
+        "Mount RCS blocks with symmetry"
+    );
+    return move game;
+}
+fn jetVehicle(jobs: read Executor, count: i32) -> Game {
+    var game: Game = jetDesign(read jobs, count);
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    expect(
+        !game.w.pilot && game.w.rcs.propellant == 320f64 && fuelLeft(read game.w) == 4000f32 && stageFuel(
+            read game.w
+        ) == 4000f32,
+        "Keep monopropellant separate from the main feed"
+    );
+    return move game;
+}
+fn checkRcs(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.x = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    expect(
+        scheduledAdvance(read jobs, mut game, 30i32) == 30i32 && game.w.rcs.propellant == 320f64,
+        "Disarmed blocks allow fast coast"
+    );
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyR);
+    expect(game.w.rcs.enabled, "Arm RCS during flight");
+    applyPilotInput(mut game, pilot, 16667u64);
+    var prior: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        scheduledAdvance(read jobs, mut game, 30i32) == 1i32,
+        "Translate on the first physical tick"
+    );
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    var dv: Vec = sub(
+        sub(b.vel, prior.vel),
+        mul(planetGravity(prior.pos, mag(prior.pos)), 1f64 / 60f64)
+    );
+    report("RCS impulse", (prior.mass * dv.x) as f32, 6i32);
+    report("RCS spin", mag(b.spin) as f32, 8i32);
+    expect(
+        near(prior.mass * dv.x, 40f64, 0.01f64) && mag(b.spin) < 1e-8f64 && absolute(dv.z) < 1e-9f64,
+        "Apply two transverse jets without turning"
+    );
+    var jetImpulse: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < game.w.n as usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, i);
+        if p.mesh == rcsMesh {
+            jetImpulse = jetImpulse + 20f64 * (
+                absolute(p.jets.axial) + absolute(p.jets.tangent)
+            );
+        }
+        i = i + 1usize;
+    }
+    report("RCS total impulse", jetImpulse as f32, 6i32);
+    expect(
+        jetImpulse > 40f64 && near(
+            game.w.rcs.propellant,
+            320f64 - jetImpulse / 2400f64,
+            1e-9f64
+        ) && fuelLeft(read game.w) == 4000f32,
+        "Charge both the translation and trim pulses to monopropellant"
+    );
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    var left: f64 = game.w.rcs.propellant;
+    expect(
+        scheduledAdvance(read jobs, mut game, 60i32) == 60i32 && game.w.rcs.propellant == left,
+        "Release the keys and resume analytical coast"
+    );
+    pilot.translation = zero();
+    pilot.stick.y = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    prior = tableValue!(Body)(read game.w.bodies, 0usize);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    b = tableValue!(Body)(read game.w.bodies, 0usize);
+    dv = sub(
+        sub(b.vel, prior.vel),
+        mul(planetGravity(prior.pos, mag(prior.pos)), 1f64 / 60f64)
+    );
+    expect(
+        b.spin.y > 0f64 && game.w.rcs.propellant < left && prior.mass * mag(dv) < 1e-4f64,
+        "Roll with opposing jets and no net translation"
+    );
+}
+fn checkJetLimits(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 1i32);
+    clickAtRcs(read jobs, mut game);
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.x = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(game.w.rcs.propellant == 320f64, "A single block cannot fire through its mount");
+    pilot.translation = vec(0f64, 0f64, -1f64);
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, pilot, 16667u64));
+    expect(
+        countParticles(read cloud, gasJet, false) == 4usize && cloud.count == 4usize && cloud.particles[
+            0usize
+        ].vel.z > 0f64,
+        "Vent gas opposite the commanded motion"
+    );
+    expect(
+        mag(atRead!(Body)(read game.w.bodies, 0usize).spin) < 1e-10f64,
+        "Trim the torque of a single lateral block with the wheels"
+    );
+    var left: f64 = game.w.rcs.propellant;
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.rcs.enabled && game.w.rcs.blocks == 1i32 && game.w.rcs.propellant == left,
+        "Restore the switch and remaining fuel without repeating a held key"
+    );
+    clickAtRcs(read jobs, mut game);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, pilot, 16667u64));
+    expect(
+        !game.w.rcs.enabled && game.w.rcs.propellant == left,
+        "Disarm the block during flight"
+    );
+}
+fn clickAtRcs(jobs: read Executor, game: mut Game) -> unit {
+    var view: ViewState = startViews();
+    clickAt(read jobs, mut game, mut view, 75f32, 550f32);
+}
+fn checkRcsScripts(jobs: read Executor) -> unit {
+    var game: Game = jetDesign(read jobs, 4i32);
+    game.plan.scripts.names[0usize] = scriptName("pulse.crs");
+    game.plan.scripts.names[1usize] = scriptName("opposite.crs");
+    game.plan.scripts.count = 2usize;
+    game.auto.count = 2usize;
+    installProgram(
+        read jobs,
+        mut game,
+        0usize,
+        caption(
+            "fn f()->unit{if !flight.rcsEnabled || flight.rcsBlocks!=4i32 || flight.monopropellant<=0f64 {trap;} translate(0f64,0.5f64,0f64);throttle(0.0f32);} eachNthTick(2u32,f);"
+        )
+    );
+    installProgram(
+        read jobs,
+        mut game,
+        1usize,
+        caption("fn f()->unit{translate(0f64,-1f64,0f64); throttle(0f32);} eachNthTick(4u32,f);")
+    );
+    startOnPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actRcs));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    var left: f64 = game.w.rcs.propellant;
+    expect(
+        near(left, 320f64 - 1f64 / 60f64, 1e-9f64) && game.w.pilot,
+        "Apply a half-power forward pulse through the script interface"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(game.w.rcs.propellant == left, "Stop the pulse on the next step");
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.slots[0usize].status == scriptConflict && game.auto.slots[1usize].status == scriptConflict && game.w.rcs.propellant == left,
+        "Reject both scripts before opposed pulses fire"
+    );
+}
+fn checkJetExhaustion(jobs: read Executor) -> unit {
+    var game: Game = jetDesign(read jobs, 4i32);
+    game.plan.scripts = singleScript(scriptName("dry.crs"));
+    startTestScript(
+        read jobs,
+        mut game,
+        caption(
+            "fn dry(e:*FlightEvent)->unit{var p:PartInfo=uninit;readPart(e->part as usize,&p);if p.features!=storesMono || e->engine!=-1i32 || flight.monopropellant!=0f64 {trap;} disengage();} onEvent(FUEL_EMPTY,dry);"
+        )
+    );
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actRcs));
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.y = 0.5f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    pilot.translation.y = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 9599i32));
+    var prior: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        near(game.w.rcs.propellant, 1f64 / 60f64, 1e-8f64) && game.w.pilot,
+        "Keep half a pulse for the last step"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    var dv: Vec = sub(
+        sub(b.vel, prior.vel),
+        mul(planetGravity(prior.pos, mag(prior.pos)), 1f64 / 60f64)
+    );
+    expect(
+        near(prior.mass * dv.y, 40f64, 0.02f64) && game.w.rcs.propellant == 0f64 && fuelLeft(
+            read game.w
+        ) == 4000f32,
+        "Limit the final impulse to the available mass"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.slots[0usize].status == scriptOff && !hasThrust(read game.w, 0i32),
+        "Publish the empty source and stop thrust with the key held"
+    );
+}
+fn checkJetSeparation(jobs: read Executor) -> unit {
+    var game: Game = jetDesign(read jobs, 4i32);
+    quickAdd(mut game, ring);
+    var mono: ScriptName = scriptName("stock.mono");
+    var block: ScriptName = scriptName("stock.rcs");
+    var monoId: i32 = findPart(read game.catalog, read mono);
+    var blockId: i32 = findPart(read game.catalog, read block);
+    quickAdd(mut game, monoId);
+    quickAdd(mut game, blockId);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    expect(
+        game.launch.ok && game.w.rcs.blocks == 8i32,
+        "Build a second stage with its own jets"
+    );
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actRcs));
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.y = -1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 30i32));
+    expect(
+        near(game.w.rcs.propellant, 638f64, 1e-8f64),
+        "Feed both rings from the attached tanks"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.rcs.blocks == 4i32 && near(game.w.rcs.propellant, 319f64, 1e-8f64),
+        "Remove the detached tank and jets from the feed"
+    );
+    requireSuccess(simulate(read jobs, mut game, 30i32));
+    expect(
+        near(game.w.rcs.propellant, 318f64, 1e-8f64),
+        "Recompute consumption after separation"
+    );
+    var i: usize = 0usize;
+    while i < game.w.n as usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, i);
+        if p.body != 0i32 && p.features == storesMono {
+            expect(
+                near(p.fuel, 319f64, 1e-8f64),
+                "Keep the detached propellant in the discarded tank"
+            );
+        }
+        if p.body != 0i32 && p.mesh == rcsMesh {
+            expect(
+                !emitsExhaust(read p) && mag(jetForce(read p)) == 0f64,
+                "Close all detached jets"
+            );
+        }
+        i = i + 1usize;
+    }
+}
+fn checkJetSaturation(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    dispatch(read jobs, mut game, press(actRcs));
+    dispatch(read jobs, mut game, press(actSas));
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    expect(
+        game.w.rcs.propellant == 320f64 && atRead!(Body)(read game.w.bodies, 0usize).track.mode != localMotion,
+        "Idle SAS is propellant free"
+    );
+    var pilot: PilotInput = idlePilot();
+    pilot.translation = vec(-1f64, 1f64, 1f64);
+    pilot.stick = vec(1f64, -1f64, 1f64);
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 10i32));
+    var i: usize = 0usize;
+    var peak: f64 = 0f64;
+    while i < game.w.n as usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, i);
+        if p.mesh == rcsMesh {
+            peak = greater64(
+                peak,
+                greater64(absolute(p.jets.axial), absolute(p.jets.tangent))
+            );
+        }
+        i = i + 1usize;
+    }
+    expect(near(peak, 1f64, 1e-10f64), "Respect nozzle limits");
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 1200i32));
+    expect(
+        mag(atRead!(Body)(read game.w.bodies, 0usize).spin) < 0.0001f64,
+        "Settle after combined input"
+    );
+    var left: f64 = game.w.rcs.propellant;
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    expect(game.w.rcs.propellant == left, "Stop consuming monopropellant at rest");
+}

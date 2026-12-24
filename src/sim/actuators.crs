@@ -73,7 +73,7 @@ fn contribution(p: read Part, arm: Vec, power: f64, matrix: mut Axes) -> Vec {
 fn wheelLimits() -> Vec {
     return vec(18000f64, 3500f64, 18000f64);
 }
-fn turnAuthority(w: read World, b: read Body, coasting: bool) -> TurnAuthority {
+fn turnAuthority(w: read World, b: read Body, coasting: bool, useJets: bool) -> TurnAuthority {
     var travel: f64 = 0f64;
     var wheel: Vec = wheelLimits();
     var matrix: Axes = axes(
@@ -102,15 +102,19 @@ fn turnAuthority(w: read World, b: read Body, coasting: bool) -> TurnAuthority {
             )
         );
     }
+    var jets: JetMix = idleMix();
+    if useJets {
+        jets = jetMix(read w, read b, mut matrix);
+    }
     return make TurnAuthority {
+        jets: jets,
         matrix: matrix,
         inv: inverse(read matrix),
         bias: bias,
         slew: travel
     };
 }
-fn allocateTorque(w: read World, b: read Body) -> Vec {
-    var drive: TurnAuthority = turnAuthority(read w, read b, false);
+fn allocateTorque(w: read World, b: read Body, drive: read TurnAuthority) -> Vec {
     if w.pilot && w.controlMode == aimDirection {
         return turnDemand(read b, read drive, w.command);
     }
@@ -140,20 +144,31 @@ fn torqueShare(col: Vec, solution: Vec) -> f64 {
     return inner(col, solution) / r;
 }
 fn actuate(w: mut World, dt: f64) -> unit {
-    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var activeJets: bool = false;
     var solution: Vec = zero();
     if !w.crashed && !driving(read w) {
-        solution = allocateTorque(read w, read b);
+        var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+        var drive: TurnAuthority = turnAuthority(read w, read b, false, rcsDemand(read w));
+        solution = allocateTorque(read w, read b, read drive);
+        if drive.jets.scale > 0f64 {
+            solution = sub(solution, global(read drive.inv, drive.jets.bias));
+            activeJets = true;
+            solution = commandJets(mut w, read drive.jets, solution);
+        }
     }
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     w.wheelCommand = vec(
-        clamp(solution.x as f32, -1f32, 1f32) as f64,
-        clamp(solution.y as f32, -1f32, 1f32) as f64,
-        clamp(solution.z as f32, -1f32, 1f32) as f64
+        greater64(-1f64, lesser64(1f64, solution.x)),
+        greater64(-1f64, lesser64(1f64, solution.y)),
+        greater64(-1f64, lesser64(1f64, solution.z))
     );
     var i: usize = 0usize;
     while i < w.n as usize {
         var p: mut Part = atMut!(Part)(mut w.parts, i);
         i = i + 1usize;
+        if p.mesh == rcsMesh && (p.body != 0i32 || !activeJets) {
+            p.jets = closedJets();
+        }
         if p.body != 0i32 || w.crashed {
             p.servo.direct = 0u32;
             p.servo.individual = 0u32;

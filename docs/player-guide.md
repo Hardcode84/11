@@ -1,6 +1,6 @@
 # Apsides player guide
 
-[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [Orbital map](#read-the-orbital-map) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
+[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [RCS](#use-the-reaction-control-system) · [Orbital map](#read-the-orbital-map) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
 
 ## Start the demo
 
@@ -156,7 +156,11 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Hold F | Temporarily reverse the SAS setting during manual flight |
 | Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
 | 1 to 8 | Switch one script on or off |
-| L | Extend or retract the legs and wheels on the main vehicle. |
+| R or the RCS button | Arm or disarm the reaction control system (RCS). |
+| H or N | Move forward or backward along the vehicle axis. |
+| J or L | Move left or right. |
+| I or K | Move down or up. |
+| U | Extend or retract the legs and wheels on the main vehicle. |
 | G | Switch all active scripts off. If all scripts are off, switch on all available scripts. |
 | M | Switch between the vehicle and the orbital map |
 | F3 or **F3 LOG** | Open or close the flight log. |
@@ -166,9 +170,21 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | / | Return to normal speed |
 | Esc | Pause or resume |
 | [ or ] | Select the previous or next launched vehicle in flight or on the map. |
-| R while paused, at rest on the ground or after a crash | Return to the pad with full tanks |
+| R while paused or after a crash | Return to the pad with full tanks. A vehicle without RCS blocks also accepts this command at rest on the ground. |
 | B while paused or after a crash | Return to the bay. On a vehicle without wheels, you can also use B at rest on the ground. |
 | F11 | Switch between full screen and a window |
+
+### Use the reaction control system
+
+1. In the assembly bay, press **L**. Load **Surveyor** from the stock list.
+2. Press **Enter**, then **Space**. Let the ascent script put the vehicle in orbit.
+3. Select 1× with **/**. Press **R**. Check for **RCS ON** and 320 kg of monopropellant.
+4. Hold **H** briefly. The jets move the vehicle toward its nose. Release **H** to stop the thrust. Use **N** to decrease the added speed.
+5. Use **J/L** and **I/K** for transverse motion. The directions stay fixed to the vehicle when you rotate the camera.
+
+The jets also help the reaction wheels turn the vehicle. Manual steering, SAS and flight scripts use the same jets. The liquid engine throttle has no effect on RCS. Press **R** again to conserve monopropellant. The wheels continue to work when **MONO KG** reaches zero.
+
+To build your own vehicle, add **MONO TANK** to the stack. Select **4×** symmetry and attach **RCS BLOCK** to the side of a cylinder. Each block has two pairs of nozzles. One pair acts along the vehicle axis. The other pair acts along a tangent to the cylinder. A single block cannot push directly toward its mount. Install blocks near the center of mass to reduce the fuel necessary to hold attitude during translation.
 
 ### Read the flight log
 
@@ -195,7 +211,7 @@ a failed leg or wheel strut. A commanded stage release appears as **SEPARATION**
 4. Hold **B** to brake. Press **P** to set the parking brake. Press **P** again to release it.
 5. To return to the bay, click **BAY** or press **Esc**, then **B**. On a vehicle with wheels, **B** operates the brakes during normal operation.
 
-To build this rover, start with a pod. Add a **PAYLOAD** cylinder. Select four copies and attach **ROVER WHEEL** to the cylinder. Keep the wheels below the other parts. A vehicle without an engine starts with the gear down. A rocket starts with the gear up. Press **L** in flight to move the gear. You cannot retract a wheel under load.
+To build this rover, start with a pod. Add a **PAYLOAD** cylinder. Select four copies and attach **ROVER WHEEL** to the cylinder. Keep the wheels below the other parts. A vehicle without an engine starts with the gear down. A rocket starts with the gear up. Press **U** in flight to move the gear. You cannot retract a wheel under load.
 
 To land a rocket on wheels, fit the wheels low on the engine. If the wheels are on the tank above a **VECTOR** engine, the engine will touch the ground first. Select the wheel group and press **M**. Click near the bottom of the engine. Keep the vehicle upright and decrease the vertical speed before touchdown.
 
@@ -229,10 +245,10 @@ For a short recovery flight, use manual control.
 
 1. Press **C**, **8**, **1**, **3** in the bay. This adds a parachute, a tank and an engine to the pod.
 2. To land on four legs, press **X** until the indicator shows **4X**. Press **Page Down**. Press the number next to **LANDING LEG**. To land on the engine, omit this step.
-3. Press **Enter**, then **Space**. Press **X** after five seconds to cut thrust. If you installed legs, press **L** or click **GEAR UP** to extend them. Check for **GEAR DOWN**.
+3. Press **Enter**, then **Space**. Press **X** after five seconds to cut thrust. If you installed legs, press **U** or click **GEAR UP** to extend them. Check for **GEAR DOWN**.
 4. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep the vehicle upright. Reduce sideways speed before touchdown.
 
-Allow 1.5 seconds of flight time for full extension or retraction. The panel shows **EXTENDING** or **RETRACTING** during travel. Press **L** again to reverse direction. Pause stops the movement. Time warp increases its speed.
+Allow 1.5 seconds of flight time for full extension or retraction. The panel shows **EXTENDING** or **RETRACTING** during travel. Press **U** again to reverse direction. Pause stops the movement. Time warp increases its speed.
 
 The legs need clearance to extend. A foot can touch the ground during extension. The available suspension travel increases as the leg extends. You cannot retract the legs under load. Each leg has its own spring and damper. Excess force or travel causes that leg to collapse. Its housing turns red. The other legs can still operate.
 
@@ -242,7 +258,7 @@ The clock keeps running. Detached sections can bounce, roll and hit other vehicl
 
 Cut thrust and wait for **LANDED**. You can leave SAS on if the vehicle holds its attitude without a correction. The parachute collapses and the flight clock continues. The vehicle stays at rest until you apply thrust, steer, separate a stage or receive an impact.
 
-Press **/** to select 1×. If the vehicle is upright and the engine still has fuel, press **Z** to lift off again. Press **L** to retract the legs after liftoff. The vehicle keeps its remaining fuel and stage assignments. You can use the parachute only once.
+Press **/** to select 1×. If the vehicle is upright and the engine still has fuel, press **Z** to lift off again. Press **U** to retract the legs after liftoff. The vehicle keeps its remaining fuel and stage assignments. You can use the parachute only once.
 
 ## Assemble a vehicle
 
@@ -427,7 +443,7 @@ In the assembly bay, press **S** or click **Save**. Type a name and press **Ente
 
 Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** and **Page Down** to select a design. Check the model, part count, mass and script count. Press **Enter** to load it or **Esc** to keep the current design. Press **U** after a load to restore the previous design.
 
-The **Stock** rows include **Rocket** and **Rover** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
+The **Stock** rows include **Rocket**, **Rover** and **Surveyor** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
 
 The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 

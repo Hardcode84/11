@@ -121,6 +121,8 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the surface and distance from the planet center in metres. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
+| `flight.rcsEnabled`, `flight.rcsBlocks` | `bool`, `i32` | RCS switch position and number of attached blocks. |
+| `flight.monopropellant` | `f64` | Remaining monopropellant in all attached tanks in kg. |
 | `flight.mass`, `flight.thrust`, `flight.exhaust` | `f64` | Mass in kg, available liquid thrust in N and effective exhaust speed in m/s. |
 | `flight.time` | `f64` | Seconds since the first stage command. This is the node clock. |
 | `flight.position`, `flight.velocity`, `flight.gravity` | `Vec` | Position, velocity and acceleration due to gravity in the planet frame. Use SI units. |
@@ -134,7 +136,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.canStage` | `bool` | The next stage exists and meets the parachute deployment limits. |
 | `flight.partCount` | `i32` | Number of parts at launch. Indices stay the same after separation. |
 | `e -> kind`, `e -> stage` | `u32` | Event type and last stage activated when the source became empty. |
-| `e -> part`, `e -> engine` | `i32` | Source and engine indices. A solid motor supplies its own fuel. |
+| `e -> part`, `e -> engine` | `i32` | Source and engine indices. A solid motor supplies its own fuel. A monopropellant tank gives −1 for the engine. |
 
 Use `readPart(i, &info)` to copy the current data for one part into a `PartInfo` variable. Use this call in place of `flight.parts[i]` in older scripts. The index must be less than `flight.partCount as usize`. An invalid index causes a script fault. The copy stays in the memory of the script. Call the function again to get new data.
 
@@ -142,7 +144,7 @@ Use `readPart(e -> part as usize, &info)` to identify a source. The `kind` field
 
 The `activation` field gives the ignition stage for a fuel source or engine. For a parachute it gives the deployment stage. The `release` field gives the separation stage. Zero means no assignment. The release number gives the first assigned stage that disconnects this part from the pod. It includes all decouplers on the path to the pod. Use `sideCoupler` to identify a stock side decoupler. The `lit` flag records engine ignition. The `attached` flag identifies parts of the controlled vehicle.
 
-Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. To wait for a complete group, check the fuel of each attached source with the same release number.
+Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. For automatic staging, ignore events from `storesMono` tanks. Check the remaining liquid and solid fuel in the release group.
 
 For an engine, `PartInfo.thrust` gives the rated thrust. `power` gives the last power fraction. Read `exhaust` in m/s, `gimbalLimit` in radians and `slewRate` in rad/s. The `x` and `z` components of `gimbal` and `gimbalTarget` give actual and requested angles as fractions of the limit. The `position` and `axis` fields give the offset from the mass center and the thrust direction in body axes.
 
@@ -189,6 +191,7 @@ The estimate includes acceleration and braking. It uses the current mass distrib
 | `pointAt(&direction)` | Turn toward a fixed vector in the planet frame and brake to a stop. |
 | `trackDirection(&direction)` | Follow a moving direction. Update the vector as it changes, as in the ascent script. |
 | `setAngularRate(&rate)` | Request body rates in rad/s. |
+| `translate(right, forward, dorsal)` | Request RCS translation for one step. Use `f64` components from −1 to 1 in vehicle axes. |
 | `setControls(pitch, yaw, roll)` | Request direct control fractions from −1 to 1 as `f64`. Positive pitch, yaw and roll use +X, −Z and +Y. |
 | `releaseSteering()` | Release the steering command and this script's direct gimbal settings. |
 | `setGimbal(i, x, y)` | Set the X and Z gimbal rotation fractions of one attached movable engine. Use `f64` from −1 to 1. The game limits the pair to the unit disk. |
@@ -198,13 +201,15 @@ The estimate includes acceleration and braking. It uses the current mass distrib
 | `cutoff()` | Request zero throttle and switch this script off. |
 | `disengage()` | Switch this script off and keep the current throttle. |
 
+Press **R** to arm the jets. The pilot controls this switch. Check `flight.rcsEnabled`, `flight.rcsBlocks` and `flight.monopropellant` before you request translation. For example, call `translate(0f64, 0.5f64, 0f64)` each step for half thrust toward the nose. A vector with a magnitude greater than one keeps its direction at full thrust. A manual translation command has priority over the script vector for that step. The script can still steer.
+
 Request each control at most once per step. All vehicle steering commands share one control. Each engine has separate controls for power and gimbal angle. A direct gimbal setting removes the engine from automatic steering allocation. A main throttle request resets the individual power settings. The same script can set individual power in the same step. Use a stop command alone. The pilot gives the first stage command.
 
 A `Vec` has three `f64` fields, `x`, `y` and `z`. Use `pointingError(&direction)` to get the angle from the nose in radians. Use `dot(&a, &b)`, `mag(&a)` and `combine(&out, &a, k, &b, m)` for the dot product, length and weighted sum `k*a + m*b`. Use `sin`, `cos`, `exp`, `sqrt64` and `angle64(y, x)` with `f64` arguments. Use `sqrt` and `atan2(y, x)` for `f32`.
 
 ## Simultaneous commands
 
-The game collects the commands from all scripts before it changes the vehicle. It compares steering requests, main throttle and each engine command. Equal values are compatible. A main throttle request conflicts with a different power request for any engine. Scripts can control different engines independently. A cutoff requests zero throttle. All requests for the next stage refer to the same group. The game activates that group once.
+The game collects the commands from all scripts before it changes the vehicle. It compares steering requests, translation vectors, main throttle and each engine command. Equal values are compatible. A main throttle request conflicts with a different power request for any engine. Scripts can control different engines independently. A cutoff requests zero throttle. All requests for the next stage refer to the same group. The game activates that group once.
 
 If two scripts request different values for the same control, both show **Conflict**. The game discards all commands from each script in the conflict. For example, if one script requests separation and 40 percent throttle and another requests 80 percent throttle, the game rejects the separation and both throttle commands. A third script can still steer. Press the number key of one of the stopped scripts to start its callbacks again.
 

@@ -1,0 +1,135 @@
+record JetMix {
+    transfer: Axes;
+    offset: Vec;
+    bias: Vec;
+    scale: f64;
+}
+fn idleMix() -> JetMix {
+    return make JetMix {
+        transfer: axes(zero(), zero(), zero()),
+        offset: zero(),
+        bias: zero(),
+        scale: 0f64
+    };
+}
+fn addOuter(m: mut Axes, a: Vec, b: Vec) -> unit {
+    m.x = add(m.x, mul(a, b.x));
+    m.y = add(m.y, mul(a, b.y));
+    m.z = add(m.z, mul(a, b.z));
+}
+fn torqueArm(mix: read JetMix, r: Vec, axis: Vec) -> Vec {
+    return sub(wedge(r, axis), global(read mix.transfer, axis));
+}
+fn jetMix(w: read World, b: read Body, matrix: mut Axes) -> JetMix {
+    var mix: JetMix = idleMix();
+    var force: Axes = axes(zero(), zero(), zero());
+    var torque: Axes = force;
+    var radialAxis: Vec = zero();
+    var parts: MemberRange = b.members;
+    while parts.begin < parts.end {
+        var i: usize = nextMember(read w.members, mut parts);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.mesh != rcsMesh {
+            continue;
+        }
+        var along: Vec = axialJet(read p);
+        var side: Vec = tangentJet(read p);
+        var r: Vec = sub(partCenter(read p), b.center);
+        radialAxis = wedge(along, side);
+        var f: f64 = p.engine.thrust;
+        addOuter(mut force, along, mul(along, f));
+        addOuter(mut force, side, mul(side, f));
+        addOuter(mut torque, wedge(r, along), mul(along, f));
+        addOuter(mut torque, wedge(r, side), mul(side, f));
+    }
+    // A single block or an opposed pair can lack a transverse axis.
+    var total: f64 = (force.x.x + force.y.y + force.z.z) * 0.5f64;
+    var request: Vec = jetInput(read w.rcs);
+    if inner(force.x, wedge(force.y, force.z)) < 1e-10f64 * total * sq(total) {
+        addOuter(mut force, radialAxis, mul(radialAxis, total));
+        request = sub(request, mul(radialAxis, inner(request, radialAxis)));
+        if mag(request) < 1e-10f64 {
+            request = zero();
+        }
+    }
+    var inv: Axes = inverse(read force);
+    mix.transfer = compose(read torque, read inv);
+    mix.offset = global(read inv, request);
+    var peak: f64 = 0f64;
+    var lever: f64 = 0f64;
+    var turns: Axes = axes(zero(), zero(), zero());
+    parts = b.members;
+    while parts.begin < parts.end {
+        var i: usize = nextMember(read w.members, mut parts);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.mesh != rcsMesh {
+            continue;
+        }
+        var along: Vec = axialJet(read p);
+        var side: Vec = tangentJet(read p);
+        peak = greater64(
+            peak,
+            greater64(
+                absolute(inner(along, mix.offset)),
+                absolute(inner(side, mix.offset))
+            )
+        );
+        var r: Vec = sub(partCenter(read p), b.center);
+        var a: Vec = torqueArm(read mix, r, along);
+        var s: Vec = torqueArm(read mix, r, side);
+        lever = greater64(lever, greater64(mag(a), mag(s)));
+        addOuter(mut turns, a, mul(a, p.engine.thrust));
+        addOuter(mut turns, s, mul(s, p.engine.thrust));
+    }
+    if peak > 0f64 {
+        mix.offset = mul(mix.offset, mag(request) / peak);
+        mix.bias = global(read torque, mix.offset);
+    }
+    mix.scale = 1f64 / greater64(1f64, lever);
+    matrix.x = add(matrix.x, mul(turns.x, mix.scale));
+    matrix.y = add(matrix.y, mul(turns.y, mix.scale));
+    matrix.z = add(matrix.z, mul(turns.z, mix.scale));
+    return mix;
+}
+fn mixJet(mix: read JetMix, r: Vec, axis: Vec, solution: Vec) -> f64 {
+    return inner(axis, mix.offset) + mix.scale * inner(
+        torqueArm(read mix, r, axis),
+        solution
+    );
+}
+fn commandJets(w: mut World, mix: read JetMix, solution: Vec) -> Vec {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var parts: MemberRange = b.members;
+    var peak: f64 = greater64(
+        1f64,
+        greater64(
+            absolute(solution.x),
+            greater64(absolute(solution.y), absolute(solution.z))
+        )
+    );
+    while parts.begin < parts.end {
+        var i: usize = nextMember(read w.members, mut parts);
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        if p.mesh == rcsMesh {
+            var r: Vec = sub(partCenter(read p), b.center);
+            p.jets.axial = mixJet(read mix, r, axialJet(read p), solution);
+            p.jets.tangent = mixJet(read mix, r, tangentJet(read p), solution);
+            peak = greater64(
+                peak,
+                greater64(absolute(p.jets.axial), absolute(p.jets.tangent))
+            );
+        }
+    }
+    if peak > 1f64 {
+        parts = b.members;
+        while parts.begin < parts.end {
+            var i: usize = nextMember(read w.members, mut parts);
+            var p: mut Part = atMut!(Part)(mut w.parts, i);
+            if p.mesh == rcsMesh {
+                p.jets.axial = p.jets.axial / peak;
+                p.jets.tangent = p.jets.tangent / peak;
+            }
+        }
+    }
+    return mul(solution, 1f64 / peak);
+}

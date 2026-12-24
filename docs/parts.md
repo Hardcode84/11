@@ -68,6 +68,8 @@ Set the damping ratio to a value greater than zero and at most one. A ratio of o
 | --- | --- |
 | `cylinder(&p, dryKg, heightM, radiusM)` | Set the dry mass, height and radius. Set the model to `barrelMesh`. The part attaches to the stack. |
 | `fuelTank(&p, kg)` | Add liquid fuel storage. |
+| `monopropellantTank(&p, kg)` | Add a tank for the reaction control system (RCS). |
+| `rcsBlock(&p, newtons, exhaustMps)` | Add a side mount with four fixed nozzles. Set the thrust of each nozzle and the exhaust speed. |
 | `liquidEngine(&p, newtons, exhaustMps, gimbalRad)` | Add a throttle control and an ignition action. Set the model to `bellMesh`. |
 | `decoupler(&p)` | Add a release action at the upper joint of the part. |
 | `booster(&p, kg, newtons, exhaustMps)` | Add a solid motor with its own fuel and an ignition action. Set the model to `boosterMesh`. |
@@ -76,6 +78,8 @@ Set the damping ratio to a value greater than zero and at most one. A ratio of o
 | `landingLeg(&p, dropM, reachM, strokeM, spring, damping, capacityN)` | Add a side mount and a retractable leg. Set the model to `legMesh`. |
 | `poweredWheel(&p, radiusM, inertia, torqueNm, maxRate, brakeNm)` | Replace the foot with a powered wheel. Call this function after `landingLeg`. |
 | `registerPart(id, name, &p)` | Check and copy the definition into the catalog. |
+
+Use separate parts for the RCS tank and the nozzle block. See [the stock RCS definitions](../parts/stock/rcs.crs). Use `rcsMesh` only with `rcsBlock`. Keep both gimbal settings at zero. The two nozzle pairs can operate together. Each pair can fire in one direction at a time. All attached blocks use the same supply of monopropellant. Each tank supplies a fraction of the flow in proportion to its remaining mass of monopropellant. Separation disconnects the tanks and blocks on the released section.
 
 You can combine liquid fuel storage, a liquid engine and a decoupler on one part. The engine can use its own fuel and fuel from tanks above it in the same section. A decoupler stops fuel flow across its upper joint. Press **V** to change the ignition and release groups.
 
