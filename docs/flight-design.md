@@ -695,11 +695,17 @@ Run the [recovery flight](../tests/game/flight.crs) and the [landing tests](../t
 
 ### Landing legs
 
-The [leg control](../src/sim/legs.crs) changes all serviceable legs on the main vehicle in one command. Extension and retraction take effect immediately. Keep the mass at the housing. The leg keeps its state when the stage separates.
+The [leg control](../src/sim/legs.crs) changes all serviceable legs on the main vehicle in one command. Full extension or retraction takes 90 flight ticks (1.5 s). Reverse direction at the current position. Keep the mass at the housing. The leg keeps its position and direction of travel when the stage separates.
+
+Advance the leg once per flight tick before the contact calculation. During an orbital coast, advance by the number of ticks in the batch. Stop at the end of travel. Use the same position for the visible foot, the collision hull and the ground contact. Keep the body awake during travel.
+
+Let t be the fraction of travel from the stowed position to the extended position. Set s = t²(3 − 2t). Move the foot down from the bottom of the housing by fraction s of the full distance. Move it out by fraction s(2 − s) of the radial reach. Use fraction s of the full suspension stroke. Include the motion of the foot in the damping and friction calculations.
 
 Use one additional contact point at the center of each extended foot. Estimate the time to first contact from the normal speed of the foot. Include the rotation of the vehicle. Measure compression along the vehicle axis while the axis points above the local horizon. Use the same friction limits as for rigid supports.
 
 Solve the spring and damper together with the other supports. Use the compression and the rate of compression at the end of the interval. Limit the normal force to zero during release if the damper would pull the foot toward the ground. If the force exceeds the leg limit, remove that support and calculate the loads again before application. Collapse the leg if the travel exceeds its limit or if compression cannot move the foot out of the ground. A collapsed leg stays in that state for the rest of the flight. The housing can still hit the ground.
+
+Run the [deployment tests](../tests/game/leg_motion.crs). Check the position of each foot at half travel. Check pause, reversal, orbital time warp and touchdown during extension.
 
 Run the [leg tests](../tests/game/legs.crs). Compare the same 3 m/s landing with and without damping. Check the first foot on a tilted vehicle with excess load. Repeat with a short stroke at lower speed. In the parachute test, check the weight on each foot, the engine clearance and the compression after the vehicle comes to rest.
 

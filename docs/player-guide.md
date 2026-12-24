@@ -103,7 +103,9 @@ For a short recovery flight, use manual control.
 3. Press **Enter**, then **Space**. Press **X** after five seconds to cut thrust. If you installed legs, press **L** or click **LEGS UP** to extend them. Check for **LEGS DOWN**.
 4. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep the vehicle upright. Reduce sideways speed before touchdown.
 
-The legs need clearance to extend. You cannot retract them under load. Each leg has its own spring and damper. Excess force or travel causes that leg to collapse. Its housing turns red. The other legs can still operate.
+Allow 1.5 seconds of flight time for full extension or retraction. The panel shows **EXTENDING** or **RETRACTING** during travel. Press **L** again to reverse direction. Pause stops the movement. Time warp increases its speed.
+
+The legs need clearance to extend. A foot can touch the ground during extension. The available suspension travel increases as the leg extends. You cannot retract the legs under load. Each leg has its own spring and damper. Excess force or travel causes that leg to collapse. Its housing turns red. The other legs can still operate.
 
 Friction can tip the vehicle onto its side. A rigid part that hits the ground at 11 m/s or more along the ground normal ends the mission. A mount can break at a lower speed.
 
