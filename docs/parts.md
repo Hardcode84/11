@@ -42,7 +42,7 @@ Each part sets the limits for its attachment to its parent. The root part has no
 | `bending` | 650000 N·m | 45000 N·m·s |
 | `torsion` | 650000 N·m | 45000 N·m·s |
 
-The table gives the defaults. If a load exceeds one limit, the mount breaks. The example increases the shear limit for continuous loads and the torsion limit for impacts. A released stage keeps the limits of its remaining mounts.
+The table gives the defaults. The stock Vector engine has an axial impact limit of 75000 N·s for recovery on the engine. If a load exceeds one limit, the mount breaks. The example increases the shear limit for continuous loads and the torsion limit for impacts. A released stage keeps the limits of its remaining mounts.
 
 ## Properties
 

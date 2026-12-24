@@ -11,9 +11,7 @@ fn advancePowered(w: mut World, id: i32, t: f64) -> bool {
     var b: read Body = read w.bodies[id as usize];
     if nearSurface(read b, t) {
         var hit: Contact = ground(read w, id);
-        if hit.gap <= 0.0000001f32 {
-            return touchdown(mut w, id, read hit);
-        }
+        return finishSurface(mut w, id, read hit, t);
     }
     return false;
 }
@@ -38,6 +36,7 @@ record TickPlan {
     cursor: f64;
     duration: f64;
     spans: [VesselStep; 48];
+    paired: [u64; 48];
 }
 fn vesselStep(b: read Body, now: u64, dt: f64) -> VesselStep {
     if b.grounded {
@@ -80,11 +79,40 @@ fn advanceVessel(w: mut World, id: i32, span: mut VesselStep) -> Result!(bool, L
 }
 fn prepareLoads(w: mut World, first: i32, plan: mut TickPlan) -> bool {
     var id: i32 = first;
+    var active: u64 = 0u64;
+    while id < w.nb {
+        var span: VesselStep = plan.spans[id as usize];
+        if span.left > 0f64 && span.motion != freeOrbit {
+            totalForces(mut w, id);
+            w.bodies[id as usize].support = 0f64;
+            if span.seconds > 0f64 && nearSurface(
+                read w.bodies[id as usize],
+                span.seconds
+            ) {
+                var omega: Vec = w.bodies[id as usize].spin;
+                var spin: f64 = norm(omega.x, omega.z);
+                if spin * span.seconds > turnLimit {
+                    plan.spans[id as usize].seconds = turnLimit / spin;
+                }
+                active = active | (1u64 << id as u64);
+            }
+        }
+        id = id + 1i32;
+    }
+    var part: usize = 0usize;
+    while part < w.n as usize {
+        plan.paired[part] = 0u64;
+        part = part + 1usize;
+    }
+    if active != 0u64 {
+        supportGroup(mut w, mut plan, active);
+    }
+    id = first;
     var broken: bool = false;
     while id < w.nb {
         var span: mut VesselStep = mut plan.spans[id as usize];
         if span.left > 0f64 && span.motion != freeOrbit {
-            if forces(mut w, id) {
+            if forceLoads(mut w, id) {
                 broken = true;
             }
             span.seconds = contactTime(mut w, id, span.seconds);
@@ -111,7 +139,7 @@ fn splitFailed(w: mut World, plan: mut TickPlan) -> unit {
     release(mut w, false);
     var failedBody: usize = w.parts[w.failed as usize].body as usize;
     w.failureTime = plan.start + plan.spans[failedBody].offset;
-    if !w.crashed && !w.landed {
+    if !w.crashed {
         w.event = evBroken;
     }
 }
@@ -149,6 +177,10 @@ fn stepBodies(jobs: read Executor, w: mut World, plan: mut TickPlan) -> Result!(
         return err!(bool, Label)(move e);
     }
     var eventTime: f64 = plan.start + hit.time;
+    if hit.hit {
+        resumeAtStrike(read w, mut plan, hit.first, hit.time);
+        resumeAtStrike(read w, mut plan, hit.second, hit.time);
+    }
     if hit.hit && hit.time == 0f64 {
         if resolveStrike(mut w, hit, eventTime) {
             splitFailed(mut w, mut plan);
@@ -200,13 +232,17 @@ fn remainingSteps(plan: mut TickPlan, w: read World) -> bool {
     return pending;
 }
 fn integrateTick(jobs: read Executor, w: mut World, dt: f64) -> Result!(bool, Label) {
+    var sleeping: bool = w.bodies[0usize].grounded;
     var plan: TickPlan = beginStep(read w, dt);
     var pending: bool = true;
-    while pending && !w.crashed && !w.landed {
+    while pending && !w.crashed {
         let value(finishedStep) = stepBodies(read jobs, mut w, mut plan) else error(e) {
             return err!(bool, Label)(move e);
         }
         pending = !finishedStep;
+    }
+    if sleeping && !w.crashed {
+        w.elapsed = plan.start + dt;
     }
     return ok!(bool, Label)(true);
 }
@@ -252,7 +288,11 @@ fn advanceBatch(jobs: read Executor, w: mut World, n: i32) -> Result!(i32, Label
             let value(moved) = sampleOrbits(read jobs, mut w, step, read plan) else error(e) {
                 return err!(i32, Label)(move e);
             }
-            w.elapsed = orbitElapsed(read w.bodies[0usize].track, step, 0f64);
+            if w.bodies[0usize].grounded {
+                w.elapsed = w.elapsed + plan.duration;
+            } else {
+                w.elapsed = orbitElapsed(read w.bodies[0usize].track, step, 0f64);
+            }
             w.ticks = step;
             var i: usize = 0usize;
             while i < w.n as usize {

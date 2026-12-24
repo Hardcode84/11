@@ -659,7 +659,7 @@ For two released stages on opposite circular paths of radius R, the distance at 
 
 ### Collisions between bodies
 
-During flight, check parts on different bodies. Include a released part immediately. Exclude bodies on the ground. Use a [convex hull](../src/sim/hulls.crs) with 16 sides inside the circular section of each part. Use the actual tip position for a straight or flush cone. Use the part height and radius for all other shapes.
+During flight, check parts on different bodies. Include a released part immediately. Exclude a pair only if both bodies are at rest on the ground or the support solver already includes that contact. Use a [convex hull](../src/sim/hulls.crs) with 16 sides inside the circular section of each part. Use the actual tip position for a straight or flush cone. Use the part height and radius for all other shapes.
 
 Limit the [search interval](../src/sim/sweep.crs) to the next change of motion. Reject pairs whose bounding spheres stay apart. For each remaining pair, test the face normals and the cross products of the edges. If a plane keeps the shapes apart for the full interval, skip that interval. Also test a plane that turns with the first body. If necessary, divide the interval and check the first half first. Use a contact tolerance of 1 µm and a minimum closing speed of 1 µm/s.
 
@@ -668,6 +668,26 @@ Search pairs in parallel. Select the earliest hit. Use part order for equal time
 Calculate the [mount reactions](../src/sim/loads.crs) from the changes in linear and angular momentum. Open all mounts that exceed their [impact limits](parts.md#mount-limits) in the same event. Keep the position and velocity of each part at release. Check the remainder of the step again. Replace the affected orbits and the close approach prediction.
 
 For the 6 km/s crossing, require both booster mounts to break within one tick. Repeat with a lateral offset of 15 m. Require both mounts to stay intact. Repeat both runs with the main engine on. Require equal position, velocity, attitude and spin of the main vehicle in the two runs.
+
+### Ground contact and relaunch
+
+Use the [local tangent plane](../src/sim/contact.crs) of Lyra at each body center. Check the lowest point on each part. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. End the mission for a strike on the main vehicle at 11 m/s or more along the normal.
+
+Use up to four [support points](../src/sim/support.crs) per part. Solve the normal reaction and the two components of friction in the tangent plane. Apply the impulse at each point to the part that touches the surface. Sum the impulses before the check of the mount limits. For a sustained load, divide the support impulse by the active physics interval. Include the force and its moment in the continuous load calculation.
+
+| Parameter | Value |
+| --- | ---: |
+| Ground contact tolerance | 0.5 mm |
+| Coefficient of static friction | 0.75 |
+| Coefficient of sliding friction | 0.55 |
+| Rolling resistance moment arm | 20 mm |
+| Coefficient of restitution above 1 m/s | 0.12 |
+
+For parts that stay in contact near the ground, [solve their normal reactions](../src/sim/resting.crs) together with the ground reactions. Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. Rotation about this axis can use smaller attitude steps within the same ground step.
+
+After 0.4 s of steady support with low speed and no active thrust or steering, stop the motion of the body. Keep its pose and support loads. The clock can advance directly while the other bodies coast or stay at rest. Resume motion on thrust, steering, separation or impact. Keep the impact time within the tick when a moving stage hits a stationary body.
+
+Run the [recovery flight](../tests/game/flight.crs) and the [landing tests](../tests/game/landing.crs). Check that the engine supports the full weight. Its mount carries the weight of the parts above the engine. Advance ten minutes in one request. Check that the pose stays fixed. Apply low thrust and check the decrease in support. Then apply full thrust and check the increase in altitude.
 
 ### Control flight before integration
 

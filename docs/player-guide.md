@@ -82,7 +82,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | , or . | Select a time multiplier from 1× to 1,000,000× |
 | / | Return to normal speed |
 | Esc | Pause or resume |
-| R or B while paused or after touchdown | Return to the pad with full tanks or return to the bay |
+| R or B while paused, at rest on the ground or after a crash | Return to the pad with full tanks or return to the bay |
 | F11 | Switch between full screen and a window |
 
 ### Launch and staging
@@ -93,9 +93,13 @@ Each engine has its own exhaust plume. The liquid engines have blue flames. The 
 
 The first stage command keeps your program selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic control. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. Liquid engines use the current throttle setting. The game skips actions for released parts. An unsafe parachute blocks its entire group. Reduce speed and altitude before you try again.
 
-### Recover the pod
+### Land and launch again
 
-For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Keep manual control. Press **Enter**, then **Space**. Press **X** after five seconds. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep touchdown speed below 11 m/s.
+For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Keep manual control. Press **Enter**, then **Space**. Press **X** after five seconds. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep the vehicle upright. Reduce sideways speed before touchdown. Friction can tip the vehicle onto its side. A strike at 11 m/s or more along the ground normal ends the mission. A mount can break at a lower speed.
+
+Cut thrust and switch off attitude hold. Wait for **LANDED**. The parachute collapses and the mission clock continues. A released stage can still hit the vehicle.
+
+Press **/** to select 1×. If the vehicle is upright and the engine still has fuel, press **Z** to lift off again. The vehicle keeps its remaining fuel and stage assignments. You can use the parachute only once.
 
 ## Assemble a vehicle
 

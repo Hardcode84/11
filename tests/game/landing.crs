@@ -1,0 +1,133 @@
+fn checkRelaunch(jobs: read Executor, game: mut Game) -> unit {
+    var rest: Body = game.w.bodies[0usize];
+    var gravity: f64 = mu() / inner(rest.pos, rest.pos);
+    var enginePart: Part = game.w.parts[game.w.engine as usize];
+    expect(
+        near(rest.support, rest.mass * gravity, 0.1f64) && near(
+            enginePart.load as f64,
+            (rest.mass - enginePart.mass) * gravity,
+            0.1f64
+        ),
+        "The engine supports the stack and its mount carries the weight above it"
+    );
+    var start: f64 = game.w.elapsed;
+    selectFastWarp(read jobs, mut game);
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 36000i32 && near(
+            game.w.elapsed,
+            start + 600f64,
+            1e-8f64
+        ),
+        "Advance ten minutes on the ground in one request"
+    );
+    sameCoast(read rest, read game.w.bodies[0usize]);
+    dispatch(read jobs, mut game, press(actResetWarp));
+    var fuel: f32 = fuelLeft(read game.w);
+    var cloud: Exhaust = emptyExhaust();
+    var throttle: PilotInput = idlePilot();
+    throttle.throttle = 1f32;
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, throttle, 150000u64));
+    var contact: Contact = ground(read game.w, 0i32);
+    expect(
+        fuelLeft(read game.w) < fuel && !game.w.bodies[0usize].grounded && ab(contact.gap) < 0.001f32 && game.w.bodies[
+            0usize
+        ].support < rest.support,
+        "Low thrust unloads the engine support and consumes fuel"
+    );
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyZ);
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    var rise: f64 = mag(game.w.bodies[0usize].pos) - mag(rest.pos);
+    report("Rise after relaunch in metres", rise as f32, 3i32);
+    expect(
+        rise > 20f64 && game.w.bodies[0usize].support == 0f64 && !game.w.crashed,
+        "Lift off again without resetting the mission"
+    );
+}
+fn surfaceVehicle(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 30i32));
+    dispatch(read jobs, mut game, press(actCut));
+    expect(game.w.phase == flying && game.w.nb == 1i32, "Lift a single-stage vehicle");
+    return move game;
+}
+fn checkSliding(jobs: read Executor) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var hit: Contact = ground(read game.w, 0i32);
+    game.w.bodies[0usize].pos.y = game.w.bodies[0usize].pos.y - hit.gap as f64 + 0.03f64;
+    game.w.bodies[0usize].vel = vec(10f64, -1f64, 0f64);
+    var x: f64 = game.w.bodies[0usize].pos.x;
+    requireSuccess(simulate(read jobs, mut game, 12i32));
+    var b: Body = game.w.bodies[0usize];
+    expect(
+        !b.grounded && b.pos.x > x + 1f64 && b.vel.x < 9.9f64 && absolute(b.spin.z) > 0.01f64,
+        "Sideways impact slides and starts to tip under friction"
+    );
+    requireSuccess(simulate(read jobs, mut game, 300i32));
+    report("Up axis after sliding", game.w.bodies[0usize].pose.y.y as f32, 5i32);
+    expect(
+        absolute(game.w.bodies[0usize].pose.y.y) < 0.1f64,
+        "The rocket tips onto its side"
+    );
+}
+fn checkWeakLanding(jobs: read Executor) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var engineId: usize = game.w.engine as usize;
+    game.w.parts[engineId].shock.axial = 60000f64;
+    var hit: Contact = ground(read game.w, 0i32);
+    game.w.bodies[0usize].pos.y = game.w.bodies[0usize].pos.y - hit.gap as f64 + 0.05f64;
+    game.w.bodies[0usize].vel = vec(0f64, -10.7f64, 0f64);
+    requireSuccess(simulate(read jobs, mut game, 300i32));
+    report(
+        "Engine and tank impacts after mount failure",
+        game.w.collision.count as f32,
+        0i32
+    );
+    expect(
+        !game.w.crashed && game.w.nb == 2i32 && game.w.parts[engineId].failure.impact && game.w.ticks == 330u64,
+        "Simulate both bodies after a failed engine mount"
+    );
+    expect(
+        game.w.collision.count < 30u64,
+        "Sustained support does not trigger repeated impacts"
+    );
+}
+fn checkSleepingStrike(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    separateAlong(read jobs, mut game, 210000f64, identity());
+    var i: usize = 0usize;
+    while i < 2usize {
+        var c: Contact = ground(read game.w, i as i32);
+        var b: mut Body = mut game.w.bodies[i];
+        b.track.mode = localMotion;
+        b.pos = vec(0f64, radius as f64 - inner(c.arm, vec(0f64, 1f64, 0f64)), 0f64);
+        b.pose = identity();
+        b.vel = zero();
+        b.spin = zero();
+        i = i + 1usize;
+    }
+    game.w.bodies[1usize].pos.x = 8f64;
+    game.w.bodies[1usize].pos.y = game.w.bodies[1usize].pos.y + 5f64;
+    game.w.bodies[1usize].vel.x = -6f64;
+    requireSuccess(simulate(read jobs, mut game, 40i32));
+    expect(
+        game.w.bodies[0usize].grounded && game.w.collision.count == 0u64,
+        "Rest before the returning stage arrives"
+    );
+    var start: f64 = game.w.elapsed;
+    requireSuccess(simulate(read jobs, mut game, 23i32));
+    expect(
+        game.w.collision.count > 0u64 && !game.w.bodies[0usize].grounded && game.w.bodies[0usize].vel.x < -0.01f64 && near(
+            game.w.elapsed - start,
+            23f64 / 60f64,
+            1e-8f64
+        ),
+        "A released stage wakes the resting vehicle at the impact time"
+    );
+}
