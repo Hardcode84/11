@@ -39,6 +39,15 @@ fn contactPair(
         bias: bias
     };
 }
+fn supportRange(a: read Body, b: read Body) -> f64 {
+    if a.support > 0f64 && b.support > 0f64 {
+        var speedBound: f64 = mag(sub(a.vel, b.vel)) + mag(a.spin) * a.hullRadius + mag(b.spin) * b.hullRadius;
+        if speedBound <= supportSkin * tickRate as f64 {
+            return supportSkin;
+        }
+    }
+    return contactSkin;
+}
 fn joinContact(
     w: read World,
     plan: mut TickPlan,
@@ -51,35 +60,37 @@ fn joinContact(
     var a: read Body = read w.bodies[x.body as usize];
     var b: read Body = read w.bodies[y.body as usize];
     var d: Vec = sub(partTravel(read a, read x), partTravel(read b, read y));
-    if inner(d, d) > sq(hullExtent(read x) + hullExtent(read y) + contactSkin) {
+    if inner(d, d) > sq(hullExtent(read x) + hullExtent(read y) + supportSkin) {
         return;
     }
-    var ha: ContactHull = contactHull(read x, read a, a.pos);
-    var hb: ContactHull = contactHull(read y, read b, a.pos);
-    var gap: Gap = hullGap(read ha, read hb);
-    if gap.meters > contactSkin {
+    var range: f64 = supportRange(read a, read b);
+    var sa: RoundShape = partShape(read x, read a, a.pos);
+    var sb: RoundShape = partShape(read y, read b, a.pos);
+    if roundGap(read sa, read sb).meters > range {
         return;
     }
-    var patch: Patch = contactPatch(read ha, read hb, zero());
+    var ha: ContactHull = ringHull(read sa);
+    var hb: ContactHull = ringHull(read sb);
+    var gap: Gap = hullGap(read ha, read hb, range);
+    if gap.meters > range {
+        return;
+    }
+    var patch: Patch = contactPatch(read ha, read hb, zero(), gap.meters);
     if patch.count == 0f64 {
         return;
     }
     var at: Vec = add(a.pos, mul(patch.sum, 1f64 / patch.count));
     if approachSpeed(read a, read b, at, gap.axis) > impactSpeed {
-        if plan.spans[x.body as usize].offset == plan.cursor && w.phase == flying {
+        if refining(read plan) && plan.spans[x.body as usize].offset == plan.cursor && w.phase == flying {
             plan.strikeAtCursor = true;
         }
         return;
     }
-    group.pairs[group.count] = contactPair(
-        read a,
-        read b,
-        i,
-        k,
-        at,
-        gap.axis,
-        greater64(0f64, -0.15f64 * (gap.meters + supportSkin))
-    );
+    var bias: f64 = greater64(0f64, -0.15f64 * (gap.meters + supportSkin));
+    if gap.meters > contactSkin {
+        bias = -gap.meters;
+    }
+    group.pairs[group.count] = contactPair(read a, read b, i, k, at, gap.axis, bias);
     group.count = group.count + 1usize;
     plan.paired[i] = plan.paired[i] | (1u64 << k as u64);
 }
@@ -344,7 +355,7 @@ fn prepareSupport(
             splitFailed(mut w, mut plan);
             return true;
         }
-        if strike {
+        if strike && refining(read plan) {
             return true;
         }
     }

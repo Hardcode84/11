@@ -1,0 +1,151 @@
+fn checkShapeSupport(h: read ContactHull) -> unit {
+    var i: usize = 0usize;
+    while i < 97usize {
+        var t: f64 = i as f64 * fullCircle / 97f64;
+        var turn: Rotation = rotation(t);
+        var n: Vec = vec(turn.c, t - 3f64, turn.s);
+        var extent: f64 = inner(h.vertices[0usize], n);
+        var j: usize = 1usize;
+        while j < 32usize {
+            extent = greater64(extent, inner(h.vertices[j], n));
+            j = j + 1usize;
+        }
+        expect(
+            near(hullMax(read h, n), extent, 1e-10f64) && roundMax(read h.shape, n) >= extent - 1e-10f64,
+            "Enclose every rim vertex and match the contact surface"
+        );
+        i = i + 1usize;
+    }
+}
+fn checkFastFragment(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var id: usize = spinningTank(read jobs, mut game);
+    var b: Body = game.w.bodies[id];
+    b.spin = vec(130f64, 600f64, -50f64);
+    var start: Vec = global(read b.inertia, b.spin);
+    var energy: f64 = inner(start, b.spin);
+    var momentum: Vec = global(read b.pose, start);
+    var dt: f64 = 1f64 / tickRate as f64;
+    var i: usize = 0usize;
+    while i < 60usize {
+        spinStep(mut b, dt, zero());
+        i = i + 1usize;
+    }
+    var finish: Vec = global(read b.inertia, b.spin);
+    expect(
+        near(inner(finish, b.spin) / energy, 1f64, 1e-8f64) && mag(
+            sub(momentum, global(read b.pose, finish))
+        ) < mag(momentum) * 1e-8f64,
+        "Keep torque-free spin stable at high speed"
+    );
+    var part: usize = 0usize;
+    while game.w.parts[part].body != id as i32 {
+        part = part + 1usize;
+    }
+    var tankPart: read Part = read game.w.parts[part];
+    var hull: ContactHull = contactHull(read tankPart, read b, b.pos);
+    checkShapeSupport(read hull);
+    var q: GroundTrace = terrainTrace(read tankPart, read b, part, dt, false);
+    var limit: f64 = b.hullRadius + motionRange(read b, dt) + supportSkin;
+    expect(
+        q.span.x <= limit && q.span.y <= limit && q.span.z <= limit,
+        "A spinning fragment stays inside its swept sphere"
+    );
+}
+fn checkBusyTick(jobs: read Executor, game: mut Game) -> bool {
+    var w: mut World = mut game.w;
+    var land: read Atlas = planetData(read game.planet.atlas);
+    var maps: mut GroundMaps = groundMaps(mut game.planet.maps);
+    var dt: f64 = 1f64 / tickRate as f64;
+    var plan: TickPlan = beginStep(read w, dt);
+    var before: u64 = w.collision.count;
+    var n: usize = w.nb as usize;
+    var steps: usize = 0usize;
+    while true {
+        let value(completedStep) = stepBodies(read land, mut maps, read jobs, mut w, mut plan) else error(
+            e
+        ) {
+            logController(read e);
+            trap;
+        }
+        steps = steps + 1usize;
+        expect(
+            steps <= contactBudget / n + 2usize * w.nb as usize + 1usize,
+            "Bound sweep retries and complete the final motion of every fragment"
+        );
+        if completedStep {
+            break;
+        }
+    }
+    expect(
+        w.collision.count - before <= (contactBudget / n + w.nb as usize) as u64,
+        "Bound repeated debris impacts within one tick"
+    );
+    var j: usize = 0usize;
+    while j < w.nb as usize {
+        expect(plan.spans[j].left == 0f64, "Consume the complete motion interval");
+        var c: Contact = ground(read land, mut maps.blocks[j], read w, j as i32);
+        expect(c.gap >= -0.01001f32, "Limit pad penetration during breakup");
+        j = j + 1usize;
+    }
+    w.ticks = w.ticks + 1u64;
+    return !refining(read plan);
+}
+fn startPadDrop(jobs: read Executor, game: mut Game) -> unit {
+    enterPad(read jobs, mut game);
+    game.w.phase = flying;
+    game.w.bodies[0usize].pos.y = game.w.bodies[0usize].pos.y + 1f64;
+    game.w.bodies[0usize].vel = vec(0f64, -80f64, 0f64);
+}
+fn checkTrafficDrop(jobs: read Executor, reference: read World) -> unit {
+    var game: Game = newGame(read jobs);
+    launchTraffic(read jobs, mut game, 1f64);
+    dispatch(read jobs, mut game, press(actGuidance));
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    startPadDrop(read jobs, mut game);
+    requireSuccess(simulate(read jobs, mut game, reference.ticks as i32));
+    var other: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    expect(
+        game.mission.ticks == reference.ticks && game.w.ticks == reference.ticks && other.w.ticks == reference.ticks && near(
+            other.w.elapsed,
+            5f64,
+            1e-8f64
+        ),
+        "Advance both flight clocks through the impact"
+    );
+    expect(
+        game.w.nb == reference.nb && game.w.collision.count == reference.collision.count,
+        "Keep the same breakup with a second flight in orbit"
+    );
+    var i: usize = 0usize;
+    while i < reference.nb as usize {
+        sameCoast(read game.w.bodies[i], read reference.bodies[i]);
+        i = i + 1usize;
+    }
+    requireSuccess(simulate(read jobs, mut game, 3600i32));
+    expect(
+        canJump(read game.w) && game.w.collision.count < 300u64,
+        "Allow slow contacts to settle without new impacts at every tick"
+    );
+}
+fn checkContactBudget(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    startPadDrop(read jobs, mut game);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.nb > 1i32,
+        "Start the budget test with a full rocket breakup"
+    );
+    var busy: usize = 0usize;
+    while game.w.ticks < 300u64 {
+        if checkBusyTick(read jobs, mut game) {
+            busy = busy + 1usize;
+        }
+    }
+    report("Ticks at contact budget", busy as f32, 0i32);
+    expect(
+        busy > 0usize && game.w.collision.count > 0u64,
+        "Exercise the contact budget on colliding fragments"
+    );
+    checkTrafficDrop(read jobs, read game.w);
+}

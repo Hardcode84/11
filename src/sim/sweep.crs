@@ -26,6 +26,7 @@ record ShapeMotion {
     curvature: f64;
     reach: f64;
     ballistic: bool;
+    motionScale: f64;
     torque: Vec;
     offset: f64;
 }
@@ -69,6 +70,7 @@ fn shapeMotion(w: read World, plan: read TickPlan, i: usize) -> ShapeMotion {
         curvature: acc + reach * (sq(turn) + alpha),
         reach: reach,
         ballistic: ballistic,
+        motionScale: span.motionScale,
         torque: torque,
         offset: span.offset
     };
@@ -83,7 +85,7 @@ fn trialBody(w: read World, path: ShapeMotion, t: f64) -> Body {
         return b;
     }
     if !path.ballistic {
-        advance(mut b, t);
+        advanceLimited(mut b, t, path.motionScale);
         return b;
     }
     if b.track.mode != localMotion {
@@ -129,11 +131,11 @@ fn clearSweep(
 ) -> bool {
     var a: Body = trialBody(read w, x, hi);
     var b: Body = trialBody(read other, y, hi);
-    var ha: ContactHull = contactHull(read w.parts[x.part], read a, a.pos);
-    var hb: ContactHull = contactHull(read other.parts[y.part], read b, a.pos);
+    var ha: RoundShape = partShape(read w.parts[x.part], read a, a.pos);
+    var hb: RoundShape = partShape(read other.parts[y.part], read b, a.pos);
     var width: f64 = hi - lo;
     var curve: f64 = (x.curvature + y.curvature) * sq(width) * 0.5f64;
-    if separatedForSpan(gap.meters, planeGap(read ha, read hb, gap.axis), curve) {
+    if separatedForSpan(gap.meters, shapeGap(read ha, read hb, gap.axis), curve) {
         return true;
     }
     if x.turn == 0f64 {
@@ -146,7 +148,7 @@ fn clearSweep(
         x.turn * x.reach + y.turn * y.reach
     );
     var bound: f64 = curve + mag(sub(n, gap.axis)) * shift;
-    return separatedForSpan(gap.meters, planeGap(read ha, read hb, n), bound);
+    return separatedForSpan(gap.meters, shapeGap(read ha, read hb, n), bound);
 }
 fn contactAt(
     w: read World,
@@ -158,15 +160,26 @@ fn contactAt(
 ) -> Gap {
     var a: Body = trialBody(read w, x, t);
     var b: Body = trialBody(read other, y, t);
-    var ha: ContactHull = contactHull(read w.parts[x.part], read a, a.pos);
-    var hb: ContactHull = contactHull(read other.parts[y.part], read b, a.pos);
-    var gap: Gap = hullGap(read ha, read hb);
+    var sa: RoundShape = partShape(read w.parts[x.part], read a, a.pos);
+    var sb: RoundShape = partShape(read other.parts[y.part], read b, a.pos);
+    var gap: Gap = roundGap(read sa, read sb);
+    if gap.meters > contactSkin {
+        return gap;
+    }
+    var ha: ContactHull = ringHull(read sa);
+    var hb: ContactHull = ringHull(read sb);
+    gap = hullGap(read ha, read hb, contactSkin);
     if gap.meters <= contactSkin {
         var spin: Vec = sub(
             global(read a.pose, a.spin),
             global(read b.pose, b.spin)
         );
-        var patch: Patch = contactPatch(read ha, read hb, wedge(spin, gap.axis));
+        var patch: Patch = contactPatch(
+            read ha,
+            read hb,
+            wedge(spin, gap.axis),
+            gap.meters
+        );
         if patch.count > 0f64 {
             var at: Vec = add(a.pos, mul(patch.sum, 1f64 / patch.count));
             if approachSpeed(read a, read b, at, gap.axis) <= 1e-6f64 {
@@ -188,6 +201,13 @@ fn contactAt(
 
     return gap;
 }
+const sweepProbes: usize = 24usize;
+fn relativeTravel(a: read Body, b: read Body, x: ShapeMotion, y: ShapeMotion, dt: f64) -> f64 {
+    var velocity: Vec = sub(mul(a.vel, x.motionScale), mul(b.vel, y.motionScale));
+    return dt * (
+        mag(velocity) + x.turn * x.reach + y.turn * y.reach + dt * (x.curvature + y.curvature)
+    );
+}
 fn scanContact(
     w: read World,
     other: read World,
@@ -199,6 +219,18 @@ fn scanContact(
 ) -> unit {
     var gap: Gap = contactAt(read w, read other, x, y, lo, mut hit);
     if !hit.hit {
+        if gap.meters <= contactSkin {
+            var a: Body = trialBody(read w, x, lo);
+            var b: Body = trialBody(read other, y, lo);
+            var depth: f64 = lesser64(
+                overlapLimit(read w.parts[x.part]),
+                overlapLimit(read other.parts[y.part])
+            );
+            if relativeTravel(read a, read b, x, y, hi - lo) <= depth {
+                contactAt(read w, read other, x, y, hi, mut hit);
+                return;
+            }
+        }
         searchStrike(read w, read other, x, y, lo, hi, gap, mut hit);
     }
 }
@@ -212,6 +244,20 @@ fn searchStrike(
     gap: Gap,
     hit: mut Strike
 ) -> unit {
+    var budget: usize = sweepProbes;
+    refineStrike(read w, read other, x, y, lo, hi, gap, mut hit, mut budget);
+}
+fn refineStrike(
+    w: read World,
+    other: read World,
+    x: ShapeMotion,
+    y: ShapeMotion,
+    lo: f64,
+    hi: f64,
+    gap: Gap,
+    hit: mut Strike,
+    budget: mut usize
+) -> unit {
     if hi <= lo {
         return;
     }
@@ -220,13 +266,17 @@ fn searchStrike(
     }
     var width: f64 = hi - lo;
     var mid: f64 = lo + width * 0.5f64;
-    if mid == lo || mid == hi {
+    if budget == 0usize || mid == lo || mid == hi {
         contactAt(read w, read other, x, y, hi, mut hit);
         return;
     }
-    searchStrike(read w, read other, x, y, lo, mid, gap, mut hit);
+    budget = budget - 1usize;
+    refineStrike(read w, read other, x, y, lo, mid, gap, mut hit, mut budget);
     if !hit.hit {
-        scanContact(read w, read other, x, y, mid, hi, mut hit);
+        var middle: Gap = contactAt(read w, read other, x, y, mid, mut hit);
+        if !hit.hit {
+            refineStrike(read w, read other, x, y, mid, hi, middle, mut hit, mut budget);
+        }
     }
 }
 fn partTravel(b: read Body, p: read Part) -> Vec {
@@ -238,10 +288,12 @@ fn closeParts(w: read World, other: read World, x: ShapeMotion, y: ShapeMotion, 
     var p: read Part = read w.parts[x.part];
     var q: read Part = read other.parts[y.part];
     var start: Vec = sub(partTravel(read a, read p), partTravel(read b, read q));
-    start = add(start, sub(mul(b.vel, y.offset), mul(a.vel, x.offset)));
+    var va: Vec = mul(a.vel, x.motionScale);
+    var vb: Vec = mul(b.vel, y.motionScale);
+    start = add(start, sub(mul(vb, y.offset), mul(va, x.offset)));
     var extent: f64 = hullExtent(read p) + hullExtent(read q) + contactSkin;
     var bound: f64 = extent + t * (x.turn * x.reach + y.turn * y.reach) + 0.5f64 * sq(t) * (
         x.curvature + y.curvature
     );
-    return chordMinimum(start, add(start, mul(sub(a.vel, b.vel), t))) <= bound;
+    return chordMinimum(start, add(start, mul(sub(va, vb), t))) <= bound;
 }

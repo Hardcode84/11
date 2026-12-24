@@ -659,9 +659,13 @@ For two released stages on opposite circular paths of radius R, the distance at 
 
 ### Collisions between bodies
 
-During flight, check parts on different bodies. Include a released part immediately. Exclude a pair only if both bodies are at rest on the ground or the support solver already includes that contact. Use a [convex hull](../src/sim/hulls.crs) with 16 sides inside the circular section of each part. Use the actual tip position for a straight or flush cone. Use the part height and radius for all other shapes.
+During flight, check parts on different bodies. Include a released part immediately. Skip pairs that are at rest on the ground and pairs that the support solver already includes. Apply the [work limits](#contact-work-per-tick) to all launches.
 
-Limit the [search interval](../src/sim/sweep.crs) to the next change of motion. Reject pairs whose bounding spheres stay apart. For each remaining pair, test the face normals and the cross products of the edges. If a plane keeps the shapes apart for the full interval, skip that interval. Also test a plane that turns with the first body. If necessary, divide the interval and check the first half first. Use a contact tolerance of 1 µm and a minimum closing speed of 1 µm/s.
+Limit the [search interval](../src/sim/sweep.crs) to the next change of motion. Reject pairs whose bounding spheres stay apart. Check the distance between [cylinders and cones](../src/sim/hulls.crs) along the line between their centers and along the two cap normals. For a unit direction `n` and radius vectors `u` and `v`, the maximum projection of the circular rim from its center is `sqrt((u · n)² + (v · n)²)`. For a cone, use the actual tip position.
+
+If these tests cannot separate the parts, use the 16-sided hull inside each circular section. Test the face normals and the cross products of the edges. To find the maximum rim projection, use symmetry to put the direction between 0 and 45 degrees. Check the vertices at 0, 22.5 and 45 degrees. Use the same rim for the contact points and the sweep.
+
+If a plane keeps the shapes apart for the full interval, skip that interval. Also test a plane that turns with the first body. If necessary, divide the interval and check the first half first. Use a contact tolerance of 1 µm and a minimum closing speed of 1 µm/s.
 
 Search pairs in parallel. Select the earliest hit across all launches. At equal times, give priority to contacts within one launch. Then use launch ID and part order. Each launch has its own part indices.
 
@@ -674,6 +678,22 @@ If either body has rigid ground support, solve the impact and the ground reactio
 Sum the contact impulses and their moments on each body. Calculate the [mount reactions](../src/sim/loads.crs) once for each body from the changes in linear and angular momentum and the impulses on each part. Open all mounts that exceed their [impact limits](parts.md#mount-limits) in the same event. Keep the position and velocity of each part at release. Check the remainder of the step again. Replace the affected orbits and the close approach prediction.
 
 For the 6 km/s crossing, require both booster mounts to break within one tick. Repeat with a lateral offset of 15 m. Require both mounts to stay intact. Repeat both runs with the main engine on. Require equal position, velocity, attitude and spin of the main vehicle in the two runs.
+
+### Contact work per tick
+
+Each [motion plan](../src/sim/step.crs) starts a new count at the start of a physics tick. Use the same rules for the active flight and each other launch. The count depends on the physical state. Worker speed and frame time have no effect on the count.
+
+- Set `contactBudget` to 96 units per launch. Charge one unit per body for each attempt to prepare the forces. Include attempts at the same time. Charge `meshCost` (64 units) for each body that needs a terrain or structure sweep during refinement.
+- At the limit, stop the extra steps for changes in tilt and repeated impacts. Each body can take one more impact with another body. Check further contacts on the next tick. Keep the support forces, mount failures, fuel limits and entry into the atmosphere.
+- Continue to sweep for ground and structure contacts. If a sweep limits the motion, allow up to 0.5 mm of additional travel at the estimated maximum surface speed. Scale the motion in the pair search and in the final advance by the same fraction. Apply force and torque for the full interval. Consume fuel and advance time for the full interval.
+- Set `sweepProbes` to 24. Allow this many interval divisions per part pair across both halves of the search. Check the end of each unresolved interval at the limit. A brief contact between two samples can escape detection. For a terrain triangle, allow 24 advances and keep the last safe time at the limit.
+- Limit the terrain search to the space that the sphere around the part can reach. Include the displacement of the center and the effect of acceleration.
+
+Decrease `contactBudget` to reduce the number of repeated checks. This can delay a second impact, increase temporary overlap or reduce the distance a body moves during a tick. The limits apply to refinement. The number of bodies, part pairs and terrain triangles still affects the cost of a tick.
+
+Run the [contact tests](../tests/game/contact_budget.crs) with the full rocket at 80 m/s. Check the number of advances, ground overlap and motion of all fragments. Repeat with a second launch in orbit. Check the rim projections against all vertices and the energy of a tank that spins at high speed.
+
+To measure the cost of a return to the pad, use the standard rocket. Switch off guidance before launch. Start the first stage. Cut the throttle after 300 ticks. Keep the boosters attached. Repeat with a cut after 900 ticks. Measure the time for each call to `flightBatch` with a request for one tick. Continue for 65 seconds of flight time after impact. Compare the longest tick and the number of ticks above 4 ms with the same worker count.
 
 ### Ground contact and relaunch
 
@@ -694,6 +714,8 @@ Use four directions in the local horizontal plane to select the outer [support p
 | Rolling resistance moment arm | 20 mm |
 | Coefficient of restitution above 1 m/s | 0.12 |
 
+If both bodies have ground support, estimate the relative travel of their surfaces in one tick. Include the rotation of both bodies. If the travel and the gap are each at most 0.5 mm, include the pair in the support calculation. For a gap greater than 1 µm, allow the surfaces to close the gap during the step. Apply a reaction only when the predicted motion would cause overlap.
+
 For parts that stay in contact near the ground, [solve their normal reactions](../src/sim/resting.crs) together with the ground reactions. Follow the contacts from each supported body to the bodies that rest on it. Solve each connected group separately. Use the shortest step in the group to calculate the support forces. Apply rolling resistance in the tangent plane of each contact. Limit the moment to the normal force multiplied by 20 mm.
 
 Keep up to five [contact points](../src/sim/manifold.crs) for each rigid part. For a single supported body, use the previous impulses if the speed at the rim is at most 0.3 m/s. Match each point once. The distance between points must be less than 2 mm. The scalar product of the two unit normals must exceed 0.9999. Decrease each impulse in proportion to a shorter step. Keep the same impulse for a longer step.
@@ -704,7 +726,7 @@ When a body first gets rigid support, solve the initial velocity change as an im
 
 For slow support, remove 30% of the overlap in one tick. For part of a tick, multiply the depth by `0.7^(60 Δt)`, with `Δt` in seconds. Remove any depth above the temporary limit immediately. Move the body along the contact normal. Keep velocity and spin unchanged during this correction. Use the physical impulses and support forces to check the mount loads. For a new impact, remove the full overlap and use the incoming velocity.
 
-Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh and near launch site structures, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. If the engines are off, check the clearance of the sphere that contains the full body. Allow for the speed toward the plane, the full acceleration and 0.5 mm of clearance. If the sphere stays clear, omit the rim calculation. Limit the position error from constant acceleration to 0.5 mm per step. Keep the rotation limits for structures and the search for contact between vehicles.
+Use the swept search for new strikes. For angular travel above 0.12 rad, use the exact rotation of a symmetric body if the torque is zero. For other bodies, divide the rotation into steps of approximately 0.12 rad or less, up to 64 steps. During refinement, subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh and near launch site structures, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. If the engines are off, check the clearance of the sphere that contains the full body. Allow for the speed toward the plane, the full acceleration and 0.5 mm of clearance. If the sphere stays clear, omit the rim calculation. Limit the position error from constant acceleration to 0.5 mm per step. Keep the rotation limits for structures and the search for contact between vehicles.
 
 Near the vertical position, use the change in tilt to limit the motion of the end cap. Use this rule when the sine of the tilt is at most 0.05. Limit the displacement from tilt at the bounding radius to 0.5 mm. If only one point on the cap touches the plane, use the midpoint correction below for low slip.
 

@@ -1,18 +1,33 @@
 // The base and end rings use the same vertex order. A cone has one point at its end.
 const ringSides: usize = 16usize;
+const rimCos: f64 = 0.9238795325112867f64;
+const rimSin: f64 = 0.3826834323650898f64;
 const contactSkin: f64 = 1e-6f64;
+record RoundShape {
+    center: Vec;
+    axis: Vec;
+    base: Vec;
+    tip: Vec;
+    u: Vec;
+    v: Vec;
+    nose: bool;
+}
 record ContactHull {
+    shape: RoundShape;
     vertices: [Vec; 32];
     planes: [Vec; 18];
     edges: [Vec; 24];
     edgeCount: usize;
-    center: Vec;
 }
 record Gap {
     meters: f64;
     axis: Vec;
 }
 fn contactHull(p: read Part, b: read Body, origin: Vec) -> ContactHull {
+    var shape: RoundShape = partShape(read p, read b, origin);
+    return ringHull(read shape);
+}
+fn partShape(p: read Part, b: read Body, origin: Vec) -> RoundShape {
     var pos: Vec = add(
         sub(b.pos, origin),
         global(read b.pose, sub(boundsCenter(read p), b.center))
@@ -30,15 +45,30 @@ fn contactHull(p: read Part, b: read Body, origin: Vec) -> ContactHull {
     if nose {
         tip = add(base, global(read b.pose, coneAxis(read p)));
     }
-    return ringHull(pos, base, tip, nose, read b.pose, p.width);
+    return roundShape(pos, base, tip, nose, read b.pose, p.width);
 }
-fn ringHull(pos: Vec, base: Vec, tip: Vec, nose: bool, basis: read Axes, width: f64) -> ContactHull {
+fn roundShape(pos: Vec, base: Vec, tip: Vec, nose: bool, basis: read Axes, width: f64) -> RoundShape {
+    return make RoundShape {
+        center: pos,
+        axis: basis.y,
+        base: base,
+        tip: tip,
+        nose: nose,
+        u: mul(basis.x, width),
+        v: mul(basis.z, width)
+    };
+}
+fn ringHull(shape: read RoundShape) -> ContactHull {
     var h: ContactHull = blankHull();
-    h.center = pos;
-    h.planes[16usize] = mul(basis.y, -1f64);
-    h.planes[17usize] = basis.y;
-    var u: Vec = mul(basis.x, width);
-    var v: Vec = mul(basis.z, width);
+    var axis: Vec = shape.axis;
+    h.shape = shape;
+    h.planes[16usize] = mul(axis, -1f64);
+    h.planes[17usize] = axis;
+    var u: Vec = shape.u;
+    var v: Vec = shape.v;
+    var base: Vec = shape.base;
+    var tip: Vec = shape.tip;
+    var nose: bool = shape.nose;
     var i: usize = 0usize;
     while i < ringSides {
         h.vertices[i] = add(base, u);
@@ -47,8 +77,8 @@ fn ringHull(pos: Vec, base: Vec, tip: Vec, nose: bool, basis: read Axes, width: 
             end = add(end, u);
         }
         h.vertices[i + ringSides] = end;
-        var next: Vec = add(mul(u, 0.9238795325112867f64), mul(v, 0.3826834323650898f64));
-        v = sub(mul(v, 0.9238795325112867f64), mul(u, 0.3826834323650898f64));
+        var next: Vec = add(mul(u, rimCos), mul(v, rimSin));
+        v = sub(mul(v, rimCos), mul(u, rimSin));
         var rim: Vec = sub(next, u);
         var wall: Vec = sub(end, h.vertices[i]);
         h.planes[i] = normal(wedge(wall, rim));
@@ -68,21 +98,64 @@ fn ringHull(pos: Vec, base: Vec, tip: Vec, nose: bool, basis: read Axes, width: 
     }
     return h;
 }
-fn hullMax(h: read ContactHull, n: Vec) -> f64 {
-    var d: f64 = inner(h.vertices[0usize], n);
-    var i: usize = 1usize;
-    while i < 32usize {
-        var v: read Vec = read h.vertices[i];
-        var next: f64 = v.x * n.x + v.y * n.y + v.z * n.z;
-        if next > d {
-            d = next;
-        }
-        i = i + 1usize;
+fn roundMax(shape: read RoundShape, n: Vec) -> f64 {
+    var rim: f64 = norm(inner(shape.u, n), inner(shape.v, n));
+    return endSupport(read shape, n, rim);
+}
+fn roundGap(a: read RoundShape, b: read RoundShape) -> Gap {
+    var d: Vec = sub(b.center, a.center);
+    var n: Vec = a.axis;
+    if inner(d, d) > 1e-18f64 {
+        n = normal(d);
     }
-    return d;
+    var best: Gap = make Gap {
+        axis: n,
+        meters: -roundMax(read b, mul(n, -1f64)) - roundMax(read a, n)
+    };
+    if best.meters <= contactSkin {
+        capGap(read a, read b, d, a.axis, mut best);
+        capGap(read a, read b, d, b.axis, mut best);
+    }
+    return best;
+}
+fn capGap(a: read RoundShape, b: read RoundShape, d: Vec, n: Vec, best: mut Gap) -> unit {
+    if inner(d, n) < 0f64 {
+        n = mul(n, -1f64);
+    }
+    var gap: f64 = -roundMax(read b, mul(n, -1f64)) - roundMax(read a, n);
+    if gap > best.meters {
+        best = make Gap {
+            meters: gap,
+            axis: n
+        };
+    }
+}
+fn shapeMax(shape: read RoundShape, n: Vec) -> f64 {
+    var x: f64 = absolute(inner(shape.u, n));
+    var z: f64 = absolute(inner(shape.v, n));
+    var high: f64 = greater64(x, z);
+    var low: f64 = lesser64(x, z);
+    var rim: f64 = greater64(
+        high,
+        greater64(high * rimCos + low * rimSin, (high + low) * 0.7071067811865476f64)
+    );
+    return endSupport(read shape, n, rim);
+}
+fn endSupport(shape: read RoundShape, n: Vec, rim: f64) -> f64 {
+    var tip: f64 = inner(shape.tip, n);
+    if !shape.nose {
+        tip = tip + rim;
+    }
+    return greater64(inner(shape.base, n) + rim, tip);
+}
+fn hullMax(h: read ContactHull, n: Vec) -> f64 {
+    return shapeMax(read h.shape, n);
+}
+fn shapeGap(a: read RoundShape, b: read RoundShape, n: Vec) -> f64 {
+    return -shapeMax(read b, mul(n, -1f64)) - shapeMax(read a, n);
 }
 fn planeGap(a: read ContactHull, b: read ContactHull, n: Vec) -> f64 {
-    return -hullMax(read b, mul(n, -1f64)) - hullMax(read a, n);
+    return shapeGap(read a.shape, read b.shape, n);
 }
 fn testAxis(a: read ContactHull, b: read ContactHull, n: Vec, best: mut Gap) -> unit {
     var d: f64 = planeGap(read a, read b, n);
@@ -91,12 +164,12 @@ fn testAxis(a: read ContactHull, b: read ContactHull, n: Vec, best: mut Gap) -> 
         best.axis = n;
     }
 }
-fn hullGap(a: read ContactHull, b: read ContactHull) -> Gap {
+fn hullGap(a: read ContactHull, b: read ContactHull, range: f64) -> Gap {
     var best: Gap = make Gap {
         meters: -1e300f64,
         axis: zero()
     };
-    var axis: Vec = sub(b.center, a.center);
+    var axis: Vec = sub(b.shape.center, a.shape.center);
     if inner(axis, axis) > 1e-18f64 {
         testAxis(read a, read b, normal(axis), mut best);
     }
@@ -106,7 +179,7 @@ fn hullGap(a: read ContactHull, b: read ContactHull) -> Gap {
         testAxis(read a, read b, mul(b.planes[i], -1f64), mut best);
         i = i + 1usize;
     }
-    if best.meters > contactSkin {
+    if best.meters > range {
         return best;
     }
     i = 0usize;
@@ -141,7 +214,7 @@ fn includeVertex(out: mut Patch, p: Vec) -> unit {
         out.first = p;
     }
 }
-fn clipEdge(h: read ContactHull, p: Vec, q: Vec, out: mut Patch) -> unit {
+fn clipEdge(h: read ContactHull, p: Vec, q: Vec, margin: f64, out: mut Patch) -> unit {
     var lo: f64 = 0f64;
     var hi: f64 = 1f64;
     var i: usize = 0usize;
@@ -151,7 +224,7 @@ fn clipEdge(h: read ContactHull, p: Vec, q: Vec, out: mut Patch) -> unit {
             k = 0usize;
         }
         var n: Vec = h.planes[i];
-        var d: f64 = inner(h.vertices[k], n) + contactSkin * 2f64;
+        var d: f64 = inner(h.vertices[k], n) + margin;
         var a: f64 = inner(p, n) - d;
         var b: f64 = inner(q, n) - d;
         if a > 0f64 && b > 0f64 {
@@ -172,22 +245,23 @@ fn clipEdge(h: read ContactHull, p: Vec, q: Vec, out: mut Patch) -> unit {
     includeVertex(mut out, add(p, mul(edge, lo)));
     includeVertex(mut out, add(p, mul(edge, hi)));
 }
-fn clipHull(a: read ContactHull, b: read ContactHull, out: mut Patch) -> unit {
+fn clipHull(a: read ContactHull, b: read ContactHull, margin: f64, out: mut Patch) -> unit {
     var i: usize = 0usize;
     while i < ringSides {
         var j: usize = (i + 1usize) % ringSides;
-        clipEdge(read b, a.vertices[i], a.vertices[j], mut out);
-        clipEdge(read b, a.vertices[i], a.vertices[i + ringSides], mut out);
+        clipEdge(read b, a.vertices[i], a.vertices[j], margin, mut out);
+        clipEdge(read b, a.vertices[i], a.vertices[i + ringSides], margin, mut out);
         clipEdge(
             read b,
             a.vertices[i + ringSides],
             a.vertices[j + ringSides],
+            margin,
             mut out
         );
         i = i + 1usize;
     }
 }
-fn contactPatch(a: read ContactHull, b: read ContactHull, slope: Vec) -> Patch {
+fn contactPatch(a: read ContactHull, b: read ContactHull, slope: Vec, gap: f64) -> Patch {
     var out: Patch = make Patch {
         sum: zero(),
         count: 0f64,
@@ -195,7 +269,8 @@ fn contactPatch(a: read ContactHull, b: read ContactHull, slope: Vec) -> Patch {
         first: zero(),
         low: 1e300f64
     };
-    clipHull(read a, read b, mut out);
-    clipHull(read b, read a, mut out);
+    var margin: f64 = contactSkin + greater64(contactSkin, gap);
+    clipHull(read a, read b, margin, mut out);
+    clipHull(read b, read a, margin, mut out);
     return out;
 }

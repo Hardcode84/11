@@ -5,6 +5,7 @@ record GroundTrace {
     time: f64;
     interval: f64;
     curve: f64;
+    envelope: f64;
     turnCurve: f64;
     translationCurve: f64;
     endPose: Axes;
@@ -18,7 +19,7 @@ record GroundTrace {
 }
 fn shoeHull(p: read Part, b: read Body, origin: Vec) -> ContactHull {
     var h: ContactHull = blankHull();
-    h.center = add(
+    h.shape.center = add(
         sub(b.pos, origin),
         global(read b.pose, sub(legEnd(read p), b.center))
     );
@@ -34,7 +35,7 @@ fn trialHull(p: read Part, body: read Body, shoe: bool, origin: Vec) -> ContactH
 }
 fn hullRange(h: read ContactHull, n: Vec, shoe: bool) -> f64 {
     if shoe {
-        return inner(n, h.center);
+        return inner(n, h.shape.center);
     }
     return hullMax(read h, n);
 }
@@ -49,10 +50,14 @@ fn sweepPlane(q: read GroundTrace, n: Vec) -> SweepPlane {
     if q.interval > 0f64 {
         end = hullRange(read q.finish, n, q.shoe);
     }
+    var limit: f64 = greater64(start, end) + q.curve * sq(q.interval) * 0.25f64;
+    if q.interval > 0f64 {
+        limit = lesser64(limit, q.envelope + greater64(0f64, -inner(q.shift, n)));
+    }
     return make SweepPlane {
         start: start,
         end: end,
-        limit: greater64(start, end) + q.curve * sq(q.interval) * 0.25f64 + supportSkin
+        limit: limit + supportSkin
     };
 }
 fn traceBound(q: read GroundTrace, n: Vec) -> f64 {
@@ -81,6 +86,7 @@ fn terrainTrace(p: read Part, b: read Body, index: usize, t: f64, shoe: bool) ->
     var spin: f64 = mag(b.spin) + alpha * t;
     var velocity: f64 = mag(b.vel) + 2f64 * acc * t;
     var turn: f64 = 0.5f64 * (sq(spin) + alpha);
+    var reach: f64 = partReach(read p, b.center);
     var start: ContactHull = trialHull(read p, read b, shoe, b.pos);
     var finish: ContactHull = start;
     if t > 0f64 {
@@ -91,7 +97,8 @@ fn terrainTrace(p: read Part, b: read Body, index: usize, t: f64, shoe: bool) ->
         finish: finish,
         time: t,
         interval: t,
-        curve: acc + partReach(read p, b.center) * turn,
+        curve: acc + reach * turn,
+        envelope: reach + acc * sq(t) * 0.25f64,
         turnCurve: turn,
         translationCurve: acc + spin * velocity + turn * velocity * t,
         endPose: last.pose,
@@ -147,7 +154,7 @@ fn shoeGap(f: read TerrainFace, pos: Vec) -> Gap {
 }
 fn traceGap(h: read ContactHull, f: read TerrainFace, shoe: bool, range: f64) -> Gap {
     if shoe {
-        return shoeGap(read f, h.center);
+        return shoeGap(read f, h.shape.center);
     }
     return facetGap(read h, read f, range);
 }
@@ -188,8 +195,9 @@ fn crossFacet(b: read Body, q: mut GroundTrace, f: read TerrainFace, gap: Gap) -
         )
     );
     var curve: f64 = q.translationCurve + reach * q.turnCurve;
+    var budget: usize = sweepProbes;
     while lo < q.time {
-        if gap.meters <= strikeSkin {
+        if budget == 0usize || gap.meters <= strikeSkin {
             q.time = lo;
             return;
         }
@@ -213,6 +221,7 @@ fn crossFacet(b: read Body, q: mut GroundTrace, f: read TerrainFace, gap: Gap) -
             q.time = lo;
             return;
         }
+        budget = budget - 1usize;
         lo = safe;
         gap = trialGap(read b, read q, read f, lo);
     }
