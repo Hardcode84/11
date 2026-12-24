@@ -54,15 +54,32 @@ fn floorContact(land: read Atlas, cache: mut FloorCache, w: read World, id: i32)
     }
     return best;
 }
+fn rimSide(up: Vec, axis: Vec) -> Vec {
+    var side: Vec = sub(axis, mul(up, inner(up, axis)));
+    if inner(side, side) > 1e-20f64 {
+        return normal(side);
+    }
+    return zero();
+}
+fn lowestPoint(p: read Part, cg: Vec, axis: Vec) -> Vec {
+    var up: Vec = partUp(read p);
+    var rim: Vec = mul(rimSide(up, axis), p.width);
+    var middle: Vec = sub(flexCenter(read p), cg);
+    var cap: Vec = mul(up, p.half);
+    var base: Vec = sub(sub(middle, cap), rim);
+    if p.features == noseMount {
+        var tip: Vec = add(sub(middle, cap), flexAxis(read p, coneAxis(read p)));
+        if inner(axis, tip) < inner(axis, base) {
+            return tip;
+        }
+    } else if inner(up, axis) <= 0f64 {
+        return sub(add(middle, cap), rim);
+    }
+    return base;
+}
 fn planeGround(w: read World, id: i32, surface: SurfacePlane) -> Contact {
     var b: read Body = read w.bodies[id as usize];
     var axis: Vec = local(read b.pose, surface.up);
-    var side: Vec = vec(axis.x, 0f64, axis.z);
-    if mag(side) > 1e-10f64 {
-        side = normal(side);
-    } else {
-        side = zero();
-    }
     var low: f64 = 10000f64;
     var hit: Contact = make Contact {
         gap: 0f32,
@@ -74,15 +91,7 @@ fn planeGround(w: read World, id: i32, surface: SurfacePlane) -> Contact {
     while i < w.n {
         var p: read Part = read w.parts[i as usize];
         if p.body == id {
-            var arm: Vec = sub(sub(p.pos, b.center), mul(side, p.width));
-            var h: f64 = p.half;
-            if axis.y > 0f64 {
-                h = -h;
-            }
-            arm.y = arm.y + h;
-            if p.features == noseMount {
-                arm = sub(coneSupport(read p, axis, side), b.center);
-            }
+            var arm: Vec = lowestPoint(read p, b.center, axis);
             var depth: f64 = inner(axis, arm);
             if depth < low {
                 low = depth;
@@ -103,7 +112,7 @@ fn contactSpeed(b: read Body, hit: read Contact) -> f64 {
 }
 const hardStrike: f64 = 11f64;
 const fractureEnergyFraction: f64 = 0.04f64;
-fn fractureRate(b: read Body, v: read Twist) -> f64 {
+fn groundLoss(b: read Body, v: read Twist) -> f64 {
     var before: f64 = inner(b.vel, b.vel) + inner(
         b.spin,
         global(read b.inertia, b.spin)
@@ -112,7 +121,7 @@ fn fractureRate(b: read Body, v: read Twist) -> f64 {
         v.angular,
         global(read b.inertia, v.angular)
     ) / b.mass;
-    return sqrt64(fractureEnergyFraction * greater64(0f64, before - after)) / b.hullRadius;
+    return 0.5f64 * b.mass * greater64(0f64, before - after);
 }
 fn loseControl(w: mut World) -> unit {
     w.crashed = true;
@@ -151,10 +160,14 @@ fn touchdown(
     }
     impulseResiduals(mut w, id, dv, dw);
     subtractFeet(mut w, read patch, 0usize, patch.count);
+    var lost: f64 = groundLoss(read w.bodies[id as usize], read v);
     var broken: bool = mountReactions(mut w, id, true);
+    if !broken {
+        elasticImpact(mut w, id, lost);
+    }
     var body: mut Body = mut w.bodies[id as usize];
     if broken && hard {
-        body.fractureRate = fractureRate(read body, read v);
+        body.fractureRate = sqrt64(fractureEnergyFraction * (2f64 * lost / body.mass)) / body.hullRadius;
     }
     body.vel = global(read body.pose, v.linear);
     body.spin = v.angular;
@@ -198,7 +211,7 @@ fn finishSurface(
 }
 fn settleBody(w: mut World, id: i32, hit: read Contact, supportingLeg: i32, t: f64) -> unit {
     var b: mut Body = mut w.bodies[id as usize];
-    if hit.gap < -restDepth as f32 || b.support <= 0f64 || (
+    if b.vibrating || hit.gap < -restDepth as f32 || b.support <= 0f64 || (
         supportingLeg < 0i32 && hit.gap > supportSkin as f32
     ) || mag(b.vel) > 0.002f64 || mag(b.spin) > 0.002f64 {
         b.quiet = 0f64;

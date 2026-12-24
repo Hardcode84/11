@@ -176,7 +176,9 @@ The following comparison used the preset vehicle with integral booster mounts an
 | 0° | 3,523 | 6,166 | 7,039 | 24,509.0 m | 44,815.4 m |
 | 30° | 3,523 | 6,165 | 7,039 | 24,502.1 m | 44,821.1 m |
 
-At step 6,166 on the 0° course, the script set the new engine throttle to 0.81939. With separate side decouplers, the throttle at this step is 0.81936. The regression test requires both apsides to agree with the reference within 1 m.
+At step 6,166 on the 0° course, the script set the new engine throttle to 0.81939. With separate side decouplers and a rigid tank, the value was 0.81936.
+
+With the flexible long tank, the throttle at step 6,166 is 0.819707. The engine stops at step 7,040. At step 7,500, the periapsis is 24,503.3 m and the apoapsis is 44,820.0 m. The regression test requires both apsides to agree with these values within 1 m.
 
 Before the change to the Crust task pool, a test on Linux x86-64 used 101 preset flights after two warm-up flights. Each flight supplied eleven consecutive batches of 600 ticks with exhaust simulation. Compilation and initialization were outside the timed interval.
 

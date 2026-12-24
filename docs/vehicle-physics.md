@@ -1,6 +1,6 @@
 # Vehicle physics for modular spacecraft
 
-**Status** — Proposed design. Section 1 includes a measured result for a one-dimensional model. Section 8 gives the tests for a flight engine.
+Section 1 gives the result of a one-dimensional experiment. [Section 7](#elastic-response-in-flight) describes the flexible mounts in the game. Section 8 gives the acceptance tests for the full design.
 
 ## Design decision
 
@@ -280,6 +280,30 @@ q_j'' + 2 zeta_j w_j q_j' + w_j^2 q_j = phi_j^T f
 Here `M_struct` is the structural mass matrix. The mode shape is `phi_j`, the angular frequency is `w_j`, and the damping ratio is `zeta_j`. Exclude rigid motion. Select modes by their effect on the measured response at engines, sensors and mounts.
 
 Use the deformed poses for thrust, aerodynamic forces and sensors. Include the motion of each mode in point velocities at release. When the mass distribution changes, check the modal frequencies against a new solution. Transfer displacement and velocity to the new basis before use. Verify the response against a beam with a known natural frequency. Check momentum at separation again.
+
+### Elastic response in flight
+
+The game uses one body for each connected tree. Each part can specify a [flexible mount](parts.md#flexible-mounts) to its parent. The [solver](../src/sim/elastic.crs) uses small displacements and rotations about the assembled shape. The mass and inertia of the body refer to this shape. A rigid mount can move with a flexible parent.
+
+1. Sum the reactions from the leaves to the root. Reverse the sign of the reaction to get the load on each branch. Calculate the moment at the mount.
+2. Divide each force or moment component by its stiffness. Add the relative motions from the root to each part. Include the displacement from rotation about each joint.
+3. Remove the displacement of the center of mass. Remove the rigid rotation that has the same angular momentum as the displacement field for a unit time interval. Apply the same projection to the two bending shapes.
+4. Calculate the mass matrix for the two shapes. Include the inertia of each part about its own center. Solve the two equations with the current mass distribution and a constant load over the accepted time interval.
+5. Replace the static contribution of the two bending shapes with the calculated dynamic response. Keep axial displacement, shear, twist and the remaining bending components in static equilibrium.
+
+The two shapes describe bending in the two transverse directions of each mount. For mount `i`, let `c_i = 1 / k_i` for bending stiffness `k_i`. Let `C` be the sum of these compliances. A unit change of one coordinate turns each mount by `c_i / C` radians about its corresponding transverse axis. Each coordinate has stiffness `1 / C`. The damping ratio is the mean of the mount ratios with weights `c_i / C`. The two principal axes of the projected mass matrix give the two independent oscillators. Each oscillator uses the closed form solution for a damped spring.
+
+The solver makes a fixed number of passes over the part array per active flexible body. It uses two dynamic coordinates for the entire tree. Opposite bends on different branches can cancel in these coordinates. Their static deflections remain. A brace between two branches would require a graph with multiple load paths and the stiffness solution in section 4.
+
+The engine, fins, pod instruments, exhaust and collision shapes use the local deflections. The contact search holds the part shape fixed in the body frame during each trial interval. The solver updates the shape when it accepts the interval. Support velocities include the bending rates. An impact that leaves the tree intact can excite both modes. The increase in vibration energy is limited to the ground impact loss or half the nominal loss for each body in a two-body impact. The mount check uses the larger of the applied and elastic bending moments at the start of each interval. A peak between samples can escape this check. To detect such a failure inside an interval, find the first crossing of the strength limit in the two oscillator solutions. End the interval at that time and separate the parts before the next force calculation.
+
+After fuel removal, project the motion about the new center of mass. At separation, [transfer the motion](../src/sim/elastic_transfer.crs) of each group to its new body. Apply opposite separation impulses at the same point in space. Check the remaining mounts on each body separately.
+
+At the start of a coast, calculate the equilibrium with the external loads removed. Keep the loads from rotation. Continue physical ticks until the bending error is at most 10⁻⁸ rad and the angular speed of the modes is at most 10⁻⁷ rad/s. The orbit can then advance to the next event if the other conditions for time warp are satisfied.
+
+The [tests](../tests/game/elastic.crs) compare the motion of the pod and tank with the analytical frequency of two free bodies connected by one rotational spring. They also check release momentum, load limits, impact energy, the saved vibration phase and the transition to a coast.
+
+For the flight test, launch the 15-part preset with guidance off. After 120 ticks, apply full steering about the Z axis for eight ticks. Then release the control. Measure the lateral component of the exhaust direction in the body frame after removal of the gimbal command. It reached 0.745 mrad, reversed to −0.673 mrad and decreased to −0.026 mrad by tick 215. The rigid control gave zero. The test used 11 pairs of runs on one CPU core. Each run used the same executable and timed 600 ticks without drawing. The median of the per-run averages was 28.82 µs per tick with a rigid tank and 38.59 µs with the flexible tank.
 
 ## 8. Acceptance tests
 

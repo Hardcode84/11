@@ -1,24 +1,31 @@
 const tickRate: i32 = 60i32;
 fn advance(b: mut Body, t: f64) -> unit {
-    b.vel = add(b.vel, mul(global(read b.pose, b.force), t / b.mass));
-    b.pos = add(b.pos, mul(b.vel, t));
-    var torque: Vec = b.torque;
-    spinStep(mut b, t, torque);
+    advanceLimited(mut b, t, 1f64);
+}
+fn fastTurn(b: read Body, t: f64) -> bool {
+    return inner(b.spin, b.spin) * sq(t) > sq(turnLimit);
 }
 fn advanceLimited(b: mut Body, t: f64, scale: f64) -> unit {
+    var force: Vec = global(read b.pose, b.force);
+    var travel: f64 = scale * t;
+    b.vel = add(b.vel, mul(force, travel / b.mass));
+    b.pos = add(b.pos, mul(b.vel, travel));
+    var torque: Vec = b.torque;
+    if b.support > 0f64 && fastTurn(read b, t) {
+        b.spin = supportSpin(read b, t);
+        torque = zero();
+    }
     if scale == 1f64 {
-        advance(mut b, t);
+        spinStep(mut b, t, torque);
         return;
     }
-    var force: Vec = global(read b.pose, b.force);
-    var torque: Vec = global(read b.pose, b.torque);
-    var travel: f64 = scale * t;
-    advance(mut b, travel);
+    var external: Vec = global(read b.pose, torque);
+    spinStep(mut b, travel, torque);
     var rest: f64 = t - travel;
     b.vel = add(b.vel, mul(force, rest / b.mass));
     b.spin = add(
         b.spin,
-        global(read b.inv, local(read b.pose, mul(torque, rest)))
+        global(read b.inv, local(read b.pose, mul(external, rest)))
     );
 }
 fn advancePowered(
@@ -112,6 +119,10 @@ fn advanceVessel(
     span: mut VesselStep
 ) -> Result!(bool, Label) {
     var t: f64 = span.seconds;
+    if t > 0f64 && w.bodies[id as usize].compliance > 0f64 && span.motion != freeOrbit {
+        elasticResponse(mut w, id, t);
+        measureHull(mut w, id);
+    }
     if span.motion == localMotion {
         return ok!(bool, Label)(advancePowered(read land, mut cache, mut w, id, read span));
     }
@@ -555,7 +566,7 @@ fn stepMode(w: read World, id: i32, seconds: f32) -> u32 {
     if !gravityOnly(read w, id, seconds) {
         return localMotion;
     }
-    if (id == 0i32 && underControl(read w)) || inner(b.spin, b.spin) > 0f64 {
+    if b.vibrating || (id == 0i32 && underControl(read w)) || inner(b.spin, b.spin) > 0f64 {
         return orbitWithTorque;
     }
     return freeOrbit;

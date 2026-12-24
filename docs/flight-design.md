@@ -500,7 +500,7 @@ Keep one rigid body per connected set of fixed parts. Use the actual part shapes
 - **Damage.** Sum the impulses and moments of all shapes on the struck part. Check impulse limits at impact and force limits under sustained load. Rebuild the graph after a failure. Continue each fragment from its own pose and velocity. Apply the same rules to a structure if destruction is enabled.
 - **Air and water.** Use the velocity of each exposed surface relative to the local medium. Update exposure after deployment and breakup. Test entry, drag and chute loads. If water is enabled, include displacement, flooding and contact with the bottom.
 
-For flexibility, measure deflection at engines, mounts and sensors first. Test the static stiffness model and then the vibration modes in section 7 of the vehicle design. Include deformation in forces, contact geometry and release velocities. Select the level of detail from measured changes to control, damage and cost.
+The [elastic model](vehicle-physics.md#elastic-response-in-flight) uses static deflection and two bending modes per flexible body. The steering replay measures the response at the engine and the pod. Release tests check the transfer of motion to the separated parts.
 
 ## 7. Plans, persistence and work distribution
 
@@ -717,6 +717,10 @@ Use four directions in the local horizontal plane to select the outer [support p
 If both bodies have ground support, estimate the relative travel of their surfaces in one tick. Include the rotation of both bodies. If the travel and the gap are each at most 0.5 mm, include the pair in the support calculation. For a gap greater than 1 µm, allow the surfaces to close the gap during the step. Apply a reaction only when the predicted motion would cause overlap.
 
 For parts that stay in contact near the ground, [solve their normal reactions](../src/sim/resting.crs) together with the ground reactions. Follow the contacts from each supported body to the bodies that rest on it. Solve each connected group separately. Use the shortest step in the group to calculate the support forces. Apply rolling resistance in the tangent plane of each contact. Limit the moment to the normal force multiplied by 20 mm.
+
+If the rotation across the ground moves the hull by at most 0.5 mm per tick, also resist spin about the contact normal. Limit this moment to the static friction limit multiplied by 20 mm. This lets a fragment that turns about one contact come to rest.
+
+For a turn of more than 0.12 rad in one interval, calculate the support impulse in the initial body frame. For a body with ground support, apply the angular impulse before the free rotation. This prevents a large linear estimate of gyroscopic acceleration from adding energy to a fast fragment.
 
 Keep up to five [contact points](../src/sim/manifold.crs) for each rigid part. For a single supported body, use the previous impulses if the speed at the rim is at most 0.3 m/s. Match each point once. The distance between points must be less than 2 mm. The scalar product of the two unit normals must exceed 0.9999. Decrease each impulse in proportion to a shorter step. Keep the same impulse for a longer step.
 

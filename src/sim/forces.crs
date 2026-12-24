@@ -1,13 +1,16 @@
 const rateDamping: f64 = 3f64;
 fn control(w: read World, b: read Body, id: i32) -> Vec {
-    if id != 0i32 || w.crashed || driving(read w) {
+    if id != 0i32 || w.crashed || driving(read w) || (
+        b.track.mode != localMotion && !underControl(read w)
+    ) {
         return zero();
     }
     var cmd: Vec = w.command;
+    var gyro: Vec = add(b.spin, w.parts[0usize].vibration.turn);
     return vec(
-        clamp((cmd.x - rateDamping * b.spin.x) as f32, -1f32, 1f32) as f64,
-        clamp((cmd.y - rateDamping * b.spin.y) as f32, -1f32, 1f32) as f64,
-        clamp((cmd.z - rateDamping * b.spin.z) as f32, -1f32, 1f32) as f64
+        clamp((cmd.x - rateDamping * gyro.x) as f32, -1f32, 1f32) as f64,
+        clamp((cmd.y - rateDamping * gyro.y) as f32, -1f32, 1f32) as f64,
+        clamp((cmd.z - rateDamping * gyro.z) as f32, -1f32, 1f32) as f64
     );
 }
 fn thrustAxis(gimbal: f64, cmd: Vec) -> Vec {
@@ -17,18 +20,27 @@ fn thrustAxis(gimbal: f64, cmd: Vec) -> Vec {
     }
     return axis;
 }
+fn engineAxis(p: read Part, cmd: Vec) -> Vec {
+    return flexAxis(read p, thrustAxis(p.engine.gimbal, cmd));
+}
 fn applyThrust(p: mut Part, cmd: Vec) -> unit {
     if p.features == commandModule {
-        p.torque = vec(cmd.x * 18000f64, cmd.y * 3500f64, cmd.z * 18000f64);
+        p.torque = flexAxis(
+            read p,
+            vec(cmd.x * 18000f64, cmd.y * 3500f64, cmd.z * 18000f64)
+        );
     }
     if p.power <= 0f32 {
         return;
     }
     var spec: EngineSpec = p.engine;
-    var axis: Vec = thrustAxis(p.engine.gimbal, cmd);
+    var axis: Vec = engineAxis(read p, cmd);
     var thrust: Vec = mul(axis, spec.thrust * p.power as f64);
     p.force = add(p.force, thrust);
-    p.torque = add(p.torque, wedge(vec(0f64, -p.half, 0f64), thrust));
+    p.torque = add(
+        p.torque,
+        wedge(flexAxis(read p, vec(0f64, -p.half, 0f64)), thrust)
+    );
 }
 fn aero(p: mut Part, vel: Vec, rho: f64, deployed: bool) -> unit {
     var v: f64 = mag(vel);
@@ -39,7 +51,9 @@ fn aero(p: mut Part, vel: Vec, rho: f64, deployed: bool) -> unit {
     if isBooster(p.features) {
         area = 0.23f64;
     }
-    if p.features == noseMount || (p.capped && vel.y > 0f64) {
+    if p.features == noseMount || (
+        p.capped && inner(vel, flexAxis(read p, vec(0f64, 1f64, 0f64))) > 0f64
+    ) {
         area = 0.01f64;
     }
     if p.features == recovery && deployed {
@@ -47,7 +61,7 @@ fn aero(p: mut Part, vel: Vec, rho: f64, deployed: bool) -> unit {
     }
     if (p.features & stabilizer) != 0i32 {
         area = 0.01f64;
-        var side: Vec = wedge(p.radialDir, vec(0f64, 1f64, 0f64));
+        var side: Vec = flexAxis(read p, wedge(p.radialDir, vec(0f64, 1f64, 0f64)));
         p.force = sub(p.force, mul(side, rho * v * 0.3f64 * inner(vel, side)));
     }
     p.force = sub(p.force, mul(vel, 0.5f64 * rho * v * area));
@@ -86,14 +100,17 @@ fn partForce(p: mut Part, field: read ForceField) -> unit {
     p.torque = zero();
     applyThrust(mut p, field.cmd);
     if field.rho != 0f64 {
-        var arm: Vec = sub(p.pos, field.center);
-        aero(
-            mut p,
+        var arm: Vec = sub(partCenter(read p), field.center);
+        var windSpeed: Vec = add(
             add(field.vel, wedge(field.spin, arm)),
-            field.rho,
-            field.deployed
+            p.vibration.shift
         );
+        aero(mut p, windSpeed, field.rho, field.deployed);
     }
+    p.torque = add(
+        p.torque,
+        wedge(p.flex.shift, sub(p.force, mul(field.gravity, p.mass)))
+    );
 }
 fn totalForces(w: mut World, id: i32) -> unit {
     var b: mut Body = mut w.bodies[id as usize];

@@ -1,0 +1,256 @@
+fn beamPair(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, longTank);
+    expect(
+        game.w.n == 2i32 && game.w.bodies[0usize].compliance > 0f64,
+        "Assemble the pod and the flexible tank"
+    );
+    return move game;
+}
+fn pairFrequency(w: read World) -> f64 {
+    var a: read Part = read w.parts[0usize];
+    var b: read Part = read w.parts[1usize];
+    var ia: f64 = a.mass * a.unitI.z;
+    var ib: f64 = b.mass * b.unitI.z;
+    var reduced: f64 = a.mass * b.mass / (a.mass + b.mass);
+    var determinant: f64 = ia * ib + reduced * (ia * sq(b.half) + ib * sq(a.half));
+    var inertia: f64 = determinant / (ia + ib + reduced * sq(a.half + b.half));
+    return sqrt64(b.beam.bending / inertia);
+}
+fn applyCouple(w: mut World, torque: Vec) -> unit {
+    w.parts[0usize].torque = mul(torque, -1f64);
+    w.parts[1usize].torque = torque;
+    totalForces(mut w, 0i32);
+    expect(!forceLoads(mut w, 0i32), "The applied couple is below the mount limit");
+}
+fn relativeBend(w: read World) -> Vec {
+    return sub(w.parts[1usize].flex.turn, w.parts[0usize].flex.turn);
+}
+fn checkBeamPeriod(jobs: read Executor) -> unit {
+    var game: Game = beamPair(read jobs);
+    var w: mut World = mut game.w;
+    var k: Beam = w.parts[1usize].beam;
+    var omega: f64 = pairFrequency(read w);
+    var halfPeriod: f64 = 0.5f64 * fullCircle / (omega * sqrt64(1f64 - sq(k.damping)));
+    var torque: Vec = vec(16000f64, 10000f64, -24000f64);
+    applyCouple(mut w, torque);
+    elasticResponse(mut w, 0i32, halfPeriod);
+    var response: f64 = (1f64 + exp64(-k.damping * omega * halfPeriod)) / k.bending;
+    var angle: Vec = relativeBend(read w);
+    expect(
+        near(angle.x, torque.x * response, 1e-12f64) && near(
+            angle.z,
+            torque.z * response,
+            1e-12f64
+        ) && near(angle.y, torque.y / k.torsion, 1e-12f64),
+        "Match the free two-part bending frequency, damping and static twist"
+    );
+    elasticResponse(mut w, 0i32, 100f64 * halfPeriod);
+    expect(
+        !w.bodies[0usize].vibrating && near(
+            relativeBend(read w).z,
+            torque.z / k.bending,
+            1e-12f64
+        ),
+        "Settle at the static angle under a constant moment"
+    );
+    applyCouple(mut w, zero());
+    elasticResponse(mut w, 0i32, halfPeriod * 0.5f64);
+    expect(
+        w.bodies[0usize].vibrating && mag(w.parts[0usize].vibration.turn) > 0.001f64,
+        "Removing the load excites free vibration"
+    );
+    var old: Body = w.bodies[0usize];
+    var expected: Vec = w.parts[1usize].vibration.shift;
+    w.parts[1usize].fail = true;
+    release(mut w, false);
+    var sum: Budget = pairBudget(read w, old.pos, old.vel);
+    expect(
+        mag(expected) > 0.0001f64 && mag(sub(w.bodies[1usize].vel, expected)) < 1e-10f64 && mag(
+            sum.linear
+        ) < 1e-8f64 && mag(sum.angular) < 1e-6f64,
+        "Transfer bending velocity and conserve momentum on release"
+    );
+    expect(
+        !w.bodies[1usize].vibrating && w.bodies[1usize].compliance == 0f64 && mag(
+            w.parts[1usize].flex.turn
+        ) == 0f64,
+        "Remove the open edge from the flexible structure"
+    );
+}
+fn checkBeamLoads(jobs: read Executor) -> unit {
+    var game: Game = beamPair(read jobs);
+    var w: mut World = mut game.w;
+    var force: Vec = vec(50000f64, 80000f64, 0f64);
+    var joint: Vec = w.parts[1usize].joint;
+    w.parts[1usize].force = force;
+    w.parts[0usize].force = mul(force, -1f64);
+    w.parts[0usize].torque = wedge(sub(w.parts[0usize].pos, joint), force);
+    w.parts[1usize].torque = wedge(sub(joint, w.parts[1usize].pos), force);
+    totalForces(mut w, 0i32);
+    expect(!forceLoads(mut w, 0i32), "Apply equal and opposite forces at the mount");
+    elasticResponse(mut w, 0i32, 1f64 / 60f64);
+    var child: Deflection = atOffset(
+        w.parts[1usize].flex,
+        sub(joint, w.parts[1usize].pos)
+    );
+    var parent: Deflection = atOffset(
+        w.parts[0usize].flex,
+        sub(joint, w.parts[0usize].pos)
+    );
+    var d: Vec = sub(child.shift, parent.shift);
+    var k: Beam = w.parts[1usize].beam;
+    expect(
+        near(d.x, force.x / k.shear, 1e-12f64) && near(d.y, force.y / k.axial, 1e-12f64),
+        "Resolve shear and axial displacement at the mount"
+    );
+    w.parts[0usize].force = zero();
+    w.parts[1usize].force = zero();
+    var moment: f64 = 0.8f64 * w.parts[1usize].strength.bending;
+    applyCouple(mut w, vec(0f64, 0f64, moment));
+    var halfPeriod: f64 = 0.5f64 * fullCircle / pairFrequency(read w);
+    elasticResponse(mut w, 0i32, halfPeriod);
+    expect(
+        forceLoads(mut w, 0i32) && w.parts[1usize].failure.component == 3u32,
+        "A transient bending peak can break the mount"
+    );
+}
+fn checkBeamImpact(jobs: read Executor) -> unit {
+    var game: Game = beamPair(read jobs);
+    var w: mut World = mut game.w;
+    var patch: SurfacePatch = blankPatch();
+    var arm: Vec = sub(w.parts[1usize].pos, w.bodies[0usize].center);
+    expect(
+        !strikePart(mut w, 1usize, arm, vec(2000f64, 0f64, 0f64), read patch, 0.5f64),
+        "The tank survives a lateral impulse"
+    );
+    var i: usize = 0usize;
+    var energy: f64 = 0f64;
+    while i < 2usize {
+        var p: read Part = read w.parts[i];
+        energy = energy + 0.5f64 * p.mass * (
+            inner(p.vibration.shift, p.vibration.shift) + inner(
+                p.vibration.turn,
+                diagonal(p.unitI, p.vibration.turn)
+            )
+        );
+        i = i + 1usize;
+    }
+    expect(
+        w.bodies[0usize].vibrating && near(energy, 0.5f64, 1e-8f64),
+        "Limit the vibration energy to the available impact loss"
+    );
+}
+fn nozzleBend(w: read World) -> f64 {
+    var b: read Body = read w.bodies[0usize];
+    var p: read Part = read w.parts[w.engine as usize];
+    var jet: Nozzle = nozzle(read w, read p);
+    var cmd: Vec = control(read w, read b, 0i32);
+    var axis: Vec = thrustAxis(p.engine.gimbal, cmd);
+    return add(local(read b.pose, jet.jet), axis).x;
+}
+fn checkFlexibleAscent(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actGuidance));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    game.w.stick.z = 1f64;
+    requireSuccess(simulate(read jobs, mut game, 8i32));
+    game.w.stick.z = 0f64;
+    var bend: f64 = nozzleBend(read game.w);
+    var sensor: Axes = instrumentPose(read game.w);
+    expect(
+        bend > 0.0004f64 && mag(sub(sensor.y, game.w.bodies[0usize].pose.y)) > 0.0001f64,
+        "The nozzle and pod move during a steering pulse"
+    );
+    var p: read Part = read game.w.parts[game.w.engine as usize];
+    var b: read Body = read game.w.bodies[0usize];
+    var hull: RoundShape = partShape(read p, read b, b.pos);
+    var jet: Nozzle = nozzle(read game.w, read p);
+    expect(
+        mag(sub(add(b.pos, hull.base), jet.pos)) < 1e-8f64 && mag(
+            sub(hull.axis, b.pose.y)
+        ) > 0.0004f64,
+        "The engine hull and plume share a deflected pose"
+    );
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(simulate(read jobs, mut game, 7i32));
+    var swing: f64 = nozzleBend(read game.w);
+    expect(swing < -0.0003f64, "The nozzle swings back after the steering pulse");
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 7i32));
+    expect(nozzleBend(read game.w) == swing, "Restore the phase of a bending oscillation");
+    requireSuccess(simulate(read jobs, mut game, 80i32));
+    expect(
+        absolute(nozzleBend(read game.w)) < 0.0001f64,
+        "Damp the steering oscillation"
+    );
+}
+fn checkElasticCoast(jobs: read Executor) -> unit {
+    var game: Game = beamPair(read jobs);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actGuidance));
+    game.w.phase = flying;
+    game.w.bodies[0usize].pos = vec(0f64, 210000f64, 0f64);
+    game.w.bodies[0usize].vel = vec(sqrt64(mu() / 210000f64), 0f64, 0f64);
+    applyCouple(mut game.w, vec(0f64, 0f64, 16000f64));
+    elasticResponse(mut game.w, 0i32, 30f64);
+    expect(
+        !game.w.bodies[0usize].vibrating && mag(relativeBend(read game.w)) > quietBend,
+        "Start with a steady bend"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.bodies[0usize].track.mode == orbitWithTorque && game.w.bodies[0usize].vibrating && !canJump(
+            read game.w
+        ),
+        "Keep physical ticks during unloaded vibration in orbit"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1200i32));
+    expect(
+        canJump(read game.w) && !game.w.bodies[0usize].vibrating && mag(
+            relativeBend(read game.w)
+        ) < 1e-8f64,
+        "Resume analytical coast after damping"
+    );
+}
+fn checkElasticTree(jobs: read Executor) -> unit {
+    var game: Game = beamPair(read jobs);
+    quickAdd(mut game, motor);
+    quickAdd(mut game, sideCoupler);
+    quickAdd(mut game, longTank);
+    expect(
+        game.launch.ok && game.w.n == 7i32 && near(
+            game.w.bodies[0usize].compliance,
+            3f64 / game.w.parts[1usize].beam.bending,
+            1e-17f64
+        ),
+        "Include both radial tanks and the central tank"
+    );
+    var w: mut World = mut game.w;
+    w.parts[5usize].torque = vec(0f64, 19000f64, 0f64);
+    w.parts[0usize].torque = vec(0f64, -19000f64, 0f64);
+    totalForces(mut w, 0i32);
+    expect(!forceLoads(mut w, 0i32), "Load one radial tank");
+    elasticResponse(mut w, 0i32, 0.01f64);
+    var old: Body = w.bodies[0usize];
+    var parent: usize = w.parts[5usize].parent as usize;
+    expect(
+        mag(sub(w.parts[5usize].flex.turn, w.parts[parent].flex.turn)) > 1e-5f64,
+        "Bend the radial attachment"
+    );
+    w.parts[3usize].fail = true;
+    w.parts[4usize].fail = true;
+    release(mut w, true);
+    var sum: Budget = pairBudget(read w, old.pos, old.vel);
+    expect(
+        w.nb == 3i32 && mag(sum.linear) < 1e-7f64 && mag(sum.angular) < 1e-5f64,
+        "Conserve momentum when both flexible branches separate under load"
+    );
+}

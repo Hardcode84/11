@@ -44,6 +44,24 @@ Each part sets the limits for its attachment to its parent. The root part has no
 
 The table gives the defaults. The stock Vector engine has an axial impact limit of 75000 N·s for recovery on the engine. If a load exceeds one limit, the mount breaks. The example increases the shear limit for continuous loads and the torsion limit for impacts. A released stage keeps the limits of its remaining mounts.
 
+## Flexible mounts
+
+By default, `cylinder` sets all five fields of `beam` to zero. This gives a rigid mount. To make the mount flexible, set all five fields before `registerPart`. The [long tank](../parts/stock/tanks.crs) uses these values.
+
+```rust
+body.beam = make Beam {
+    axial: 2e9f64,
+    shear: 5e8f64,
+    bending: 1.6e7f64,
+    torsion: 2e7f64,
+    damping: 0.1f64
+};
+```
+
+Use N/m for axial and shear stiffness. Use N·m/rad for bending and torsion stiffness. Each stiffness must be between 1 and 10¹⁵. Set each stiffness to at least ten times the numerical value of the corresponding continuous load limit in SI units. This limits the static displacement at that load to 0.1 m or the rotation to 0.1 rad.
+
+Set the damping ratio to a value greater than zero and at most one. A ratio of one gives critical damping. Lower values let the mount oscillate. A side mount uses the radial direction as its axis. A stack mount uses the long axis of the vehicle. See the [flight model](vehicle-physics.md#elastic-response-in-flight).
+
 ## Properties
 
 | Operation | Effect |
