@@ -696,7 +696,23 @@ Allow up to 32 passes after a match. Allow up to 64 passes for new support, conn
 
 For slow support, remove 30% of the overlap in one tick. For part of a tick, multiply the depth by `0.7^(60 Δt)`, with `Δt` in seconds. Remove any depth above the temporary limit immediately. Move the body along the contact normal. Keep velocity and spin unchanged during this correction. Use the physical impulses and support forces to check the mount loads. For a new impact, remove the full overlap and use the incoming velocity.
 
-Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. When a tilted rim turns about the surface normal, limit the movement of its support point to half the rolling resistance moment arm. For an impact, allow 48 passes to balance the impulses. If rotation moves the rim by at most 0.5 mm per tick, allow up to 512 passes. Check that a vertical impact on the pad keeps the spin of each fragment below 0.00005 rad/s.
+Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. When a tilted rim turns about the surface normal, limit the travel due to this rotation to 10 mm per step. Allow 40 mm if the lowest point is on a cylindrical rim and all these conditions apply.
+
+- The absolute cosine of the angle between the vehicle axis and the ground normal is less than 0.99.
+- The gap is at most 0.5 mm. The speed at the contact point is at most 0.3 m/s.
+- The speed of the centre of mass is at most the angular speed multiplied by the 20 mm rolling resistance moment arm.
+
+For each such rim, account for the change of contact point during the step. In body coordinates, let `n` be the ground normal and `s` its unit projection onto the plane of the rim. The tangent `a` is perpendicular to `s` in this plane. For radius `R`, angular velocity `ω` and initial arm `r`, the velocity of the contact location relative to the centre is
+
+```text
+u = ω × r − R a (a · (n × ω)) / (n · s)
+```
+
+Apply the reaction at the estimated midpoint `r + u Δt / 2`. Calculate the effective mass at that point. Include the remaining change in surface velocity, `ω × (u Δt / 2)`, in the normal and friction constraints. For an instantaneous impact, use the initial arm.
+
+For an impact, allow 48 passes to balance the impulses. If rotation moves the rim by at most 0.5 mm per tick, allow up to 512 passes. Check that a vertical impact on the pad keeps the spin of each fragment below 0.00005 rad/s.
+
+Run the [rolling tank test](../tests/game/rolling.crs) from the pose at tick 86,000 of the two-booster flight. Over ten seconds, check that mechanical energy decreases at each tick. Keep the rim within 0.5 mm of the surface. Compare the energy loss, angular speed and tilt with a reference run that limits rim travel to 2.5 mm. Check that the recovered parts in the complete flight go to sleep.
 
 Start the rest timer when the overlap is at most 2 mm. Put a body to sleep after 0.4 s of continuous ground support with no thrust or steering input. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
 

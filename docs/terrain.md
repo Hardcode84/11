@@ -161,3 +161,19 @@ Run the complete flight twice with each build. Reverse the order of the builds f
 | Total physics time in the second run | 5.583 s | 5.507 s |
 
 All four runs took 91,308 steps. The same three mounts failed at the same ticks. The reported load ratios, events and body counts agreed.
+
+### Rolling on the reference sphere
+
+Run the [two-booster flight](../tests/game/orbit.crs) with each build separately. Sum the elapsed time in `integrateTick` after tick 20,000. Count the calls to `stepBodies`. The time includes the recovery of all fragments. A change in the step size can change the final position and the time of rest.
+
+| Measurement | 10 mm limit | Moving contact point |
+| --- | ---: | ---: |
+| Physics time | 36.98 s | 12.29 s |
+| Steps | 2,336,442 | 928,819 |
+| Steps at tick 86,000 | 93 | 24 |
+| Ticks with more than 120 steps | 5,854 | 1,063 |
+| Last tick with local motion | 101,922 | 102,046 |
+
+For a comparison from the same state, save the flight at tick 86,000. The empty tank took 15,923 more ticks to rest with the 10 mm limit. It took 15,926 ticks with the [moving contact point](flight-design.md#ground-contact-and-relaunch) and 15,898 ticks with a 2.5 mm limit.
+
+In the first ten seconds of this replay, the step count fell from 55,031 to 13,932. With a 2.5 mm limit, the cosine of the tank tilt angle at ten seconds was 0.39133. With the larger steps and a fixed contact point it was 0.39842. With the moving point it was 0.38996.

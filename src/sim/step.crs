@@ -95,8 +95,20 @@ fn advanceVessel(
     }
     return ok!(bool, Label)(false);
 }
-fn planeInterval(b: read Body, up: Vec, t: f64) -> f64 {
-    var axis: Vec = local(read b.pose, up);
+fn rollsOnRim(w: read World, id: i32, surface: SurfacePlane, axis: Vec) -> bool {
+    var b: read Body = read w.bodies[id as usize];
+    if absolute(axis.y) >= capAlignment || !pivoting(read b) {
+        return false;
+    }
+    var hit: Contact = planeGround(read w, id, surface);
+    return hit.gap <= supportSkin as f32 && w.parts[hit.part as usize].features != noseMount && lowSlip(
+        read b,
+        hit.arm
+    );
+}
+fn planeInterval(w: read World, id: i32, surface: SurfacePlane, t: f64) -> f64 {
+    var b: read Body = read w.bodies[id as usize];
+    var axis: Vec = local(read b.pose, surface.up);
     var transverse: f64 = norm(axis.x, axis.z);
     var spin: f64 = norm(b.spin.x, b.spin.z);
     var tolerance: f64 = supportSkin / b.hullRadius;
@@ -109,17 +121,21 @@ fn planeInterval(b: read Body, up: Vec, t: f64) -> f64 {
         var precession: f64 = absolute(axis.x * b.spin.x + axis.z * b.spin.z) / transverse;
         var rimArc: f64 = 0.5f64 * rollingArm * transverse / b.hullRadius;
         if precession * t > rimArc {
-            t = rimArc / precession;
+            if rollsOnRim(read w, id, surface, axis) {
+                rimArc = 4f64 * rimArc;
+            }
+            t = lesser64(t, rimArc / precession);
         }
     }
     return t;
 }
-fn surfaceInterval(land: read Atlas, b: read Body, t: f64) -> f64 {
+fn surfaceInterval(land: read Atlas, w: read World, id: i32, t: f64) -> f64 {
+    var b: read Body = read w.bodies[id as usize];
     if padRegion(read b, t) {
-        return planeInterval(read b, vec(0f64, 1f64, 0f64), t);
+        return planeInterval(read w, id, launchPlane(b.pos), t);
     }
     if openSea(read land, read b, t) {
-        return planeInterval(read b, normal(b.pos), t);
+        return planeInterval(read w, id, datumPlane(read b), t);
     }
     var spin: f64 = mag(b.spin);
     if spin * t > turnLimit {
@@ -150,7 +166,8 @@ fn nearbyBodies(land: read Atlas, w: mut World, first: i32, plan: mut TickPlan) 
             ) {
                 plan.spans[id as usize].seconds = surfaceInterval(
                     read land,
-                    read w.bodies[id as usize],
+                    read w,
+                    id,
                     span.seconds
                 );
                 active = active | (1u64 << id as u64);
