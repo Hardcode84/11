@@ -75,6 +75,15 @@ fn shapeMotion(w: read World, plan: read TickPlan, i: usize) -> ShapeMotion {
         offset: span.offset
     };
 }
+fn projectedExtent(w: read World, path: ShapeMotion, axis: Vec) -> f64 {
+    var p: read Part = atRead!(Part)(read w.parts, path.part);
+    if p.travel > 0u32 {
+        return hullExtent(read p);
+    }
+    var b: read Body = atRead!(Body)(read w.bodies, path.body);
+    var up: Vec = global(read b.pose, partUp(read p));
+    return p.half * absolute(inner(up, axis)) + p.width * mag(wedge(up, axis));
+}
 fn trialBody(w: read World, path: ShapeMotion, t: f64) -> Body {
     var b: Body = tableValue!(Body)(read w.bodies, path.body);
     if b.grounded {
@@ -218,11 +227,28 @@ fn contactAt(
     return gap;
 }
 const sweepProbes: usize = 24usize;
-fn relativeTravel(a: read Body, b: read Body, x: ShapeMotion, y: ShapeMotion, dt: f64) -> f64 {
+fn localAcceleration(b: read Body, scale: f64) -> Vec {
+    if b.grounded {
+        return zero();
+    }
+    return global(read b.pose, mul(b.force, sq(scale) / b.mass));
+}
+fn relativeTravel(
+    a: read Body,
+    b: read Body,
+    x: ShapeMotion,
+    y: ShapeMotion,
+    lo: f64,
+    dt: f64
+) -> f64 {
     var velocity: Vec = sub(mul(a.vel, x.motionScale), mul(b.vel, y.motionScale));
-    return dt * (
-        mag(velocity) + x.turn * x.reach + y.turn * y.reach + dt * (x.curvature + y.curvature)
-    );
+    var curvature: f64 = x.curvature + y.curvature;
+    if !x.ballistic && !y.ballistic && x.offset == lo && y.offset == lo {
+        var ax: Vec = localAcceleration(read a, x.motionScale);
+        var ay: Vec = localAcceleration(read b, y.motionScale);
+        curvature = 2f64 * mag(sub(ax, ay));
+    }
+    return dt * (mag(velocity) + x.turn * x.reach + y.turn * y.reach + dt * curvature);
 }
 fn scanContact(
     w: read World,
@@ -242,7 +268,7 @@ fn scanContact(
                 overlapLimit(atRead!(Part)(read w.parts, x.part)),
                 overlapLimit(atRead!(Part)(read other.parts, y.part))
             );
-            if relativeTravel(read a, read b, x, y, hi - lo) <= depth {
+            if relativeTravel(read a, read b, x, y, lo, hi - lo) <= depth {
                 contactAt(read w, read other, x, y, hi, mut hit);
                 return;
             }

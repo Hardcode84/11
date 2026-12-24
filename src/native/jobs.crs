@@ -1,7 +1,6 @@
 record Executor {
     host: TaskHost;
     pool: Pool;
-    batches: Scope;
 }
 opaque;
 resource Lane {
@@ -15,58 +14,28 @@ fn runLane(lane: mut Lane, ctx: read Context) -> Step {
     lane.run(lane.data, lane.index);
     return done();
 }
-fn openExecutor(host: TaskHost, width: u32) -> Result!(Executor, usize) {
-    let value(pool) = pool_open(read host, width) else error(code) {
-        return err!(Executor, usize)(code);
-    }
-    let value(batches) = scope_open(read pool) else error(code) {
-        pool_shutdown(read host, mut pool);
-        return err!(Executor, usize)(code);
-    }
-    return ok!(Executor, usize)(
-        make Executor {
-            host: move host,
-            pool: move pool,
-            batches: move batches
-        }
-    );
-}
-fn closeExecutor(jobs: mut Executor) -> unit {
-    var finish: Event = scope_finish(mut jobs.batches);
-    if event_join(read jobs.host, read finish) != TASK_OK {
-        trap;
-    }
-    pool_shutdown(read jobs.host, mut jobs.pool);
-}
-// The caller supplies at most 64 lanes. All admitted tasks finish before return, even if a later submission fails.
-fn runWindow(
-    jobs: read Executor,
+fn launchLanes(
     ctx: read Context,
-    first: usize,
-    end: usize,
+    count: usize,
     data: *u8,
     run: fn(*u8, usize) -> unit
 ) -> usize {
-    var lane: Lane = make Lane {
-        data: data,
-        index: first,
-        run: run
-    };
-    let value(handle) = spawn!(Lane)(read ctx, move lane, runLane, deps_new()) else error(
-        rejected
-    ) {
-        return rejected.error;
+    var i: usize = 0usize;
+    while i < count {
+        var lane: Lane = make Lane {
+            data: data,
+            index: i,
+            run: run
+        };
+        let value(handle) = spawn!(Lane)(read ctx, move lane, runLane, deps_new()) else error(
+            rejected
+        ) {
+            return rejected.error;
+        }
+        drop handle;
+        i = i + 1usize;
     }
-    var status: usize = TASK_OK;
-    if first + 1usize < end {
-        status = runWindow(read jobs, read ctx, first + 1usize, end, data, run);
-    }
-    var ready: Event = task_event!(Lane)(read handle);
-    var result: usize = event_join(read jobs.host, read ready);
-    if status != TASK_OK {
-        return status;
-    }
-    return result;
+    return TASK_OK;
 }
 // Each index has exclusive access to its output until all jobs return.
 fn runBatch(
@@ -75,18 +44,21 @@ fn runBatch(
     data: *u8,
     run: fn(*u8, usize) -> unit
 ) -> usize {
-    var ctx: Context = scope_context(read jobs.batches);
-    var first: usize = 0usize;
-    while first < count {
-        var end: usize = count;
-        if count - first > 64usize {
-            end = first + 64usize;
-        }
-        var status: usize = runWindow(read jobs, read ctx, first, end, data, run);
-        if status != TASK_OK {
-            return status;
-        }
-        first = end;
+    if count == 0usize {
+        return TASK_OK;
     }
-    return TASK_OK;
+    let value(scope) = scope_open(read jobs.pool) else error(code) {
+        return code;
+    }
+    var status: usize = TASK_OK;
+    {
+        var ctx: Context = scope_context(read scope);
+        status = launchLanes(read ctx, count, data, run);
+    }
+    var finish: Event = scope_finish(mut scope);
+    var outcome: usize = event_join(read jobs.host, read finish);
+    if status != TASK_OK {
+        return status;
+    }
+    return outcome;
 }

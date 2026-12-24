@@ -117,7 +117,9 @@ The application starts one Crust task pool. The pool width is the number of logi
 The host reads files, processes SDL events and controls the order of simulation steps. When the host joins a group, it can run ready tasks from the pool. It uses the results after all tasks in the group finish. Keep the input and output buffers until all tasks in the group finish. This rule also applies if the pool rejects a task.
 
 - Each active script with scheduled work gets one task. The host checks all commands before it changes the vehicle.
-- Tasks calculate the forces on groups of parts. The simulation adds the forces in part order. Separate bodies can move in parallel. Near the surface, the simulation finds the first contact time before it moves the bodies.
+- Each body has a range in the part index. The index lists the parts of each body in launch order. The simulation builds the index at assembly, after separation and when it loads a mission.
+- Tasks calculate the forces on groups of parts. The simulation adds the forces in part order. Near the surface, the simulation finds the first contact time before it moves the bodies.
+- Each motion task updates one body. After all motion tasks in a group finish, the host updates the fuel loads. Each ground contact task reads the world and uses a separate terrain cache. The host applies the results in body order.
 - During a coast, tasks check [close passes](task-scheduling.md#close-passes-during-flight) between bodies. The host checks the results in body order.
 - Tasks move groups of particles and generate the exhaust for each nozzle. The game keeps the order of the surviving particles. It adds new particles in part order.
 - At startup, tasks build one indexed mesh for each part definition. They also build the turntable, launch site and open parachute. The GPU uses the same buffers after a window resize.

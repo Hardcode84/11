@@ -99,14 +99,6 @@ fn checkBusyTick(jobs: read Executor, game: mut Game) -> bool {
     w.ticks = w.ticks + 1u64;
     return !refining(read plan);
 }
-fn startPadDrop(jobs: read Executor, game: mut Game) -> unit {
-    enterPad(read jobs, mut game);
-    game.w.phase = flying;
-    var fallingBody: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
-    fallingBody.pos.y = fallingBody.pos.y + 1f64;
-    drop fallingBody;
-    atMut!(Body)(mut game.w.bodies, 0usize).vel = vec(0f64, -80f64, 0f64);
-}
 fn checkTrafficDrop(jobs: read Executor, reference: read World) -> unit {
     var game: Game = newGame(read jobs);
     launchTraffic(read jobs, mut game, 1f64);
@@ -144,6 +136,8 @@ fn checkTrafficDrop(jobs: read Executor, reference: read World) -> unit {
 fn checkContactBudget(jobs: read Executor) -> unit {
     var game: Game = newGame(read jobs);
     startPadDrop(read jobs, mut game);
+    checkPartSweeps(read game.w, 3f64);
+    checkPartSweeps(read game.w, 40f64);
     requireSuccess(simulate(read jobs, mut game, 1i32));
     expect(
         game.w.crashed && game.w.nb > 1i32,
@@ -161,4 +155,50 @@ fn checkContactBudget(jobs: read Executor) -> unit {
         "Exercise the contact budget on colliding fragments"
     );
     checkTrafficDrop(read jobs, read game.w);
+}
+fn checkPartSweeps(src: read World, rate: f64) -> unit {
+    var w: World = copyWorld(read src);
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    b.spin = vec(rate, -1f64, 0.3f64);
+    b.force = mul(vec(24f64, 8f64, -35f64), b.mass);
+    b.torque = global(read b.inertia, vec(12f64, -1f64, 8f64));
+    drop b;
+    var dt: f64 = 1f64 / tickRate as f64;
+    var plan: TickPlan = beginStep(read w, dt);
+    expect(!atRead!(Body)(read w.bodies, 0usize).grounded, "Test a moving vehicle");
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var path: ShapeMotion = shapeMotion(read w, read plan, i);
+        var initial: read Body = atRead!(Body)(read w.bodies, path.body);
+        var part: read Part = atRead!(Part)(read w.parts, i);
+        var origin: Vec = partTravel(read initial, read part);
+        var reach: f64 = sweepRadius(
+            read initial,
+            read part,
+            surfaceSweep(read initial, dt)
+        );
+        var up: Vec = global(read initial.pose, partUp(read part));
+        var axis: Vec = normal(vec(2f64, -3f64, 1f64));
+        var height: f64 = projectedExtent(read w, path, up);
+        var width: f64 = projectedExtent(read w, path, axis);
+        var j: usize = 0usize;
+        while j <= 4usize {
+            var trial: Body = trialBody(read w, path, dt * j as f64 / 4f64);
+            var hull: ContactHull = contactHull(read part, read trial, origin);
+            var k: usize = 0usize;
+            while k < 32usize {
+                var v: Vec = hull.vertices[k];
+                expect(mag(v) <= reach + 1e-8f64, "A swept part encloses the moving hull");
+                if j == 0usize {
+                    expect(
+                        absolute(inner(v, up)) <= height + 1e-8f64 && absolute(inner(v, axis)) <= width + 1e-8f64,
+                        "Enclose the initial hull on axial and diagonal sweeps"
+                    );
+                }
+                k = k + 1usize;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
 }

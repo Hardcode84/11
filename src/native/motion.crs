@@ -66,15 +66,8 @@ fn sampleOrbits(jobs: read Executor, w: mut World, step: u64, plan: read TickPla
     return ok!(bool, Label)(true);
 }
 
-record MotionSlots {
-    items: *World;
-}
-opaque;
 record MotionBatch {
-    land: *Atlas;
-    caches: *FloorCache;
-    primary: *World;
-    stages: *World;
+    bodies: *Body;
     ids: *usize;
     results: [Result!(bool, Label); 8];
     spans: *VesselStep;
@@ -83,70 +76,86 @@ opaque;
 fn moveBody(data: *u8, index: usize) -> unit {
     var batch: *MotionBatch = data as *MotionBatch;
     var id: usize = batch -> ids[index];
-    var target: *World = &batch -> stages[index];
-    if id == 0usize {
-        target = batch -> primary;
-    }
-    batch -> results[index] = advanceVessel(
-        read batch -> land[0usize],
-        mut batch -> caches[index],
-        mut target[0usize],
-        id as i32,
-        mut batch -> spans[id]
-    );
+    batch -> results[index] = advanceBody(mut batch -> bodies[id], read batch -> spans[id]);
 }
 fn needsMotion(b: read Body) -> bool {
     return !b.grounded && b.track.mode != freeOrbit;
 }
-fn stageMotion(batch: mut MotionBatch, w: read World, lanes: usize) -> Result!(bool, Label) {
-    var lane: usize = 0usize;
-    while lane < lanes {
-        var id: usize = batch.ids[lane];
-        if id != 0usize {
-            var stage: mut World = mut batch.stages[lane];
-            if stage.parts.capacity < w.n as usize {
-                let value(ready) = resetWorld(mut stage, w.n as usize) else error(e) {
-                    return err!(bool, Label)(move e);
-                }
-            }
-            stage.n = w.n;
-            stage.nb = id as i32 + 1i32;
-            stage.bodies.base[id] = w.bodies.base[id];
-            var i: usize = 0usize;
-            while i < w.n as usize {
-                if w.parts.base[i].body as usize == id {
-                    stage.parts.base[i] = w.parts.base[i];
-                }
-                i = i + 1usize;
-            }
-        }
-        lane = lane + 1usize;
-    }
-    return ok!(bool, Label)(true);
+record GroundBatch {
+    land: *Atlas;
+    caches: *FloorCache;
+    world: *World;
+    ids: *usize;
+    hits: [Contact; 8];
 }
-fn finishMotion(batch: mut MotionBatch, w: mut World, lanes: usize) -> Result!(bool, Label) {
-    var lane: usize = 0usize;
-    var broken: bool = false;
-    while lane < lanes {
-        var result: Result!(bool, Label) = batch.results[lane];
+opaque;
+fn traceBody(data: *u8, index: usize) -> unit {
+    var batch: *GroundBatch = data as *GroundBatch;
+    batch -> hits[index] = ground(
+        read batch -> land[0usize],
+        mut batch -> caches[index],
+        read batch -> world[0usize],
+        batch -> ids[index] as i32
+    );
+}
+fn finishMotion(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    batch: mut MotionBatch,
+    count: usize
+) -> Result!(bool, Label) {
+    var groundCount: usize = 0usize;
+    var i: usize = 0usize;
+    while i < count {
+        var result: Result!(bool, Label) = batch.results[i];
         if !result.ok {
             return move result;
         }
-        broken = broken || result.data.value;
-        var id: usize = batch.ids[lane];
-        if id != 0usize {
-            var stage: mut World = mut batch.stages[lane];
-            w.bodies.base[id] = stage.bodies.base[id];
-            var i: usize = 0usize;
-            while i < w.n as usize {
-                if w.parts.base[i].body as usize == id {
-                    w.parts.base[i] = stage.parts.base[i];
-                    stage.parts.base[i].body = 0i32;
-                }
-                i = i + 1usize;
+        if result.data.value {
+            var id: usize = batch.ids[i];
+            var t: f64 = batch.spans[id].seconds;
+            drain(mut w, id as i32, t);
+            if nearSurface(read land, read w.bodies.base[id], t) {
+                batch.ids[groundCount] = id;
+                groundCount = groundCount + 1usize;
+            } else {
+                w.bodies.base[id].quiet = 0f64;
             }
         }
-        lane = lane + 1usize;
+        i = i + 1usize;
+    }
+    var surface: GroundBatch = uninit;
+    surface.land = &land;
+    surface.world = &w;
+    surface.caches = &maps.blocks[0usize];
+    surface.ids = batch.ids;
+    if groundCount == 1usize {
+        traceBody(&surface as *u8, 0usize);
+    } else if groundCount > 1usize && runBatch(
+        read jobs,
+        groundCount,
+        &surface as *u8,
+        traceBody
+    ) != TASK_OK {
+        return err!(bool, Label)(caption("GROUND TASK FAILED"));
+    }
+    var broken: bool = false;
+    i = 0usize;
+    while i < groundCount {
+        var index: usize = batch.ids[i];
+        if finishSurface(
+            read land,
+            mut maps.blocks[i],
+            mut w,
+            index as i32,
+            read surface.hits[i],
+            batch.spans[index].seconds
+        ) {
+            broken = true;
+        }
+        i = i + 1usize;
     }
     return ok!(bool, Label)(broken);
 }
@@ -159,10 +168,7 @@ fn motionPass(
     plan: mut TickPlan
 ) -> Result!(bool, Label) {
     var batch: MotionBatch = uninit;
-    batch.land = &land;
-    batch.primary = &w;
-    batch.caches = &maps.blocks[0usize];
-    batch.stages = maps.slots.items;
+    batch.bodies = w.bodies.base;
     batch.spans = plan.spans.base;
     batch.ids = workViews(read w).ids.base;
     var i: usize = first as usize;
@@ -171,6 +177,10 @@ fn motionPass(
         var count: usize = 0usize;
         while i < w.nb as usize && count < groundLanes {
             if needsMotion(read w.bodies.base[i]) && plan.spans.base[i].seconds > 0f64 {
+                if w.bodies.base[i].compliance > 0f64 && plan.spans.base[i].motion != freeOrbit {
+                    elasticResponse(mut w, i as i32, plan.spans.base[i].seconds);
+                    measureHull(mut w, i as i32);
+                }
                 batch.ids[count] = i;
                 count = count + 1usize;
             }
@@ -180,35 +190,27 @@ fn motionPass(
             break;
         }
         if count == 1usize {
-            var single: usize = batch.ids[0usize];
-            let value(result) = advanceVessel(
-                read land,
-                mut maps.blocks[single % groundLanes],
-                mut w,
-                single as i32,
-                mut plan.spans.base[single]
-            ) else error(e) {
-                return err!(bool, Label)(move e);
-            }
-            broken = broken || result;
-        } else {
-            let value(staged) = stageMotion(mut batch, read w, count) else error(e) {
-                return err!(bool, Label)(move e);
-            }
-            if runBatch(read jobs, count, &batch as *u8, moveBody) != TASK_OK {
-                return err!(bool, Label)(caption("BODY TASK FAILED"));
-            }
-            let value(result) = finishMotion(mut batch, mut w, count) else error(e) {
-                return err!(bool, Label)(move e);
-            }
-            broken = broken || result;
+            moveBody(&batch as *u8, 0usize);
+        } else if runBatch(read jobs, count, &batch as *u8, moveBody) != TASK_OK {
+            return err!(bool, Label)(caption("BODY TASK FAILED"));
         }
+        let value(result) = finishMotion(
+            read land,
+            mut maps,
+            read jobs,
+            mut w,
+            mut batch,
+            count
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        broken = broken || result;
     }
     return ok!(bool, Label)(broken);
 }
-
-const forceBlock: usize = 4usize;
+const forceTasks: usize = 16usize;
 record ForceBatch {
+    block: usize;
     fields: *ForceField;
     parts: *Part;
     indices: *usize;
@@ -217,8 +219,8 @@ record ForceBatch {
 opaque;
 fn forceRange(data: *u8, index: usize) -> unit {
     var batch: *ForceBatch = data as *ForceBatch;
-    var i: usize = index * forceBlock;
-    var end: usize = i + forceBlock;
+    var i: usize = index * batch -> block;
+    var end: usize = i + batch -> block;
     while i < end && i < batch -> count {
         var p: mut Part = mut batch -> parts[batch -> indices[i]];
         partForce(mut p, read batch -> fields[p.body as usize]);
@@ -256,7 +258,11 @@ fn applyForces(jobs: read Executor, w: mut World, first: i32, plan: mut TickPlan
         }
         i = i + 1usize;
     }
-    var count: usize = (batch.count + forceBlock - 1usize) / forceBlock;
+    batch.block = (batch.count + forceTasks - 1usize) / forceTasks;
+    if batch.block < 4usize {
+        batch.block = 4usize;
+    }
+    var count: usize = (batch.count + batch.block - 1usize) / batch.block;
     var status: usize = runBatch(read jobs, count, &batch as *u8, forceRange);
     if status != TASK_OK {
         return err!(bool, Label)(caption("PART FORCE TASK FAILED"));

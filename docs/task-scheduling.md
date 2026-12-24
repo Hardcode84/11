@@ -10,11 +10,13 @@ All tests exclude drawing, Vulkan, file access, compilation and script initializ
 
 ## Task storage during powered flight
 
-The [executor](../src/native/jobs.crs) opens one scope for synchronous task groups. It submits up to 64 tasks at a time. It waits for each task in this group before it submits the next group. If a submission fails, the host waits for all the tasks that it submitted. The host can then release the input and output buffers. GPU transfers use a separate scope.
+The [executor](../src/native/jobs.crs) opens one Crust scope for each synchronous group of tasks. Crust keeps storage for reuse after a scope closes. The host waits for all submitted tasks before it releases the input and output buffers. This rule also applies if a submission fails. GPU transfers use a separate scope.
+
+Each force calculation uses at most 16 tasks. Each task processes a range of active parts. The last range can have fewer than four parts. The simulation adds the results in launch order.
 
 Use the [vehicle size check](vehicle-physics.md#vehicle-size-check) to measure heap allocations. In a single-worker run, count calls to `malloc`, `calloc`, `realloc`, `aligned_alloc` and `posix_memalign` between the two clock readings for each operation.
 
-With one scope per group, the 60 powered ticks used 120 allocations for 48 to 500 parts. They used 121 allocations for 1,000 parts. With one scope for the executor, the powered ticks, stage release and joint failures used zero allocations at all six sizes. The first debris tick used 80 allocations for the motion of the new bodies.
+At all six sizes, the ten assembly operations used 170 allocations. The 60 powered ticks, stage release, joint failures and first debris tick used zero allocations. The previous motion tasks used 80 allocations for temporary copies of the world on the first debris tick.
 
 ## Powered flight at 200×
 

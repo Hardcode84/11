@@ -335,7 +335,27 @@ Run `make bench-vehicle` for one worker. Run `./build/vehicle-bench --test` for 
 
 The program gives times in microseconds. The assembly time is the mean of ten rebuilds. The powered flight time is the mean of 60 ticks. The program measures a stage release, failure of all remaining joints and the first tick of debris motion separately. It checks the number of bodies after each separation. These times exclude rendering.
 
-Use the first debris tick to check the cost of many bodies in close contact. The limit on contact refinement applies to this tick. Each active body also needs a motion update. The total time can exceed the 16.67 ms interval at 60 Hz.
+The last test drops the standard rocket from 1 m above the pad at 80 m/s. The program measures 300 ticks. It gives the total time, the slowest tick and the number of ticks that took more than 16.67 ms. Check the body count and the number of impacts after each run.
+
+#### Cost of the first debris tick
+
+The test used an AMD Ryzen Threadripper PRO 7995WX, Crust `7784a16` and the standard build options. Five runs of the control build at `baca7b9` alternated with five runs of the new build. Both builds used the same benchmark. The table gives the median times in milliseconds with eight threads, including the host. The last column gives one run of the new build with the host alone.
+
+| Operation | Control | New | Host alone |
+| --- | ---: | ---: | ---: |
+| Mean powered tick for 1,000 parts | 12.95 | 0.67 | 0.48 |
+| Failure of all remaining joints for 1,000 parts | 1.37 | 0.30 | 0.29 |
+| First tick for 250 fragments | 36.05 | 2.41 | 6.84 |
+| First tick for 1,000 fragments | 151.87 | 8.52 | 25.98 |
+| Slowest tick in the pad test | 2.60 | 2.64 | 2.56 |
+
+During powered flight, the simulation checks the range of motion of each part. It skips detailed terrain and launch site checks for parts that cannot reach the surface.
+
+The first debris tick starts with all the spacers in contact. The collision search uses the width of each hull along the search axis. For two parts that start local motion at the same time, the search uses their relative acceleration. Each body has an index of its parts. Motion tasks update the bodies in place. The [allocation check](task-scheduling.md#task-storage-during-powered-flight) includes the first debris tick.
+
+The pad test produced 12 bodies and 95 debris impacts in each run. In a separate check, each build saved the mission after the first tick with 1,000 fragments and after the 300 pad ticks. For each test, both builds and both worker settings gave identical files.
+
+The first tick for 1,000 fragments exceeded the 16.67 ms interval on the host alone. The number of active bodies and candidate pairs affects the cost of each tick. The limit on contact refinement applies to each search.
 
 ### Timing experiment and decision
 

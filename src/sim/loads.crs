@@ -58,26 +58,24 @@ fn checkMount(p: mut Part, axis: Vec, bend: Vec, impact: bool, elasticMoment: f6
 }
 fn residuals(w: mut World, id: i32, a: Vec, alpha: Vec, spin: Vec) -> unit {
     var centerOfMass: Vec = atRead!(Body)(read w.bodies, id as usize).center;
-    var i: i32 = 0i32;
-    while i < w.n {
-        var p: mut Part = atMut!(Part)(mut w.parts, i as usize);
-        i = i + 1i32;
-        if p.body == id {
-            var arm: Vec = sub(p.pos, centerOfMass);
-            var accel: Vec = add(
-                add(a, wedge(alpha, arm)),
-                wedge(spin, wedge(spin, arm))
-            );
-            p.residual = sub(mul(accel, p.mass), p.force);
-            var intrinsic: Vec = add(
-                inertiaProduct(read p, alpha),
-                wedge(spin, inertiaProduct(read p, spin))
-            );
-            p.moment = add(
-                sub(mul(intrinsic, p.mass), p.torque),
-                wedge(arm, p.residual)
-            );
-        }
+    var remaining: MemberRange = atRead!(Body)(read w.bodies, id as usize).members;
+    while remaining.begin < remaining.end {
+        var i: usize = nextMember(read w.members, mut remaining);
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        var arm: Vec = sub(p.pos, centerOfMass);
+        var accel: Vec = add(
+            add(a, wedge(alpha, arm)),
+            wedge(spin, wedge(spin, arm))
+        );
+        p.residual = sub(mul(accel, p.mass), p.force);
+        var intrinsic: Vec = add(
+            inertiaProduct(read p, alpha),
+            wedge(spin, inertiaProduct(read p, spin))
+        );
+        p.moment = add(
+            sub(mul(intrinsic, p.mass), p.torque),
+            wedge(arm, p.residual)
+        );
     }
 }
 fn recover(w: mut World, id: i32, a: Vec, alpha: Vec) -> bool {
@@ -103,18 +101,16 @@ fn subtractImpulse(p: mut Part, push: Vec, torque: Vec) -> unit {
 }
 fn impulseResiduals(w: mut World, id: i32, dv: Vec, dw: Vec) -> unit {
     var cg: Vec = atRead!(Body)(read w.bodies, id as usize).center;
-    var i: usize = 0usize;
-    while i < w.n as usize {
+    var remaining: MemberRange = atRead!(Body)(read w.bodies, id as usize).members;
+    while remaining.begin < remaining.end {
+        var i: usize = nextMember(read w.members, mut remaining);
         var p: mut Part = atMut!(Part)(mut w.parts, i);
-        if p.body == id {
-            var arm: Vec = sub(p.pos, cg);
-            p.residual = mul(add(dv, wedge(dw, arm)), p.mass);
-            p.moment = add(
-                mul(inertiaProduct(read p, dw), p.mass),
-                wedge(arm, p.residual)
-            );
-        }
-        i = i + 1usize;
+        var arm: Vec = sub(p.pos, cg);
+        p.residual = mul(add(dv, wedge(dw, arm)), p.mass);
+        p.moment = add(
+            mul(inertiaProduct(read p, dw), p.mass),
+            wedge(arm, p.residual)
+        );
     }
 }
 fn bendingMoment(w: read World, i: usize, axis: Vec, impact: bool) -> f64 {
@@ -133,17 +129,15 @@ fn mountReactions(w: mut World, id: i32, impact: bool) -> bool {
 }
 fn sumReactions(w: mut World, id: i32, impact: bool, check: bool) -> bool {
     var failed: bool = false;
-    var i: i32 = w.n;
-    while i > 0i32 {
-        i = i - 1i32;
-        if atRead!(Part)(read w.parts, i as usize).body == id && atRead!(Part)(
-            read w.parts,
-            i as usize
-        ).parent >= 0i32 {
-            if check && checkReaction(mut w, id, i as usize, impact) {
+    var remaining: MemberRange = atRead!(Body)(read w.bodies, id as usize).members;
+    while remaining.begin < remaining.end {
+        remaining.end = remaining.end - 1usize;
+        var i: usize = tableValue!(usize)(read w.members, remaining.end);
+        if atRead!(Part)(read w.parts, i).parent >= 0i32 {
+            if check && checkReaction(mut w, id, i, impact) {
                 failed = true;
             }
-            var p: read Part = atRead!(Part)(read w.parts, i as usize);
+            var p: read Part = atRead!(Part)(read w.parts, i);
             var parentIndex: usize = p.parent as usize;
             var reaction: Vec = p.residual;
             var moment: Vec = p.moment;
@@ -184,30 +178,28 @@ fn safeRotation(w: read World, id: usize) -> bool {
     var extent: f64 = 0f64;
     var limit: f64 = 1e300f64;
     var moment: f64 = 1e300f64;
-    var i: usize = 0usize;
-    while i < w.n as usize {
+    var remaining: MemberRange = atRead!(Body)(read w.bodies, id as usize).members;
+    while remaining.begin < remaining.end {
+        var i: usize = nextMember(read w.members, mut remaining);
         var p: read Part = atRead!(Part)(read w.parts, i);
-        if p.body == id as i32 {
-            var reach: f64 = partReach(read p, b.center);
-            if reach > extent {
-                extent = reach;
+        var reach: f64 = partReach(read p, b.center);
+        if reach > extent {
+            extent = reach;
+        }
+        if p.parent >= 0i32 {
+            if p.strength.axial < limit {
+                limit = p.strength.axial;
             }
-            if p.parent >= 0i32 {
-                if p.strength.axial < limit {
-                    limit = p.strength.axial;
-                }
-                if p.strength.shear < limit {
-                    limit = p.strength.shear;
-                }
-                if p.strength.bending < moment {
-                    moment = p.strength.bending;
-                }
-                if p.strength.torsion < moment {
-                    moment = p.strength.torsion;
-                }
+            if p.strength.shear < limit {
+                limit = p.strength.shear;
+            }
+            if p.strength.bending < moment {
+                moment = p.strength.bending;
+            }
+            if p.strength.torsion < moment {
+                moment = p.strength.torsion;
             }
         }
-        i = i + 1usize;
     }
     var load: f64 = b.mass * extent * (rate + mag(alpha));
     return load < limit && 2f64 * extent * load < moment;
