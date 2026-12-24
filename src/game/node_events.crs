@@ -6,7 +6,9 @@ fn nodeIndex(nodes: read NodePlan, key: u64) -> usize {
     return i;
 }
 fn nodeReading(w: read World, index: usize, out: mut NodeInfo) -> unit {
+    var trace: BurnTrace = blankTrace();
     var item: ImpulseNode = nodeAt(read w.nodes, index);
+    out.burnStatus = BURN_UNREACHABLE_NODE;
     out.id = item.id;
     out.index = index;
     out.revision = item.revision;
@@ -25,16 +27,19 @@ fn nodeReading(w: read World, index: usize, out: mut NodeInfo) -> unit {
     if out.remaining == 0f64 {
         var b: read Body = atRead!(Body)(read w.bodies, 0usize);
         setNodeState(mut out, motionState(b.pos, b.vel));
+        if out.reachable {
+            out.burnStatus = BURN_IGNITION_PASSED;
+            if mag(item.delta) == 0f64 {
+                out.burnStatus = BURN_READY;
+                out.ignition = item.epoch;
+                out.cutoff = item.epoch;
+            }
+        }
         return;
     }
-    var leg: PlanLeg = planLeg(
-        read w.nodes,
-        read prediction.data.path,
-        flightSeconds(read w),
-        0usize
-    );
+    var leg: PlanLeg = planLeg(read w, read prediction.data.path, mut trace);
     while leg.next && leg.index < index {
-        let value(next) = afterNode(read w.nodes, read leg) else error(e) {
+        let value(next) = afterNode(read w, read leg, mut trace) else error(e) {
             return;
         }
         leg = next;
@@ -42,18 +47,25 @@ fn nodeReading(w: read World, index: usize, out: mut NodeInfo) -> unit {
     if !leg.next || leg.index != index {
         return;
     }
-    let value(before) = impulseState(read leg, zero()) else error(e) {
+    out.burnStatus = leg.burn.status;
+    if item.epoch < leg.start {
         return;
     }
-    setNodeState(mut out, before);
+    setNodeState(mut out, pathStateAt(read leg.path, leg.fraction));
+    if out.burnStatus == BURN_READY {
+        out.ignition = leg.burn.ignition;
+        out.cutoff = leg.burn.cutoff;
+        out.fuel = leg.burn.fuel;
+    }
 }
 fn setNodeState(out: mut NodeInfo, before: State) -> unit {
-    let value(after) = applyImpulse(before, out.deltaV) else error(e) {
+    let value(delta) = burnVector(before, out.deltaV) else error(e) {
+        out.burnStatus = e;
         return;
     }
     out.position = before.pos;
     out.velocity = before.vel;
-    out.inertialDeltaV = sub(after.vel, before.vel);
+    out.inertialDeltaV = delta;
     out.reachable = true;
 }
 fn acknowledgeNodes(nodes: mut NodePlan) -> unit {

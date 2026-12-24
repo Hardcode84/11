@@ -96,7 +96,15 @@ omits the log. A script message also contains a terminated ASCII string.
 
 Bit 9 indicates a [maneuver plan](../src/storage/maneuvers.crs). The plan follows the optional flight log and precedes the pilot controls. The plan stores the last assigned ID, the live node count and pending deletions. Each node stores its ID, revision, last reported revision, flight time and three velocity components. The times must increase. Keep the last ID even after deletion of the last node.
 
-The [planner](../src/game/maneuvers.crs) applies each proposed impulse in the local orbital frame. The map, the pointer and the script queries use the same path segments. The game calculates these paths again after a load. An enabled controller can use a prediction to send ordinary steering and engine commands.
+The [planner](../src/game/maneuvers.crs) uses a coast to the node time to calculate the three local axes. It converts the requested velocity change to a fixed direction in the planet frame. The map, the pointer and script queries use the same path segments. The game calculates these paths again after a load.
+
+The [burn prediction](../src/game/burn_prediction.crs) uses a point mass. It assumes correct alignment, a common throttle and no staging. For each engine, divide the mass of its connected fuel by its full mass flow. This gives the time to an empty supply at full power. Keep the sum of the equivalent full power times across nodes. At each empty supply, remove the thrust and flow of that engine.
+
+Calculate the duration first. Center it on the node and round ignition up to a flight tick. Start the powered path at that point on the incoming coast. Update velocity before position. Use the same gravity and 60 Hz clock as flight. Use a partial throttle for the last tick. Start the next conic with the position and velocity at cutoff. Stop the plan if a burn enters air or overlaps an earlier burn.
+
+For a long burn, the predictor can group ticks while more than 8,192 ticks of thrust remain at the current mass and flow. A group lasts at most one second. Use the mean mass at the tick starts. Apply gravity at both ends of a group. Limit each pass to 32,768 steps. Report the step limit to the map and script if the burn needs more work. This limit applies only to prediction.
+
+The [flight test](../tests/game/burn.crs) launches with both scripts. After ascent, request 300 m/s prograde, 50 m/s normal and 20 m/s radial out. Check both engine times and fuel at cutoff. Compare the position and velocity 45 s after the node. The errors must be less than 2 m and 0.05 m/s. Check the first and last points of the yellow arc in the map output.
 
 The [actuator solver](../src/sim/actuators.crs) uses the center of mass, the inverse inertia tensor and the engine thrust. For each gimbal axis, calculate the torque from the lever arm and the transverse force at maximum deflection. Let `c` be this torque vector. Add `c cᵀ / |c|` to the diagonal matrix of wheel torque limits. Ignore axes with zero torque. For direction and rate control, subtract the torque from the undeflected engines and direct commands from the requested torque. Solve the three simultaneous equations. Project the result onto each actuator axis and limit the gimbal command to a unit disk.
 

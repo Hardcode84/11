@@ -74,7 +74,7 @@ fn checkBurn(jobs: read Executor) -> unit {
     requireSuccess(simulate(read jobs, mut game, 620i32));
     var expected: State = universalSample(
         read next.path.arc,
-        10f64 * next.path.arc.speed / next.path.arc.radius
+        (flightSeconds(read game.w) - next.start) * next.path.arc.speed / next.path.arc.radius
     );
     var actual: read Body = atRead!(Body)(read game.w.bodies, 0usize);
     expect(
@@ -100,5 +100,140 @@ fn checkBurn(jobs: read Executor) -> unit {
     expect(
         view.logView.open && game.screen.kind == inOrbit && lists.plan.vertices > 0usize,
         "Draw the script messages in the map log"
+    );
+}
+fn checkBurnLimits(game: mut Game, now: f64) -> unit {
+    var epoch: f64 = now + 150f64;
+    var request: Vec = vec(300f64, 50f64, 20f64);
+    reviseNode(mut game.w.nodes, 0usize, now + 1f64, request);
+    expect(
+        firstPlanLeg(read game).burn.status == BURN_IGNITION_PASSED,
+        "Reject a burn with no time to start"
+    );
+    reviseNode(mut game.w.nodes, 0usize, epoch, vec(0f64, 0f64, -1500f64));
+    expect(
+        firstPlanLeg(read game).burn.status == BURN_ENTERS_AIR,
+        "Stop a powered descent at the atmosphere"
+    );
+    reviseNode(mut game.w.nodes, 0usize, epoch, request);
+    requireSuccess(insertNode(mut game.w.nodes, 1usize, epoch + 20f64, now));
+    reviseNode(mut game.w.nodes, 1usize, epoch + 20f64, request);
+    var first: PlanLeg = firstPlanLeg(read game);
+    var second: PlanLeg = nextPlanLeg(read game, read first);
+    expect(
+        second.burn.status == BURN_OVERLAP,
+        "Reject a second ignition before the first cutoff"
+    );
+    reviseNode(mut game.w.nodes, 1usize, epoch + 200f64, request);
+    second = nextPlanLeg(read game, read first);
+    expect(
+        second.burn.status == BURN_READY && second.burn.fuel < first.burn.fuel && second.burn.cutoff - second.burn.ignition < first.burn.cutoff - first.burn.ignition,
+        "Use the reduced mass for the second burn"
+    );
+    var large: Vec = vec(2950f64, 0f64, 0f64);
+    reviseNode(mut game.w.nodes, 1usize, epoch + 200f64, large);
+    second = nextPlanLeg(read game, read first);
+    expect(
+        second.burn.status == BURN_INSUFFICIENT_FUEL,
+        "Reject a second burn that needs spent fuel"
+    );
+    reviseNode(mut game.w.nodes, 0usize, epoch, zero());
+    first = firstPlanLeg(read game);
+    second = nextPlanLeg(read game, read first);
+    expect(
+        first.burn.cutoff == epoch && first.burn.ignition == epoch && first.burn.fuel == 0f64 && second.burn.status == BURN_READY,
+        "A zero change preserves the full fuel supply"
+    );
+    eraseNode(mut game.w.nodes, 1usize);
+    reviseNode(mut game.w.nodes, 0usize, epoch, request);
+}
+fn checkBurnArc(jobs: read Executor, game: mut Game, leg: read PlanLeg) -> unit {
+    var h: InputState = newInput();
+    var view: ViewState = startViews();
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    view.tool.selected = 1usize;
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    var m: Camera = editCamera(read game, read view);
+    var start: Vec = mapPoint(read m, pathPoint(read leg.path, leg.stop));
+    var finish: Vec = mapPoint(read m, leg.burn.finish.pos);
+    var layer: usize = lists.count - 2usize;
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    var first: Vec = zero();
+    var last: Vec = zero();
+    while i < layerVertices(read lists, layer) {
+        var v: Vertex = layerVertex(read lists, layer, i);
+        if v.z == 0.13f32 && (v.color == burnTint || v.color == 0x92763au32) {
+            last = vec(v.x as f64, v.y as f64, 0f64);
+            if count == 0usize {
+                first = last;
+            }
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    expect(count >= 6usize * 16usize, "Draw the powered arc from multiple positions");
+    expect(
+        ab(first.x as f32 - clipX(h.area, centered(), start.x as f32)) < 0.005f32 && ab(
+            first.y as f32 - clipY(h.area, centered(), start.y as f32)
+        ) < 0.007f32,
+        "Start the powered arc at ignition"
+    );
+    expect(
+        ab(last.x as f32 - clipX(h.area, centered(), finish.x as f32)) < 0.005f32 && ab(
+            last.y as f32 - clipY(h.area, centered(), finish.y as f32)
+        ) < 0.007f32,
+        "End the powered arc at engine cutoff"
+    );
+}
+fn checkLongBurn(jobs: read Executor) -> unit {
+    var game: Game = burnFlight(read jobs);
+    var now: f64 = flightSeconds(read game.w);
+    checkBurnLimits(mut game, now);
+    var leg: PlanLeg = firstPlanLeg(read game);
+    var plan: BurnPlan = leg.burn;
+    var next: PlanLeg = nextPlanLeg(read game, read leg);
+    checkBurnArc(read jobs, mut game, read leg);
+    var initial: f64 = atRead!(Body)(read game.w.bodies, 0usize).mass;
+    var start: i32 = ((plan.ignition - now) * tickRate as f64 + 0.5f64) as i32;
+    var ticks: i32 = ((plan.cutoff - plan.ignition) * tickRate as f64 + 0.5f64) as i32;
+    expect(
+        ticks > 1800i32 && ticks < 2100i32 && near(plan.fuel, 573f64, 1f64),
+        "Predict a half-minute burn and its fuel demand"
+    );
+    requireSuccess(simulate(read jobs, mut game, start));
+    expect(
+        game.w.throttle == 0f32 && game.auto.steering,
+        "Wait for the predicted ignition tick"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(game.w.throttle == 1f32, "Start on the predicted tick");
+    requireSuccess(simulate(read jobs, mut game, ticks - 1i32));
+    var spent: f64 = initial - atRead!(Body)(read game.w.bodies, 0usize).mass;
+    expect(
+        near(spent, plan.fuel, 0.01f64) && game.w.throttle > 0f32,
+        "Match the fuel at predicted cutoff"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.throttle == 0f32 && !game.auto.steering,
+        "Finish on the predicted tick"
+    );
+    requireSuccess(simulate(read jobs, mut game, 11700i32 - start - ticks - 1i32));
+    var expected: State = universalSample(
+        read next.path.arc,
+        (flightSeconds(read game.w) - next.start) * next.path.arc.speed / next.path.arc.radius
+    );
+    var actual: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    report(
+        "Long burn position error",
+        mag(sub(actual.pos, expected.pos)) as f32,
+        6i32
+    );
+    report("Long burn speed error", mag(sub(actual.vel, expected.vel)) as f32, 7i32);
+    expect(
+        mag(sub(actual.pos, expected.pos)) < 2f64 && mag(sub(actual.vel, expected.vel)) < 0.05f64,
+        "Match the scripted three-axis burn 45 seconds after the node"
     );
 }

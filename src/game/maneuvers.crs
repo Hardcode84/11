@@ -99,56 +99,97 @@ record PlanLeg {
     fraction: f64;
     next: bool;
     stop: f64;
+    burn: BurnPlan;
 }
-fn planLeg(nodes: read NodePlan, path: read LyraPath, start: f64, index: usize) -> PlanLeg {
-    while index < nodes.count && nodeAt(read nodes, index).epoch <= start {
+fn planLeg(w: read World, path: read LyraPath, trace: mut BurnTrace) -> PlanLeg {
+    var start: f64 = flightSeconds(read w);
+    var index: usize = 0usize;
+    while index < w.nodes.count && nodeAt(read w.nodes, index).epoch <= start {
         index = index + 1usize;
     }
+    var mass: f64 = atRead!(Body)(read w.bodies, 0usize).mass;
+    return transferLeg(
+        read w,
+        read path,
+        start,
+        index,
+        make BurnBudget {
+            mass: mass,
+            used: 0f64
+        },
+        mut trace
+    );
+}
+fn transferLeg(
+    w: read World,
+    path: read LyraPath,
+    start: f64,
+    index: usize,
+    budget: BurnBudget,
+    trace: mut BurnTrace
+) -> PlanLeg {
+    var nodes: read NodePlan = read w.nodes;
     var f: f64 = -1f64;
     var stop: f64 = 1f64;
+    var span: f64 = 0f64;
     if index < nodes.count {
         var dt: f64 = nodeAt(read nodes, index).epoch - start;
-        var span: f64 = pathSeconds(read path, 1f64);
-        f = pathFraction(read path, dt, span);
+        span = pathSeconds(read path, 1f64);
+        f = pathFraction(read path, greater64(dt, 0f64), span);
         if dt < span {
             stop = f;
         }
     }
-    return make PlanLeg {
+    trace.count = 0usize;
+    var burn: BurnPlan = make BurnPlan {
+        ignition: 0f64,
+        cutoff: 0f64,
+        fuel: 0f64,
+        finish: motionState(zero(), zero()),
+        budget: budget,
+        status: BURN_UNREACHABLE_NODE
+    };
+    var leg: PlanLeg = make PlanLeg {
         path: path,
         start: start,
         index: index,
         fraction: greater64(0f64, f),
         next: f >= 0f64,
-        stop: stop
+        stop: stop,
+        burn: burn
     };
+    if leg.next {
+        let value(valid) = predictBurn(
+            read w,
+            mut leg,
+            nodeAt(read nodes, index),
+            span,
+            mut trace
+        ) else error(e) {
+            leg.burn.status = e;
+            return leg;
+        }
+        leg.burn.status = BURN_READY;
+    }
+    return leg;
 }
-fn impulseState(leg: read PlanLeg, delta: Vec) -> Result!(State, Label) {
-    var path: read LyraPath = read leg.path;
-    var x: f64 = path.origin + path.sweep * leg.fraction;
-    var s: State = stateAtTerms(read path.arc, conicTerms(path.arc.alpha, x));
-    return applyImpulse(s, delta);
-}
-fn applyImpulse(s: State, delta: Vec) -> Result!(State, Label) {
+fn burnVector(s: State, delta: Vec) -> Result!(Vec, u32) {
     var h: Vec = wedge(s.pos, s.vel);
     if mag(h) <= 1e-12f64 * mag(s.pos) * mag(s.vel) {
-        return err!(State, Label)(caption("NO ORBIT PLANE"));
+        return err!(Vec, u32)(BURN_NO_ORBIT_PLANE);
     }
     var p: Vec = normal(s.vel);
     var n: Vec = normal(h);
     var r: Vec = wedge(p, n);
-    s.vel = add(
-        s.vel,
+    return ok!(Vec, u32)(
         add(mul(p, delta.x), add(mul(n, delta.y), mul(r, delta.z)))
     );
-    return ok!(State, Label)(s);
 }
-fn afterNode(nodes: read NodePlan, leg: read PlanLeg) -> Result!(PlanLeg, Label) {
-    var node: ImpulseNode = nodeAt(read nodes, leg.index);
-    let value(s) = impulseState(read leg, node.delta) else error(e) {
-        return err!(PlanLeg, Label)(move e);
+fn afterNode(w: read World, leg: read PlanLeg, trace: mut BurnTrace) -> Result!(PlanLeg, Label) {
+    if leg.burn.status != BURN_READY {
+        return err!(PlanLeg, Label)(burnStatus(leg.burn.status));
     }
-    var arc: Conic = conic(mu(), instant(0u64), s);
+    var arc: Conic = conic(mu(), instant(0u64), leg.burn.finish);
     let value(projection) = vacuumPath(read arc, 0f64, arc.radius, arc.radial > 0f64) else error(
         e
     ) {
@@ -158,6 +199,13 @@ fn afterNode(nodes: read NodePlan, leg: read PlanLeg) -> Result!(PlanLeg, Label)
         return err!(PlanLeg, Label)(projection.data.status);
     }
     return ok!(PlanLeg, Label)(
-        planLeg(read nodes, read projection.data.path, node.epoch, leg.index + 1usize)
+        transferLeg(
+            read w,
+            read projection.data.path,
+            leg.burn.cutoff,
+            leg.index + 1usize,
+            leg.burn.budget,
+            mut trace
+        )
     );
 }

@@ -92,7 +92,7 @@ Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indi
 
 1. Above 18 km, press **M**. Move the pointer near the cyan path. A circled plus shows where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
 2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. Drag back to decrease it.
-3. Check the dashed path. The first maneuver gives an orange path. Each subsequent maneuver changes the path color. The final apsides and the entry marker use the color of the last path. **IN S** gives the time to the selected node. **DV M/S** gives the magnitude of the velocity change. The final trajectory shows the predicted apsides in kilometers or the time to atmospheric entry.
+3. Check the solid yellow line. It shows the path from ignition to cutoff. The dashed path starts at cutoff. The first dashed path is orange. Each subsequent path has a different color. The final apsides and the entry marker have the color of the last path.
 4. Click a dashed path to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
 5. Click a numbered center or use **Page Up** and **Page Down** to select a node. Press **Delete** to remove it. Click empty space to hide the handles.
 
@@ -102,18 +102,34 @@ Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indi
 | N+ / N- | Orbit normal / opposite orbit normal |
 | R+ / R- | Outward / inward in the orbital plane, perpendicular to the velocity |
 
-The preview applies each velocity change instantly. After the node time, the map calculates the remaining path from the actual vehicle state. You can fly the maneuver manually or assign a script to operate the controls.
+Read the values for the selected node.
+
+| Label | Value |
+| --- | --- |
+| IN S | Seconds to the center of the burn |
+| DV M/S | Requested velocity change in m/s |
+| IGN IN S | Seconds to ignition |
+| BURN S | Time from ignition to cutoff in seconds |
+| FUEL KG | Fuel necessary for this burn in kg |
+| FINAL AP KM, FINAL PE KM | Predicted altitudes after the last burn in km |
+| AIR IN S | Seconds to atmospheric entry |
+
+The prediction uses the active liquid engines at full thrust. It reduces thrust on the last step if necessary. It includes gravity and the decrease in mass. Each burn uses the fuel that remains after the previous burn. The vehicle must point in the specified direction at ignition and keep that direction through cutoff.
+
+You can fly manually or use a script. The map uses the actual vehicle state after the node time. Check the orbit after each burn.
 
 ### Execute a maneuver with a script
 
 1. In the assembly bay, press **G**. Keep `ascent.crs` on the preset rocket. Select [maneuver.crs](../controllers/maneuver.crs), press **Space**, then press **Enter**.
 2. Launch and wait for the ascent script to cut thrust. Open the map. For a first test, put the node 150 s ahead and add 24 m/s prograde, 15 m/s normal and 5 m/s radial out.
-3. Check that the maneuver script is on. The script starts to turn the vehicle 35 s before ignition. It centers the estimated burn on the node time. Watch the flight log for alignment, ignition and cutoff.
+3. Check that the maneuver script is on. The script starts to turn the vehicle 35 s before ignition. It uses the ignition time from the map. Watch the flight log for alignment, ignition and cutoff.
 4. To cancel, delete the node or switch off the maneuver script. **X** cuts liquid thrust and switches off all scripts.
 
-Use a liquid stage with sufficient fuel. The script uses the current engines. It skips a late start and stops if the vehicle cannot align or supply thrust. The script can execute subsequent nodes. Check the actual orbit after each burn. A long burn can give a different orbit from the instantaneous preview.
+Allow time to turn between burns. The script stops if the vehicle cannot align or supply thrust. It can execute subsequent nodes. It keeps the same stage.
 
-The path ends at atmospheric entry or at the map limit. **BLOCKED AT NODE** identifies the first node beyond that point. Edit an earlier node or delete the blocked node. Each flight keeps its own plan in the mission save. Retry clears the plan for that flight.
+**BLOCKED AT NODE** gives the first node with no solution. For **INSUFFICIENT FUEL**, decrease the velocity change. For **BURNS OVERLAP** or **IGNITION PASSED**, move the node to a later time. The path ends at atmospheric entry or at the map limit. If a node is beyond that point, change the previous maneuver or delete the node.
+
+Each flight keeps its plan in the mission save. Retry clears the plan for that flight.
 
 ## Time warp
 

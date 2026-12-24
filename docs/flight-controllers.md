@@ -150,11 +150,23 @@ For an engine, `PartInfo.thrust` gives the rated thrust. `power` gives the last 
 
 Call `nodeCount()` to get the number of nodes, including past nodes. Use `nodeId(index)` with a zero-based `usize`. Zero indicates an absent node. Each flight assigns a stable `u64` ID. Adding a node earlier on the path changes later indices. The IDs stay the same.
 
-Declare `var n: NodeInfo = uninit;` and call `readNode(id, &n)`. Check the Boolean result before you use the output. A false result indicates an absent ID. Read `id`, `index`, `revision`, `epoch`, `remaining` and `deltaV`. The two times are in seconds. The velocity components are prograde, normal and radial out in m/s. If `reachable` is true, the prediction also supplies `position`, `velocity` and `inertialDeltaV` in the planet frame. The first two values apply immediately before the impulse.
+Declare `var n: NodeInfo = uninit;` and call `readNode(id, &n)`. Check the Boolean result before you use the output. A false result indicates an absent ID. Read `id`, `index`, `revision`, `epoch`, `remaining` and `deltaV`. The two times are in seconds. The velocity components are prograde, normal and radial out in m/s. If `reachable` is true, the prediction also supplies `position`, `velocity` and `inertialDeltaV` in the planet frame. The first two values give the state at the node time if the vehicle coasts through this node. Use that state to get the reference axes.
+
+Check `burnStatus` separately. A vehicle can reach the node and have insufficient fuel for the burn. Use `ignition`, `cutoff` and `fuel` only for `BURN_READY`. The two times are absolute flight times in seconds. Subtract `flight.time` from `ignition` to get the time to ignition. Subtract `ignition` from `cutoff` to get the duration. The fuel quantity is in kg.
+
+| Status | Meaning |
+| --- | --- |
+| `BURN_READY` | The current liquid stage can supply the velocity change. A zero change requires no thrust. |
+| `BURN_UNREACHABLE_NODE` | The node is in the past, beyond the coast path or after a blocked maneuver. |
+| `BURN_NO_ACTIVE_ENGINE`, `BURN_INSUFFICIENT_FUEL` | No active liquid engine or insufficient fuel in the connected tanks. |
+| `BURN_INDIVIDUAL_THROTTLES`, `BURN_BOOSTERS_FIRING` | The common throttle cannot control all the engines. |
+| `BURN_IGNITION_PASSED`, `BURN_OVERLAP` | Ignition would occur in the past or before the previous cutoff. |
+| `BURN_ENTERS_AIR`, `BURN_NO_ORBIT_PLANE` | The burn enters the atmosphere or the coast has no orbital plane. |
+| `BURN_STEP_LIMIT` | The burn requires more than 32,768 integration steps. |
 
 An event supplies `subscription`, `nodeId` and the current `index`. For a deletion, use only the ID and token. Moving a node changes the time of its pending alarms. Deletion cancels its pending alarms. An alarm that has fired stays inactive until the script registers a new alarm.
 
-The [maneuver script](../controllers/maneuver.crs) uses the rocket equation to estimate the burn duration. It saves the inertial direction before ignition. During the burn it measures the velocity change along this direction and subtracts the contribution of gravity. It reduces power for the final step and releases steering at cutoff. The [flight test](../tests/game/burn.crs) checks the position and velocity against the map ten seconds after a three-axis impulse. It also deletes a node during the burn and restores the flight from a save.
+The [maneuver script](../controllers/maneuver.crs) uses the predicted ignition time. It checks the node again before it turns the vehicle. It keeps the inertial direction through cutoff. It measures the velocity change along this direction and subtracts the contribution of gravity. It reduces power for the final step and releases steering at cutoff. The [flight tests](../tests/game/burn.crs) compare the actual position, velocity, timing and fuel consumption with the map. They also check cancellation and a load during a burn.
 
 ## Commands
 
