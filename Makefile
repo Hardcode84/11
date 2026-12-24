@@ -1,7 +1,7 @@
 JOBS ?= 8
 .PHONY: all bootstrap run test clean
 FIXTURES := $(wildcard tests/controllers/*.crs)
-SPV := vert.spv frag.spv mesh.spv solid.spv sky.spv atmosphere.spv particle.spv plume.spv
+SPV := land.spv vert.spv frag.spv mesh.spv solid.spv sky.spv atmosphere.spv particle.spv plume.spv
 all: build/tests/parts build/parts build/apsides build/controllers $(addprefix build/,$(FIXTURES)) $(addprefix build/shaders/,$(SPV))
 	sha256sum --quiet -c shaders/manifest
 

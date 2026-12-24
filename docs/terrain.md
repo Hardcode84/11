@@ -35,6 +35,12 @@ Each [tile](../src/render/tiles.crs) contains 8 by 8 cells. A diagonal divides e
 
 The viewer selects tiles from the position and height of the camera. It moves each new vertex from the midpoint of a parent edge or diagonal to the calculated surface. At a boundary with a larger tile, the intermediate vertices stay on the edge of that tile.
 
+In the flight view, the camera distance sets a lower limit on cell size on the level launch area. This limit decreases to zero at the edge of the area. The renderer can use larger triangles on the plane. The contact query always uses the full resolution.
+
+For each tile, measure the lateral distance from the focus on the cube. Count the part of this distance that exceeds the height above ground twice. Use the same distance rule for tile division and vertex movement. Divide a tile when the adjusted distance is less than three tile widths. Across one tile, the adjusted distance can increase by up to two widths. Thus, the parent vertices must stay at their surface positions up to five widths. Move the intermediate vertices to the parent edges between five and six widths.
+
+The flight view can use the projected terrain again if the camera, projection, surface and layer positions stay the same. A change to the instruments alone keeps the terrain. A change to the map or the editor releases the terrain layers.
+
 The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of Lyra. It finds the cell at level 18, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
 
 ## Vehicle contact

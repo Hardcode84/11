@@ -66,10 +66,10 @@ The host reads files, processes SDL events and controls the order of simulation 
 
 ## Rendering
 
-The host acquires a swapchain image. A task records and submits one Vulkan render pass. The pass uses four graphics pipelines. The terrain and the interface use the same pipeline.
+The host acquires a swapchain image. A task records and submits one Vulkan render pass. The pass uses five graphics pipelines.
 
-1. Draw the sky and planet with a full-screen triangle.
-2. Draw the terrain triangles in flight. Write their depth.
+1. Draw the opaque terrain in flight. Write its color and depth.
+2. Draw the sky and planet with a full-screen triangle at maximum depth. Keep the terrain pixels.
 3. Draw the opaque meshes. The vertex shader applies each transform, projection and selection color. The depth buffer stores the nearest surface.
 4. Draw the exhaust from back to front. Test the particle depth and keep the depth buffer unchanged.
 5. Draw the interface and orbit paths. The CPU builds this geometry each frame. The fragment shader calculates glyph coverage for each pixel.
@@ -98,14 +98,14 @@ Run `make smoke` with a display. To repeat the test with the host alone, run `./
 
 ### Rebuild the shaders
 
-The repository contains the SPIR-V files from four pairs of Crust shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](../crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
+The repository contains five vertex shaders and four fragment shaders in Crust and SPIR-V. The terrain and the opaque meshes use the same fragment shader. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](../crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
 
 ```sh
 make shaders SHADER_LLVM="$LLVM_DIRECTORY" SPIRV_VAL="$(command -v spirv-val)"
 make smoke
 ```
 
-The shader build runs the Vulkan 1.2 validator on all eight modules.
+The shader build runs the Vulkan 1.2 validator on all nine modules.
 
 ## Commit checks
 
