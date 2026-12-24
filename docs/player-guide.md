@@ -257,6 +257,30 @@ Each row represents one group. The number in the vehicle list gives the total nu
 
 Side tanks supply the liquid engine in their section. The engine first takes equal quantities from the attached copies of the outer tank group. To give each tank its own engine, select the engine and click the side tank. Use **Esc** to clear the selection before you add a part to the center stack with a number key.
 
+### Edit a stack
+
+Select a part in the left list. Rings show the attachment points. To
+insert a separator between a tank and an engine, click the ring at
+their joint. The engine moves down. On a side stack, the editor makes
+the same change on each copy.
+
+Select a tank and press **M** to move its section. The section includes
+the parts below the tank and all parts attached to their sides. To make
+a copy, hold **Alt** and click the tank or its row. Check the highlighted
+parts. Click a ring to install the section. Press **Esc** to cancel.
+The section keeps its symmetry groups and manual stage settings.
+With automatic staging, the editor calculates the stages again.
+
+The amber **R** identifies the assembly root. The crew pod is the first
+root. To keep a lower stage in place, select it and press **R**. If you
+select a cylinder above the root in the same stack, the section extends
+up to the pod or the side decoupler. The pod and the side decoupler stay
+in place. To move or remove a branch that carries the root, first set
+the root outside that branch. The pod always controls the vehicle in flight.
+
+The editor keeps the last 16 edits. If you make a new edit after an
+undo, you cannot redo the discarded edits.
+
 ### Assembly controls
 
 | In the assembly bay | Action |
@@ -272,10 +296,14 @@ Side tanks supply the liquid engine in their section. The engine first takes equ
 | X or Shift+X | Cycle forward or backward through 1, 2, 3, 4, 6 and 8 copies. For an installed group, the editor skips counts that do not fit. |
 | Q or E | Turn a radial group by 90°. Hold Shift for 15° steps. |
 | T | Turn the radial preview or selected group by 15° |
-| M | Move the selection. Click the new attachment point. |
-| Delete or the X that appears when you point at a row | Remove the part or group. The editor also removes all groups attached to that part. |
+| M | Move the selected section. Click the new attachment point. |
+| Alt+click a part or a vehicle row | Copy the section. Click to install the copy. |
+| R | Set the selected row as the assembly root. |
+| Delete | Remove the selected section. |
+| Click the X on a vehicle row | Remove the row and its side branches. For a center row, connect the lower stack to the part above it. |
 | Backspace | Remove the last row |
 | Ctrl+Z or U | Undo an edit |
+| Ctrl+Y or Ctrl+Shift+Z | Redo an edit |
 | Esc | Cancel placement, clear the selection or close the stage list. When no tool or selection is active, return to the main menu. |
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
 | [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
@@ -298,7 +326,7 @@ Press **V**. The first column gives the activation order. One command activates 
 
 For example, select **Fire Apogee** on the preset and click **Split**. The separator now operates one command before the upper engine starts. To try the sequence manually, press **Shift+G**, then **Enter**. Use **Space** for each group. Each booster has an ignition action. Each side decoupler has a release action. The automatic sequence releases outer branches first. You can change the order for each copy. An inner decoupler releases all the parts that remain attached to it.
 
-After a manual stage edit, new rows start with their actions off. New copies use the stage settings of the first copy on that parent. The editor removes empty groups and keeps the remaining groups in order. **U** undoes an edit.
+After a manual stage edit, new parts from the catalog start with their actions off. Copied sections keep their action groups. New copies use the stage settings of the first copy on that parent. The editor removes empty groups and keeps the remaining groups in order. **U** undoes an edit.
 
 ## Assign flight scripts
 

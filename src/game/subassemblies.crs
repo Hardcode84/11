@@ -1,0 +1,200 @@
+record BranchCut {
+    first: i32;
+    keep: i32;
+}
+fn branchCut(plan: read Design, row: i32) -> BranchCut {
+    var cut: BranchCut = make BranchCut {
+        first: row,
+        keep: -1i32
+    };
+    if row <= 0i32 || row == plan.root || !below(read plan, plan.root, row) {
+        return cut;
+    }
+    var next: i32 = socketChild(read plan, row);
+    if next < 0i32 || !below(read plan, plan.root, next) || !cylindrical(
+        plan.items[row as usize].features
+    ) {
+        return cut;
+    }
+    cut.keep = next;
+    var upper: i32 = plan.mounts[row as usize].parent;
+    while cylindrical(plan.items[upper as usize].features) {
+        cut.first = upper;
+        upper = plan.mounts[upper as usize].parent;
+    }
+    return cut;
+}
+fn inCut(plan: read Design, cut: BranchCut, row: i32) -> bool {
+    return below(read plan, row, cut.first) && (
+        cut.keep < 0i32 || !below(read plan, row, cut.keep)
+    );
+}
+fn beginBranch(game: mut Game, duplicate: bool) -> unit {
+    var row: i32 = game.ed.selected;
+    if row <= 0i32 {
+        game.notice = caption("PICK A PART BELOW THE POD");
+        return;
+    }
+    var cut: BranchCut = branchCut(read game.plan, row);
+    if !duplicate && inCut(read game.plan, cut, game.plan.root) {
+        game.notice = caption("R   CHOOSE ANOTHER ROOT FIRST");
+        return;
+    }
+    game.ed.tool = game.plan.items[cut.first as usize].index;
+    game.ed.duplicate = duplicate;
+    game.ed.twist = 0i32;
+}
+fn reroot(game: mut Game) -> unit {
+    var row: i32 = game.ed.selected;
+    if row < 0i32 || game.ed.tool != 0i32 {
+        game.notice = caption("SELECT THE NEW ROOT");
+        return;
+    }
+    if row != game.plan.root {
+        remember(mut game.ed, read game.plan);
+        game.plan.root = row;
+    }
+    game.notice = caption("ASSEMBLY ROOT SET");
+}
+fn removeCut(game: mut Game, cut: BranchCut) -> unit {
+    if cut.first <= 0i32 || inCut(read game.plan, cut, game.plan.root) {
+        game.notice = caption("KEEP THE POD AND ASSEMBLY ROOT");
+        return;
+    }
+    var plan: Design = game.plan;
+    var order: BranchOrder = partitionBranch(mut plan, cut, -1i32);
+    plan.n = order.start;
+    acceptGroup(mut game, read plan, -1i32);
+}
+fn removeGroup(game: mut Game, row: i32) -> unit {
+    if row <= 0i32 {
+        return;
+    }
+    var cut: BranchCut = make BranchCut {
+        first: row,
+        keep: -1i32
+    };
+    if !onBranch(read game.plan, row) {
+        cut.keep = socketChild(read game.plan, row);
+    }
+    removeCut(mut game, cut);
+}
+fn emptyRowMap() -> [i32; 16] {
+    return make [i32; 16] {
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32,
+        0i32
+    };
+}
+record BranchOrder {
+    start: i32;
+    target: i32;
+}
+fn writeRow(
+    plan: mut Design,
+    dst: usize,
+    original: read Design,
+    source: usize,
+    parent: i32
+) -> unit {
+    plan.mounts[dst] = original.mounts[source];
+    plan.mounts[dst].parent = parent;
+    plan.schedule.rows[dst] = original.schedule.rows[source];
+    plan.items[dst] = original.items[source];
+}
+fn partitionBranch(plan: mut Design, cut: BranchCut, target: i32) -> BranchOrder {
+    if cut.keep >= 0i32 {
+        plan.mounts[cut.keep as usize].parent = plan.mounts[cut.first as usize].parent;
+    }
+    var original: Design = plan;
+    var remap: [i32; 16] = emptyRowMap();
+    var dst: i32 = 0i32;
+    var pass: i32 = 0i32;
+    while pass < 2i32 {
+        var i: usize = 0usize;
+        while i < original.n as usize {
+            if below(read original, i as i32, cut.first) == (pass == 1i32) {
+                remap[i] = dst;
+                var parent: usize = original.mounts[i].parent as usize;
+                writeRow(mut plan, dst as usize, read original, i, remap[parent]);
+                dst = dst + 1i32;
+            }
+            i = i + 1usize;
+        }
+        pass = pass + 1i32;
+    }
+    plan.root = remap[original.root as usize];
+    if target >= 0i32 {
+        target = remap[target as usize];
+    }
+    return make BranchOrder {
+        start: remap[cut.first as usize],
+        target: target
+    };
+}
+fn copyBranch(plan: mut Design, original: read Design, cut: BranchCut) -> Result!(i32, Label) {
+    var start: i32 = plan.n;
+    var index: [i32; 16] = emptyRowMap();
+    var i: i32 = cut.first;
+    while i < start {
+        if inCut(read original, cut, i) {
+            if plan.n == maxRows {
+                return err!(i32, Label)(caption("STACK FULL"));
+            }
+            var parent: i32 = original.mounts[i as usize].parent;
+            if i != cut.first {
+                parent = index[parent as usize];
+            }
+            var dst: i32 = plan.n;
+            index[i as usize] = dst;
+            writeRow(mut plan, dst as usize, read original, i as usize, parent);
+            plan.n = dst + 1i32;
+        }
+        i = i + 1i32;
+    }
+    return ok!(i32, Label)(start);
+}
+fn shifted(index: i32, first: i32, to: i32, count: i32) -> i32 {
+    if index >= first {
+        return to + index - first;
+    }
+    if index >= to {
+        return index + count;
+    }
+    return index;
+}
+fn spliceStack(plan: mut Design, first: i32, child: i32) -> unit {
+    var bottom: i32 = stackBottom(read plan, first);
+    var count: i32 = plan.n - first;
+    var original: Design = plan;
+    var i: i32 = child;
+    while i < plan.n {
+        var dst: usize = shifted(i, first, child, count) as usize;
+        var parent: i32 = original.mounts[i as usize].parent;
+        if i == child {
+            parent = bottom;
+        }
+        writeRow(
+            mut plan,
+            dst,
+            read original,
+            i as usize,
+            shifted(parent, first, child, count)
+        );
+        i = i + 1i32;
+    }
+    plan.root = shifted(plan.root, first, child, count);
+}

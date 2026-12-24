@@ -30,46 +30,13 @@ fn snapMount(game: read Game, pick: Pick) -> Mount {
         level: level
     };
 }
-fn insertRow(plan: mut Design, k: PartKey, row: i32) -> unit {
-    var i: i32 = plan.n;
-    while i > row {
-        var source: usize = (i - 1i32) as usize;
-        var m: Mount = plan.mounts[source];
-        if m.parent >= row {
-            m.parent = m.parent + 1i32;
-        }
-        plan.mounts[i as usize] = m;
-        plan.schedule.rows[i as usize] = plan.schedule.rows[source];
-        plan.items[i as usize] = plan.items[source];
-        i = i - 1i32;
-    }
+fn appendRow(plan: mut Design, k: PartKey) -> unit {
+    var row: i32 = plan.n;
     var empty: Schedule = blankSchedule();
     plan.schedule.rows[row as usize] = empty.rows[0usize];
     plan.items[row as usize] = k;
     plan.mounts[row as usize] = socket(0i32);
     plan.n = plan.n + 1i32;
-}
-fn shiftRow(index: i32, from: i32, to: i32) -> i32 {
-    if index == from {
-        return to;
-    }
-    if index < from && index >= to {
-        return index + 1i32;
-    }
-    return index;
-}
-fn relocate(plan: mut Design, from: i32, to: i32) -> unit {
-    var original: Design = plan;
-    var i: i32 = 1i32;
-    while i < plan.n {
-        var dst: usize = shiftRow(i, from, to) as usize;
-        var m: Mount = original.mounts[i as usize];
-        m.parent = shiftRow(m.parent, from, to);
-        plan.mounts[dst] = m;
-        plan.schedule.rows[dst] = original.schedule.rows[i as usize];
-        plan.items[dst] = original.items[i as usize];
-        i = i + 1i32;
-    }
 }
 fn mountCount(game: read Game, parent: i32) -> i32 {
     if (game.ed.tool == 0i32 || game.ed.selected < 0i32) && onBranch(read game.plan, parent) {
@@ -77,83 +44,36 @@ fn mountCount(game: read Game, parent: i32) -> i32 {
     }
     return game.ed.count;
 }
-record BranchOrder {
-    start: i32;
-    target: i32;
-}
-fn partitionBranch(plan: mut Design, row: i32, target: i32) -> BranchOrder {
-    var original: Design = plan;
-    var index: [i32; 16] = {
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32,
-        0i32
-    };
-    var dst: i32 = 0i32;
-    var pass: i32 = 0i32;
-    while pass < 2i32 {
-        var i: i32 = 0i32;
-        while i < plan.n {
-            if below(read original, i, row) == (pass == 1i32) {
-                index[i as usize] = dst;
-                dst = dst + 1i32;
-            }
-            i = i + 1i32;
-        }
-        pass = pass + 1i32;
-    }
-    var source: usize = 0usize;
-    while source < plan.n as usize {
-        var dest: usize = index[source] as usize;
-        var m: Mount = original.mounts[source];
-        m.parent = index[m.parent as usize];
-        plan.mounts[dest] = m;
-        plan.schedule.rows[dest] = original.schedule.rows[source];
-        plan.items[dest] = original.items[source];
-        source = source + 1usize;
-    }
-    if target >= 0i32 {
-        target = index[target as usize];
-    }
-    return make BranchOrder {
-        start: index[row as usize],
-        target: target
-    };
-}
 fn placeAxial(plan: mut Design, selected: i32, entry: read PartKey, target: i32) -> Result!(
     i32,
     Label
 ) {
-    var row: i32 = plan.n;
-    if target >= 0i32 && axial(plan.items[target as usize].features) && entry.features != recovery {
-        row = target + 1i32;
+    if entry.features == recovery {
+        return attach(mut plan, entry, selected, socket(0i32));
     }
-    if selected > 0i32 {
-        if row > selected {
-            row = selected;
-        }
-        relocate(mut plan, selected, row);
-        setMount(mut plan, row as usize, socket(0i32));
-    } else {
-        insertRow(mut plan, entry, row);
+    var row: i32 = selected;
+    if row < 0i32 {
+        row = plan.n;
+        appendRow(mut plan, entry);
+    }
+    if target < 0i32 {
+        target = stackEnd(read plan, 0i32, row);
+    }
+    var k: i32 = plan.items[target as usize].features;
+    if !sideJoint(k) && !axial(k) {
+        return err!(i32, Label)(caption("PICK A STACK SOCKET"));
+    }
+    var child: i32 = socketChild(read plan, target);
+    setMount(mut plan, row as usize, socket(target));
+    if child >= 0i32 && child < row {
+        spliceStack(mut plan, row, child);
+        return ok!(i32, Label)(child);
     }
     return ok!(i32, Label)(row);
 }
 fn attach(plan: mut Design, entry: PartKey, selected: i32, m: Mount) -> Result!(i32, Label) {
     if m.count == 0i32 {
-        var child: i32 = socketOccupant(read plan, m.parent, entry.features == noseMount);
+        var child: i32 = socketOccupant(read plan, m.parent, !axial(entry.features));
         if child >= 0i32 && child != selected {
             return err!(i32, Label)(caption("SOCKET OCCUPIED"));
         }
@@ -161,7 +81,7 @@ fn attach(plan: mut Design, entry: PartKey, selected: i32, m: Mount) -> Result!(
     var row: i32 = selected;
     if row < 0i32 {
         row = plan.n;
-        insertRow(mut plan, entry, row);
+        appendRow(mut plan, entry);
     }
     setMount(mut plan, row as usize, m);
     return ok!(i32, Label)(row);
@@ -180,13 +100,6 @@ fn attachNose(plan: mut Design, entry: PartKey, selected: i32, parent: i32, turn
     m.slot = turn % mountSlots;
     return attach(mut plan, entry, selected, m);
 }
-fn attachStack(plan: mut Design, entry: PartKey, row: i32, target: i32) -> Result!(i32, Label) {
-    var k: i32 = plan.items[target as usize].features;
-    if !sideJoint(k) && !cylindrical(k) {
-        return err!(i32, Label)(caption("PICK A SIDE DECOUPLER"));
-    }
-    return attach(mut plan, entry, row, socket(target));
-}
 fn propose(game: read Game, pick: Pick, plan: mut Design) -> Result!(i32, Label) {
     var ed: read Editor = read game.ed;
     if ed.selected <= 0i32 && plan.n == maxRows {
@@ -196,12 +109,20 @@ fn propose(game: read Game, pick: Pick, plan: mut Design) -> Result!(i32, Label)
     var target: i32 = pick.row;
     var row: i32 = ed.selected;
     if row > 0i32 {
-        if target >= 0i32 && below(read plan, target, row) {
-            return err!(i32, Label)(caption("CANNOT ATTACH TO SELF"));
+        var cut: BranchCut = branchCut(read plan, row);
+        if ed.duplicate {
+            let value(start) = copyBranch(mut plan, read game.plan, cut) else error(e) {
+                return err!(i32, Label)(move e);
+            }
+            row = start;
+        } else {
+            if target >= 0i32 && inCut(read plan, cut, target) {
+                return err!(i32, Label)(caption("CANNOT ATTACH TO SELF"));
+            }
+            var order: BranchOrder = partitionBranch(mut plan, cut, target);
+            row = order.start;
+            target = order.target;
         }
-        var order: BranchOrder = partitionBranch(mut plan, ed.selected, target);
-        row = order.start;
-        target = order.target;
     }
     if entry.features == noseMount {
         return attachNose(mut plan, entry, row, target, ed.twist);
@@ -213,9 +134,6 @@ fn propose(game: read Game, pick: Pick, plan: mut Design) -> Result!(i32, Label)
         var m: Mount = snapMount(read game, pick);
         m.parent = target;
         return attach(mut plan, entry, row, m);
-    }
-    if cylindrical(entry.features) && onBranch(read plan, target) {
-        return attachStack(mut plan, entry, row, target);
     }
     return placeAxial(mut plan, row, read entry, target);
 }
