@@ -69,7 +69,8 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | A or D | Yaw left or right. At launch, D turns the nose east. |
 | Q or E | Roll left or right |
 | Left Shift or Left Ctrl | Increase or decrease liquid engine throttle |
-| X or Z | Cut liquid thrust or set full throttle |
+| X or **X CUT** beside the throttle gauge | Set liquid engine throttle to zero and switch off automatic control. Solid motors keep burning. |
+| Z | Set full throttle. |
 | Space or the stage button | Activate the next numbered group |
 | T | Switch the stability assist system (SAS) on or off. SAS holds the attitude when you release the steering keys. |
 | Hold F | Temporarily reverse the SAS setting during manual flight |
