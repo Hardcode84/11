@@ -163,3 +163,87 @@ fn checkEdges(land: read Atlas) -> unit {
     }
     expect(wet && dry, "Distinguish ocean and high ground at cube edges");
 }
+
+// Empty motor from the six-booster recovery at tick 28,918.
+fn slidingMotor(w: mut World) -> unit {
+    var i: usize = 1usize;
+    while i < w.n as usize && !isBooster(w.parts[i].features) {
+        i = i + 1usize;
+    }
+    expect(i < w.n as usize, "The launch vehicle includes a radial motor");
+    w.parts[i].fuel = 0f64;
+    w.parts[i].mass = w.parts[i].dryMass;
+    w.parts[i].fail = true;
+    release(mut w, false);
+    w.phase = flying;
+    var b: mut Body = mut w.bodies[1usize];
+    b.pos = vec(151665.32601635947f64, 45921.311851906714f64, 85704.2571586189f64);
+    b.vel = vec(0.651572831558f64, -1.096680085343f64, -1.381919372898f64);
+    b.pose = axes(
+        vec(-0.8554678141f64, 0.318037866501f64, 0.408689043783f64),
+        vec(-0.030403148222f64, -0.81867800149f64, 0.573447450473f64),
+        vec(0.516962733295f64, 0.478140403383f64, 0.710022032782f64)
+    );
+    b.spin = vec(-0.123468759479f64, -3.005448256138f64, -0.064617701811f64);
+}
+fn checkSlidingMotor(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    slidingMotor(mut game.w);
+    var land: read Atlas = planetData(read game.planet.atlas);
+    var dt: f64 = 1f64 / tickRate as f64;
+    var plan: TickPlan = beginStep(read game.w, dt);
+    var passes: usize = 0usize;
+    var controlRun: World = game.w;
+    controlRun.bodies[1usize].pos.y = controlRun.bodies[1usize].pos.y + 100f64;
+    requireSuccess(
+        integrateTick(
+            read land,
+            groundMaps(mut game.planet.maps),
+            read jobs,
+            mut controlRun,
+            dt
+        )
+    );
+    while true {
+        let value(motorFinished) = stepBodies(
+            read land,
+            groundMaps(mut game.planet.maps),
+            read jobs,
+            mut game.w,
+            mut plan
+        ) else error(e) {
+            trap;
+        }
+        passes = passes + 1usize;
+        if motorFinished {
+            break;
+        }
+        expect(passes < 32usize, "Bound the number of steps for a sliding motor");
+        expect(
+            plan.spans[0usize].offset == 0f64 && plan.spans[0usize].prepared == dt && game.w.bodies[
+                0usize
+            ].support > 0f64,
+            "Retain independent support until the end of the tick"
+        );
+    }
+    report("Sliding motor steps", passes as f32, 0i32);
+    sameCoast(read controlRun.bodies[0usize], read game.w.bodies[0usize]);
+    var motorBody: Body = game.w.bodies[1usize];
+    var hit: Contact = ground(
+        read land,
+        bodyCache(mut game.planet.maps, 1usize),
+        read game.w,
+        1i32
+    );
+    expect(
+        passes > 1usize && !game.w.crashed && !motorBody.grounded && plan.spans[1usize].offset == dt && speed(
+            read motorBody
+        ) > 1.8f32 && speed(read motorBody) < 1.9f32,
+        "Continue the roll through the full tick"
+    );
+    report("Sliding motor clearance in metres", hit.gap, 7i32);
+    expect(
+        hit.gap >= -1e-6f32 && hit.gap <= supportSkin as f32,
+        "Keep the motor on its terrain patch"
+    );
+}

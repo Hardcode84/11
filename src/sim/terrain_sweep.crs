@@ -121,69 +121,62 @@ fn traceGap(h: read ContactHull, f: read TerrainFace, shoe: bool) -> Gap {
 fn spanGap(h: read ContactHull, f: read TerrainFace, axis: Vec, shoe: bool) -> f64 {
     return -hullRange(read h, mul(axis, -1f64), shoe) - faceMax(read f, axis);
 }
-fn endGap(
-    p: read Part,
-    b: read Body,
-    q: read GroundTrace,
-    f: read TerrainFace,
-    n: Vec,
-    t: f64
-) -> f64 {
+fn endGap(b: read Body, q: read GroundTrace, f: read TerrainFace, n: Vec, t: f64) -> f64 {
     if t == q.interval {
         return spanGap(read q.finish, read f, n, q.shoe);
     }
-    var h: ContactHull = trialHull(read p, read b, q.shoe, t);
-    return spanGap(read h, read f, n, q.shoe);
+    var trial: Body = b;
+    advance(mut trial, t);
+    var n0: Vec = global(read b.pose, local(read trial.pose, n));
+    return inner(sub(trial.pos, b.pos), n) - hullRange(
+        read q.start,
+        mul(n0, -1f64),
+        q.shoe
+    ) - faceMax(read f, n);
 }
-fn trialGap(p: read Part, b: read Body, q: read GroundTrace, f: read TerrainFace, t: f64) -> Gap {
-    var h: ContactHull = trialHull(read p, read b, q.shoe, t);
-    return traceGap(read h, read f, q.shoe);
+fn trialGap(b: read Body, q: read GroundTrace, f: read TerrainFace, t: f64) -> Gap {
+    var trial: Body = b;
+    advance(mut trial, t);
+    var shift: Vec = sub(b.pos, trial.pos);
+    var moved: TerrainFace = make TerrainFace {
+        a: global(read b.pose, local(read trial.pose, add(f.a, shift))),
+        b: global(read b.pose, local(read trial.pose, add(f.b, shift))),
+        c: global(read b.pose, local(read trial.pose, add(f.c, shift))),
+        up: global(read b.pose, local(read trial.pose, f.up))
+    };
+    var gap: Gap = traceGap(read q.start, read moved, q.shoe);
+    gap.axis = global(read trial.pose, local(read b.pose, gap.axis));
+    return gap;
 }
-fn crossFacet(
-    p: read Part,
-    b: read Body,
-    q: mut GroundTrace,
-    f: read TerrainFace,
-    lo: f64,
-    hi: f64,
-    gap: Gap
-) -> unit {
-    if lo >= q.time {
-        return;
-    }
-    if gap.meters <= strikeSkin {
-        q.time = lo;
-        return;
-    }
-    var width: f64 = hi - lo;
-    var last: f64 = endGap(read p, read b, read q, read f, gap.axis, hi);
-    var bound: f64 = q.curve * sq(width);
-    if last > 0f64 && (
-        last >= gap.meters + bound || lesser64(gap.meters, last) > bound * 0.25f64
-    ) {
-        return;
-    }
-    var fraction: f64 = gap.meters / (gap.meters - last + bound);
-    if fraction > 0.15f64 && fraction < 1f64 {
+fn crossFacet(b: read Body, q: mut GroundTrace, f: read TerrainFace, gap: Gap) -> unit {
+    var lo: f64 = 0f64;
+    while lo < q.time {
+        if gap.meters <= strikeSkin {
+            q.time = lo;
+            return;
+        }
+        var end: f64 = spanGap(read q.finish, read f, gap.axis, q.shoe);
+        var width: f64 = q.interval - lo;
+        var bend: f64 = q.curve * sq(width);
+        var drop: f64 = gap.meters - end + bend;
+        if drop <= 0f64 || (end > 0f64 && drop >= 2f64 * bend) {
+            return;
+        }
+        var det: f64 = sq(drop) - 4f64 * bend * gap.meters;
+        if det < 0f64 {
+            return;
+        }
+        var fraction: f64 = 2f64 * gap.meters / (drop + sqrt64(det));
         var safe: f64 = lo + width * fraction;
         if safe >= q.time {
             return;
         }
-        if safe > lo && safe < hi {
-            var next: Gap = trialGap(read p, read b, read q, read f, safe);
-            crossFacet(read p, read b, mut q, read f, safe, hi, next);
+        if safe <= lo {
+            q.time = lo;
             return;
         }
-    }
-    var mid: f64 = lo + width * 0.5f64;
-    if mid == lo || mid == hi {
-        q.time = lesser64(q.time, hi);
-        return;
-    }
-    crossFacet(read p, read b, mut q, read f, lo, mid, gap);
-    if mid < q.time {
-        var next: Gap = trialGap(read p, read b, read q, read f, mid);
-        crossFacet(read p, read b, mut q, read f, mid, hi, next);
+        lo = safe;
+        gap = trialGap(read b, read q, read f, lo);
     }
 }
 fn recordFloor(q: mut GroundTrace, b: read Body, f: read TerrainFace, gap: Gap) -> unit {
@@ -227,7 +220,7 @@ fn recordFloor(q: mut GroundTrace, b: read Body, f: read TerrainFace, gap: Gap) 
         i = i + 1usize;
     }
 }
-fn traceFace(p: read Part, b: read Body, q: mut GroundTrace, f: read TerrainFace) -> unit {
+fn traceFace(b: read Body, q: mut GroundTrace, f: read TerrainFace) -> unit {
     var gap: Gap = traceGap(read q.start, read f, q.shoe);
     if q.interval == 0f64 {
         recordFloor(mut q, read b, read f, gap);
@@ -236,27 +229,49 @@ fn traceFace(p: read Part, b: read Body, q: mut GroundTrace, f: read TerrainFace
     if gap.meters <= strikeSkin {
         return;
     }
-    if b.support > 0f64 && gap.meters <= supportSkin {
-        var end: f64 = spanGap(read q.finish, read f, gap.axis, q.shoe);
-        if end - gap.meters - q.curve * sq(q.interval) >= -0.3f64 * q.interval {
-            return;
-        }
+    var before: f64 = q.time;
+    crossFacet(read b, mut q, read f, gap);
+    if q.time < before && b.support > 0f64 && gap.meters <= supportSkin && !q.shoe {
+        q.time = supportInterval(read b, read q, read f, gap, before);
     }
-    var hi: f64 = q.interval;
-    crossFacet(read p, read b, mut q, read f, 0f64, hi, gap);
 }
-fn scanGround(
-    land: read Atlas,
-    cache: mut FloorCache,
-    p: read Part,
+fn supportInterval(
     b: read Body,
-    q: mut GroundTrace
-) -> unit {
+    q: read GroundTrace,
+    f: read TerrainFace,
+    gap: Gap,
+    t: f64
+) -> f64 {
+    var patch: FacePolygon = impactPolygon(read q.start, read f, gap);
+    if patch.count == 0usize || inner(gap.axis, f.up) <= 0f64 {
+        return q.time;
+    }
+    var spin: Vec = global(read b.pose, b.spin);
+    var closing: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < patch.count {
+        var velocity: Vec = add(b.vel, wedge(spin, patch.points[i]));
+        closing = greater64(closing, -inner(velocity, gap.axis));
+        i = i + 1usize;
+    }
+    var lower: f64 = endGap(read b, read q, read f, gap.axis, t) - q.curve * sq(t);
+    if lower < -supportSkin {
+        t = t * (gap.meters + supportSkin) / (gap.meters - lower);
+    }
+    if closing + 2f64 * q.curve * t > impactSpeed {
+        if closing >= impactSpeed {
+            return q.time;
+        }
+        t = (impactSpeed - closing) / (2f64 * q.curve);
+    }
+    return greater64(q.time, t);
+}
+fn scanGround(land: read Atlas, cache: mut FloorCache, b: read Body, q: mut GroundTrace) -> unit {
     var face: u32 = 0u32;
     while face < 6u32 {
         var region: CellRange = cellRange(face, q.site, q.span);
         if region.left <= region.right && region.top <= region.bottom {
-            traceBlocks(read land, mut cache, read p, read b, mut q, face, region);
+            traceBlocks(read land, mut cache, read b, mut q, face, region);
         }
         face = face + 1u32;
     }

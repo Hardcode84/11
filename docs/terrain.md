@@ -41,17 +41,23 @@ The [contact query](../src/terrain/physical.crs) takes a nonzero direction from 
 
 The [height check](../src/sim/terrain_bounds.crs) includes the radius of the vehicle about its centre of mass and the distance it can move during the step. It checks each cube face in range. It uses the maximum bed height and a bound on the added relief. If the entire area is below sea level, the solver uses the reference sphere. Inside the level launch area it uses the plane of the pad.
 
-For other sites, the [sweep](../src/sim/terrain_sweep.crs) checks each rigid part and each extended foot. It includes translation and rotation. It checks the triangles at level 18, independent of the camera position. The [triangle tests](../src/sim/facets.crs) use face normals and the cross products of edges. A separating plane can exclude a time interval if the gap stays positive after allowance for acceleration and rotation. The solver searches the earlier part of the interval first.
+For other sites, the [sweep](../src/sim/terrain_sweep.crs) checks each rigid part and each extended foot. It includes translation and rotation. It checks the triangles at level 18, independent of the camera position. For a rigid part, use its 18 face normals at the start of the step to find the possible times of contact with each cell. Skip a cell if these time intervals have no common point before the first known strike.
+
+The [triangle tests](../src/sim/facets.crs) use face normals and the cross products of edges. For a fraction `u` of the remaining interval, the gap along a separating axis has a lower bound of `(1 − u) g₀ + u g₁ − C u (1 − u)`. The gaps at the two ends are `g₀` and `g₁`. The value of `C` includes the effect of acceleration and rotation over the interval. Advance to the first zero of the bound. At each trial time, transform the triangle into the initial frame of the part and check the gap again.
+
+For a rigid part on a body with ground support, check for sliding contact within 0.5 mm of the surface. Clip the triangle to the part. Use the maximum approach speed at the vertices of the contact area. Limit the step to keep penetration within 0.5 mm and the approach speed within 0.3 m/s. For a faster approach or a landing foot, use the time of first contact.
 
 Each body has a separate [cache](../src/sim/terrain_cache.crs) of terrain blocks. Each block contains 4 by 4 cells. Its key includes the cube face and both grid coordinates. The motion tasks share the planet data. Each task can write only to the cache of its own body. The display has a separate tile cache.
 
-A contact on one body can divide a tick into shorter steps. Keep the result of a sweep for a body that has yet to move. Use it again only for the same interval, force and torque. Discard it after a change of motion, a change of support or a structural failure.
+Bodies that support each other move as a group. Use the shortest step in the group. Advance the groups in time order. If a collision occurs between groups, advance both groups to the time of impact. Keep the forces, support loads and sweep results for each group that waits. Discard them when that group moves. Clear all pending local results after a collision between bodies, a new support calculation after impact or a structural failure.
 
 The [ground solver](flight-design.md#ground-contact-and-relaunch) uses the normal at each contact. Each landing leg has its own point of support. The solver measures leg compression along the vehicle axis. The launch tower, road and buildings are scenery.
 
 ## Verification
 
 Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket moves 13 m in one tick. Both ends of the step are clear of a ridge. Check that the engine rim hits the uphill slope before the tick ends. Repeat with the vehicle at the point of impact. For a landing on a slope, check the load and position of each foot. Advance ten minutes and check that the vehicle stays at rest.
+
+The sliding test starts an empty motor at its recorded position and speed at tick 28,918. Check that it stays within 0.5 mm of the terrain and completes the tick in at most 32 steps. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
 
 Run `make test-terrain` to test the default task pool and one worker. Run `./build/lyra --smoke` after the viewer build to test Vulkan presentation on a display. The smoke test opens all three views and exits.
 
@@ -84,4 +90,14 @@ A large change of site can use most of the 16.67 ms available at 60 frames per s
 
 To measure the cost of debris impacts, run the [six-booster flight](../tests/game/orbit.crs) with the default task pool. Measure the elapsed time in `integrateTick`. Count calls to `stepBodies` in each tick. Exclude drawing and presentation.
 
-In one run, 453 ticks took more than 16.67 ms each. Tick 26,104 took 368 ms for 57 calls. Tick 28,918 took 293 ms for 617 calls. Other tests ran at the same time. The solver repeats the support calculation for a body at rest near the sleep threshold when another body needs a shorter step. A separate support calculation for each independent group would permit reuse until the motion, loads or contacts change.
+The first measurement of tick 26,104 was 368 ms with other tests in progress. For the comparison below, run each build separately. Start each tick from the same saved state. Record the first run and the median of three more runs with the terrain blocks in the cache.
+
+| Tick | First run before / after (ms) | Median before / after (ms) | Calls before / after |
+| ---: | ---: | ---: | ---: |
+| 25,769 | 269.4 / 10.9 | 263.6 / 6.2 | 69 / 69 |
+| 26,104 | 324.7 / 5.4 | 322.6 / 3.1 | 57 / 58 |
+| 28,918 | 262.1 / 10.4 | 261.8 / 9.6 | 617 / 15 |
+
+At tick 26,104, one body with eight support points moved only once. The previous solver used 4,096 passes for each of the 57 calls. At tick 28,918, the rim of a sliding motor crossed adjacent triangles. The previous solver treated each small gap as a new approach.
+
+In separate runs of the complete flight, the number of ticks above 16.67 ms fell from 383 to 12. The maximum fell from 322.70 ms to 38.44 ms. The longest tick after the change was 24,550. A high speed impact required 62 steps. Debris can follow different paths after contact, so use the saved states to compare individual ticks.

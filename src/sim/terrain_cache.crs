@@ -48,9 +48,14 @@ fn outsideBlock(middle: Vec, span: Vec, axis: Vec, low: f64, high: f64) -> bool 
     );
     return d + r < low || d - r > high;
 }
+record SweepPlane {
+    limit: f64;
+    start: f64;
+    end: f64;
+}
 fn outsideTrace(
     q: read GroundTrace,
-    bounds: read[f64; 18],
+    bounds: read[SweepPlane; 18],
     a: Vec,
     r: Vec,
     s: Vec,
@@ -60,22 +65,43 @@ fn outsideTrace(
         return false;
     }
     var i: usize = 18usize;
+    var enter: f64 = 0f64;
+    var exitTime: f64 = 1f64;
+    if q.interval > 0f64 {
+        exitTime = q.time / q.interval;
+    }
+    var curve: f64 = q.curve * sq(q.interval);
     while i > 0usize {
         i = i - 1usize;
         var axis: Vec = q.start.planes[i];
-        var limit: f64 = bounds[i];
-        if inner(axis, a) > limit && inner(axis, r) > limit && inner(axis, s) > limit && inner(
-            axis,
-            d
-        ) > limit {
+        var low: f64 = lesser64(
+            lesser64(inner(axis, a), inner(axis, r)),
+            lesser64(inner(axis, s), inner(axis, d))
+        );
+        if low > bounds[i].limit {
             return true;
+        }
+        if q.interval > 0f64 {
+            var left: f64 = low - bounds[i].start - strikeSkin;
+            var right: f64 = low - bounds[i].end - strikeSkin;
+            if left > 0f64 && left > exitTime * (left - right + curve) {
+                return true;
+            }
+            if right > 0f64 && right > (1f64 - enter) * (right - left + curve) {
+                return true;
+            }
+            if left > 0f64 {
+                enter = greater64(enter, left / (left - right + curve));
+            }
+            if right > 0f64 {
+                exitTime = lesser64(exitTime, 1f64 - right / (right - left + curve));
+            }
         }
     }
     return false;
 }
 fn traceBlock(
-    bounds: read[f64; 18],
-    p: read Part,
+    bounds: read[SweepPlane; 18],
     b: read Body,
     q: mut GroundTrace,
     block: read GroundBlock,
@@ -96,9 +122,9 @@ fn traceBlock(
                 greater64(inner(s, up), inner(d, up))
             ) >= lowest && !outsideTrace(read q, read bounds, a, r, s, d) {
                 var f: TerrainFace = terrainFace(a, r, s, b.pos);
-                traceFace(read p, read b, mut q, read f);
+                traceFace(read b, mut q, read f);
                 f = terrainFace(a, s, d, b.pos);
-                traceFace(read p, read b, mut q, read f);
+                traceFace(read b, mut q, read f);
             }
             a = r;
             d = s;
@@ -109,7 +135,6 @@ fn traceBlock(
 fn traceBlocks(
     land: read Atlas,
     cache: mut FloorCache,
-    p: read Part,
     b: read Body,
     q: mut GroundTrace,
     face: u32,
@@ -128,29 +153,41 @@ fn traceBlocks(
         traceBound(read q, b.pose.y),
         traceBound(read q, b.pose.z)
     );
-    var bounds: [f64; 18] = make [f64; 18] {
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64,
-        0f64
+    var empty: SweepPlane = make SweepPlane {
+        start: 0f64,
+        end: 0f64,
+        limit: 0f64
+    };
+    var bounds: [SweepPlane; 18] = make [SweepPlane; 18] {
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty,
+        empty
     };
     var i: usize = 0usize;
     while i < 18usize && !q.shoe {
-        bounds[i] = traceBound(read q, q.start.planes[i]);
+        var axis: Vec = q.start.planes[i];
+        var start: f64 = hullMax(read q.start, axis);
+        var end: f64 = hullMax(read q.finish, axis);
+        bounds[i] = make SweepPlane {
+            start: start,
+            end: end,
+            limit: greater64(start, end) + q.curve * sq(q.interval) * 0.25f64 + supportSkin
+        };
         i = i + 1usize;
     }
     var y: u32 = region.top / 4u32;
@@ -175,7 +212,7 @@ fn traceBlocks(
                 lo.z,
                 hi.z
             ) {
-                traceBlock(read bounds, read p, read b, mut q, read block, up, lowest);
+                traceBlock(read bounds, read b, mut q, read block, up, lowest);
             }
             x = x + 1u32;
         }
