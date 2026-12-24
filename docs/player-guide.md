@@ -107,7 +107,7 @@ The legs need clearance to extend. You cannot retract them under load. Each leg 
 
 Friction can tip the vehicle onto its side. A rigid part that hits the ground at 11 m/s or more along the ground normal ends the mission. A mount can break at a lower speed.
 
-Cut thrust and switch off attitude hold. Wait for **LANDED**. The parachute collapses and the mission clock continues. A released stage can still hit the vehicle.
+Cut thrust and wait for **LANDED**. You can leave SAS on if the vehicle holds its attitude without a correction. The parachute collapses and the mission clock continues. The vehicle stays at rest until you apply thrust, steer, separate a stage or receive an impact.
 
 Press **/** to select 1×. If the vehicle is upright and the engine still has fuel, press **Z** to lift off again. Press **L** to retract the legs after liftoff. The vehicle keeps its remaining fuel and stage assignments. You can use the parachute only once.
 

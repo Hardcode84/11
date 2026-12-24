@@ -685,7 +685,11 @@ Use up to four rigid [support points](../src/sim/support.crs) per part. Solve th
 
 For parts that stay in contact near the ground, [solve their normal reactions](../src/sim/resting.crs) together with the ground reactions. Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. Rotation about this axis can use smaller attitude steps within the same ground step.
 
-After 0.4 s of steady support with low speed and no active thrust or steering, stop the motion of the body. Keep its pose and support loads. The clock can advance directly while the other bodies coast or stay at rest. Resume motion on thrust, steering, separation or impact. Keep the impact time within the tick when a moving stage hits a stationary body.
+Put a body to sleep after 0.4 s of continuous ground support with no thrust or steering input. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
+
+Set velocity and spin to zero. Keep the pose, spring compression and support loads. Report the landing of the main vehicle once. Skip force, support and motion calculations for each body at rest. The clock can advance directly while the other bodies coast or stay at rest. Keep the scheduled times for script callbacks.
+
+Check moving bodies against bodies at rest. Skip pairs of bodies that are both at rest. Resume motion on thrust, steering input, separation or impact. Keep the impact time within the tick when a moving stage hits a stationary body.
 
 Run the [recovery flight](../tests/game/flight.crs) and the [landing tests](../tests/game/landing.crs). Check that the engine supports the full weight. Its mount carries the weight of the parts above the engine. Advance ten minutes in one request. Check that the pose stays fixed. Apply low thrust and check the decrease in support. Then apply full thrust and check the increase in altitude.
 
