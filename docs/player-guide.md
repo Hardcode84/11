@@ -203,7 +203,10 @@ Press **/** to select 1×. If the vehicle is upright and the engine still has fu
 
 ## Assemble a vehicle
 
-Start at the crew pod. The bay accepts 16 rows and 48 physical parts.
+Start at the crew pod. The vehicle can have up to 48 parts. Each copy
+in a symmetry group counts as one part. The counter above the vehicle
+list shows the total. If the list has more than 16 rows, turn the mouse
+wheel over it to see the other rows.
 You can put a separator below the pod or below an unpowered payload.
 Read the amber warnings before you press **Enter**. You can take a
 vehicle to the pad with an empty side decoupler, a part below an engine,
@@ -240,7 +243,20 @@ applies drag at its mount. A single open parachute on one side can
 turn the vehicle. Keep the pod clear of the lower stage during descent.
 The parachutes on each body collapse when that body comes to rest.
 
-To install four boosters, do these steps.
+### Build a side stack
+
+To attach a tank or a booster directly, select it in the parts list.
+Click the curved wall of a cylinder between the rings. Use **X** to
+change the number of copies. These joints stay closed during staging.
+To release a side stack in flight, install a side decoupler first.
+
+To extend a side tank upward, select a fuel tank and click the ring
+at the top of the side tank. The editor raises the nose cone or the
+tanks above the joint. The side mount stays at the same height.
+Use the bottom ring to install another tank or an engine below the
+stack. The editor makes the same change on each matching stack.
+
+To install four boosters with side decouplers, do these steps.
 
 1. Press **L**, select the stock **Rocket** and press **Enter**. Press **Backspace** three times to remove the fins, boosters and side decouplers.
 2. Select **Side Decoup.** on the first page. Point at the large tank on the lower stage.
@@ -251,7 +267,7 @@ To install four boosters, do these steps.
 
 You can attach a side decoupler to any cylindrical part. Fit one cylinder to its outer face. You can then install another side decoupler on that cylinder. To try two side tanks with two outer boosters, press **C**, **2**, **3**, **9**, **1**, **9**, **6** on the first page.
 
-To cover a side tank, press **Page Down**. Select **Nose Cone** for a centered tip or **Flush Cone** for a straight inner edge. Click the tank. The base fits the tank diameter, and each matching tank gets a cone. Select the flush cone and press **Q** or **E** to turn it around the tank. Hold **Shift** for 15° steps. The bottom of the tank stays free for an engine.
+To cover the top tank of a side stack, press **Page Down**. Select **Nose Cone** for a centered tip or **Flush Cone** for a straight inner edge. Click the tank. The base fits the tank diameter, and each matching tank gets a cone. Select the flush cone and press **Q** or **E** to turn it around the tank. Hold **Shift** for 15° steps. The bottom of the tank stays free for an engine.
 
 Each row represents one group. The number in the vehicle list gives the total number of copies. On a side branch, **X** changes the number of copies on each parent. For example, two decouplers on each of three tanks give six decouplers. Turn or move the parent to move all attached parts. The editor rejects an overlap on any copy.
 
@@ -288,7 +304,9 @@ undo, you cannot redo the discarded edits.
 | Hold Tab | Show part data, height, mass center, top view, thrust, fuel and camera controls |
 | Move the pointer over a part in the list on the left | Show the data for that part |
 | Click a part in the list on the left | Start a placement preview |
-| Click a part on the rocket during placement | Attach to a side decoupler, install a surface part or insert a cylinder below the selected part |
+| Click a ring during placement | Insert a part at the joint. |
+| Click a cylinder wall during placement | Attach a tank, booster or surface part to the side. |
+| Wheel over the vehicle list | Scroll the rows. |
 | Click empty space in the bay during placement | Add an axial part to the bottom |
 | Page Up or Page Down, arrows above the list, or wheel over the list | Change the page of parts. |
 | 1 through 9 | Add the specified part on the current page. For a side part, select its parent first. With no selection, a side decoupler goes on the last center tank. |

@@ -58,6 +58,9 @@ fn below(plan: read Design, row: i32, ancestor: i32) -> bool {
     }
     return row == ancestor;
 }
+fn upperMount(m: Mount) -> bool {
+    return m.count == 0i32 && m.level == topLevel;
+}
 fn socketChild(plan: read Design, row: i32) -> i32 {
     return socketOccupant(read plan, row, false);
 }
@@ -65,7 +68,9 @@ fn socketOccupant(plan: read Design, row: i32, top: bool) -> i32 {
     var i: i32 = row + 1i32;
     while i < plan.n {
         var m: Mount = plan.mounts[i as usize];
-        if m.parent == row && m.count == 0i32 && axial(plan.items[i as usize].features) != top {
+        if m.parent == row && m.count == 0i32 && (
+            upperMount(m) || !axial(plan.items[i as usize].features)
+        ) == top {
             return i;
         }
         i = i + 1i32;
@@ -85,12 +90,6 @@ fn onBranch(plan: read Design, row: i32) -> bool {
 fn offAxis(p: read Part) -> bool {
     return p.radialDir.x != 0f64 || p.radialDir.z != 0f64;
 }
-fn sideEdge(w: read World, i: usize) -> bool {
-    var p: read Part = read w.parts[i];
-    return radial(p.features) || (p.features == recovery && offAxis(read p)) || (
-        p.parent >= 0i32 && sideJoint(w.parts[p.parent as usize].features)
-    );
-}
 record Section {
     center: Vec;
     radiusM: f64;
@@ -100,10 +99,10 @@ fn sectionAt(p: read Part, y: f64) -> Section {
         var t: f64 = (y - p.joint.y) / (2f64 * p.half);
         return make Section {
             center: add(p.joint, mul(coneAxis(read p), t)),
-            radiusM: p.width * (1f64 - t) + 0.04f64
+            radiusM: p.width * (1f64 - t)
         };
     }
-    var width: f64 = p.width + 0.04f64;
+    var width: f64 = p.width;
     if (p.features & stabilizer) != 0i32 {
         width = 0.12f64;
     }
@@ -111,6 +110,35 @@ fn sectionAt(p: read Part, y: f64) -> Section {
         center: p.pos,
         radiusM: width
     };
+}
+fn columnBase(w: read World, index: usize) -> usize {
+    while index > 0usize && !w.parts[index].sideLink {
+        index = w.parts[index].parent as usize;
+    }
+    return index;
+}
+fn fixedTo(w: read World, base: usize, host: usize) -> bool {
+    var p: read Part = read w.parts[base];
+    if !p.sideLink || !directMount(p.features) {
+        return false;
+    }
+    var parent: usize = p.parent as usize;
+    return !sideJoint(w.parts[parent].features) && columnBase(read w, parent) == host;
+}
+fn mountGap(w: read World, i: usize, j: usize) -> f64 {
+    var a: usize = columnBase(read w, i);
+    var b: usize = columnBase(read w, j);
+    if fixedTo(read w, a, b) || fixedTo(read w, b, a) {
+        return 0f64;
+    }
+    var gap: f64 = 0f64;
+    if (w.parts[i].features & stabilizer) == 0i32 {
+        gap = gap + 0.04f64;
+    }
+    if (w.parts[j].features & stabilizer) == 0i32 {
+        gap = gap + 0.04f64;
+    }
+    return gap;
 }
 fn overlaps(w: read World, index: usize) -> bool {
     var child: read Part = read w.parts[index];
@@ -132,7 +160,11 @@ fn overlaps(w: read World, index: usize) -> bool {
         var a: Section = sectionAt(read child, y);
         var b: Section = sectionAt(read p, y);
         var delta: Vec = sub(a.center, b.center);
-        if sq(delta.x) + sq(delta.z) < sq(a.radiusM + b.radiusM) {
+        var distance: f64 = sq(delta.x) + sq(delta.z);
+        var width: f64 = a.radiusM + b.radiusM;
+        if distance < sq(width + 0.08f64) && distance < sq(
+            width + mountGap(read w, index, i - 1usize)
+        ) * (1f64 - 1e-12f64) {
             return true;
         }
     }
@@ -167,15 +199,21 @@ fn mountCopy(w: mut World, entry: read PartSpec, parent: i32, m: Mount, member: 
         }
         pos.y = radialHeight(read p, entry.spec.heightM, m.level);
     }
-    if m.count > 0i32 || sideJoint(p.features) {
+    var lateral: bool = m.count > 0i32 || sideJoint(p.features);
+    if lateral {
         joint = add(pos, mul(dir, p.width));
         pos = add(joint, mul(dir, entry.spec.radiusM));
     } else {
-        joint.y = joint.y - p.half;
-        pos.y = joint.y - entry.spec.heightM / 2f64;
+        var sign: f64 = -1f64;
+        if upperMount(m) {
+            sign = 1f64;
+        }
+        joint.y = joint.y + sign * p.half;
+        pos.y = joint.y + sign * entry.spec.heightM / 2f64;
     }
     createPart(mut w, read entry, parent, pos, joint);
     w.parts[(w.n - 1i32) as usize].radialDir = dir;
+    w.parts[(w.n - 1i32) as usize].sideLink = lateral;
 }
 fn addBranch(w: mut World, entry: read PartSpec, m: Mount) -> unit {
     var end: i32 = w.n;

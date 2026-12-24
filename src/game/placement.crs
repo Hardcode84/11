@@ -1,4 +1,8 @@
+const faceWall: i32 = 0i32;
+const faceBottom: i32 = 1i32;
+const faceTop: i32 = 2i32;
 record Pick {
+    face: i32;
     row: i32;
     part: i32;
     spot: Vec;
@@ -44,10 +48,13 @@ fn mountCount(game: read Game, parent: i32) -> i32 {
     }
     return game.ed.count;
 }
-fn placeAxial(plan: mut Design, selected: i32, entry: read PartKey, target: i32) -> Result!(
-    i32,
-    Label
-) {
+fn placeAxial(
+    plan: mut Design,
+    selected: i32,
+    entry: read PartKey,
+    target: i32,
+    above: bool
+) -> Result!(i32, Label) {
     if entry.features == recovery {
         return attach(mut plan, entry, selected, socket(0i32));
     }
@@ -63,13 +70,40 @@ fn placeAxial(plan: mut Design, selected: i32, entry: read PartKey, target: i32)
     if !sideJoint(k) && !axial(k) {
         return err!(i32, Label)(caption("PICK A STACK SOCKET"));
     }
-    var child: i32 = socketChild(read plan, target);
-    setMount(mut plan, row as usize, socket(target));
+    var m: Mount = socket(target);
+    if above {
+        if socketChild(read plan, row) >= 0i32 {
+            return err!(i32, Label)(caption("BOTTOM SOCKET OCCUPIED"));
+        }
+        m.level = topLevel;
+    } else if upperMount(plan.mounts[target as usize]) {
+        return err!(i32, Label)(caption("PICK THE TOP SOCKET"));
+    }
+    var child: i32 = socketOccupant(read plan, target, above);
+    setMount(mut plan, row as usize, m);
     if child >= 0i32 && child < row {
-        spliceStack(mut plan, row, child);
+        var end: i32 = stackBottom(read plan, row);
+        if above {
+            end = tankTop(read plan, row);
+            if end < 0i32 {
+                return err!(i32, Label)(caption("TOP SOCKET OCCUPIED"));
+            }
+        }
+        spliceStack(mut plan, row, child, end);
         return ok!(i32, Label)(child);
     }
     return ok!(i32, Label)(row);
+}
+fn tankTop(plan: read Design, row: i32) -> i32 {
+    var next: i32 = socketOccupant(read plan, row, true);
+    while next >= 0i32 {
+        if !reservoir(plan.items[next as usize].features) {
+            return -1i32;
+        }
+        row = next;
+        next = socketOccupant(read plan, row, true);
+    }
+    return row;
 }
 fn attach(plan: mut Design, entry: PartKey, selected: i32, m: Mount) -> Result!(i32, Label) {
     if m.count == 0i32 {
@@ -102,8 +136,8 @@ fn attachNose(plan: mut Design, entry: PartKey, selected: i32, parent: i32, turn
 }
 fn propose(game: read Game, pick: Pick, plan: mut Design) -> Result!(i32, Label) {
     var ed: read Editor = read game.ed;
-    if ed.selected <= 0i32 && plan.n == maxRows {
-        return err!(i32, Label)(caption("STACK FULL"));
+    if ed.selected <= 0i32 && plan.n == maxParts {
+        return err!(i32, Label)(caption("48 PART LIMIT"));
     }
     var entry: PartKey = partKey(read game.catalog, ed.tool);
     var target: i32 = pick.row;
@@ -124,10 +158,23 @@ fn propose(game: read Game, pick: Pick, plan: mut Design) -> Result!(i32, Label)
             target = order.target;
         }
     }
+    return mountAt(read game, mut plan, entry, row, target, pick);
+}
+fn mountAt(
+    game: read Game,
+    plan: mut Design,
+    entry: PartKey,
+    row: i32,
+    target: i32,
+    pick: Pick
+) -> Result!(i32, Label) {
     if entry.features == noseMount {
-        return attachNose(mut plan, entry, row, target, ed.twist);
+        return attachNose(mut plan, entry, row, target, game.ed.twist);
     }
-    if radial(entry.features) || (entry.features == recovery && target > 0i32) {
+    var wall: bool = pick.face == faceWall && directMount(entry.features) && target > 0i32 && cylindrical(
+        plan.items[target as usize].features
+    );
+    if wall || radial(entry.features) || (entry.features == recovery && target > 0i32) {
         if target <= 0i32 || !cylindrical(plan.items[target as usize].features) {
             return err!(i32, Label)(caption("PICK A CYLINDER"));
         }
@@ -135,7 +182,11 @@ fn propose(game: read Game, pick: Pick, plan: mut Design) -> Result!(i32, Label)
         m.parent = target;
         return attach(mut plan, entry, row, m);
     }
-    return placeAxial(mut plan, row, read entry, target);
+    var above: bool = pick.face == faceTop && reservoir(entry.features) && exposedTank(
+        read plan,
+        target
+    );
+    return placeAxial(mut plan, row, read entry, target, above);
 }
 fn socket(parent: i32) -> Mount {
     return make Mount {

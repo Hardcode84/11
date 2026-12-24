@@ -1,3 +1,4 @@
+const vehiclePage: i32 = 16i32;
 const historySize: i32 = 16i32;
 const shipNameLimit: usize = 32usize;
 record ShipName {
@@ -11,6 +12,7 @@ record Revision {
 record Editor {
     name: ShipName;
     firstPart: i32;
+    firstRow: i32;
     staging: bool;
     item: usize;
     tool: i32;
@@ -19,23 +21,39 @@ record Editor {
     count: i32;
     perHost: i32;
     twist: i32;
-    history: [Revision; 16];
+    history: RevisionStore;
     start: i32;
     used: i32;
     future: i32;
 }
-fn startEditor() -> Editor {
-    var ed: Editor = blankEditor();
-    ed.name = shipName("Rocket");
-    ed.duplicate = false;
-    ed.tool = 0i32;
-    ed.selected = -1i32;
+fn startEditor(history: RevisionStore) -> Editor {
+    return make Editor {
+        name: shipName("Rocket"),
+        firstPart: 0i32,
+        firstRow: 0i32,
+        staging: false,
+        item: 0usize,
+        tool: 0i32,
+        selected: -1i32,
+        duplicate: false,
+        count: 2i32,
+        perHost: 1i32,
+        twist: 0i32,
+        history: move history,
+        start: 0i32,
+        used: 0i32,
+        future: 0i32
+    };
+}
+fn resetEditor(ed: mut Editor, name: ShipName) -> unit {
+    resetTool(mut ed);
+    ed.name = name;
+    ed.firstPart = 0i32;
+    ed.firstRow = 0i32;
     ed.count = 2i32;
-    ed.perHost = 1i32;
-    ed.twist = 0i32;
     ed.start = 0i32;
     ed.used = 0i32;
-    return ed;
+    ed.future = 0i32;
 }
 fn resetTool(ed: mut Editor) -> unit {
     ed.staging = false;
@@ -48,7 +66,9 @@ fn resetTool(ed: mut Editor) -> unit {
 }
 fn remember(ed: mut Editor, plan: read Design) -> unit {
     ed.future = 0i32;
-    ed.history[((ed.start + ed.used) % historySize) as usize] = make Revision {
+    var index: usize = ((ed.start + ed.used) % historySize) as usize;
+    var slot: mut Revision = revisionSlot(mut ed.history, index);
+    slot = make Revision {
         plan: plan,
         name: ed.name
     };
@@ -60,6 +80,15 @@ fn remember(ed: mut Editor, plan: read Design) -> unit {
 }
 fn undo(jobs: read Executor, game: mut Game) -> unit {
     revise(read jobs, mut game, false);
+}
+fn exchangeRevision(slot: mut Revision, plan: mut Design, name: mut ShipName) -> unit {
+    var saved: Revision = slot;
+    slot = make Revision {
+        plan: plan,
+        name: name
+    };
+    plan = saved.plan;
+    name = saved.name;
 }
 fn revise(jobs: read Executor, game: mut Game, forward: bool) -> unit {
     var ed: mut Editor = mut game.ed;
@@ -76,19 +105,15 @@ fn revise(jobs: read Executor, game: mut Game, forward: bool) -> unit {
         ed.future = ed.future + 1i32;
     }
     var index: usize = ((ed.start + ed.used) % historySize) as usize;
-    var saved: Revision = ed.history[index];
-    ed.history[index] = make Revision {
-        plan: game.plan,
-        name: ed.name
-    };
-    game.plan = saved.plan;
-    ed.name = saved.name;
+    var slot: mut Revision = revisionSlot(mut ed.history, index);
+    exchangeRevision(mut slot, mut game.plan, mut ed.name);
     game.notice = caption("UNDONE");
     if forward {
         ed.used = ed.used + 1i32;
         ed.future = ed.future - 1i32;
         game.notice = caption("REDONE");
     }
+    scrollVehicle(mut ed, game.plan.n, 0i32);
     var staging: bool = ed.staging;
     resetTool(mut ed);
     ed.staging = staging;
@@ -134,9 +159,22 @@ fn symmetryRow(plan: read Design, row: i32) -> i32 {
     }
     return row;
 }
+fn scrollVehicle(ed: mut Editor, rows: i32, wheel: i32) -> unit {
+    ed.firstRow = clamp(
+        (ed.firstRow - wheel) as f32,
+        0f32,
+        max(0f32, (rows - vehiclePage) as f32)
+    ) as i32;
+}
 fn selectRow(game: mut Game, row: i32) -> unit {
     resetTool(mut game.ed);
     game.ed.selected = row;
+    if row >= 0i32 && row < game.ed.firstRow {
+        game.ed.firstRow = row;
+    } else if row >= game.ed.firstRow + vehiclePage {
+        game.ed.firstRow = row + 1i32 - vehiclePage;
+    }
+    scrollVehicle(mut game.ed, game.plan.n, 0i32);
     row = symmetryRow(read game.plan, row);
     if row > 0i32 && game.plan.mounts[row as usize].count > 0i32 {
         game.ed.count = game.plan.mounts[row as usize].count;
@@ -222,6 +260,7 @@ fn installDesign(jobs: read Executor, game: mut Game, plan: read Design, name: S
     remember(mut game.ed, read game.plan);
     game.plan = plan;
     game.ed.name = name;
+    game.ed.firstRow = 0i32;
     resetTool(mut game.ed);
     rebuild(mut game);
     reloadPrograms(read jobs, mut game.auto, read game.plan.scripts);
