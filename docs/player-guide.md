@@ -148,7 +148,7 @@ The wheel motors use no propellant. The wheels can slip. A steep slope can cause
 4. Press **M** to open the map. Click an amber marker to select another vehicle, or press **]**. The number beside the vehicle name is its flight ID.
 5. In the bay, press **F** or click **Flights** to see all flights. Click a row to resume that flight. You can also use **Up**, **Down** and **Enter**. Press **Esc** to keep editing the design.
 
-The mission clock advances during flight and on the map. It stops in the bay and menus, on the pad before launch and after a crash of the selected vehicle. **T+** shows elapsed time for the selected vehicle. A change of vehicle sets the time multiplier to 1×. If any vehicle needs individual physics ticks, the same time limit applies to all vehicles.
+The mission clock advances during flight and on the map. It stops in the bay, in menus and on the pad before launch. **T+** shows elapsed time for the selected vehicle. A change of vehicle sets the time multiplier to 1×. If any vehicle needs individual physics ticks, the same time limit applies to all vehicles.
 
 The pad must be clear of other vehicles and detached stages before launch. Vehicles and loose parts from different launches can collide. An impact can move a parked vehicle or break a mount. These checks continue when you select a different vehicle. Time warp switches to individual physics steps before a close pass.
 
@@ -175,7 +175,9 @@ Allow 1.5 seconds of flight time for full extension or retraction. The panel sho
 
 The legs need clearance to extend. A foot can touch the ground during extension. The available suspension travel increases as the leg extends. You cannot retract the legs under load. Each leg has its own spring and damper. Excess force or travel causes that leg to collapse. Its housing turns red. The other legs can still operate.
 
-Friction can tip the vehicle onto its side. A rigid part that hits the ground at 11 m/s or more along the ground normal ends that flight. A mount can break at a lower speed.
+Friction can tip the vehicle onto its side. If a rigid part of the main vehicle hits the surface at 11 m/s or more perpendicular to the surface, **WRECK** appears. You lose control of that vehicle. Guidance stops and the throttle goes to zero. A solid motor that still has fuel continues to burn. A mount can break at a lower speed.
+
+The clock keeps running. Detached sections can bounce, roll and hit other vehicles. Use the usual camera and time controls to watch the debris. Press **[** or **]** to select another vehicle. Press **R** to retry from the pad or **B** to keep the wreck and return to the bay. To clear a blocked pad, select the wreck, press **Esc** and select **Discard Flight**.
 
 Cut thrust and wait for **LANDED**. You can leave SAS on if the vehicle holds its attitude without a correction. The parachute collapses and the flight clock continues. The vehicle stays at rest until you apply thrust, steer, separate a stage or receive an impact.
 

@@ -1,0 +1,182 @@
+fn checkFractureEnergy(land: read Atlas, cache: mut FloorCache, w: World) -> unit {
+    var hit: Contact = ground(read land, mut cache, read w, 0i32);
+    w.bodies[0usize].pos.y = w.bodies[0usize].pos.y - hit.gap as f64;
+    hit = ground(read land, mut cache, read w, 0i32);
+    w.bodies[0usize].vel.x = 6f64;
+    var origin: Vec = w.bodies[0usize].pos;
+    var start: Budget = pairBudget(read w, origin, zero());
+    expect(
+        touchdown(read land, mut cache, mut w, 0i32, read hit),
+        "The surface impulse overloads a mount"
+    );
+    var struck: Budget = pairBudget(read w, origin, zero());
+    release(mut w, false);
+    var split: Budget = pairBudget(read w, origin, zero());
+    expect(
+        mag(sub(struck.linear, split.linear)) < 1e-6f64 && mag(
+            sub(struck.angular, split.angular)
+        ) < 1e-5f64,
+        "Separate debris without changing total momentum"
+    );
+    var available: f64 = (start.energy - struck.energy) * 0.04f64;
+    expect(
+        split.energy > struck.energy && split.energy - struck.energy <= available,
+        "Limit separation energy to the rebound share of impact losses"
+    );
+}
+fn checkGroundBreak(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    enterPad(read jobs, mut game);
+    game.w.phase = flying;
+    game.w.bodies[0usize].pos.y = game.w.bodies[0usize].pos.y + 1f64;
+    game.w.bodies[0usize].vel = vec(0f64, -120f64, 0f64);
+    checkFractureEnergy(
+        planetData(read game.planet.atlas),
+        bodyCache(mut game.planet.maps, 0usize),
+        game.w
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.event == evCrashed && game.w.nb > 1i32,
+        "A hard surface strike breaks mounts"
+    );
+    expect(
+        game.w.failed >= 0i32 && game.w.parts[game.w.failed as usize].failure.impact,
+        "Report impact damage on touchdown"
+    );
+    var dt: f64 = 1f64 / tickRate as f64;
+    expect(
+        game.w.failureTime > 0f64 && game.w.failureTime < dt && near(
+            game.w.elapsed,
+            dt,
+            1e-10f64
+        ),
+        "Complete the tick after recording the contact time"
+    );
+    var pos: Vec = game.w.bodies[1usize].pos;
+    var cloud: Exhaust = emptyExhaust();
+    var input: PilotInput = idlePilot();
+    input.throttle = 1f32;
+    input.stick = vec(1f64, 0f64, 0f64);
+    input.invert = true;
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, input, 16667u64));
+    expect(
+        !game.w.pilot && game.auto.slots[0usize].status == scriptOff && game.w.throttle == 0f32 && mag(
+            game.w.stick
+        ) == 0f64 && assist(read game.w) == 0i32,
+        "A wreck cannot accept pilot or guidance inputs"
+    );
+    requireSuccess(simulate(read jobs, mut game, 59i32));
+    report(
+        "Wreckage travel",
+        mag(sub(pos, game.w.bodies[1usize].pos)) as f32,
+        6i32
+    );
+    expect(
+        game.w.ticks == 61u64 && game.mission.ticks == 61u64 && mag(
+            sub(pos, game.w.bodies[1usize].pos)
+        ) > 1f64,
+        "Keep simulating after impact"
+    );
+    checkMovingWreck(read jobs, mut game);
+}
+fn checkMovingWreck(jobs: read Executor, game: mut Game) -> unit {
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    var part: Body = game.w.bodies[1usize];
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        game.w.crashed && !game.w.pilot && game.screen.kind == inPause,
+        "Load the wreck paused with guidance off"
+    );
+    sameCoast(read part, read game.w.bodies[1usize]);
+    dispatch(read jobs, mut game, press(actPause));
+    dispatch(read jobs, mut game, press(actFaster));
+    expect(
+        game.warp == 1i32 && !fastCoast(read game),
+        "Use physical warp while wreckage moves"
+    );
+    requireSuccess(simulate(read jobs, mut game, 240i32));
+    report("Debris interactions after five seconds", game.w.collision.count as f32, 0i32);
+    expect(
+        game.w.collision.count > 0u64 && game.w.collision.count < 300u64,
+        "Resolve returning debris without repeated contact at the same instant"
+    );
+    requireSuccess(simulate(read jobs, mut game, 3600i32));
+    expect(
+        canJump(read game.w) && fastCoast(read game),
+        "All fragments can sleep after the last roll"
+    );
+}
+fn checkWreckTraffic(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    launchTraffic(read jobs, mut game, 1f64);
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    enterPad(read jobs, mut game);
+    game.w.phase = flying;
+    game.w.bodies[0usize].pos.y = game.w.bodies[0usize].pos.y + 0.25f64;
+    game.w.bodies[0usize].vel = vec(0f64, -50f64, 0f64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.nb > 1i32 && storedFlight(read game.mission.others, 0usize).w.ticks == 1u64,
+        "Break up while another flight advances"
+    );
+    var pos: Vec = game.w.bodies[0usize].pos;
+    var id: u64 = game.mission.current.id;
+    dispatch(read jobs, mut game, press(actNextFlight));
+    var b: mut Body = mut game.w.bodies[0usize];
+    b.track.mode = localMotion;
+    b.pos = add(pos, vec(0f64, 9f64, 0f64));
+    b.vel = vec(0f64, -10f64, 0f64);
+    var step: usize = 0usize;
+    while step < 60usize && game.w.collision.count == 0u64 {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        step = step + 1usize;
+    }
+    var stored: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var wreck: read World = read stored.w;
+    expect(
+        wreck.crashed && wreck.ticks == game.w.ticks && game.w.collision.other == id && wreck.collision.other == game.mission.current.id,
+        "A moving wreck remains in the collision search after a change of focus"
+    );
+}
+fn checkCrashLanding(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 180i32));
+    dispatch(read jobs, mut game, press(actCut));
+    requireSuccess(simulate(read jobs, mut game, 3600i32));
+    expect(
+        game.w.crashed && game.w.nb == 3i32 && game.w.ticks == 3780u64 && near(
+            game.w.elapsed,
+            63f64,
+            1e-8f64
+        ),
+        "Continue to simulate a failed landing after a real launch"
+    );
+    var count: u64 = game.w.collision.count;
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 36000i32 && game.w.collision.count == count,
+        "Skip ten minutes after the wreck settles"
+    );
+    dispatch(read jobs, mut game, press(actRetry));
+    expect(
+        !game.w.crashed && game.w.nb == 1i32 && game.w.phase == padReady,
+        "Retry with the assembled rocket"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.phase == flying && game.w.throttle == 1f32,
+        "Restore control on the next launch"
+    );
+}

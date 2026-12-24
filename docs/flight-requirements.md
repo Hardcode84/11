@@ -50,7 +50,7 @@ Specify entry loads, buoyancy, drag, flotation, flooding and sinking. A craft ca
 ### A persistent world
 
 - **One mission clock.** Give every vehicle, celestial body, command and forecast a time on the same clock. A change of focus, map view, display rate or worker count must preserve event order.
-- **Independent missions.** Let the player launch a second vehicle while the first remains in flight. A crash ends only the affected mission. Keep other vehicles, moving debris, landed craft and structures available for later encounters.
+- **Independent missions.** Let the player launch a second vehicle while the first remains in flight. A crash disables control of the affected vehicle. Continue to simulate the wreck. Keep other vehicles, moving debris, landed craft and structures available for later encounters.
 - **Background activity.** A distant craft can run a program, burn fuel, enter an atmosphere or hit another craft. Before a time jump, check all affected missions. If the game cannot process an event at the requested rate, slow down and identify the cause.
 - **Save and resume.** Preserve identifiers, clock, part connections, damage, resource quantities, controller state, pending events, targets and plans. Resume a burn or a landing without repeating an action. Report missing part or script definitions before changing the saved mission.
 - **Debris policy.** Specify which objects the game retains and how the player can remove them. A change of camera distance cannot remove a hazard.

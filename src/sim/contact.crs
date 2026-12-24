@@ -101,6 +101,31 @@ fn contactSpeed(b: read Body, hit: read Contact) -> f64 {
         wedge(hit.arm, hit.axis)
     );
 }
+const hardStrike: f64 = 11f64;
+const fractureEnergyFraction: f64 = 0.04f64;
+fn fractureRate(b: read Body, v: read Twist) -> f64 {
+    var before: f64 = inner(b.vel, b.vel) + inner(
+        b.spin,
+        global(read b.inertia, b.spin)
+    ) / b.mass;
+    var after: f64 = inner(v.linear, v.linear) + inner(
+        v.angular,
+        global(read b.inertia, v.angular)
+    ) / b.mass;
+    return sqrt64(fractureEnergyFraction * greater64(0f64, before - after)) / b.hullRadius;
+}
+fn loseControl(w: mut World) -> unit {
+    w.crashed = true;
+    w.event = evCrashed;
+    w.pilot = false;
+    w.hold = 0i32;
+    w.invertSas = false;
+    w.command = zero();
+    w.stick = zero();
+    w.throttle = 0f32;
+    w.braking = false;
+    w.deployed = false;
+}
 fn touchdown(
     land: read Atlas,
     cache: mut FloorCache,
@@ -117,21 +142,25 @@ fn touchdown(
     if inner(dv, dv) + inner(dw, dw) == 0f64 {
         return false;
     }
-    if id == 0i32 {
+    var hard: bool = contactSpeed(read b, read hit) <= -hardStrike;
+    if id == 0i32 && !w.crashed {
         w.impact = hit.part;
-        if contactSpeed(read b, read hit) <= -11f64 {
-            w.crashed = true;
-            w.event = evCrashed;
+        if hard {
+            loseControl(mut w);
         }
     }
     impulseResiduals(mut w, id, dv, dw);
     subtractFeet(mut w, read patch, 0usize, patch.count);
+    var broken: bool = mountReactions(mut w, id, true);
     var body: mut Body = mut w.bodies[id as usize];
+    if broken && hard {
+        body.fractureRate = fractureRate(read body, read v);
+    }
     body.vel = global(read body.pose, v.linear);
     body.spin = v.angular;
     body.quiet = 0f64;
     body.support = 0f64;
-    return mountReactions(mut w, id, true);
+    return broken;
 }
 fn wakeBody(b: mut Body) -> unit {
     b.quiet = 0f64;
@@ -185,7 +214,7 @@ fn settleBody(w: mut World, id: i32, hit: read Contact, supportingLeg: i32, t: f
         body.grounded = true;
         body.vel = zero();
         body.spin = zero();
-        if id == 0i32 {
+        if id == 0i32 && !w.crashed {
             w.deployed = false;
             w.event = evLanded;
             w.impact = hit.part;
