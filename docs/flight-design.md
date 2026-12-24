@@ -673,7 +673,7 @@ For the 6 km/s crossing, require both booster mounts to break within one tick. R
 
 ### Ground contact and relaunch
 
-Check each part against the [terrain of Lyra](terrain.md#vehicle-contact). Use a plane for the level pad and a local tangent plane for open water. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. End the mission for a rigid strike on the main vehicle at 11 m/s or more along the normal.
+Check each part against the [terrain of Lyra](terrain.md#vehicle-contact) and the [launch site structures](terrain.md#launch-site). Use a plane for the level pad and a local tangent plane for open water. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. End the mission for a rigid strike on the main vehicle at 11 m/s or more along the normal.
 
 Use four directions in the local horizontal plane to select the outer [support points](../src/sim/support.crs) of each rigid part. Include the deepest contact if all four points have a larger gap. Use the normal at each point. Solve the normal reaction and the two components of friction in the tangent plane. Apply the impulse at each point to the part that touches the surface. Sum the impulses before the check of the mount limits. For a sustained load, divide the support impulse by the active physics interval. Include the force and its moment in the continuous load calculation.
 
@@ -696,7 +696,7 @@ Allow up to 32 passes after a match. Allow up to 64 passes for new support, conn
 
 For slow support, remove 30% of the overlap in one tick. For part of a tick, multiply the depth by `0.7^(60 Δt)`, with `Δt` in seconds. Remove any depth above the temporary limit immediately. Move the body along the contact normal. Keep velocity and spin unchanged during this correction. Use the physical impulses and support forces to check the mount loads. For a new impact, remove the full overlap and use the incoming velocity.
 
-Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. When a tilted rim turns about the surface normal, limit the travel due to this rotation to 10 mm per step. Allow 40 mm if the lowest point is on a cylindrical rim and all these conditions apply.
+Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh and near launch site structures, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. When a tilted rim turns about the surface normal, limit the travel due to this rotation to 10 mm per step. Allow 40 mm if the lowest point is on a cylindrical rim and all these conditions apply.
 
 - The absolute cosine of the angle between the vehicle axis and the ground normal is less than 0.99.
 - The gap is at most 0.5 mm. The speed at the contact point is at most 0.3 m/s.

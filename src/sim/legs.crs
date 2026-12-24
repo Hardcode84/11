@@ -84,7 +84,16 @@ fn advanceLegs(w: mut World, ticks: u32) -> unit {
     while i < w.n as usize {
         var p: mut Part = mut w.parts[i];
         if legState(read p) != p.gear {
+            var previous: u32 = p.travel;
             moveLeg(mut p, ticks);
+            if !legPathClear(
+                read w.bodies[p.body as usize],
+                read p,
+                previous,
+                p.travel
+            ) {
+                failLeg(mut p, mut w.event);
+            }
             w.bodies[p.body as usize].quiet = 0f64;
             if p.body == 0i32 && legState(read p) == p.gear {
                 if w.event == evLegsExtending {
@@ -160,11 +169,18 @@ fn gearClear(land: read Atlas, w: read World, extend: bool) -> bool {
     while i < w.n as usize {
         var p: read Part = read w.parts[i];
         if p.body == 0i32 && p.mesh == legMesh && p.gear != gearFailed {
+            var target: u32 = 0u32;
             var end: Vec = legEnd(read p);
             if extend {
-                end = legAt(read p, legTravelTicks);
+                target = legTravelTicks;
+                end = legAt(read p, target);
             }
-            if footSurface(read land, read b, end).height <= supportSkin || p.legLoad > 0f64 {
+            if footSurface(read land, read b, end).height <= supportSkin || p.legLoad > 0f64 || !legPathClear(
+                read b,
+                read p,
+                p.travel,
+                target
+            ) {
                 return false;
             }
         }
@@ -180,7 +196,7 @@ fn springFoot(
     index: usize
 ) -> unit {
     var dt: f64 = patch.interval;
-    var surface: SurfacePlane = footSurface(read land, read b, shoePosition(read p));
+    var surface: SurfacePlane = suspensionSurface(read land, read b, read p, p.compression);
     var axis: Vec = local(read b.pose, surface.up);
     var gap: f64 = surface.height - p.compression * axis.y;
     if gap > supportSkin || axis.y <= 0f64 {
@@ -213,7 +229,13 @@ fn failLeg(p: mut Part, event: mut u32) -> unit {
         event = evLegBroke;
     }
 }
-fn compressionAt(land: read Atlas, b: read Body, end: Vec, stroke: f64, estimate: f64) -> f64 {
+fn compressionAt(
+    land: read Atlas,
+    b: read Body,
+    p: read Part,
+    stroke: f64,
+    estimate: f64
+) -> f64 {
     if padRegion(read b, 0f64) {
         return estimate;
     }
@@ -221,9 +243,7 @@ fn compressionAt(land: read Atlas, b: read Body, end: Vec, stroke: f64, estimate
     var high: f64 = stroke;
     var offset: f64 = lesser64(stroke, estimate);
     while high - low > 1e-8f64 {
-        var shoe: Vec = end;
-        shoe.y = shoe.y + offset;
-        var gap: f64 = footSurface(read land, read b, shoe).height;
+        var gap: f64 = suspensionSurface(read land, read b, read p, offset).height;
         if absolute(gap) < 1e-9f64 {
             return offset;
         }
@@ -251,7 +271,7 @@ fn updateSuspension(land: read Atlas, w: mut World, id: i32) -> i32 {
     while i < w.n as usize {
         var p: mut Part = mut w.parts[i];
         if p.body == id && p.travel > 0u32 {
-            var surface: SurfacePlane = footSurface(read land, read b, legEnd(read p));
+            var surface: SurfacePlane = suspensionSurface(read land, read b, read p, 0f64);
             var gap: f64 = surface.height;
             var axis: Vec = local(read b.pose, surface.up);
             p.compression = 0f64;
@@ -259,13 +279,13 @@ fn updateSuspension(land: read Atlas, w: mut World, id: i32) -> i32 {
                 p.compression = compressionAt(
                     read land,
                     read b,
-                    legEnd(read p),
+                    read p,
                     p.leg.strokeM * legProgress(p.travel),
                     -gap / axis.y
                 );
             }
             if p.compression > p.leg.strokeM * legProgress(p.travel) || (
-                gap < 0f64 && axis.y <= 0f64
+                axis.y <= 0f64 && sideStrike(read b, read p, axis, gap)
             ) {
                 failLeg(mut p, mut w.event);
             } else if gap <= supportSkin && p.legLoad > high {

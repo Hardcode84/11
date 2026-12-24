@@ -1,0 +1,145 @@
+fn shoeFace(b: read Body, q: mut GroundTrace, f: read TerrainFace) -> unit {
+    var end: Vec = q.start.center;
+    var gap: f64 = inner(sub(end, f.a), f.up);
+    var axis: Vec = local(read b.pose, f.up);
+    if gap > supportSkin || gap >= q.closest.gap as f64 {
+        return;
+    }
+    if axis.y > 0f64 {
+        if inner(sub(q.finish.center, f.a), f.up) < -supportSkin {
+            return;
+        }
+        end = sub(end, mul(b.pose.y, gap / axis.y));
+    } else if gap < -supportSkin {
+        return;
+    }
+    if shoeGap(read f, end).meters <= supportSkin {
+        q.closest.axis = axis;
+        q.closest.gap = gap as f32;
+    }
+}
+fn suspensionSurface(land: read Atlas, b: read Body, p: read Part, compression: f64) -> SurfacePlane {
+    var end: Vec = legEnd(read p);
+    end.y = end.y + compression;
+    var floor: SurfacePlane = footSurface(read land, read b, end);
+    if !nearSite(read b, 0f64) {
+        return floor;
+    }
+    var q: GroundTrace = terrainTrace(read p, read b, 0usize, 0f64, true);
+    var stroke: f64 = p.leg.strokeM * legProgress(p.travel);
+    var rise: Vec = mul(b.pose.y, stroke);
+    q.finish.center = add(q.start.center, rise);
+    q.site = add(q.site, mul(rise, 0.5f64));
+    q.span = add(
+        q.span,
+        vec(
+            absolute(rise.x) * 0.5f64,
+            absolute(rise.y) * 0.5f64,
+            absolute(rise.z) * 0.5f64
+        )
+    );
+    scanSite(read b, mut q);
+    var gap: f64 = q.closest.gap as f64 + compression * q.closest.axis.y;
+    if gap < floor.height {
+        return make SurfacePlane {
+            up: global(read b.pose, q.closest.axis),
+            height: gap
+        };
+    }
+    return floor;
+}
+fn sideStrike(b: read Body, p: read Part, axis: Vec, gap: f64) -> bool {
+    if gap < 0f64 {
+        return true;
+    }
+    var at: Vec = sub(legEnd(read p), b.center);
+    var velocity: Vec = add(local(read b.pose, b.vel), wedge(b.spin, at));
+    return gap <= contactSkin && inner(add(velocity, legSpeed(read p)), axis) < -1e-6f64;
+}
+record TravelSpan {
+    start: f64;
+    finish: f64;
+}
+fn clipTravel(span: mut TravelSpan, start: Vec, delta: Vec, n: Vec, width: f64) -> unit {
+    var p: f64 = inner(start, n);
+    var v: f64 = inner(delta, n);
+    var edge: f64 = width + supportSkin;
+    if v == 0f64 {
+        if absolute(p) > edge {
+            span.finish = -1f64;
+        }
+        return;
+    }
+    var a: f64 = (-edge - p) / v;
+    var b: f64 = (edge - p) / v;
+    span.start = greater64(span.start, lesser64(a, b));
+    span.finish = lesser64(span.finish, greater64(a, b));
+}
+fn crossesPanel(a: Vec, delta: Vec, face: SitePanel) -> bool {
+    var start: Vec = sub(sub(a, face.a), mul(add(face.u, face.v), 0.5f64));
+    var span: TravelSpan = make TravelSpan {
+        start: 0f64,
+        finish: 1f64
+    };
+    clipTravel(mut span, start, delta, face.up, 0f64);
+    if span.start > span.finish {
+        return false;
+    }
+    var u: Vec = normal(wedge(face.up, face.v));
+    var v: Vec = normal(wedge(face.up, face.u));
+    clipTravel(mut span, start, delta, u, absolute(inner(u, face.u)) * 0.5f64);
+    clipTravel(mut span, start, delta, v, absolute(inner(v, face.v)) * 0.5f64);
+    return span.start <= span.finish;
+}
+fn crossesSite(a: Vec, b: Vec) -> bool {
+    var delta: Vec = sub(b, a);
+    var p: Vec = mul(add(a, b), 0.5f64);
+    var r: Vec = vec(
+        absolute(delta.x) * 0.5f64 + supportSkin,
+        absolute(delta.y) * 0.5f64 + supportSkin,
+        absolute(delta.z) * 0.5f64 + supportSkin
+    );
+    var i: i32 = siteStart(p, r);
+    var end: i32 = siteLimit(p, r);
+    while i < end {
+        var piece: SiteBox = sitePiece(i);
+        if overlapsSite(p, r, piece.low, add(piece.low, piece.size)) {
+            var j: i32 = 0i32;
+            while j < panelCount(read piece) {
+                if crossesPanel(a, delta, sitePanel(read piece, j)) {
+                    return true;
+                }
+                j = j + 1i32;
+            }
+        }
+        i = i + 1i32;
+    }
+    return false;
+}
+fn legPathClear(b: read Body, p: read Part, start: u32, finish: u32) -> bool {
+    if !nearSite(read b, 0f64) {
+        return true;
+    }
+    if start > finish {
+        var tmp: u32 = start;
+        start = finish;
+        finish = tmp;
+    }
+    var origin: Vec = padLocal(b.pos);
+    var a: Vec = add(
+        origin,
+        global(read b.pose, sub(legAt(read p, start), b.center))
+    );
+    while start < finish {
+        start = start + 1u32;
+        var end: Vec = add(
+            origin,
+            global(read b.pose, sub(legAt(read p, start), b.center))
+        );
+        if crossesSite(a, end) {
+            return false;
+        }
+        a = end;
+    }
+    return true;
+}

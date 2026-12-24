@@ -1,0 +1,230 @@
+fn checkSite(jobs: read Executor) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var start: f64 = game.w.elapsed;
+    game.w.bodies[0usize].pose = identity();
+    game.w.bodies[0usize].spin = zero();
+    game.w.bodies[0usize].pos = vec(-3f64, worldRadius + 8f64, -2f64);
+    game.w.bodies[0usize].vel = vec(-900f64, 0f64, 0f64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.impact >= 0i32 && game.w.elapsed > start && game.w.elapsed < start + 1f64 / tickRate as f64,
+        "Hit the tower between two clear tick endpoints"
+    );
+    expect(
+        game.w.failed >= 0i32 && game.w.nb > 1i32 && game.w.parts[game.w.failed as usize].failure.impact && game.w.failureTime == game.w.elapsed,
+        "Break a mount at the first tower strike"
+    );
+    checkBeacon(read jobs);
+    checkSiteMiss(read jobs);
+    checkBarrier(read jobs);
+    checkRoof(read jobs);
+    checkRoofLegs(read jobs);
+    checkSlidingStrike(read jobs);
+    checkCloseStrike(read jobs);
+    checkSiteDebris(read jobs);
+    checkShoeStrike(read jobs);
+    checkGearClearance(read jobs);
+    checkPadClearance(read jobs);
+}
+fn siteApproach(jobs: read Executor, x: f64, bottom: f64, z: f64, velocity: Vec) -> Game {
+    var game: Game = surfaceVehicle(read jobs);
+    var b: mut Body = mut game.w.bodies[0usize];
+    b.pose = identity();
+    b.spin = zero();
+    b.pos = vec(x, worldRadius + bottom + b.center.y - game.w.bottom as f64, z);
+    b.vel = velocity;
+    return move game;
+}
+fn checkBeacon(jobs: read Executor) -> unit {
+    var game: Game = siteApproach(
+        read jobs,
+        -3f64,
+        20f64,
+        -2f64,
+        vec(-900f64, 0f64, 0f64)
+    );
+    var engineId: i32 = game.w.engine;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.impact == engineId,
+        "Clip only the beacon above the tower"
+    );
+}
+fn checkBarrier(jobs: read Executor) -> unit {
+    var game: Game = siteApproach(
+        read jobs,
+        6f64,
+        0.5f64,
+        1.65f64,
+        vec(900f64, 0f64, 0f64)
+    );
+    var engineId: i32 = game.w.engine;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.impact == engineId,
+        "Catch the upper strip on a low barrier"
+    );
+}
+fn checkSiteMiss(jobs: read Executor) -> unit {
+    var game: Game = siteApproach(
+        read jobs,
+        -3f64,
+        18f64,
+        -0.6f64,
+        vec(-900f64, 0f64, 0f64)
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        !game.w.crashed && game.w.bodies[0usize].pos.x < -12f64,
+        "Pass beside the mast inside the tower bounds"
+    );
+}
+fn checkRoof(jobs: read Executor) -> unit {
+    var game: Game = siteApproach(
+        read jobs,
+        30f64,
+        5.08f64,
+        -40f64,
+        vec(0f64, -1f64, 0f64)
+    );
+    requireSuccess(simulate(read jobs, mut game, 180i32));
+    var rest: Body = game.w.bodies[0usize];
+    expect(
+        rest.grounded && near(
+            rest.pos.y - worldRadius - rest.center.y + game.w.bottom as f64,
+            5f64,
+            0.001f64
+        ),
+        "Settle on the roof five metres above the pad"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 36000i32,
+        "Skip ticks on the roof"
+    );
+    sameCoast(read rest, read game.w.bodies[0usize]);
+}
+fn checkRoofLegs(jobs: read Executor) -> unit {
+    var game: Game = legVehicle(read jobs);
+    var b: mut Body = mut game.w.bodies[0usize];
+    b.pose = identity();
+    b.spin = zero();
+    b.pos = vec(
+        30f64,
+        worldRadius + 5.08f64 + b.center.y - legEnd(read game.w.parts[4usize]).y,
+        -40f64
+    );
+    b.vel = vec(0f64, -2f64, 0f64);
+    requireSuccess(simulate(read jobs, mut game, 360i32));
+    var rest: Body = game.w.bodies[0usize];
+    expect(
+        rest.grounded && game.w.impact >= 4i32 && near(
+            rest.pos.y - worldRadius - rest.center.y + shoePosition(
+                read game.w.parts[4usize]
+            ).y,
+            5f64,
+            0.001f64
+        ),
+        "Settle on extended legs on a hangar roof"
+    );
+    checkLegWeight(read game, read rest);
+}
+fn checkPadClearance(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    var i: i32 = 0i32;
+    while i < 3i32 {
+        quickAdd(mut game, sideCoupler);
+        quickAdd(mut game, tank);
+        i = i + 1i32;
+    }
+    expect(
+        game.w.n == 15i32 && game.w.fit.ok && !game.launch.ok,
+        "Keep a wide assembly editable when a side tank intersects the tower"
+    );
+    enterPad(read jobs, mut game);
+    expect(game.mode == inAssembly, "Block launch through the tower");
+    game.plan.mounts[3usize].slot = mountSlots / 4i32;
+    rebuild(mut game);
+    expect(game.launch.ok, "Clear the tower by rotating the same pair of branches");
+}
+fn checkSlidingStrike(jobs: read Executor) -> unit {
+    var game: Game = siteApproach(
+        read jobs,
+        6f64,
+        -0.0001f64,
+        1.65f64,
+        vec(900f64, 0f64, 0f64)
+    );
+    var engineId: i32 = game.w.engine;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.impact == engineId,
+        "A pad support must not hide a high speed barrier strike"
+    );
+}
+fn checkSiteDebris(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    releaseMotor(mut game.w);
+    game.w.bodies[0usize].pos.y = game.w.bodies[0usize].pos.y + 100f64;
+    game.w.bodies[1usize].pos = vec(-3f64, worldRadius + 8f64, -2f64);
+    game.w.bodies[1usize].vel = vec(-900f64, 0f64, 0f64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var motorBody: Body = game.w.bodies[1usize];
+    expect(
+        !game.w.crashed && motorBody.vel.x > 0f64 && motorBody.pos.x > -6.5f64,
+        "Rebound a detached motor from the tower and keep the main vehicle in flight"
+    );
+}
+fn checkShoeStrike(jobs: read Executor) -> unit {
+    var game: Game = legVehicle(read jobs);
+    var b: mut Body = mut game.w.bodies[0usize];
+    b.pose = identity();
+    b.spin = zero();
+    var arm: Vec = sub(legEnd(read game.w.parts[4usize]), b.center);
+    b.pos = vec(25.7f64 - arm.x, worldRadius + 2f64 - arm.y, -40f64);
+    b.vel = vec(40f64, 0f64, 0f64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        !game.w.crashed && game.w.parts[4usize].gear == gearFailed && game.w.parts[6usize].gear == gearDown,
+        "Break only the extended foot that hits the hangar wall"
+    );
+}
+fn checkCloseStrike(jobs: read Executor) -> unit {
+    var game: Game = siteApproach(
+        read jobs,
+        6f64,
+        -0.0001f64,
+        1.65f64,
+        vec(20f64, 0f64, 0f64)
+    );
+    var engineId: i32 = game.w.engine;
+    var start: f64 = game.w.elapsed;
+    game.w.bodies[0usize].pos.x = 11f64 - game.w.parts[engineId as usize].width - 0.0003f64;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.impact == engineId && near(
+            game.w.elapsed - start,
+            0.000015f64,
+            0.0000001f64
+        ),
+        "Resolve a fast side strike inside the support distance at the time of contact"
+    );
+}
+fn checkGearClearance(jobs: read Executor) -> unit {
+    var game: Game = startLegTravel(read jobs);
+    dispatch(read jobs, mut game, press(actLegs));
+    expect(legStatus(read game.w) == gearUp, "Stow the legs before deployment by a hangar");
+    var b: mut Body = mut game.w.bodies[0usize];
+    b.pose = identity();
+    b.spin = zero();
+    b.vel = zero();
+    var arm: Vec = sub(legEnd(read game.w.parts[4usize]), b.center);
+    b.pos = vec(25.5f64 - arm.x, worldRadius + 4f64 - arm.y, -40f64);
+    dispatch(read jobs, mut game, press(actLegs));
+    expect(
+        game.w.event == evLegBlocked && legStatus(read game.w) == gearUp,
+        "Block deployment when the foot would travel through the hangar wall"
+    );
+}

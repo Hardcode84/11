@@ -55,11 +55,23 @@ For a body in free flight, project the motion of the centre of each part onto th
 
 Bodies that support each other move as a group. Use the shortest step in the group. Advance the groups in time order. If a collision occurs between groups, advance both groups to the time of impact. Keep the forces, support loads and sweep results for each group that waits. Discard them when that group moves. If two parts already touch and approach faster than 0.3 m/s, check for collisions at the current time before further terrain sweeps. After impact, keep the results for waiting groups whose steps started earlier. Clear all pending local results after a structural failure.
 
-The [ground solver](flight-design.md#ground-contact-and-relaunch) uses the normal at each contact. Each landing leg has its own point of support. The solver measures leg compression along the vehicle axis. The launch tower, road and buildings are scenery.
+The [ground solver](flight-design.md#ground-contact-and-relaunch) uses the normal at each contact. Each landing leg has its own point of support. The solver measures leg compression along the vehicle axis.
+
+### Launch site
+
+The renderer and the [contact solver](../src/sim/site_contact.crs) use the same [panels](../src/sim/site.crs). These panels form the tower, braces, decks, mast, beacon, barriers and hangars. The structures stay fixed during an impact. The road, pad and painted marks use the ground plane.
+
+Before launch, check each part against the structures. If a part touches a structure, keep the vehicle in assembly. Change the mount position or the vehicle dimensions to get clearance.
+
+During flight, check the swept volume of each part and the path of each extended foot. Include detached parts. Check both sides of each brace. Keep the openings between panels clear. Use the first contact time for the ground or a structure. A part can have support from the ground and a structure at the same time. If the vehicle slides into a wall, use the approach speed at the wall to calculate impact damage.
+
+For a roof landing, include rim points within 0.5 mm of the panel. Keep up to four outer points and one point of deepest contact for each part on the structure. Use a separate set of points for the ground. Check each landing foot along its suspension travel. Before the legs move, check the path of each foot at the current vehicle position. If a panel blocks the path, reject the command. During leg travel, check each step again as the vehicle moves.
 
 ## Verification
 
 Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket moves 13 m in one tick. Both ends of the step are clear of a ridge. Check that the engine rim hits the uphill slope before the tick ends. Repeat with the vehicle at the point of impact. Then start at the far end of the step. Reverse the velocity and add a sideways speed of 25 m/s and a roll rate of 2.87 rad/s. Check that the engine rim hits the other side of the ridge at 5.331 ms with a normal approach speed of 349.86 m/s. For a landing on a slope, check the load and position of each foot. Advance ten minutes and check that the vehicle stays at rest.
+
+The [launch site tests](../tests/game/site.crs) move a rocket through the tower at 900 m/s. Check that the first impact breaks a mount before the end of the tick. Check a strike on the beacon and a pass beside the mast. Slide the rocket into a barrier. Start 0.3 mm from the barrier at 20 m/s. Check that the impact occurs after 15 microseconds. Check that a detached motor rebounds from the tower. Hit a hangar wall with one extended foot. Check that the other legs stay down. Land on the hangar roof with the engine and then with four legs. Check that the vehicle stays at rest and that the load on each leg is equal.
 
 The sliding test starts an empty motor at its recorded position and speed at tick 28,918. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
 
