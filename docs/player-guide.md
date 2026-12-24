@@ -39,6 +39,8 @@ To select a specific device, run these commands from a terminal in your desktop 
 
 For the binary package, use `./apsides` in place of `./build/apsides`.
 
+The list includes only devices that can show the game on the current display. On a Wayland desktop, the game tries native Wayland before X11. If the list shows only `llvmpipe`, check for an X11 override in `SDL_VIDEO_DRIVER` or `SDL_VIDEODRIVER`. XWayland without DRI3 can prevent access to hardware GPUs.
+
 ### Display
 
 Resize the window or press **F11** to switch to full screen. The scene fills the display area. The controls stay at the edges of the window. A wider window shows more of the scene on each side. A taller window shows more above and below the vehicle.
