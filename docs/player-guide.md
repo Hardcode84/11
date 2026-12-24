@@ -203,7 +203,15 @@ Press **/** to select 1×. If the vehicle is upright and the engine still has fu
 
 ## Assemble a vehicle
 
-Start at the crew pod. Add a tank and an engine for each liquid section. Put a separator between sections. Attach a parachute to the pod for recovery. The bay accepts 16 rows and 48 physical parts.
+Start at the crew pod. The bay accepts 16 rows and 48 physical parts.
+You can put a separator below the pod or below an unpowered payload.
+Each liquid engine needs a fuel source in its own section.
+
+To build a recoverable capsule, press **C**, **5**, **1**, **3**, **8**.
+This installs a separator, a tank, an engine and a parachute. To insert
+a separator above a tank already attached to the pod, select **Separator**
+and click the pod. At separation, the tank and engine leave with the
+separator. The parachute stays with the pod.
 
 To install four boosters, do these steps.
 
