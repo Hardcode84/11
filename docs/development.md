@@ -92,6 +92,10 @@ The host acquires a swapchain image. A task records changes to the [terrain buff
 4. Draw the exhaust from back to front. Test the particle depth and keep the depth buffer unchanged.
 5. Draw the interface and orbit paths. The CPU builds this geometry each frame. The fragment shader calculates glyph coverage for each pixel.
 
+The [flight camera](../src/ui/flight.crs) sets one near plane for terrain, meshes and exhaust. Its distance from the camera is at most 40% of the distance to the target. Near the ground, the camera limits the distance to the farthest corner of this plane to half the clearance above the local surface. The [camera tests](../tests/game/camera.crs) check all four corners at the launch site and on a ridge.
+
+The terrain shader uses metres for the near distance. The mesh shader and exhaust use the ratio of this distance to the target distance. For a flight mesh, the second lens component contains the negative ratio. A zero value selects the assembly view. A positive value sets the depth of a part in the catalog.
+
 The host requests presentation and prepares the next frame. Two frame slots alternate. Each slot has a mapped buffer, command pool, command buffer, acquisition semaphore and fence. Before the upload tasks reuse a slot, the host waits for that slot's fence. It then signals a Crust external event. The tasks write to separate ranges in the buffer. Each swapchain image has its own depth buffer and presentation semaphore.
 
 ## Resource ownership
