@@ -1,0 +1,94 @@
+// The mean velocity over the support interval gives the work of a constant contact force.
+fn supportShapes(w: mut World, id: i32, t: f64, shape: mut Shapes) -> unit {
+    var b: read Body = read w.bodies[id as usize];
+    var accel: Vec = mul(b.force, 1f64 / b.mass);
+    var alpha: Vec = angularAccel(read b);
+    var spin: Vec = b.spin;
+    residuals(mut w, id, accel, alpha, spin);
+    sumReactions(mut w, id, false, false);
+    var modes: Bending = restingModes();
+    var rigid: Trial = trialShapes(read w, id, mut modes, mut shape, false);
+    var m: ModalMass = projectShapes(read w, id, mut shape, rigid);
+    var initial: Vec = modes.angle;
+    var body: read Body = read w.bodies[id as usize];
+    var response: BendResponse = solveBending(
+        m,
+        1f64 / body.compliance,
+        mut modes,
+        t,
+        false
+    );
+    var mean: Vec = mul(sub(modes.angle, initial), 1f64 / t);
+    var u: Vec = mul(response.axis, sqrt64(response.first * body.compliance) / t);
+    var v: Vec = mul(
+        vec(-response.axis.z, 0f64, response.axis.x),
+        sqrt64(response.second * body.compliance) / t
+    );
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = read w.parts[i];
+        if p.body == id {
+            var offset: Vec = sub(body.center, p.pos);
+            var a: Trial = shape.parts[i];
+            shape.parts[i] = make Trial {
+                steady: atOffset(fromModes(read a, mean), offset),
+                x: atOffset(fromModes(read a, u), offset),
+                z: atOffset(fromModes(read a, v), offset)
+            };
+        }
+        i = i + 1usize;
+    }
+}
+fn contactProjection(a: read Trial, push: Vec, moment: Vec) -> Vec {
+    return vec(
+        inner(a.x.shift, push) + inner(a.x.turn, moment),
+        0f64,
+        inner(a.z.shift, push) + inner(a.z.turn, moment)
+    );
+}
+fn bendMass(a: read Trial, arm: Vec, n: Vec) -> f64 {
+    var q: Vec = contactProjection(read a, n, wedge(arm, n));
+    return inner(q, q);
+}
+fn bendVelocity(a: read Trial, v: read Twist, arm: Vec) -> Vec {
+    return atOffset(sumMotion(a.steady, fromModes(read a, v.modal)), arm).shift;
+}
+fn footVelocity(v: read Twist, a: read Trial, arm: Vec) -> Vec {
+    var u: Vec = atFoot(read v, arm);
+    if v.flexible {
+        u = add(u, bendVelocity(read a, read v, arm));
+    }
+    return u;
+}
+fn gripMass(b: read Body, v: read Twist, a: read Trial, arm: Vec, n: Vec) -> f64 {
+    var m: f64 = pointMass(read b, arm, n);
+    if v.flexible {
+        return m / (1f64 + m * bendMass(read a, arm, n));
+    }
+    return m;
+}
+fn pushFoot(v: mut Twist, b: read Body, a: read Trial, arm: Vec, j: Vec) -> unit {
+    applyPush(mut v, read b, arm, j);
+    if v.flexible {
+        v.modal = add(v.modal, contactProjection(read a, j, wedge(arm, j)));
+    }
+}
+fn supportFeet(w: mut World, g: mut ContactGroup, id: usize, t: f64) -> unit {
+    supportShapes(mut w, id as i32, t, mut g.feet.shape);
+    g.motion[id].flexible = true;
+    var j: usize = g.start[id];
+    while j < g.feet.count {
+        var f: mut Footprint = mut g.feet.points[j];
+        var scale: f64 = 1f64 / (
+            1f64 + f.normalMass * bendMass(
+                read g.feet.shape.parts[f.part],
+                f.arm,
+                f.axis
+            )
+        );
+        f.normalMass = f.normalMass * scale;
+        f.biasImpulse = f.biasImpulse * scale;
+        f.softness = f.softness * scale;
+        j = j + 1usize;
+    }
+}

@@ -1,5 +1,6 @@
 const restDepth: f64 = 0.002f64;
 const overlapDecayPerTick: f64 = 0.35667494393873245f64;
+const bounceSpeed: f64 = 1f64;
 const impactSpeed: f64 = 0.3f64;
 const supportSkin: f64 = 0.0005f64;
 const rollingArm: f64 = 0.02f64;
@@ -25,8 +26,11 @@ record SurfacePatch {
 
     tires: [Tire; 48];
     points: [Footprint; 528];
+    shape: Shapes;
 }
 record Twist {
+    flexible: bool;
+    modal: Vec;
     linear: Vec;
     angular: Vec;
 }
@@ -49,7 +53,7 @@ fn addFoot(patch: mut SurfacePatch, b: read Body, part: usize, arm: Vec) -> unit
     var target: f64 = 0f64;
     if gap > supportSkin {
         target = -gap / patch.interval;
-    } else if vn < -1f64 {
+    } else if vn < -bounceSpeed {
         target = -0.12f64 * vn;
     }
     var effective: f64 = pointMass(read b, arm, patch.axis);
@@ -138,6 +142,9 @@ fn partFeet(patch: mut SurfacePatch, b: read Body, p: read Part, index: usize) -
         base = end;
     }
     var first: usize = patch.count;
+    if patch.height + inner(base, patch.axis) + inner(rim, patch.axis) <= supportSkin {
+        rim = mul(flexAxis(read p, vec(1f64, 0f64, 0f64)), p.width);
+    }
     var across: Vec = wedge(rim, up);
     addFoot(mut patch, read b, index, sub(base, rim));
     addFoot(mut patch, read b, index, add(base, rim));
@@ -198,7 +205,7 @@ fn collectFeet(
             if patch.interval > 0f64 && w.parts[i].travel > 0u32 {
                 springFoot(read land, mut patch, read b, read w.parts[i], i);
             }
-            if b.vibrating {
+            if b.vibrating && patch.interval == 0f64 {
                 while first < patch.count {
                     var foot: mut Footprint = mut patch.points[first];
                     var v: Vec = surfaceVibration(read w.parts[i], read b, foot.arm);
@@ -215,45 +222,83 @@ fn applyPush(v: mut Twist, b: read Body, arm: Vec, j: Vec) -> unit {
     v.linear = add(v.linear, mul(j, 1f64 / b.mass));
     v.angular = add(v.angular, global(read b.inv, wedge(arm, j)));
 }
-fn groundGrip(b: read Body, foot: read Footprint, slip: Vec) -> Vec {
+fn groundGrip(
+    b: read Body,
+    v: read Twist,
+    a: read Trial,
+    foot: read Footprint,
+    slip: Vec
+) -> Vec {
     var next: Vec = foot.grip;
     if inner(slip, slip) > 1e-24f64 {
-        next = sub(next, mul(slip, pointMass(read b, foot.arm, normal(slip))));
+        next = sub(
+            next,
+            mul(slip, gripMass(read b, read v, read a, foot.arm, normal(slip)))
+        );
     }
     if inner(next, next) > sq(standingGrip * foot.pressure) {
         next = mul(normal(next), slidingGrip * foot.pressure);
     }
     return next;
 }
-fn solveFoot(v: mut Twist, b: read Body, n: Vec, foot: mut Footprint, tire: read Tire) -> f64 {
-    var vn: f64 = inner(atFoot(read v, foot.arm), n);
+fn solveFoot(
+    v: mut Twist,
+    b: read Body,
+    n: Vec,
+    a: read Trial,
+    foot: mut Footprint,
+    tire: read Tire
+) -> f64 {
+    var vn: f64 = inner(footVelocity(read v, read a, foot.arm), n);
     var change: f64 = foot.biasImpulse - foot.softness * foot.pressure - vn * foot.normalMass;
     if change < -foot.pressure {
         change = -foot.pressure;
     }
     foot.pressure = foot.pressure + change;
-    applyPush(mut v, read b, foot.arm, mul(n, change));
-    var u: Vec = add(atFoot(read v, foot.arm), foot.drive);
+    pushFoot(mut v, read b, read a, foot.arm, mul(n, change));
+    var u: Vec = add(footVelocity(read v, read a, foot.arm), foot.drive);
     if foot.softness > 0f64 && tire.mass > 0f64 {
-        return sq(change) + tireImpulse(mut v, read b, mut foot, read tire, u);
+        return sq(change) + tireImpulse(mut v, read b, read a, mut foot, read tire, u);
     }
-    var grip: Vec = groundGrip(read b, read foot, sub(u, mul(n, inner(u, n))));
+    var grip: Vec = groundGrip(
+        read b,
+        read v,
+        read a,
+        read foot,
+        sub(u, mul(n, inner(u, n)))
+    );
     var delta: Vec = sub(grip, foot.grip);
     foot.grip = grip;
-    applyPush(mut v, read b, foot.arm, delta);
-    var roll: Vec = resistRoll(read b, read foot, v.angular);
+    pushFoot(mut v, read b, read a, foot.arm, delta);
+    var spin: Vec = v.angular;
+    if v.flexible {
+        spin = add(spin, add(a.steady.turn, fromModes(read a, v.modal).turn));
+    }
+    var roll: Vec = resistRoll(read b, read foot, spin, read v, read a);
     var resistance: Vec = sub(roll, foot.roll);
     foot.roll = roll;
     v.angular = add(v.angular, global(read b.inv, resistance));
+    if v.flexible {
+        v.modal = add(v.modal, contactProjection(read a, zero(), resistance));
+    }
     return sq(change) + inner(delta, delta) + inner(resistance, resistance);
 }
-fn resistRoll(b: read Body, foot: read Footprint, spin: Vec) -> Vec {
+fn resistRoll(
+    b: read Body,
+    foot: read Footprint,
+    spin: Vec,
+    v: read Twist,
+    a: read Trial
+) -> Vec {
     var tangent: Vec = sub(spin, mul(foot.axis, inner(foot.axis, spin)));
     var twist: f64 = inner(foot.axis, foot.roll);
     var roll: Vec = sub(foot.roll, mul(foot.axis, twist));
     if inner(tangent, tangent) > 1e-24f64 {
         var axis: Vec = normal(tangent);
         var invMoment: f64 = inner(axis, global(read b.inv, axis));
+        if v.flexible {
+            invMoment = invMoment + sq(inner(axis, a.x.turn)) + sq(inner(axis, a.z.turn));
+        }
         roll = sub(roll, mul(tangent, 1f64 / invMoment));
     }
     var limit: f64 = foot.pressure * rollingArm;
@@ -264,6 +309,11 @@ fn resistRoll(b: read Body, foot: read Footprint, spin: Vec) -> Vec {
         return roll;
     }
     var invTwist: f64 = inner(foot.axis, global(read b.inv, foot.axis));
+    if v.flexible {
+        invTwist = invTwist + sq(inner(foot.axis, a.x.turn)) + sq(
+            inner(foot.axis, a.z.turn)
+        );
+    }
     var spinLimit: f64 = standingGrip * foot.pressure * rollingArm;
     twist = twist - inner(spin, foot.axis) / invTwist;
     return add(
@@ -279,6 +329,7 @@ fn sweepFeet(b: read Body, v: mut Twist, patch: mut SurfacePatch, i: usize, end:
             mut v,
             read b,
             patch.points[i].axis,
+            read patch.shape.parts[owner],
             mut patch.points[i],
             read patch.tires[owner]
         );
@@ -288,6 +339,8 @@ fn sweepFeet(b: read Body, v: mut Twist, patch: mut SurfacePatch, i: usize, end:
 }
 fn solvePatch(b: read Body, patch: mut SurfacePatch) -> Twist {
     var v: Twist = make Twist {
+        flexible: false,
+        modal: zero(),
         linear: local(read b.pose, b.vel),
         angular: b.spin
     };

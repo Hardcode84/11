@@ -249,11 +249,11 @@ fn projectShapes(w: read World, id: i32, shape: mut Shapes, rigid: Trial) -> Mod
     }
     return m;
 }
-fn advanceMode(modes: mut Bending, axis: Vec, omega2: f64, t: f64, impact: bool) -> unit {
+fn advanceMode(modes: mut Bending, axis: Vec, omega2: f64, t: f64, impact: bool) -> f64 {
     var goal: f64 = inner(modes.target, axis);
     if impact {
         modes.speed = add(modes.speed, mul(axis, goal * omega2));
-        return;
+        return 0f64;
     }
     var displacement: f64 = inner(modes.angle, axis) - goal;
     var v: f64 = inner(modes.speed, axis);
@@ -270,16 +270,31 @@ fn advanceMode(modes: mut Bending, axis: Vec, omega2: f64, t: f64, impact: bool)
     var speedOut: f64 = c * v - s * (decay * v + omega2 * displacement);
     modes.angle = add(modes.angle, mul(axis, x - displacement));
     modes.speed = add(modes.speed, mul(axis, speedOut - v));
+    // The change of angle per unit change of the equilibrium angle.
+    if omega2 * sq(t) < 1e-10f64 {
+        return 0.5f64 * omega2 * sq(t) * (1f64 - 2f64 * decay * t / 3f64);
+    }
+    return greater64(0f64, 1f64 - c - decay * s);
 }
-fn solveBending(m: ModalMass, k: f64, modes: mut Bending, t: f64, impact: bool) -> unit {
+record BendResponse {
+    axis: Vec;
+    first: f64;
+    second: f64;
+}
+fn solveBending(m: ModalMass, k: f64, modes: mut Bending, t: f64, impact: bool) -> BendResponse {
     var r: Rotation = rotation(0.5f64 * atan2_64(2f64 * m.xz, m.xx - m.zz));
     var u: Vec = vec(r.c, 0f64, r.s);
     var v: Vec = vec(-r.s, 0f64, r.c);
     var a: f64 = m.xx * sq(r.c) + m.zz * sq(r.s);
     var b: f64 = m.xx * sq(r.s) + m.zz * sq(r.c);
     var cross: f64 = 2f64 * m.xz * r.s * r.c;
-    advanceMode(mut modes, u, k / (a + cross), t, impact);
-    advanceMode(mut modes, v, k / (b - cross), t, impact);
+    var first: f64 = advanceMode(mut modes, u, k / (a + cross), t, impact);
+    var second: f64 = advanceMode(mut modes, v, k / (b - cross), t, impact);
+    return make BendResponse {
+        axis: u,
+        first: first,
+        second: second
+    };
 }
 fn fromModes(a: read Trial, q: Vec) -> Deflection {
     return sumMotion(scaleMotion(a.x, q.x), scaleMotion(a.z, q.z));
@@ -309,12 +324,7 @@ fn elasticImpact(w: mut World, id: i32, energy: f64) -> unit {
     }
 }
 fn solveElastic(w: mut World, id: i32, t: f64, impact: bool, energy: f64) -> unit {
-    var modes: Bending = make Bending {
-        angle: zero(),
-        speed: zero(),
-        target: zero(),
-        damping: 0f64
-    };
+    var modes: Bending = restingModes();
     var shape: Shapes = blankShapes();
     var rigid: Trial = trialShapes(read w, id, mut modes, mut shape, impact);
     var m: ModalMass = projectShapes(read w, id, mut shape, rigid);
@@ -323,6 +333,23 @@ fn solveElastic(w: mut World, id: i32, t: f64, impact: bool, energy: f64) -> uni
     if impact {
         modes.speed = boundImpulse(m, prior, modes.speed, energy);
     }
+    writeBending(mut w, id, read shape, mut modes, impact);
+}
+fn restingModes() -> Bending {
+    return make Bending {
+        angle: zero(),
+        speed: zero(),
+        target: zero(),
+        damping: 0f64
+    };
+}
+fn writeBending(
+    w: mut World,
+    id: i32,
+    shape: read Shapes,
+    modes: mut Bending,
+    impact: bool
+) -> unit {
     var correction: Vec = sub(modes.angle, modes.target);
     var moving: bool = impact || mag(correction) > quietBend || mag(modes.speed) > quietRate;
     if !moving {
