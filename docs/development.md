@@ -88,6 +88,13 @@ The [collision tests](../tests/game/traffic.crs) drive a rover into a parked rov
 
 The [mission file](../src/storage/mission.crs) stores the bay design, clocks, time multiplier, background flights and selected flight. Each launch has its own design and [physics state](../src/storage/physics.crs). On load, the game checks the part definitions and assembles each vehicle. It restores the body assignments, contact points, mass moments, elastic displacements, vibration rates and orbit epochs. Version `APSMIS02` includes the beam properties and the elastic state. The loader rejects earlier mission files. The vehicle design format is unchanged. It replaces the live mission only after it reads the complete file and restores all controllers.
 
+Bit 8 of the flight phase field indicates a [flight log](../src/storage/logbook.crs).
+The log follows the last completed stage number. It contains a count and up
+to 128 entries in time order. Each entry contains the elapsed time in
+seconds, an event code and a subject number. A flight with no entries
+omits the log. The loader reads an older `APSMIS02` flight with this bit
+clear as a flight with an empty log.
+
 Save between simulation ticks after all controller tasks finish. The [controller records](../src/storage/flight.crs) include the source for each compiled program, its status and its callback registrations. The [runtime](../src/controller/runtime.crs) restores each live Crust instance with new host bindings and a new poll function. It skips global initialization. A trapped script has a diagnostic and no live instance. Retry starts a new instance from the saved source.
 
 Use the private SDL preference file for local saves only. The file contains script source and Crust instance data. The file checksum detects accidental damage. It cannot verify the origin of the file. The [file adapter](../src/native/checkpoint.crs) checks the owner, access mode and link count on the open file.

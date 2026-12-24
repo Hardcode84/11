@@ -1,0 +1,203 @@
+const logRows: u64 = 12u64;
+record LogView {
+    open: bool;
+    end: u64;
+}
+fn logEnd(view: read LogView, history: read FlightLog) -> u64 {
+    var first: u64 = oldestEntry(read history);
+    if view.end == 0u64 || view.end >= history.total || history.total - first <= logRows {
+        return history.total;
+    }
+    if view.end < first + logRows {
+        return first + logRows;
+    }
+    return view.end;
+}
+fn logBounds(area: Viewport, history: read FlightLog) -> Rect {
+    var rows: u64 = logRows;
+    if history.total < rows {
+        rows = history.total;
+    }
+    if rows == 0u64 {
+        rows = 1u64;
+    }
+    return boundsAt(
+        16f32 - area.extraX,
+        152f32 - area.extraY,
+        478f32,
+        61f32 + rows as f32 * 26f32
+    );
+}
+fn logToggle(area: Viewport) -> Button {
+    return placed(topRight(area), actLog, 837f32, 39f32, 104f32, 30f32);
+}
+fn logButtons(r: Rect) -> [Button; 4] {
+    return make [Button; 4] {
+        widget(actLive, r.x + 245f32, r.y + 4f32, 82f32, 31f32),
+        widget(actOlder, r.x + 334f32, r.y + 4f32, 42f32, 31f32),
+        widget(actNewer, r.x + 377f32, r.y + 4f32, 42f32, 31f32),
+        widget(actLog, r.x + 431f32, r.y + 4f32, 42f32, 31f32)
+    };
+}
+fn logHit(h: read InputState, r: Rect) -> u32 {
+    var items: [Button; 4] = logButtons(r);
+    var i: usize = 0usize;
+    while i < 4usize {
+        if contains(read h, items[i].bounds) {
+            return items[i].action;
+        }
+        i = i + 1usize;
+    }
+    return actNone;
+}
+fn entryMessage(kind: u32) -> Label {
+    if kind == logDry {
+        return caption("FUEL EMPTY");
+    }
+    if kind == logConflict {
+        return caption("CONTROL CONFLICT");
+    }
+    if kind == logTrap {
+        return caption("TRAPPED");
+    }
+    if kind == logScriptError {
+        return caption("LOAD ERROR");
+    }
+    if kind == evReady {
+        return caption("DRIVE ENABLED");
+    }
+    return flightMessage(kind);
+}
+fn failureAxis(component: u32) -> Label {
+    if component == 1u32 {
+        return caption("AXIAL");
+    }
+    if component == 2u32 {
+        return caption("SHEAR");
+    }
+    if component == 3u32 {
+        return caption("BENDING");
+    }
+    if component == 4u32 {
+        return caption("TORSION");
+    }
+    return caption("MOUNT");
+}
+fn entryTint(kind: u32) -> u32 {
+    if kind == evBroken || kind == evCrashed || kind == evLegBroke || kind == logTrap || kind == logScriptError {
+        return red;
+    }
+    if kind == evCollision || kind == logDry || kind == logConflict || kind == evChuteUnsafe {
+        return amber;
+    }
+    return aqua;
+}
+fn drawPartEntry(g: mut Canvas, game: read Game, e: LogEntry, x: f32, y: f32) -> unit {
+    var part: read Part = read game.w.parts[e.subject as usize];
+    var c: u32 = entryTint(e.kind);
+    text(mut g, x, y, 1.6f32, muted, caption("P"));
+    num(mut g, x + 30f32, y, 1.6f32, paper, e.subject as f32, 0i32);
+    text(
+        mut g,
+        x + 42f32,
+        y,
+        1.6f32,
+        paper,
+        partName(read game.catalog, part.definition)
+    );
+    if e.kind == evBroken {
+        var cause: Label = caption("LOAD");
+        if part.failure.impact {
+            cause = caption("IMPACT");
+        }
+        text(mut g, x + 169f32, y, 1.6f32, c, caption("BROKE"));
+        text(mut g, x + 232f32, y, 1.6f32, c, failureAxis(part.failure.component));
+        text(mut g, x + 308f32, y, 1.4f32, amber, cause);
+    } else {
+        text(mut g, x + 169f32, y, 1.6f32, c, entryMessage(e.kind));
+    }
+}
+fn drawLogEntry(g: mut Canvas, game: read Game, e: LogEntry, r: Rect, y: f32) -> unit {
+    var c: u32 = entryTint(e.kind);
+    var x: f32 = r.x + 100f32;
+    box(mut g, r.x + 1f32, y - 4f32, 2f32, 19f32, c);
+    var places: i32 = 2i32;
+    if e.time >= 100000f64 {
+        places = 0i32;
+    }
+    var scale: f32 = 1.55f32;
+    if e.time >= 100000000f64 {
+        scale = 0.8f32;
+    }
+    num(mut g, x - 13f32, y, scale, muted, e.time as f32, places);
+    if e.subject < 0i32 {
+        text(mut g, x, y, 1.65f32, c, entryMessage(e.kind));
+    } else if logStage(e.kind) {
+        text(mut g, x, y, 1.6f32, paper, caption("STAGE"));
+        num(mut g, x + 82f32, y, 1.6f32, paper, e.subject as f32, 0i32);
+        var description: Label = entryMessage(e.kind);
+        if e.kind == evSeparated {
+            description = caption("SEPARATION");
+        }
+        text(mut g, x + 110f32, y, 1.6f32, c, description);
+    } else if logScript(e.kind) {
+        text(mut g, x, y, 1.6f32, paper, caption("SCRIPT"));
+        num(mut g, x + 82f32, y, 1.6f32, paper, (e.subject + 1i32) as f32, 0i32);
+        var description: Label = entryMessage(e.kind);
+        if e.kind == evManual {
+            description = caption("OFF");
+        }
+        if e.kind == evGuidance {
+            description = caption("ON");
+        }
+        text(mut g, x + 110f32, y, 1.6f32, c, description);
+    } else {
+        drawPartEntry(mut g, read game, e, x, y);
+    }
+}
+fn drawLog(g: mut Canvas, h: read InputState, game: read Game, view: read LogView) -> unit {
+    g.origin = centered();
+    var tint: u32 = paper;
+    if view.open {
+        tint = aqua;
+    }
+    paintButton(mut g, read h, logToggle(h.area), tint, caption("F3 LOG"));
+    if !view.open {
+        return;
+    }
+    var history: read FlightLog = read game.w.history;
+    var r: Rect = logBounds(h.area, read history);
+    var items: [Button; 4] = logButtons(r);
+    var end: u64 = logEnd(read view, read history);
+    var i: u64 = 0u64;
+    if end > logRows {
+        i = end - logRows;
+    }
+    wash(mut g, r.x, r.y, r.w, r.h, ink, 0.87f32, 0.76f32);
+    box(mut g, r.x + 12f32, r.y + 39f32, r.w - 24f32, 1f32, border);
+    text(mut g, r.x + 14f32, r.y + 14f32, 1.8f32, paper, caption("FLIGHT LOG"));
+    text(mut g, r.x + 153f32, r.y + 15f32, 1.45f32, muted, caption("T+ SEC"));
+    var live: u32 = amber;
+    if end == history.total {
+        live = aqua;
+    }
+    paintButton(mut g, read h, items[0usize], live, caption("LIVE"));
+    paintButton(mut g, read h, items[1usize], paper, caption("<"));
+    paintButton(mut g, read h, items[2usize], paper, caption(">"));
+    paintButton(mut g, read h, items[3usize], paper, caption("X"));
+    var y: f32 = r.y + 57f32;
+    if end == 0u64 {
+        text(mut g, r.x + 14f32, y, 1.6f32, muted, caption("NO EVENTS YET"));
+    }
+    while i < end {
+        drawLogEntry(
+            mut g,
+            read game,
+            history.entries[(i % logCapacity) as usize],
+            r,
+            y
+        );
+        i = i + 1u64;
+        y = y + 26f32;
+    }
+}

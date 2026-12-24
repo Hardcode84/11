@@ -116,6 +116,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | L | Extend or retract the legs and wheels on the main vehicle. |
 | G | Switch all active scripts off. If all scripts are off, switch on all available scripts. |
 | M | Switch between the vehicle and the orbital map |
+| F3 or **F3 LOG** | Open or close the flight log. |
 | Hold Tab | Show flight data and key controls. On the map, also show the color key. |
 | Right drag or mouse wheel | Rotate the view or change the zoom |
 | , or . | Select a time multiplier from 1× to 1,000,000× |
@@ -125,6 +126,23 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | R while paused, at rest on the ground or after a crash | Return to the pad with full tanks |
 | B while paused or after a crash | Return to the bay. On a vehicle without wheels, you can also use B at rest on the ground. |
 | F11 | Switch between full screen and a window |
+
+### Read the flight log
+
+Press F3 in flight or on the map. The log shows elapsed time in seconds.
+Each vehicle keeps its last 128 events, including events that occurred while
+the window was closed. A mission save includes the log for each launch.
+A retry starts a new log.
+
+Use the mouse wheel over the log to scroll. Use Page Up and Page Down or
+the arrow buttons to move one page. Select **LIVE** to follow new events.
+
+Each failed mount has a separate red row. The number after **P** is the
+part index that flight scripts use. The first part is P 0. The row gives
+the part name and the type of load that broke the mount. **IMPACT** means
+that a collision broke the mount. **LOAD** means that the force or torque
+on the mount exceeded its structural limit. **STRUT COLLAPSED** identifies
+a failed leg or wheel strut. A commanded stage release appears as **SEPARATION**.
 
 ### Drive a rover
 
