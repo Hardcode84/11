@@ -43,37 +43,30 @@ fn surveyDraw(
     skyLayer.area = sight.area;
     skyLayer.origin = centered();
     surveySky(mut skyLayer, read sight);
-    var batch: TerrainJob = make TerrainJob {
-        base: 0usize,
-        a: land.world.atlas.ptr as *Atlas,
-        cache: land.cache.ptr as *TileStore,
-        cover: land.cover.ptr as *Cover,
-        lists: &lists,
-        sight: &sight
-    };
-    lists.count = drawLanes;
-    let value(okDraw) = drawSurface(read jobs, mut batch) else error(e) {
+    var store: *TileStore = land.cache.ptr as *TileStore;
+    var cover: *Cover = land.cover.ptr as *Cover;
+    let value(okDraw) = drawSurface(
+        read jobs,
+        mut lists,
+        planetData(read land.world),
+        mut store[0usize],
+        mut cover[0usize],
+        read sight
+    ) else error(e) {
         return err!(bool, Failure)(move e);
     }
-    var groundEnd: usize = lists.storage.layers[drawLanes - 1usize].n;
     surveyOverlay(
-        mut lists.storage.layers[drawLanes - 1usize],
+        mut lists.storage.layers[0usize],
         read sight,
-        read batch.cover[0usize],
+        read cover[0usize],
         fps
     );
-    var i: usize = 0usize;
-    lists.plan.vertices = 0usize;
-    while i < lists.count {
-        var g: mut Canvas = mut lists.storage.layers[i];
-        if g.storage.failed {
-            return err!(bool, Failure)(failure("Terrain layer allocation", i as i32));
-        }
-        g.storage.offset = lists.plan.vertices;
-        lists.plan.vertices = lists.plan.vertices + g.n;
-        i = i + 1usize;
+    var g: read Canvas = read lists.storage.layers[0usize];
+    if g.storage.failed {
+        return err!(bool, Failure)(failure("Survey layer allocation", 0i32));
     }
-    lists.plan.terrainCount = lists.storage.layers[drawLanes - 1usize].storage.offset + groundEnd;
+    lists.count = 1usize;
+    lists.plan.vertices = g.n;
     if lists.plan.vertices > vertexCount {
         return err!(bool, Failure)(
             failure("Terrain vertex capacity", lists.plan.vertices as i32)
@@ -100,4 +93,40 @@ fn emptyTimes() -> [u64; 32] {
 fn copyPage(t: read Terrain, index: usize) -> TerrainTile {
     var p: *TileStore = t.cache.ptr as *TileStore;
     return p -> tiles[index];
+}
+fn verifyTileStream(land: read Terrain, lists: read DrawLists) -> unit {
+    var stream: *TerrainStream = lists.land.ptr as *TerrainStream;
+    var active: usize = 0usize;
+    var b: usize = 0usize;
+    while b < 16384usize {
+        var index: usize = stream -> rank[b];
+        if blockVisible(read stream[0usize], b) {
+            var id: usize = b / 4usize;
+            expect(
+                stream -> resident[id] && index > 0usize && index <= stream -> count && stream -> order[
+                    index - 1usize
+                ] == b,
+                "Every visible block has one resident draw range"
+            );
+            var p: Vec = pageData(read land, id).points[40usize].pos;
+            var packed: read TerrainVertex = read stream -> meshes[id][40usize];
+            var q: Vec = vec(
+                packed.high[0usize] as f64 + packed.low[0usize] as f64,
+                packed.high[1usize] as f64 + packed.low[1usize] as f64,
+                packed.high[2usize] as f64 + packed.low[2usize] as f64
+            );
+            expect(
+                mag(sub(p, q)) < 1e-8f64,
+                "Resident vertices match the current tile after slot reuse"
+            );
+            active = active + 1usize;
+        } else {
+            expect(index == 0usize, "Remove hidden blocks from the draw");
+        }
+        b = b + 1usize;
+    }
+    expect(
+        active * 96usize == lists.plan.terrainCount,
+        "Submit all visible blocks in one index range"
+    );
 }

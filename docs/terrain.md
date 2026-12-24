@@ -39,9 +39,15 @@ In the flight view, the camera distance sets a lower limit on cell size on the l
 
 For each tile, measure the lateral distance from the focus on the cube. Count the part of this distance that exceeds the height above ground twice. Use the same distance rule for tile division and vertex movement. Divide a tile when the adjusted distance is less than three tile widths. Across one tile, the adjusted distance can increase by up to two widths. Thus, the parent vertices must stay at their surface positions up to five widths. Move the intermediate vertices to the parent edges between five and six widths.
 
-The flight view can use the projected terrain again if the camera, projection, surface and layer positions stay the same. A change to the instruments alone keeps the terrain. A change to the map or the editor releases the terrain layers.
-
 The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of Lyra. It finds the cell at level 18, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
+
+## Terrain buffer
+
+The [device buffer](../src/native/terrain_buffer.crs) holds 4,096 tiles and their index data. It requires 36.375 MiB. Each tile has 81 vertices. Each vertex contains the surface position, the displacement to the parent surface, the cube coordinates and the colours at both levels. The [vertex shader](../shaders/land.crs) subtracts the camera position in two parts to keep small differences near the ground.
+
+The CPU checks four blocks of 4 by 4 cells in each tile. A block can move out of view and return without a new vertex transfer. When a different tile takes its slot, load its vertices before the first draw. Keep the visible blocks together in one index range. Fill gaps with new blocks or with blocks from the end of the range. Each change to a block requires 96 indices.
+
+Both frame slots use the same device buffer. Before a transfer, wait for the previous vertex and index reads. Complete the transfer before the next draw reads the buffer. A frame with the same visible geometry requires only 96 bytes of camera data for terrain. The map and the editor retain the cache. A new swapchain starts with an empty cache.
 
 ## Vehicle contact
 
@@ -87,28 +93,30 @@ Run `make test-terrain` to test the default task pool and one worker. Run `./bui
 
 The [geometry checks](../experiments/terrain/boundaries.crs) compare both sides of each tile boundary over a mountain site and near a cube corner. They cover all 12 cube edges. They also compare all four child grids with the parent surface at a change of level. The contact checks use the centres of both triangles in a cell. The position tolerance is 0.00000001 m in body coordinates before projection.
 
+The [driving test](../tests/game/rendering.crs) advances the rover one tick per frame for 720 frames. It crosses the edge of the launch area. Check that the mean terrain transfer is less than 20 kB per frame. The count includes the camera, tile vertices and changed indices. It excludes the first load before the drive.
+
 The [regeneration checks](../experiments/terrain/checks.crs) compare every sample of a second planet with the first. They also force the cache to replace a tile and compare all 81 samples after its return. A repeated frame must load zero new tiles.
 
 ## Measurements
 
-The test route includes 24 descent steps and eight large changes of site. The test repeats each frame once. Timing includes the radial query, tile selection, generation, projection and preparation of the vertex lists. It excludes GPU transfer, display and the wait for the next refresh.
+The test route includes 24 descent steps and eight large changes of site. The test repeats each frame once. Timing includes the radial query, tile selection, generation, visibility checks and preparation of changed vertices. It excludes GPU transfer, display and the wait for the next refresh.
 
 One run on an AMD Ryzen Threadripper PRO 7995WX gave these results at 1280 by 800 pixels.
 
 | Measurement | 8 workers | 1 worker |
 | --- | ---: | ---: |
-| Initial planet generation | 33.45 ms | 178.57 ms |
-| First orbit frame | 5.663 ms | 30.459 ms |
-| Maximum during descent | 3.194 ms | 19.532 ms |
-| Median for the route | 2.445 ms | 16.091 ms |
-| 95th percentile for the route | 14.843 ms | 89.928 ms |
-| Maximum for the route | 14.885 ms | 93.157 ms |
-| Mean for repeated frames | 2.117 ms | 12.759 ms |
-| New tiles per second during the route | 111,347 | 18,546 |
+| Initial planet generation | 33.67 ms | 183.80 ms |
+| First orbit frame | 4.417 ms | 23.749 ms |
+| Maximum during descent | 1.615 ms | 8.479 ms |
+| Median for the route | 1.393 ms | 7.345 ms |
+| 95th percentile for the route | 4.918 ms | 29.925 ms |
+| Maximum for the route | 5.212 ms | 30.855 ms |
+| Mean for repeated frames | 0.277 ms | 0.595 ms |
+| New tiles per second during the route | 140,749 | 26,563 |
 
-The route generated 17,386 tiles. At most 2,535 tiles were active at one time. The planet grid, the 4,096 cache slots and the active tile list use 31,531,240 bytes. Drainage uses a further 3,235,888 bytes during generation. These counts exclude the draw lists, display buffers and task pool. The game also reserves 1,024 blocks for each of the 48 body slots. The physical caches use 30.75 MiB in total.
+The route generated 7,602 tiles. At most 1,212 tiles were active at one time. The planet grid, the 4,096 cache slots and the active tile list use 31,531,240 bytes. Drainage uses a further 3,235,888 bytes during generation. These counts exclude the draw lists, display buffers and task pool. The host also reserves 30.375 MiB for terrain vertex transfers and separate storage for the block lists. The game also reserves 1,024 blocks for each of the 48 body slots. The physical caches use 30.75 MiB in total.
 
-A large change of site can use most of the 16.67 ms available at 60 frames per second before the GPU receives the frame. The viewer waits for all required tiles. The table gives the times for the viewer. A flight frame also includes vehicle simulation, drawing and presentation.
+With one worker, a large change of site can exceed the 16.67 ms available at 60 frames per second. The viewer waits for all required tiles. The table gives the times for the viewer. A flight frame also includes vehicle simulation, drawing and presentation.
 
 ### Contact time during flight
 

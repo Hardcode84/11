@@ -1,0 +1,140 @@
+record TerrainBuffer {
+    memory: Memory;
+    buffer: Buffer;
+}
+fn terrainCameraOffset() -> u64 {
+    return vertexBytes() + instanceLimit as u64 * sizeof(Transform) as u64;
+}
+fn terrainIndexOffset() -> u64 {
+    return 4096u64 * sizeof([TerrainVertex; 81]) as u64;
+}
+fn newTerrainBuffer(dev: read Device) -> Result!(TerrainBuffer, Failure) {
+    var bytes: u64 = terrainIndexOffset() + 16384u64 * 384u64;
+    let value(buf) = newBuffer(
+        read dev,
+        bytes,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+    ) else error(e) {
+        return err!(TerrainBuffer, Failure)(move e);
+    }
+    var req: VkMemoryRequirements = uninit;
+    vkGetBufferMemoryRequirements(dev.ptr, buf.ptr, &req);
+    let value(mem) = allocate(read dev, &req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) else error(e) {
+        return err!(TerrainBuffer, Failure)(move e);
+    }
+    var status: i32 = vkBindBufferMemory(dev.ptr, buf.ptr, mem.ptr, 0u64);
+    if status != 0i32 {
+        return err!(TerrainBuffer, Failure)(failure("Bind terrain buffer", status));
+    }
+    return ok!(TerrainBuffer, Failure)(
+        make TerrainBuffer {
+            memory: move mem,
+            buffer: move buf
+        }
+    );
+}
+fn landBarrier(cmd: *u8, src: u32, dst: u32, before: u32, after: u32) -> unit {
+    var barrier: VkMemoryBarrier = make VkMemoryBarrier {
+        sType: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        pNext: null(*u8),
+        srcAccessMask: before,
+        dstAccessMask: after
+    };
+    vkCmdPipelineBarrier(
+        cmd,
+        src,
+        dst,
+        0u32,
+        1u32,
+        &barrier,
+        0u32,
+        null(*u8),
+        0u32,
+        null(*u8)
+    );
+}
+fn updateBlock(cmd: *u8, buf: *u8, offset: usize, id: usize) -> unit {
+    var indices: [u32; 96] = uninit;
+    var start: u32 = (
+        id / 4usize * 81usize + id % 2usize * 4usize + id / 2usize % 2usize * 36usize
+    ) as u32;
+    var i: usize = 0usize;
+    while i < 16usize {
+        var v: u32 = start + (i / 4usize * 9usize + i % 4usize) as u32;
+        var j: usize = i * 6usize;
+        indices[j] = v;
+        indices[j + 1usize] = v + 1u32;
+        indices[j + 2usize] = v + 10u32;
+        indices[j + 3usize] = v;
+        indices[j + 4usize] = v + 10u32;
+        indices[j + 5usize] = v + 9u32;
+        i = i + 1usize;
+    }
+    vkCmdUpdateBuffer(
+        cmd,
+        buf,
+        terrainIndexOffset() + offset as u64 * 384u64,
+        384u64,
+        &indices as *u8
+    );
+}
+fn updateTerrain(cmd: *u8, buf: read Buffer, lists: read DrawLists) -> unit {
+    var plan: read FramePlan = read lists.plan;
+    if plan.terrainUploads == 0usize && plan.terrainBlocks == 0usize {
+        return;
+    }
+    var stream: *TerrainStream = lists.land.ptr as *TerrainStream;
+    var inputs: u32 = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+    landBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        inputs | VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT
+    );
+    var i: usize = 0usize;
+    var size: u64 = sizeof([TerrainVertex; 81]) as u64;
+    while i < plan.terrainUploads {
+        var id: usize = stream -> patches[i];
+        vkCmdUpdateBuffer(
+            cmd,
+            buf.ptr,
+            id as u64 * size,
+            size,
+            &stream -> meshes[id] as *u8
+        );
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < plan.terrainBlocks {
+        var dest: usize = stream -> blocks[i];
+        updateBlock(cmd, buf.ptr, dest, stream -> order[dest]);
+        i = i + 1usize;
+    }
+    landBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT,
+        inputs
+    );
+}
+fn drawTerrain(cmd: *u8, frames: read Presentation, canvas: read Buffer, count: usize) -> unit {
+    var buf: *u8 = frames.land.buffer.ptr;
+    var buffers: [*u8; 2] = make [*u8; 2] {
+        buf,
+        canvas.ptr
+    };
+    var offsets: [u64; 2] = make [u64; 2] {
+        0u64,
+        terrainCameraOffset()
+    };
+    var vp: VkViewport = frames.chain.size.viewport;
+    vp.minDepth = 0.18f32;
+    vp.maxDepth = 0.88f32;
+    vkCmdSetViewport(cmd, 0u32, 1u32, &vp);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, frames.draws.land.ptr);
+    vkCmdBindVertexBuffers(cmd, 0u32, 2u32, &buffers[0usize], &offsets[0usize]);
+    vkCmdBindIndexBuffer(cmd, buf, terrainIndexOffset(), VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexed(cmd, count as u32, 1u32, 0u32, 0i32, 0u32);
+}

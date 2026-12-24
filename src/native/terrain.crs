@@ -1,65 +1,161 @@
-fn blankLandGrid() -> LandGrid {
-    var m: LandGrid = uninit;
-    clear(&m as *u8, sizeof(LandGrid));
-    return m;
-}
 fn tileStack() -> [TileKey; 64] {
     var stack: [TileKey; 64] = uninit;
     clear(&stack as *u8, sizeof([TileKey; 64]));
     return stack;
 }
+record GroundCache {
+    store: TileStore;
+    cover: Cover;
+    seed: u32;
+    sight: Sight;
+}
+record TerrainStream {
+    resident: [bool; 4096];
+    masks: [u32; 4096];
+    order: [usize; 16384];
+    rank: [usize; 16384];
+    count: usize;
+    patches: [usize; 4096];
+    blocks: [usize; 16384];
+    meshes: [[TerrainVertex; 81]; 4096];
+}
+opaque;
 record TerrainJob {
-    base: usize;
     a: *Atlas;
     cache: *TileStore;
     cover: *Cover;
-    lists: *DrawLists;
+    stream: *TerrainStream;
     sight: *Sight;
+    horizon: f64;
 }
 opaque;
 const drawLanes: usize = 16usize;
 fn landLane(data: *u8, lane: usize) -> unit {
     var batch: *TerrainJob = data as *TerrainJob;
-    var g: mut Canvas = mut batch -> lists -> storage.layers[batch -> base + lane];
-    g.instances = 0usize;
-    g.particles = false;
-    g.skyCount = 0usize;
-    if lane != 0usize || batch -> base != 0usize {
-        g.n = 0usize;
-    }
-    g.area = batch -> sight -> area;
-    g.origin = centered();
-    g.layer = 0.99f32;
+    var stream: *TerrainStream = batch -> stream;
     var i: usize = lane;
     while i < batch -> cover -> count {
         var page: Page = batch -> cover -> pages[i];
-        var patchTile: mut TerrainTile = mut batch -> cache -> tiles[page.slot];
+        var id: usize = page.slot;
+        var patchTile: mut TerrainTile = mut batch -> cache -> tiles[id];
         if page.fresh {
             fillTerrain(read batch -> a[0usize], mut patchTile);
+            stream -> resident[id] = false;
         }
-        surveyTile(mut g, read batch -> sight[0usize], read patchTile);
+        var mask: u32 = visibleBlocks(
+            read batch -> sight[0usize],
+            read patchTile,
+            batch -> horizon
+        );
+        stream -> masks[id] = mask;
+        if mask != 0u32 && !stream -> resident[id] {
+            var j: usize = 0usize;
+            while j < 81usize {
+                stream -> meshes[id][j] = terrainSample(read patchTile, j);
+                j = j + 1usize;
+            }
+        }
         i = i + drawLanes;
     }
 }
-fn drawSurface(jobs: read Executor, batch: mut TerrainJob) -> Result!(bool, Failure) {
-    if !selectTiles(read batch.sight[0usize], mut batch.cover[0usize]) {
+fn blockVisible(stream: read TerrainStream, id: usize) -> bool {
+    return (stream.masks[id / 4usize] & (1u32 << (id % 4usize) as u32)) != 0u32;
+}
+fn trackBlock(stream: mut TerrainStream, plan: mut FramePlan, index: usize, id: usize) -> unit {
+    stream.order[index] = id;
+    stream.rank[id] = index + 1usize;
+    stream.blocks[plan.terrainBlocks] = index;
+    plan.terrainBlocks = plan.terrainBlocks + 1usize;
+}
+fn packTerrain(stream: mut TerrainStream, plan: mut FramePlan, cover: read Cover) -> unit {
+    plan.terrainUploads = 0usize;
+    plan.terrainBlocks = 0usize;
+    var n: usize = 0usize;
+    var i: usize = 0usize;
+    while i < cover.count {
+        var id: usize = cover.pages[i].slot;
+        if stream.masks[id] != 0u32 {
+            if !stream.resident[id] {
+                stream.patches[plan.terrainUploads] = id;
+                plan.terrainUploads = plan.terrainUploads + 1usize;
+                stream.resident[id] = true;
+            }
+            var b: usize = id * 4usize;
+            while b < (id + 1usize) * 4usize {
+                if blockVisible(read stream, b) {
+                    n = n + 1usize;
+                }
+                b = b + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < stream.count {
+        var old: usize = stream.order[i];
+        if i >= n || !blockVisible(read stream, old) {
+            stream.rank[old] = 0usize;
+        }
+        i = i + 1usize;
+    }
+    var hole: usize = 0usize;
+    i = 0usize;
+    while i < cover.count {
+        var start: usize = cover.pages[i].slot * 4usize;
+        var b: usize = start;
+        while b < start + 4usize {
+            if stream.rank[b] == 0usize && blockVisible(read stream, b) {
+                while hole < stream.count && stream.rank[stream.order[hole]] != 0usize {
+                    hole = hole + 1usize;
+                }
+                trackBlock(mut stream, mut plan, hole, b);
+                hole = hole + 1usize;
+            }
+            b = b + 1usize;
+        }
+        i = i + 1usize;
+    }
+    stream.count = n;
+    plan.terrainCount = n * 96usize;
+}
+fn drawSurface(
+    jobs: read Executor,
+    lists: mut DrawLists,
+    a: read Atlas,
+    store: mut TileStore,
+    cover: mut Cover,
+    sight: read Sight
+) -> Result!(bool, Failure) {
+    if !selectTiles(read sight, mut cover) {
         return err!(bool, Failure)(failure("Terrain tile capacity", 0i32));
     }
-    reserveTiles(mut batch.cache[0usize], mut batch.cover[0usize]);
-
+    if lists.land.size == 0usize {
+        let value(data) = array(1u32, sizeof(TerrainStream)) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+        lists.land = move data;
+    }
+    var stream: *TerrainStream = lists.land.ptr as *TerrainStream;
+    clear(&stream -> masks as *u8, sizeof([u32; 4096]));
+    reserveTiles(mut store, mut cover);
+    var core: f64 = sq(0.96f64 * worldRadius);
+    var batch: TerrainJob = make TerrainJob {
+        a: &a,
+        cache: &store,
+        cover: &cover,
+        stream: stream,
+        sight: &sight,
+        horizon: core - sqrt64(
+            (inner(sight.eye, sight.eye) - core) * (sq(worldRadius + 7500f64) - core)
+        )
+    };
     var status: usize = runBatch(read jobs, drawLanes, &batch as *u8, landLane);
     if status != TASK_OK {
         return err!(bool, Failure)(failure("Terrain draw tasks", status as i32));
     }
+    lists.plan.cameraData = terrainCamera(read sight);
+    packTerrain(mut stream[0usize], mut lists.plan, read cover);
     return ok!(bool, Failure)(true);
-}
-
-record GroundCache {
-    sight: Sight;
-    base: usize;
-    seed: u32;
-    store: TileStore;
-    cover: Cover;
 }
 fn samePosition(a: Vec, b: Vec) -> bool {
     return a.x == b.x && a.y == b.y && a.z == b.z;
@@ -93,37 +189,18 @@ fn flightTerrain(
     if cache -> seed != land.seed {
         clear(&cache -> store as *u8, sizeof(TileStore));
         cache -> seed = land.seed;
-    } else if lists.plan.terrainCount > 0usize && cache -> base == lists.count && sameSight(
-        read cache -> sight,
-        read sight
-    ) {
-        lists.count = lists.count + drawLanes;
+    } else if lists.plan.terrainCount > 0usize && sameSight(read cache -> sight, read sight) {
+        lists.plan.terrainUploads = 0usize;
+        lists.plan.terrainBlocks = 0usize;
         return ok!(bool, Failure)(true);
     }
-    lists.plan.terrainCount = 0usize;
-    cache -> base = lists.count;
     cache -> sight = sight;
-    var batch: TerrainJob = make TerrainJob {
-        a: &land,
-        cache: &cache -> store,
-        cover: &cache -> cover,
-        lists: &lists,
-        sight: &sight,
-        base: lists.count
-    };
-    let value(drawn) = drawSurface(read jobs, mut batch) else error(e) {
-        return err!(bool, Failure)(move e);
-    }
-    var i: usize = lists.count;
-    lists.count = lists.count + drawLanes;
-    while i < lists.count {
-        var g: mut Canvas = mut lists.storage.layers[i];
-        if g.storage.failed {
-            return err!(bool, Failure)(failure("Terrain layer allocation", i as i32));
-        }
-        g.storage.offset = lists.storage.layers[0usize].skyCount + lists.plan.terrainCount;
-        lists.plan.terrainCount = lists.plan.terrainCount + g.n;
-        i = i + 1usize;
-    }
-    return ok!(bool, Failure)(true);
+    return drawSurface(
+        read jobs,
+        mut lists,
+        read land,
+        mut cache -> store,
+        mut cache -> cover,
+        read sight
+    );
 }

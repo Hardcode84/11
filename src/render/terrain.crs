@@ -9,10 +9,6 @@ record Sight {
     scale: f64;
     area: Viewport;
 }
-record LandVertex {
-    clip: Vec;
-    rgb: Vec;
-}
 fn projectLand(sight: read Sight, p: GroundPoint) -> Vec {
     var v: Vec = local(read sight.view, sub(p.pos, sight.eye));
     var d: f64 = -v.z;
@@ -21,68 +17,6 @@ fn projectLand(sight: read Sight, p: GroundPoint) -> Vec {
         (sight.shift * d - v.y * sight.lens) * sight.area.invHalfHeight as f64,
         d
     );
-}
-fn landPoint(g: mut Canvas, p: LandVertex, nearPlane: f64) -> unit {
-    var clip: Vec = p.clip;
-    vertex(
-        mut g,
-        make Vertex {
-            x: (clip.x / clip.z) as f32,
-            y: (clip.y / clip.z) as f32,
-            z: (0.88f64 - 0.7f64 * nearPlane / clip.z) as f32,
-            color: tonePixel(p.rgb),
-            light: 1f32,
-            opacityOrY: 1f32,
-            auxZ: 0f32
-        }
-    );
-}
-fn landTri(g: mut Canvas, a: LandVertex, b: LandVertex, c: LandVertex, cut: f64) -> unit {
-    landPoint(mut g, a, cut);
-    landPoint(mut g, b, cut);
-    landPoint(mut g, c, cut);
-}
-fn landEdge(a: LandVertex, b: LandVertex, cut: f64) -> LandVertex {
-    var t: f64 = (cut - a.clip.z) / (b.clip.z - a.clip.z);
-    return make LandVertex {
-        clip: toneMix(a.clip, b.clip, t),
-        rgb: toneMix(a.rgb, b.rgb, t)
-    };
-}
-fn cutTri(g: mut Canvas, a: LandVertex, b: LandVertex, c: LandVertex, cut: f64) -> unit {
-    var points: [LandVertex; 3] = make [LandVertex; 3] {
-        a,
-        b,
-        c
-    };
-    var clipped: [LandVertex; 4] = make [LandVertex; 4] {
-        a,
-        b,
-        c,
-        a
-    };
-    var prev: LandVertex = c;
-    var i: usize = 0usize;
-    var count: usize = 0usize;
-    while i < 3usize {
-        var next: LandVertex = points[i];
-        if (prev.clip.z >= cut) != (next.clip.z >= cut) {
-            clipped[count] = landEdge(prev, next, cut);
-            count = count + 1usize;
-        }
-        if next.clip.z >= cut {
-            clipped[count] = next;
-            count = count + 1usize;
-        }
-        prev = next;
-        i = i + 1usize;
-    }
-    if count >= 3usize {
-        landTri(mut g, clipped[0usize], clipped[1usize], clipped[2usize], cut);
-    }
-    if count == 4usize {
-        landTri(mut g, clipped[0usize], clipped[2usize], clipped[3usize], cut);
-    }
 }
 fn outsideLand(v: Vec, cut: f64) -> u32 {
     var mask: u32 = 0u32;
@@ -103,64 +37,112 @@ fn outsideLand(v: Vec, cut: f64) -> u32 {
     }
     return mask;
 }
-record LandGrid {
-    points: [GroundPoint; 81];
-    projected: [LandVertex; 81];
-    mask: [u32; 81];
-    cut: f64;
+record TerrainVertex {
+    high: [f32; 4];
+    low: [f32; 4];
+    delta: [f32; 4];
+    cube: [f32; 4];
+    fine: [f32; 4];
+    coarse: [f32; 4];
 }
-fn landFace(g: mut Canvas, m: read LandGrid, i: usize, j: usize, k: usize) -> unit {
-    if (m.mask[i] & m.mask[j] & m.mask[k]) != 0u32 {
-        return;
-    }
-
-    if ((m.mask[i] | m.mask[j] | m.mask[k]) & 16u32) == 0u32 {
-        landTri(mut g, m.projected[i], m.projected[j], m.projected[k], m.cut);
-    } else {
-        cutTri(mut g, m.projected[i], m.projected[j], m.projected[k], m.cut);
-    }
+record TerrainCamera {
+    eye: [f32; 4];
+    lowEye: [f32; 4];
+    focus: [f32; 4];
+    right: [f32; 4];
+    up: [f32; 4];
+    forward: [f32; 4];
 }
-fn surveyTile(g: mut Canvas, sight: read Sight, patchTile: read TerrainTile) -> unit {
-    var m: LandGrid = blankLandGrid();
-    m.cut = sight.cut;
-    var i: usize = 0usize;
-    var outside: u32 = 63u32;
-    var core: f64 = sq(0.96f64 * worldRadius);
-    var horizon: f64 = core - sqrt64(
-        (inner(sight.eye, sight.eye) - core) * (sq(worldRadius + 7500f64) - core)
+fn landVector(v: Vec, w: f64) -> [f32; 4] {
+    return make [f32; 4] {
+        v.x as f32,
+        v.y as f32,
+        v.z as f32,
+        w as f32
+    };
+}
+fn landResidual(v: Vec, w: f64) -> [f32; 4] {
+    var hi: Vec = vec(v.x as f32 as f64, v.y as f32 as f64, v.z as f32 as f64);
+    return landVector(sub(v, hi), w);
+}
+fn terrainCamera(s: read Sight) -> TerrainCamera {
+    var iy: f64 = s.area.invHalfHeight as f64;
+    return make TerrainCamera {
+        eye: landVector(s.eye, s.cut),
+        lowEye: landResidual(s.eye, s.altitude),
+        focus: landVector(s.anchor, s.scale),
+        right: landVector(mul(s.view.x, s.lens * s.area.invHalfWidth as f64), 0f64),
+        up: landVector(mul(s.view.y, -s.lens * iy), s.shift * iy),
+        forward: landVector(mul(s.view.z, -1f64), bounded(s.altitude / 80000f64))
+    };
+}
+fn terrainTint(p: GroundPoint) -> [f32; 4] {
+    var shade: f64 = 0.46f64 + 0.69f64 * bounded(0.75f64 + p.slope as f64 * 1.1f64);
+    var grit: f64 = 0f64;
+    if p.height >= 0f64 {
+        grit = p.grit as f64;
+    }
+    return landVector(mul(material(p), shade), grit);
+}
+fn terrainSample(patchTile: read TerrainTile, i: usize) -> TerrainVertex {
+    var k: TileKey = patchTile.key;
+    var p: GroundPoint = patchTile.points[i];
+    var parent: GroundPoint = parentSample(read patchTile, i);
+    var q: Vec = gridPosition(
+        k.face,
+        k.x * grid + i as u32 % 9u32,
+        k.y * grid + i as u32 / 9u32,
+        grid << k.level
     );
+    var day: f64 = bounded(
+        inner(p.pos, vec(-0.74f64, 0.52f64, -0.425f64)) / worldRadius
+    );
+    return make TerrainVertex {
+        high: landVector(p.pos, 0f64),
+        low: landResidual(p.pos, 0f64),
+        delta: landVector(sub(parent.pos, p.pos), 0.22f64 + 1.12f64 * day),
+        cube: landVector(q, (1u32 << k.level) as f64 * 0.5f64),
+        fine: terrainTint(p),
+        coarse: terrainTint(parent)
+    };
+}
+fn visibleBlocks(s: read Sight, patchTile: read TerrainTile, horizon: f64) -> u32 {
+    var masks: [u32; 4] = make [u32; 4] {
+        63u32,
+        63u32,
+        63u32,
+        63u32
+    };
+    var i: usize = 0usize;
     while i < 81usize {
-        m.points[i] = terrainVertex(read sight, read patchTile, i);
-        m.projected[i].clip = projectLand(read sight, m.points[i]);
-        m.mask[i] = outsideLand(m.projected[i].clip, m.cut);
-        if inner(m.points[i].pos, sight.eye) < horizon {
-            m.mask[i] = m.mask[i] | 32u32;
+        var p: GroundPoint = patchTile.points[i];
+        var bits: u32 = outsideLand(projectLand(read s, p), s.cut);
+        if inner(p.pos, s.eye) < horizon {
+            bits = bits | 32u32;
         }
-        outside = outside & m.mask[i];
-        i = i + 1usize;
-    }
-    if outside != 0u32 {
-        return;
-    }
-    i = 0usize;
-    while i < 81usize {
-        var shade: f64 = 0.46f64 + 0.69f64 * bounded(
-            0.75f64 + m.points[i].slope as f64 * 1.1f64
-        );
-        m.projected[i].rgb = litTerrain(
-            m.points[i],
-            read sight,
-            absolute(m.projected[i].clip.z),
-            shade
-        );
-        i = i + 1usize;
-    }
-    i = 0usize;
-    while i < 72usize {
-        if i % 9usize < 8usize {
-            landFace(mut g, read m, i, i + 1usize, i + 10usize);
-            landFace(mut g, read m, i, i + 10usize, i + 9usize);
+        var x: usize = i % 9usize;
+        var y: usize = i / 9usize;
+        if x <= 4usize && y <= 4usize {
+            masks[0usize] = masks[0usize] & bits;
+        }
+        if x >= 4usize && y <= 4usize {
+            masks[1usize] = masks[1usize] & bits;
+        }
+        if x <= 4usize && y >= 4usize {
+            masks[2usize] = masks[2usize] & bits;
+        }
+        if x >= 4usize && y >= 4usize {
+            masks[3usize] = masks[3usize] & bits;
         }
         i = i + 1usize;
     }
+    var result: u32 = 0u32;
+    i = 0usize;
+    while i < 4usize {
+        if masks[i] == 0u32 {
+            result = result | (1u32 << i as u32);
+        }
+        i = i + 1usize;
+    }
+    return result;
 }

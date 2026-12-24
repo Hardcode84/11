@@ -33,7 +33,7 @@ fn checkGroups(plan: read FramePlan) -> unit {
         "Include all transforms in the frame buffer"
     );
     expect(
-        plan.skyCount == 3usize && plan.vertices >= plan.skyCount + plan.terrainCount + plan.particleCount,
+        plan.skyCount == 3usize && plan.vertices >= plan.skyCount + plan.particleCount && plan.terrainCount % 96usize == 0usize,
         "Keep the sky and particle streams separate"
     );
 }
@@ -191,19 +191,36 @@ fn checkPadTerrain(jobs: read Executor) -> unit {
         count > 0usize && count < 90000usize,
         "Keep the stock pad view below 30000 terrain triangles"
     );
+    expect(
+        lists.plan.terrainUploads > 0usize && lists.plan.terrainBlocks * 96usize == count,
+        "Populate the terrain buffer on entry"
+    );
     var layers: usize = lists.count;
     h.details = true;
     expect(
         renderPad(read jobs, mut lists, read game, read view, read h) == count && lists.count == layers,
         "Keep all terrain layers when the HUD changes"
     );
+    expect(
+        lists.plan.terrainUploads == 0usize && lists.plan.terrainBlocks == 0usize,
+        "Reuse both terrain buffers on a HUD change"
+    );
     view.yaw = view.yaw + 0.5f32;
     var turned: usize = renderPad(read jobs, mut lists, read game, read view, read h);
     expect(turned > 0usize && turned != count, "Update the visible terrain after a camera turn");
+    expect(
+        lists.plan.terrainBlocks > 0usize && lists.plan.terrainBlocks * 96usize < turned,
+        "Keep overlapping blocks on a camera turn"
+    );
     h.area = fitViewport(1920f32, 800f32);
     expect(
         renderPad(read jobs, mut lists, read game, read view, read h) > turned,
         "Include terrain at the sides of a wider viewport"
+    );
+    h.area = fitViewport(1280f32, 800f32);
+    expect(
+        renderPad(read jobs, mut lists, read game, read view, read h) == turned && lists.plan.terrainUploads == 0usize,
+        "Reuse resident tiles after narrowing the viewport"
     );
     handleKey(read jobs, mut game, mut view, read h, keyM);
     expect(
@@ -216,4 +233,48 @@ fn checkPadTerrain(jobs: read Executor) -> unit {
         renderPad(read jobs, mut lists, read game, read view, read h) == turned,
         "Restore the terrain after the map"
     );
+    expect(
+        lists.plan.terrainUploads == 0usize && lists.plan.terrainBlocks == 0usize,
+        "Keep the device cache across the map view"
+    );
+    checkMovingTerrain(read jobs);
+}
+fn checkMovingTerrain(jobs: read Executor) -> unit {
+    var game: Game = roverVehicle(read jobs);
+    var view: ViewState = startViews();
+    padView(mut view);
+    var h: InputState = newInput();
+    var lists: DrawLists = newDrawLists();
+    var initial: usize = renderPad(read jobs, mut lists, read game, read view, read h);
+    var cold: usize = lists.plan.terrainUploads;
+    var uploaded: usize = 0usize;
+    var moved: usize = 0usize;
+    var submitted: usize = 0usize;
+    var i: usize = 0usize;
+    manualControl(mut game.w, vec(-1f64, 0f64, 0f64), 0f32, false, 16667u64);
+    while i < 720usize {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        var count: usize = renderPad(read jobs, mut lists, read game, read view, read h);
+        expect(
+            count > 0usize && lists.plan.vertices < initial,
+            "Keep moving terrain out of the frame vertex stream"
+        );
+        uploaded = uploaded + lists.plan.terrainUploads;
+        moved = moved + lists.plan.terrainBlocks;
+        submitted = submitted + count;
+        i = i + 1usize;
+    }
+    expect(
+        game.w.bodies[0usize].pos.z < -launchPlateauRadius && !game.w.crashed,
+        "Drive the stock rover beyond the level area"
+    );
+    var bytes: usize = uploaded * sizeof([TerrainVertex; 81]) + moved * sizeof([u32; 96]) + i * sizeof(
+        TerrainCamera
+    );
+    report("Terrain bytes per driving frame", (bytes / i) as f32, 0i32);
+    expect(
+        uploaded > 0usize && uploaded < cold * 6usize && moved > 0usize && moved * 96usize * 100usize < submitted,
+        "Reuse more than 99 percent of terrain geometry during the drive"
+    );
+    expect(bytes < 20000usize * i, "Keep mean driving transfers below 20 kB per frame");
 }

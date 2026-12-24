@@ -66,9 +66,11 @@ The host reads files, processes SDL events and controls the order of simulation 
 
 ## Rendering
 
-The host acquires a swapchain image. A task records and submits one Vulkan render pass. The pass uses five graphics pipelines.
+At startup, read the device name below `Vulkan device` in the terminal. A name that contains `llvmpipe` identifies software rendering on the CPU.
 
-1. Draw the opaque terrain in flight. Write its color and depth.
+The host acquires a swapchain image. A task records changes to the [terrain buffer](terrain.md#terrain-buffer) and submits one Vulkan render pass. The pass uses five graphics pipelines.
+
+1. Draw the opaque terrain in flight with one indexed draw. The vertex shader projects the terrain and adjusts its level of detail. Write its color and depth.
 2. Draw the sky and planet with a full-screen triangle at maximum depth. Keep the terrain pixels.
 3. Draw the opaque meshes. The vertex shader applies each transform, projection and selection color. The depth buffer stores the nearest surface.
 4. Draw the exhaust from back to front. Test the particle depth and keep the depth buffer unchanged.
@@ -80,7 +82,7 @@ The host requests presentation and prepares the next frame. Two frame slots alte
 
 The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. The build uses `tools/vim.crs` to compile the CrVim library and its host adapter. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
-The game owns the script instances and the source files in memory. Each pad entry creates one instance for each assigned file. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device, the pipeline layout and the mesh buffers. `Presentation` owns the swapchain, its attachments, the graphics pipelines and both frame slots. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
+The game owns the script instances and the source files in memory. Each pad entry creates one instance for each assigned file. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device, the pipeline layout and the mesh buffers. `Presentation` owns the swapchain, its attachments, the terrain buffer, the graphics pipelines and both frame slots. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
 
 Crust generates resource cleanup for the trusted adapters. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
 
