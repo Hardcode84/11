@@ -1,0 +1,184 @@
+record GroundBlock {
+    tag: u64;
+    points: [Vec; 25];
+    middle: Vec;
+    span: Vec;
+}
+record FloorCache {
+    blocks: [GroundBlock; 1024];
+}
+record GroundMaps {
+    blocks: [FloorCache; 48];
+}
+fn fillBlock(land: read Atlas, block: mut GroundBlock, face: u32, x: u32, y: u32) -> unit {
+    var tag: u64 = ((face as u64 + 1u64) << 48u64) | (y as u64 << 24u64) | x as u64;
+    if block.tag == tag {
+        return;
+    }
+    block.tag = tag;
+    var lo: Vec = vec(1e10f64, 1e10f64, 1e10f64);
+    var hi: Vec = mul(lo, -1f64);
+    var k: u32 = 0u32;
+    while k < 25u32 {
+        var v: Vec = sampleGround(
+            read land,
+            gridPosition(face, x * 4u32 + k % 5u32, y * 4u32 + k / 5u32, grid << groundLevel)
+        ).pos;
+        block.points[k as usize] = v;
+        lo = vec(
+            lesser64(v.x, lo.x),
+            lesser64(v.y, lo.y),
+            lesser64(v.z, lo.z)
+        );
+        hi = vec(
+            greater64(v.x, hi.x),
+            greater64(v.y, hi.y),
+            greater64(v.z, hi.z)
+        );
+        k = k + 1u32;
+    }
+    block.middle = mul(add(hi, lo), 0.5f64);
+    block.span = mul(sub(hi, lo), 0.5f64);
+}
+fn outsideBlock(middle: Vec, span: Vec, axis: Vec, low: f64, high: f64) -> bool {
+    var d: f64 = inner(middle, axis);
+    var r: f64 = inner(
+        span,
+        vec(absolute(axis.x), absolute(axis.y), absolute(axis.z))
+    );
+    return d + r < low || d - r > high;
+}
+fn outsideTrace(
+    q: read GroundTrace,
+    bounds: read[f64; 18],
+    a: Vec,
+    r: Vec,
+    s: Vec,
+    d: Vec
+) -> bool {
+    if q.shoe {
+        return false;
+    }
+    var i: usize = 18usize;
+    while i > 0usize {
+        i = i - 1usize;
+        var axis: Vec = q.start.planes[i];
+        var limit: f64 = bounds[i];
+        if inner(axis, a) > limit && inner(axis, r) > limit && inner(axis, s) > limit && inner(
+            axis,
+            d
+        ) > limit {
+            return true;
+        }
+    }
+    return false;
+}
+fn traceBlock(
+    bounds: read[f64; 18],
+    p: read Part,
+    b: read Body,
+    q: mut GroundTrace,
+    block: read GroundBlock,
+    up: Vec,
+    lowest: f64
+) -> unit {
+    var row: usize = 0usize;
+    while row < 20usize {
+        var j: usize = row;
+        var a: Vec = sub(block.points[j], b.pos);
+        var d: Vec = sub(block.points[j + 5usize], b.pos);
+        while j < row + 4usize {
+            j = j + 1usize;
+            var r: Vec = sub(block.points[j], b.pos);
+            var s: Vec = sub(block.points[j + 5usize], b.pos);
+            if greater64(
+                greater64(inner(a, up), inner(r, up)),
+                greater64(inner(s, up), inner(d, up))
+            ) >= lowest && !outsideTrace(read q, read bounds, a, r, s, d) {
+                var f: TerrainFace = terrainFace(a, r, s, b.pos);
+                traceFace(read p, read b, mut q, read f);
+                f = terrainFace(a, s, d, b.pos);
+                traceFace(read p, read b, mut q, read f);
+            }
+            a = r;
+            d = s;
+        }
+        row = row + 5usize;
+    }
+}
+fn traceBlocks(
+    land: read Atlas,
+    cache: mut FloorCache,
+    p: read Part,
+    b: read Body,
+    q: mut GroundTrace,
+    face: u32,
+    region: CellRange
+) -> unit {
+    var up: Vec = normal(b.pos);
+    var lowest: f64 = -traceBound(read q, mul(up, -1f64));
+    var highest: f64 = traceBound(read q, up);
+    var lo: Vec = vec(
+        -traceBound(read q, mul(b.pose.x, -1f64)),
+        -traceBound(read q, mul(b.pose.y, -1f64)),
+        -traceBound(read q, mul(b.pose.z, -1f64))
+    );
+    var hi: Vec = vec(
+        traceBound(read q, b.pose.x),
+        traceBound(read q, b.pose.y),
+        traceBound(read q, b.pose.z)
+    );
+    var bounds: [f64; 18] = make [f64; 18] {
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64,
+        0f64
+    };
+    var i: usize = 0usize;
+    while i < 18usize && !q.shoe {
+        bounds[i] = traceBound(read q, q.start.planes[i]);
+        i = i + 1usize;
+    }
+    var y: u32 = region.top / 4u32;
+    while y <= region.bottom / 4u32 {
+        var x: u32 = region.left / 4u32;
+        while x <= region.right / 4u32 {
+            var block: mut GroundBlock = mut cache.blocks[
+                ((y % 32u32) * 32u32 + x % 32u32) as usize
+            ];
+            fillBlock(read land, mut block, face, x, y);
+            var middle: Vec = sub(block.middle, b.pos);
+            if !outsideBlock(middle, block.span, up, lowest, highest) && !outsideBlock(
+                middle,
+                block.span,
+                b.pose.y,
+                lo.y,
+                hi.y
+            ) && !outsideBlock(middle, block.span, b.pose.x, lo.x, hi.x) && !outsideBlock(
+                middle,
+                block.span,
+                b.pose.z,
+                lo.z,
+                hi.z
+            ) {
+                traceBlock(read bounds, read p, read b, mut q, read block, up, lowest);
+            }
+            x = x + 1u32;
+        }
+        y = y + 1u32;
+    }
+}

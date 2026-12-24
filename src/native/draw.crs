@@ -1,4 +1,5 @@
 record DrawBatch {
+    shot: FlightCamera;
     lists: *DrawLists;
     game: *Game;
     view: *ViewState;
@@ -23,6 +24,7 @@ fn buildLayer(data: *u8, i: usize) -> unit {
         read batch -> view[0usize],
         read batch -> h[0usize],
         read batch -> exhaust[0usize],
+        read batch -> shot,
         read batch -> preview
     );
 }
@@ -62,6 +64,10 @@ fn display(
     batch.view = &view;
     batch.h = &h;
     batch.exhaust = &exhaust;
+    clear(&batch.shot as *u8, sizeof(FlightCamera));
+    if game.mode == inFlight {
+        batch.shot = flightCamera(read game, read view);
+    }
     batch.preview = hiddenPath(caption(""));
     if game.mode == inOrbit && !sourceOpen(read game.picker.source) {
         let value(prediction) = mapPreview(read game.w, 0usize) else error(e) {
@@ -74,13 +80,29 @@ fn display(
     if status != TASK_OK {
         return err!(bool, Failure)(failure("Draw tasks", status as i32));
     }
+    var count: usize = lists.count;
+    lists.plan.terrainCount = 0usize;
+    if game.mode == inFlight && !sourceOpen(read game.picker.source) {
+        var sight: Sight = flightSight(read game, read batch.shot, h.area);
+        let value(drawn) = flightTerrain(
+            read jobs,
+            mut lists,
+            planetData(read game.planet.atlas),
+            read sight
+        ) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+    }
+    return packFrame(mut lists, read batch, count);
+}
+fn packFrame(lists: mut DrawLists, batch: read DrawBatch, count: usize) -> Result!(bool, Failure) {
     var i: usize = 0usize;
     var plan: mut FramePlan = mut lists.plan;
     plan.groupCount = 0usize;
     plan.skyCount = lists.storage.layers[0usize].skyCount;
     plan.particleCount = 0usize;
 
-    while i < lists.count {
+    while i < count {
         var layer: mut Canvas = mut lists.storage.layers[i];
         var result: Result!(bool, Problem) = batch.results[i];
         if !result.ok {
@@ -91,7 +113,7 @@ fn display(
         }
         collectInstances(mut plan, mut layer);
         if layer.particles {
-            layer.storage.offset = plan.skyCount + plan.particleCount;
+            layer.storage.offset = plan.skyCount + plan.terrainCount + plan.particleCount;
             plan.particleCount = plan.particleCount + layer.n;
         }
         i = i + 1usize;
@@ -100,9 +122,9 @@ fn display(
     if plan.instances > instanceLimit {
         return err!(bool, Failure)(failure("Instance capacity exceeded", 0i32));
     }
-    plan.vertices = plan.skyCount + plan.particleCount;
+    plan.vertices = plan.skyCount + plan.terrainCount + plan.particleCount;
     i = 0usize;
-    while i < lists.count {
+    while i < count {
         var stream: mut Canvas = mut lists.storage.layers[i];
         if !stream.particles {
             stream.storage.offset = plan.vertices;

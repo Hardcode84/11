@@ -5,31 +5,13 @@ fn surveyCatalog() -> Catalog {
     };
 }
 record Terrain {
-    atlas: Bytes;
+    world: Planet;
     cache: Bytes;
     cover: Bytes;
 }
 opaque;
-record SeedJob {
-    land: *Atlas;
-}
-opaque;
-fn seedFace(data: *u8, lane: usize) -> unit {
-    var a: *Atlas = (data as *SeedJob) -> land;
-    var k: u32 = lane as u32 * atlasCount / 24u32;
-    while k < (lane as u32 + 1u32) * atlasCount / 24u32 {
-        var q: Vec = gridPosition(
-            k / atlasArea,
-            k % atlasSide,
-            (k % atlasArea) / atlasSide,
-            256u32
-        );
-        a -> cells[k as usize] = continent(normal(q), a -> seed);
-        k = k + 1u32;
-    }
-}
 fn makeTerrain(jobs: read Executor, seed: u32) -> Result!(Terrain, Failure) {
-    let value(atlas) = array(1u32, sizeof(Atlas)) else error(e) {
+    let value(world) = makePlanet(read jobs, seed) else error(e) {
         return err!(Terrain, Failure)(move e);
     }
     let value(cache) = array(1u32, sizeof(TileStore)) else error(e) {
@@ -38,60 +20,16 @@ fn makeTerrain(jobs: read Executor, seed: u32) -> Result!(Terrain, Failure) {
     let value(cover) = array(1u32, sizeof(Cover)) else error(e) {
         return err!(Terrain, Failure)(move e);
     }
-    let value(rivers) = array(1u32, sizeof(Basin)) else error(e) {
-        return err!(Terrain, Failure)(move e);
-    }
-    var batch: SeedJob = make SeedJob {
-        land: atlas.ptr as *Atlas
-    };
-    batch.land -> seed = seed;
-    var status: usize = runBatch(read jobs, 24usize, &batch as *u8, seedFace);
-    if status != TASK_OK {
-        return err!(Terrain, Failure)(failure("Planet generation", status as i32));
-    }
-    var basin: *Basin = rivers.ptr as *Basin;
-    drainPlanet(mut batch.land[0usize], mut basin[0usize]);
     return ok!(Terrain, Failure)(
         make Terrain {
-            atlas: move atlas,
+            world: move world,
             cache: move cache,
             cover: move cover
         }
     );
 }
 fn probeGround(t: read Terrain, d: Vec) -> GroundHit {
-    var a: *Atlas = t.atlas.ptr as *Atlas;
-    return surfaceHit(read a[0usize], d);
-}
-record TerrainJob {
-    a: *Atlas;
-    cache: *TileStore;
-    cover: *Cover;
-    lists: *DrawLists;
-    sight: *Sight;
-}
-opaque;
-const drawLanes: usize = 16usize;
-fn landLane(data: *u8, lane: usize) -> unit {
-    var batch: *TerrainJob = data as *TerrainJob;
-    var g: mut Canvas = mut batch -> lists -> storage.layers[lane];
-    g.n = 0usize;
-    g.area = batch -> sight -> area;
-    g.origin = centered();
-    g.layer = 0.99f32;
-    if lane == 0usize {
-        surveySky(mut g, read batch -> sight[0usize]);
-    }
-    var i: usize = lane;
-    while i < batch -> cover -> count {
-        var page: Page = batch -> cover -> pages[i];
-        var patchTile: mut TerrainTile = mut batch -> cache -> tiles[page.slot];
-        if page.fresh {
-            fillTerrain(read batch -> a[0usize], mut patchTile);
-        }
-        surveyTile(mut g, read batch -> sight[0usize], read patchTile);
-        i = i + drawLanes;
-    }
+    return surfaceHit(planetData(read t.world), d);
 }
 fn surveyDraw(
     jobs: read Executor,
@@ -100,21 +38,22 @@ fn surveyDraw(
     sight: read Sight,
     fps: f32
 ) -> Result!(bool, Failure) {
+    var skyLayer: mut Canvas = mut lists.storage.layers[0usize];
+    skyLayer.n = 0usize;
+    skyLayer.area = sight.area;
+    skyLayer.origin = centered();
+    surveySky(mut skyLayer, read sight);
     var batch: TerrainJob = make TerrainJob {
-        a: land.atlas.ptr as *Atlas,
+        base: 0usize,
+        a: land.world.atlas.ptr as *Atlas,
         cache: land.cache.ptr as *TileStore,
         cover: land.cover.ptr as *Cover,
         lists: &lists,
         sight: &sight
     };
-    if !selectTiles(read sight, mut batch.cover[0usize]) {
-        return err!(bool, Failure)(failure("Terrain tile capacity", 0i32));
-    }
-    reserveTiles(mut batch.cache[0usize], mut batch.cover[0usize]);
     lists.count = drawLanes;
-    var status: usize = runBatch(read jobs, drawLanes, &batch as *u8, landLane);
-    if status != TASK_OK {
-        return err!(bool, Failure)(failure("Terrain draw tasks", status as i32));
+    let value(okDraw) = drawSurface(read jobs, mut batch) else error(e) {
+        return err!(bool, Failure)(move e);
     }
     surveyOverlay(
         mut lists.storage.layers[drawLanes - 1usize],
@@ -140,19 +79,8 @@ fn surveyDraw(
     }
     return ok!(bool, Failure)(true);
 }
-fn blankLandGrid() -> LandGrid {
-    var m: LandGrid = uninit;
-    clear(&m as *u8, sizeof(LandGrid));
-    return m;
-}
-fn tileStack() -> [TileKey; 64] {
-    var stack: [TileKey; 64] = uninit;
-    clear(&stack as *u8, sizeof([TileKey; 64]));
-    return stack;
-}
 fn geology(t: read Terrain) -> read Atlas from t {
-    var p: *Atlas = t.atlas.ptr as *Atlas;
-    return read p[0usize];
+    return planetData(read t.world);
 }
 fn coverageMap(t: read Terrain) -> read Cover from t {
     var p: *Cover = t.cover.ptr as *Cover;

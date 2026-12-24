@@ -1,0 +1,152 @@
+const summit: f64 = 7500f64;
+fn motionRange(b: read Body, t: f64) -> f64 {
+    return mag(b.vel) * t + mag(b.force) / b.mass * sq(t);
+}
+fn padRegion(b: read Body, t: f64) -> bool {
+    return b.pos.y >= worldRadius - 1f64 && norm(b.pos.x, b.pos.z) + b.hullRadius + motionRange(
+        read b,
+        t
+    ) < 78f64;
+}
+fn groundCeiling(land: read Atlas, pos: Vec, reach: f64) -> f64 {
+    var d: Vec = normal(pos);
+    var range: f64 = mag(sub(d, vec(0f64, 1f64, 0f64))) * worldRadius;
+    if range + reach < 78f64 {
+        return 0.1f64;
+    }
+    var face: u32 = cubeFace(pos);
+    var span: f64 = reach + 0.5f64;
+    if span > 500f64 {
+        return summit;
+    }
+    var q: Vec = mul(pos, 1f64 / cubeMax(pos));
+    var offset: f64 = 2f64 * span / (cubeMax(pos) - span);
+    var upper: f64 = faceCeiling(read land, face, q, offset, span);
+    var uv: Vec = cubeUV(face, q);
+    if greater64(absolute(uv.x), absolute(uv.y)) + offset >= 1f64 {
+        var i: u32 = 0u32;
+        while i < 6u32 {
+            var side: f64 = cubeUV(i, q).z;
+            if i >= 3u32 {
+                side = -side;
+            }
+            if i != face && side + offset >= 1f64 {
+                upper = greater64(upper, faceCeiling(read land, i, q, offset, span));
+            }
+            i = i + 1u32;
+        }
+    }
+    if range - span < 10000f64 {
+        upper = greater64(upper, 140f64);
+    }
+    return greater64(0f64, upper);
+}
+fn nearSurface(land: read Atlas, b: read Body, t: f64) -> bool {
+    var reach: f64 = b.hullRadius + supportSkin + motionRange(read b, t);
+    var base: f64 = mag(b.pos) - worldRadius - reach;
+    return base <= summit && base <= groundCeiling(read land, b.pos, reach);
+}
+record CellRange {
+    left: u32;
+    top: u32;
+    right: u32;
+    bottom: u32;
+}
+fn gridIndex(x: f64) -> u32 {
+    var n: u32 = grid << groundLevel;
+    if x <= -1f64 {
+        return 0u32;
+    }
+    if x >= 1f64 {
+        return n - 1u32;
+    }
+    return ((x + 1f64) * (0.5f64 * n as f64)) as u32;
+}
+fn cellRange(face: u32, midpoint: Vec, r: Vec) -> CellRange {
+    var p: Vec = cubeUV(face, midpoint);
+    var span: Vec = cubeUV(face, r);
+    if face >= 3u32 {
+        p.z = -p.z;
+    }
+    var farPlane: f64 = p.z + span.z;
+    if farPlane <= 0f64 || absolute(p.x) > farPlane + span.x || absolute(p.y) > farPlane + span.y {
+        return make CellRange {
+            left: 1u32,
+            top: 1u32,
+            right: 0u32,
+            bottom: 0u32
+        };
+    }
+    var nearPlane: f64 = greater64(1e-12f64, p.z - span.z);
+    var left: f64 = p.x - span.x;
+    var right: f64 = p.x + span.x;
+    var top: f64 = p.y - span.y;
+    var bottom: f64 = p.y + span.y;
+    return make CellRange {
+        left: gridIndex(lesser64(left / nearPlane, left / farPlane)),
+        right: gridIndex(greater64(right / nearPlane, right / farPlane)),
+        top: gridIndex(lesser64(top / nearPlane, top / farPlane)),
+        bottom: gridIndex(greater64(bottom / nearPlane, bottom / farPlane))
+    };
+}
+fn openSea(land: read Atlas, b: read Body, t: f64) -> bool {
+    return groundCeiling(
+        read land,
+        b.pos,
+        b.hullRadius + motionRange(read b, t) + supportSkin
+    ) == 0f64;
+}
+fn datumPlane(b: read Body) -> SurfacePlane {
+    var r: f64 = mag(b.pos);
+    return make SurfacePlane {
+        up: mul(b.pos, 1f64 / r),
+        height: r - worldRadius
+    };
+}
+fn detailCeiling(d: Vec, span: f64, weight: f64, seed: u32) -> f64 {
+    var allowance: f64 = 0.61f64;
+    var freq: f64 = 184f64;
+    var i: u32 = 0u32;
+    while i < 11u32 {
+        var bound: f64 = 5.2f64 * freq * span / (worldRadius - span);
+        if bound >= 1f64 {
+            break;
+        }
+        var amount: f64 = absolute(reliefNoise(d, freq, seed + 82u32 + i));
+        allowance = allowance + weight * greater64(
+            0f64,
+            0.6f64 - greater64(0f64, amount - bound)
+        );
+        weight = weight * 0.48f64;
+        freq = freq * 2.11f64;
+        i = i + 1u32;
+    }
+    return allowance + weight * (0.6f64 / 0.52f64);
+}
+
+fn faceCeiling(land: read Atlas, face: u32, q: Vec, offset: f64, span: f64) -> f64 {
+    var uv: Vec = cubeUV(face, q);
+    var left: f64 = greater64(-1f64, uv.x - offset);
+    var right: f64 = lesser64(1f64, uv.x + offset);
+    var top: f64 = greater64(-1f64, uv.y - offset);
+    var bottom: f64 = lesser64(1f64, uv.y + offset);
+    var x: u32 = ((left + 1f64) * 128f64) as u32;
+    var y: u32 = ((top + 1f64) * 128f64) as u32;
+    var endX: u32 = ((right + 1f64) * 128f64) as u32 + 1u32;
+    var endY: u32 = ((bottom + 1f64) * 128f64) as u32 + 1u32;
+    var h: f64 = -1e10f64;
+    var weight: f64 = 26f64;
+    while y <= endY {
+        var i: u32 = x;
+        while i <= endX {
+            var u: f64 = greater64(left, lesser64(right, i as f64 / 128f64 - 1f64));
+            var v: f64 = greater64(top, lesser64(bottom, y as f64 / 128f64 - 1f64));
+            var bed: Bed = lookupBed(read land, cubePoint(face, u, v));
+            h = greater64(h, bed.height);
+            weight = greater64(weight, 26f64 + 224f64 * bed.uplift);
+            i = i + 1u32;
+        }
+        y = y + 1u32;
+    }
+    return h + detailCeiling(normal(q), span, weight, land.seed);
+}

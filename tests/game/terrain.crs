@@ -1,0 +1,165 @@
+fn checkRidge(jobs: read Executor) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var land: read Atlas = planetData(read game.planet.atlas);
+    checkEdges(read land);
+    var basis: Axes = horizontalFrame(vec(-0.35792f64, 0.934f64, 0f64));
+    var home: Vec = surfaceHit(read land, basis.y).point;
+    var b: mut Body = mut game.w.bodies[0usize];
+    b.pose = basis;
+    b.spin = zero();
+    b.torque = zero();
+    b.force = zero();
+    var bottom: f64 = b.center.y - game.w.bottom as f64;
+    b.pos = add(home, mul(basis.y, bottom + 1.56f64));
+    b.vel = mul(basis.x, 780f64);
+    var dt: f64 = 1f64 / 60f64;
+    var start: Body = game.w.bodies[0usize];
+    var left: Contact = ground(
+        read land,
+        bodyCache(mut game.planet.maps, 0usize),
+        read game.w,
+        0i32
+    );
+    advance(mut game.w.bodies[0usize], dt);
+    var right: Contact = ground(
+        read land,
+        bodyCache(mut game.planet.maps, 0usize),
+        read game.w,
+        0i32
+    );
+    game.w.bodies[0usize] = start;
+    expect(left.gap > 0f32 && right.gap > 0f32, "Both endpoints clear the ridge");
+    var time: f64 = contactTime(
+        read land,
+        bodyCache(mut game.planet.maps, 0usize),
+        mut game.w,
+        0i32,
+        dt
+    );
+    report("Ridge impact time ms", time as f32 * 1000f32, 5i32);
+    expect(time > 0f64 && time < dt, "A ridge intersects the swept vehicle between ticks");
+    advance(mut game.w.bodies[0usize], time);
+    var hit: Contact = ground(
+        read land,
+        bodyCache(mut game.planet.maps, 0usize),
+        read game.w,
+        0i32
+    );
+    report(
+        "Normal speed at ridge",
+        contactSpeed(read game.w.bodies[0usize], read hit) as f32,
+        3i32
+    );
+    expect(
+        hit.part == game.w.engine && ab(hit.gap) < 1e-6f32 && hit.axis.x < -0.1f64,
+        "Track the leading rim on the uphill triangle"
+    );
+    var atStrike: World = game.w;
+    requireSuccess(
+        tick(read land, groundMaps(mut game.planet.maps), read jobs, mut atStrike, dt)
+    );
+    expect(
+        atStrike.crashed && atStrike.elapsed == game.w.elapsed,
+        "Resolve a closing contact at the start of a tick"
+    );
+    game.w.bodies[0usize] = start;
+    var engineId: i32 = game.w.engine;
+    var begin: f64 = game.w.elapsed;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.crashed && game.w.impact == engineId && game.w.elapsed < begin + dt,
+        "Resolve the terrain impact inside the tick"
+    );
+}
+fn checkSlope(jobs: read Executor) -> unit {
+    var game: Game = legVehicle(read jobs);
+    var basis: Axes = horizontalFrame(vec(300f64, worldRadius, 0f64));
+    var home: Vec = surfaceHit(planetData(read game.planet.atlas), basis.y).point;
+    var b: mut Body = mut game.w.bodies[0usize];
+    b.pose = basis;
+    b.spin = zero();
+    b.vel = mul(basis.y, -1f64);
+    var bottom: f64 = b.center.y - legEnd(read game.w.parts[4usize]).y;
+    b.pos = add(home, mul(basis.y, bottom + 0.28f64));
+    var high: f64 = 0f64;
+    var low: f64 = 1f64;
+    var i: usize = 4usize;
+    while i < 8usize {
+        var gap: f64 = footSurface(
+            planetData(read game.planet.atlas),
+            read b,
+            legEnd(read game.w.parts[i])
+        ).height;
+        high = greater64(high, gap);
+        low = lesser64(low, gap);
+        i = i + 1usize;
+    }
+    report("Slope height difference m", (high - low) as f32, 5i32);
+    expect(
+        high - low > 0.02f64 && low > 0f64,
+        "Approach a slope with all four feet above ground"
+    );
+    var ticks: i32 = 0i32;
+    while ticks < 600i32 && !game.w.bodies[0usize].grounded && !game.w.crashed {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        ticks = ticks + 1i32;
+    }
+    var rest: Body = game.w.bodies[0usize];
+    report("Slope landing ticks", ticks as f32, 0i32);
+    expect(rest.grounded && legStatus(read game.w) == gearDown, "Settle on the slope");
+    i = 4usize;
+    while i < 8usize {
+        var p: read Part = read game.w.parts[i];
+        var pos: Vec = add(
+            rest.pos,
+            global(read rest.pose, sub(shoePosition(read p), rest.center))
+        );
+        expect(
+            p.legLoad > 0f64 && absolute(
+                aboveTerrain(planetData(read game.planet.atlas), pos)
+            ) < 0.0001f64,
+            "Each loaded shoe touches its own terrain triangle"
+        );
+        i = i + 1usize;
+    }
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 36000i32,
+        "Sleep on uneven ground"
+    );
+    sameCoast(read rest, read game.w.bodies[0usize]);
+}
+fn checkEdges(land: read Atlas) -> unit {
+    var wet: bool = false;
+    var dry: bool = false;
+    var face: u32 = 0u32;
+    while face < 6u32 {
+        var i: u32 = 0u32;
+        while i <= 32u32 {
+            var edge: f64 = 1f64;
+            if i % 2u32 == 1u32 {
+                edge = -1f64;
+            }
+            var pos: Vec = mul(
+                normal(cubePoint(face, edge, i as f64 / 16f64 - 1f64)),
+                worldRadius
+            );
+            var upper: f64 = groundCeiling(read land, pos, 20f64);
+            var basis: Axes = horizontalFrame(pos);
+            var j: i32 = -2i32;
+            while j <= 2i32 {
+                var query: Vec = add(pos, mul(basis.x, j as f64 * 9f64));
+                var height: f64 = mag(surfaceHit(read land, query).point) - worldRadius;
+                expect(
+                    height <= upper + 1e-8f64,
+                    "Bound the ground on both sides of the cube edge"
+                );
+                dry = dry || height > 100f64;
+                j = j + 1i32;
+            }
+            wet = wet || upper == 0f64;
+            i = i + 1u32;
+        }
+        face = face + 1u32;
+    }
+    expect(wet && dry, "Distinguish ocean and high ground at cube edges");
+}

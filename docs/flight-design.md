@@ -671,9 +671,9 @@ For the 6 km/s crossing, require both booster mounts to break within one tick. R
 
 ### Ground contact and relaunch
 
-Use the [local tangent plane](../src/sim/contact.crs) of Lyra at each body center. Check the lowest point on each part. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. End the mission for a rigid strike on the main vehicle at 11 m/s or more along the normal.
+Check each part against the [terrain of Lyra](terrain.md#vehicle-contact). Use a plane for the level pad and a local tangent plane for open water. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. End the mission for a rigid strike on the main vehicle at 11 m/s or more along the normal.
 
-Use up to four rigid [support points](../src/sim/support.crs) per part. Solve the normal reaction and the two components of friction in the tangent plane. Apply the impulse at each point to the part that touches the surface. Sum the impulses before the check of the mount limits. For a sustained load, divide the support impulse by the active physics interval. Include the force and its moment in the continuous load calculation.
+Use four directions in the local horizontal plane to select the outer [support points](../src/sim/support.crs) of each rigid part. Include the deepest contact if all four points have a larger gap. Use the normal at each point. Solve the normal reaction and the two components of friction in the tangent plane. Apply the impulse at each point to the part that touches the surface. Sum the impulses before the check of the mount limits. For a sustained load, divide the support impulse by the active physics interval. Include the force and its moment in the continuous load calculation.
 
 | Parameter | Value |
 | --- | ---: |
@@ -683,7 +683,9 @@ Use up to four rigid [support points](../src/sim/support.crs) per part. Solve th
 | Rolling resistance moment arm | 20 mm |
 | Coefficient of restitution above 1 m/s | 0.12 |
 
-For parts that stay in contact near the ground, [solve their normal reactions](../src/sim/resting.crs) together with the ground reactions. Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. Rotation about this axis can use smaller attitude steps within the same ground step.
+For parts that stay in contact near the ground, [solve their normal reactions](../src/sim/resting.crs) together with the ground reactions. Follow the contacts from each supported body to the bodies that rest on it. Use the shortest step in each connected group to calculate the support forces. Apply rolling resistance in the tangent plane of each contact. Limit the moment to the normal force multiplied by 20 mm. Near rest, repeat the calculation until the reactions balance or the solver reaches its limit of 4,096 passes.
+
+Use the swept search for new strikes. Limit each rotation step to an initial angular displacement of 0.12 rad. Subdivide the ground step for a rapid change in the direction of the vehicle axis. On the terrain mesh, include rotation about this axis in the limit. On the pad and open water, limit the change in tilt. When a tilted rim turns about the surface normal, limit the movement of its support point to half the rolling resistance moment arm. For an impact, allow 48 passes to balance the impulses. If rotation moves the rim by at most 0.5 mm per tick, allow up to 512 passes. Check that a vertical impact on the pad keeps the spin of each fragment below 0.00005 rad/s.
 
 Put a body to sleep after 0.4 s of continuous ground support with no thrust or steering input. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
 
@@ -701,7 +703,7 @@ Advance the leg once per flight tick before the contact calculation. During an o
 
 Let t be the fraction of travel from the stowed position to the extended position. Set s = t²(3 − 2t). Move the foot down from the bottom of the housing by fraction s of the full distance. Move it out by fraction s(2 − s) of the radial reach. Use fraction s of the full suspension stroke. Include the motion of the foot in the damping and friction calculations.
 
-Use one additional contact point at the center of each extended foot. Estimate the time to first contact from the normal speed of the foot. Include the rotation of the vehicle. Measure compression along the vehicle axis while the axis points above the local horizon. Use the same friction limits as for rigid supports.
+Use one additional contact point at the center of each extended foot. Check the path of the foot against the terrain triangles. On the pad and open water, estimate the time to first contact from the normal speed of the foot. Include the rotation of the vehicle. Measure compression along the vehicle axis while the axis points above the local horizon. Use the same friction limits as for rigid supports.
 
 Solve the spring and damper together with the other supports. Use the compression and the rate of compression at the end of the interval. Limit the normal force to zero during release if the damper would pull the foot toward the ground. If the force exceeds the leg limit, remove that support and calculate the loads again before application. Collapse the leg if the travel exceeds its limit or if compression cannot move the foot out of the ground. A collapsed leg stays in that state for the rest of the flight. The housing can still hit the ground.
 

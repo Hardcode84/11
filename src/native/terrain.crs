@@ -1,0 +1,97 @@
+fn blankLandGrid() -> LandGrid {
+    var m: LandGrid = uninit;
+    clear(&m as *u8, sizeof(LandGrid));
+    return m;
+}
+fn tileStack() -> [TileKey; 64] {
+    var stack: [TileKey; 64] = uninit;
+    clear(&stack as *u8, sizeof([TileKey; 64]));
+    return stack;
+}
+record TerrainJob {
+    base: usize;
+    a: *Atlas;
+    cache: *TileStore;
+    cover: *Cover;
+    lists: *DrawLists;
+    sight: *Sight;
+}
+opaque;
+const drawLanes: usize = 16usize;
+fn landLane(data: *u8, lane: usize) -> unit {
+    var batch: *TerrainJob = data as *TerrainJob;
+    var g: mut Canvas = mut batch -> lists -> storage.layers[batch -> base + lane];
+    g.instances = 0usize;
+    g.particles = false;
+    g.skyCount = 0usize;
+    if lane != 0usize || batch -> base != 0usize {
+        g.n = 0usize;
+    }
+    g.area = batch -> sight -> area;
+    g.origin = centered();
+    g.layer = 0.99f32;
+    var i: usize = lane;
+    while i < batch -> cover -> count {
+        var page: Page = batch -> cover -> pages[i];
+        var patchTile: mut TerrainTile = mut batch -> cache -> tiles[page.slot];
+        if page.fresh {
+            fillTerrain(read batch -> a[0usize], mut patchTile);
+        }
+        surveyTile(mut g, read batch -> sight[0usize], read patchTile);
+        i = i + drawLanes;
+    }
+}
+fn drawSurface(jobs: read Executor, batch: mut TerrainJob) -> Result!(bool, Failure) {
+    if !selectTiles(read batch.sight[0usize], mut batch.cover[0usize]) {
+        return err!(bool, Failure)(failure("Terrain tile capacity", 0i32));
+    }
+    reserveTiles(mut batch.cache[0usize], mut batch.cover[0usize]);
+
+    var status: usize = runBatch(read jobs, drawLanes, &batch as *u8, landLane);
+    if status != TASK_OK {
+        return err!(bool, Failure)(failure("Terrain draw tasks", status as i32));
+    }
+    return ok!(bool, Failure)(true);
+}
+
+record GroundCache {
+    store: TileStore;
+    cover: Cover;
+}
+fn flightTerrain(
+    jobs: read Executor,
+    lists: mut DrawLists,
+    land: read Atlas,
+    sight: read Sight
+) -> Result!(bool, Failure) {
+    if lists.tiles.size == 0usize {
+        let value(data) = array(1u32, sizeof(GroundCache)) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+        lists.tiles = move data;
+    }
+    var cache: *GroundCache = lists.tiles.ptr as *GroundCache;
+    var batch: TerrainJob = make TerrainJob {
+        a: &land,
+        cache: &cache -> store,
+        cover: &cache -> cover,
+        lists: &lists,
+        sight: &sight,
+        base: lists.count
+    };
+    let value(drawn) = drawSurface(read jobs, mut batch) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    var i: usize = lists.count;
+    lists.count = lists.count + drawLanes;
+    while i < lists.count {
+        var g: mut Canvas = mut lists.storage.layers[i];
+        if g.storage.failed {
+            return err!(bool, Failure)(failure("Terrain layer allocation", i as i32));
+        }
+        g.storage.offset = lists.storage.layers[0usize].skyCount + lists.plan.terrainCount;
+        lists.plan.terrainCount = lists.plan.terrainCount + g.n;
+        i = i + 1usize;
+    }
+    return ok!(bool, Failure)(true);
+}

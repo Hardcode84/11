@@ -5,27 +5,40 @@ fn advance(b: mut Body, t: f64) -> unit {
     var torque: Vec = b.torque;
     spinStep(mut b, t, torque);
 }
-fn advancePowered(w: mut World, id: i32, t: f64) -> bool {
+fn advancePowered(land: read Atlas, cache: mut FloorCache, w: mut World, id: i32, t: f64) -> bool {
     advance(mut w.bodies[id as usize], t);
     drain(mut w, id, t);
     var b: read Body = read w.bodies[id as usize];
-    if nearSurface(read b, t) {
-        var hit: Contact = ground(read w, id);
-        return finishSurface(mut w, id, read hit, t);
+    if nearSurface(read land, read b, t) {
+        var hit: Contact = ground(read land, mut cache, read w, id);
+        return finishSurface(read land, mut cache, mut w, id, read hit, t);
     }
     w.bodies[id as usize].quiet = 0f64;
     return false;
 }
-fn tick(jobs: read Executor, w: mut World, dt: f64) -> Result!(bool, Label) {
+fn tick(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    dt: f64
+) -> Result!(bool, Label) {
     if w.phase == padReady {
         return ok!(bool, Label)(true);
     }
     if !w.pilot && !w.bodies[0usize].grounded {
         attitudeCommand(mut w);
     }
-    return integrateTick(read jobs, mut w, dt);
+    return integrateTick(read land, mut maps, read jobs, mut w, dt);
+}
+record SweepWindow {
+    seconds: f64;
+    time: f64;
+    force: Vec;
+    torque: Vec;
 }
 record VesselStep {
+    sweep: SweepWindow;
     motion: u32;
     offset: f64;
     left: f64;
@@ -44,6 +57,12 @@ fn vesselStep(b: read Body, now: u64, dt: f64) -> VesselStep {
         dt = 0f64;
     }
     var span: VesselStep = make VesselStep {
+        sweep: make SweepWindow {
+            seconds: 0f64,
+            time: 0f64,
+            force: zero(),
+            torque: zero()
+        },
         motion: b.track.mode,
         offset: 0f64,
         left: dt,
@@ -60,10 +79,16 @@ fn vesselStep(b: read Body, now: u64, dt: f64) -> VesselStep {
     }
     return span;
 }
-fn advanceVessel(w: mut World, id: i32, span: mut VesselStep) -> Result!(bool, Label) {
+fn advanceVessel(
+    land: read Atlas,
+    cache: mut FloorCache,
+    w: mut World,
+    id: i32,
+    span: mut VesselStep
+) -> Result!(bool, Label) {
     var t: f64 = span.seconds;
     if span.motion == localMotion {
-        return ok!(bool, Label)(advancePowered(mut w, id, t));
+        return ok!(bool, Label)(advancePowered(read land, mut cache, mut w, id, t));
     }
     var torque: Vec = zero();
     if span.motion == orbitWithTorque {
@@ -78,7 +103,45 @@ fn advanceVessel(w: mut World, id: i32, span: mut VesselStep) -> Result!(bool, L
     }
     return ok!(bool, Label)(false);
 }
-fn prepareLoads(w: mut World, first: i32, plan: mut TickPlan) -> bool {
+fn planeInterval(b: read Body, up: Vec, t: f64) -> f64 {
+    var axis: Vec = local(read b.pose, up);
+    var transverse: f64 = norm(axis.x, axis.z);
+    var spin: f64 = norm(b.spin.x, b.spin.z);
+    var tolerance: f64 = supportSkin / b.hullRadius;
+    var arc: f64 = sqrt64(2f64 * tolerance * greater64(transverse, tolerance));
+    var limit: f64 = lesser64(turnLimit, arc);
+    if spin * t > limit {
+        t = limit / spin;
+    }
+    if transverse > tolerance * 0.5f64 {
+        var precession: f64 = absolute(axis.x * b.spin.x + axis.z * b.spin.z) / transverse;
+        var rimArc: f64 = 0.5f64 * rollingArm * transverse / b.hullRadius;
+        if precession * t > rimArc {
+            t = rimArc / precession;
+        }
+    }
+    return t;
+}
+fn surfaceInterval(land: read Atlas, b: read Body, t: f64) -> f64 {
+    if padRegion(read b, t) {
+        return planeInterval(read b, vec(0f64, 1f64, 0f64), t);
+    }
+    if openSea(read land, read b, t) {
+        return planeInterval(read b, normal(b.pos), t);
+    }
+    var spin: f64 = mag(b.spin);
+    if spin * t > turnLimit {
+        return turnLimit / spin;
+    }
+    return t;
+}
+fn prepareLoads(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: mut World,
+    first: i32,
+    plan: mut TickPlan
+) -> bool {
     var id: i32 = first;
     var active: u64 = 0u64;
     while id < w.nb {
@@ -87,14 +150,15 @@ fn prepareLoads(w: mut World, first: i32, plan: mut TickPlan) -> bool {
             totalForces(mut w, id);
             w.bodies[id as usize].support = 0f64;
             if span.seconds > 0f64 && nearSurface(
+                read land,
                 read w.bodies[id as usize],
                 span.seconds
             ) {
-                var omega: Vec = w.bodies[id as usize].spin;
-                var spin: f64 = norm(omega.x, omega.z);
-                if spin * span.seconds > turnLimit {
-                    plan.spans[id as usize].seconds = turnLimit / spin;
-                }
+                plan.spans[id as usize].seconds = surfaceInterval(
+                    read land,
+                    read w.bodies[id as usize],
+                    span.seconds
+                );
                 active = active | (1u64 << id as u64);
             }
         }
@@ -105,7 +169,12 @@ fn prepareLoads(w: mut World, first: i32, plan: mut TickPlan) -> bool {
         plan.paired[part] = 0u64;
         part = part + 1usize;
     }
-    if active != 0u64 && supportGroup(mut w, mut plan, active) {
+    if active != 0u64 && supportGroup(read land, mut maps, mut w, mut plan, active) {
+        id = first;
+        while id < w.nb {
+            plan.spans[id as usize].sweep.seconds = 0f64;
+            id = id + 1i32;
+        }
         return true;
     }
     id = first;
@@ -116,7 +185,14 @@ fn prepareLoads(w: mut World, first: i32, plan: mut TickPlan) -> bool {
             if forceLoads(mut w, id) {
                 broken = true;
             }
-            span.seconds = contactTime(mut w, id, span.seconds);
+            span.seconds = surfaceTime(
+                mut span.sweep,
+                read land,
+                mut maps.blocks[id as usize],
+                mut w,
+                id,
+                span.seconds
+            );
         }
         id = id + 1i32;
     }
@@ -133,6 +209,7 @@ fn splitFailed(w: mut World, plan: mut TickPlan) -> unit {
         if p.fail {
             var span: VesselStep = plan.spans[p.body as usize];
             span.entry = false;
+            span.sweep.seconds = 0f64;
             span.seconds = span.left;
             plan.spans[p.body as usize] = span;
             plan.spans[next] = span;
@@ -163,7 +240,13 @@ fn advanceClock(w: mut World, first: i32, plan: read TickPlan) -> unit {
         }
     }
 }
-fn stepBodies(jobs: read Executor, w: mut World, plan: mut TickPlan) -> Result!(bool, Label) {
+fn stepBodies(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    plan: mut TickPlan
+) -> Result!(bool, Label) {
     interval(mut w, mut plan);
     var first: i32 = 0i32;
     if w.phase == padIgnited && !liftOff(mut w) {
@@ -173,7 +256,7 @@ fn stepBodies(jobs: read Executor, w: mut World, plan: mut TickPlan) -> Result!(
     let value(prepared) = applyForces(read jobs, mut w, first, mut plan) else error(e) {
         return err!(bool, Label)(move e);
     }
-    if prepareLoads(mut w, first, mut plan) {
+    if prepareLoads(read land, mut maps, mut w, first, mut plan) {
         return ok!(bool, Label)(false);
     }
     let value(hit) = nextContact(read jobs, read w, mut plan) else error(e) {
@@ -181,6 +264,8 @@ fn stepBodies(jobs: read Executor, w: mut World, plan: mut TickPlan) -> Result!(
     }
     var eventTime: f64 = plan.start + hit.time;
     if hit.hit {
+        plan.spans[w.parts[hit.first].body as usize].sweep.seconds = 0f64;
+        plan.spans[w.parts[hit.second].body as usize].sweep.seconds = 0f64;
         resumeAtStrike(read w, mut plan, hit.first, hit.time);
         resumeAtStrike(read w, mut plan, hit.second, hit.time);
     }
@@ -190,7 +275,9 @@ fn stepBodies(jobs: read Executor, w: mut World, plan: mut TickPlan) -> Result!(
         }
         return ok!(bool, Label)(false);
     }
-    let value(broken) = motionPass(read jobs, mut w, first, mut plan) else error(e) {
+    let value(broken) = motionPass(read land, mut maps, read jobs, mut w, first, mut plan) else error(
+        e
+    ) {
         return err!(bool, Label)(move e);
     }
     advanceClock(mut w, first, read plan);
@@ -210,6 +297,9 @@ fn remainingSteps(plan: mut TickPlan, w: read World) -> bool {
     var id: usize = 0usize;
     while id < w.nb as usize {
         var span: mut VesselStep = mut plan.spans[id];
+        if span.seconds > 0f64 {
+            span.sweep.seconds = 0f64;
+        }
         if span.seconds == span.left {
             span.offset = plan.duration;
         } else {
@@ -234,12 +324,20 @@ fn remainingSteps(plan: mut TickPlan, w: read World) -> bool {
     }
     return pending;
 }
-fn integrateTick(jobs: read Executor, w: mut World, dt: f64) -> Result!(bool, Label) {
+fn integrateTick(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    dt: f64
+) -> Result!(bool, Label) {
     var sleeping: bool = w.bodies[0usize].grounded;
     var plan: TickPlan = beginStep(read w, dt);
     var pending: bool = true;
     while pending && !w.crashed {
-        let value(finishedStep) = stepBodies(read jobs, mut w, mut plan) else error(e) {
+        let value(finishedStep) = stepBodies(read land, mut maps, read jobs, mut w, mut plan) else error(
+            e
+        ) {
             return err!(bool, Label)(move e);
         }
         pending = !finishedStep;
@@ -288,7 +386,13 @@ fn gravityOnly(w: read World, id: i32, seconds: f32) -> bool {
     var travel: f32 = seconds * (speed(read b) + 4f32 * seconds);
     return h - travel > airTop + 0.1f32 && travel < 0.2f32 * (radius + h);
 }
-fn advanceBatch(jobs: read Executor, w: mut World, n: i32) -> Result!(i32, Label) {
+fn advanceBatch(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    n: i32
+) -> Result!(i32, Label) {
     prepareOrbits(mut w);
     let value(ready) = refreshWatch(read jobs, mut w) else error(e) {
         return err!(i32, Label)(move e);
@@ -318,7 +422,9 @@ fn advanceBatch(jobs: read Executor, w: mut World, n: i32) -> Result!(i32, Label
         }
     }
     advanceLegs(mut w, 1u32);
-    let value(advanced) = tick(read jobs, mut w, 1f64 / tickRate as f64) else error(e) {
+    let value(advanced) = tick(read land, mut maps, read jobs, mut w, 1f64 / tickRate as f64) else error(
+        e
+    ) {
         return err!(i32, Label)(move e);
     }
     w.ticks = w.ticks + 1u64;

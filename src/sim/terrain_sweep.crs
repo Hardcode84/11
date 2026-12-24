@@ -1,0 +1,263 @@
+const strikeSkin: f64 = 0.0000002f64;
+record GroundTrace {
+    start: ContactHull;
+    finish: ContactHull;
+    time: f64;
+    interval: f64;
+    curve: f64;
+    site: Vec;
+    span: Vec;
+    shoe: bool;
+    closest: Contact;
+    points: [Contact; 4];
+}
+fn shoeHull(p: read Part, b: read Body, origin: Vec) -> ContactHull {
+    var h: ContactHull = blankHull();
+    h.center = add(
+        sub(b.pos, origin),
+        global(read b.pose, sub(legEnd(read p), b.center))
+    );
+    return h;
+}
+fn trialHull(p: read Part, b: read Body, shoe: bool, t: f64) -> ContactHull {
+    var body: Body = b;
+    if t > 0f64 {
+        advance(mut body, t);
+    }
+    if shoe {
+        return shoeHull(read p, read body, b.pos);
+    }
+    var rigid: Part = p;
+    rigid.travel = 0u32;
+    return contactHull(read rigid, read body, b.pos);
+}
+fn hullRange(h: read ContactHull, n: Vec, shoe: bool) -> f64 {
+    if shoe {
+        return inner(n, h.center);
+    }
+    return hullMax(read h, n);
+}
+fn traceBound(q: read GroundTrace, n: Vec) -> f64 {
+    return greater64(
+        hullRange(read q.start, n, q.shoe),
+        hullRange(read q.finish, n, q.shoe)
+    ) + q.curve * sq(q.interval) * 0.25f64 + supportSkin;
+}
+fn traceExtents(q: read GroundTrace, sign: f64) -> Vec {
+    return vec(
+        traceBound(read q, vec(sign, 0f64, 0f64)),
+        traceBound(read q, vec(0f64, sign, 0f64)),
+        traceBound(read q, vec(0f64, 0f64, sign))
+    );
+}
+fn terrainTrace(p: read Part, b: read Body, index: usize, t: f64, shoe: bool) -> GroundTrace {
+    var miss: Contact = make Contact {
+        gap: 1e10f32,
+        part: index as i32,
+        axis: zero(),
+        arm: zero()
+    };
+    var alpha: f64 = mag(angularAccel(read b));
+    var bend: f64 = mag(b.force) / b.mass + partReach(read p, b.center) * (
+        sq(mag(b.spin) + alpha * t) + alpha
+    ) * 0.5f64;
+    var q: GroundTrace = make GroundTrace {
+        start: trialHull(read p, read b, shoe, 0f64),
+        finish: trialHull(read p, read b, shoe, t),
+        time: t,
+        interval: t,
+        curve: bend,
+        site: zero(),
+        span: zero(),
+        shoe: shoe,
+        closest: miss,
+        points: make [Contact; 4] {
+            miss,
+            miss,
+            miss,
+            miss
+        }
+    };
+    var hi: Vec = traceExtents(read q, 1f64);
+    var lo: Vec = traceExtents(read q, -1f64);
+    q.site = add(b.pos, mul(sub(hi, lo), 0.5f64));
+    q.span = mul(add(hi, lo), 0.5f64);
+    return q;
+}
+fn shoeGap(f: read TerrainFace, pos: Vec) -> Gap {
+    var gap: Gap = make Gap {
+        meters: inner(sub(pos, f.a), f.up),
+        axis: f.up
+    };
+    var points: [Vec; 3] = make [Vec; 3] {
+        f.a,
+        f.b,
+        f.c
+    };
+    var i: usize = 0usize;
+    while i < 3usize {
+        var a: Vec = points[i];
+        var n: Vec = normal(wedge(sub(points[(i + 1usize) % 3usize], a), f.up));
+        if inner(n, sub(points[(i + 2usize) % 3usize], a)) > 0f64 {
+            n = mul(n, -1f64);
+        }
+        var d: f64 = inner(n, sub(pos, a));
+        if d > gap.meters {
+            gap = make Gap {
+                meters: d,
+                axis: n
+            };
+        }
+        i = i + 1usize;
+    }
+    return gap;
+}
+fn traceGap(h: read ContactHull, f: read TerrainFace, shoe: bool) -> Gap {
+    if shoe {
+        return shoeGap(read f, h.center);
+    }
+    return facetGap(read h, read f);
+}
+fn spanGap(h: read ContactHull, f: read TerrainFace, axis: Vec, shoe: bool) -> f64 {
+    return -hullRange(read h, mul(axis, -1f64), shoe) - faceMax(read f, axis);
+}
+fn endGap(
+    p: read Part,
+    b: read Body,
+    q: read GroundTrace,
+    f: read TerrainFace,
+    n: Vec,
+    t: f64
+) -> f64 {
+    if t == q.interval {
+        return spanGap(read q.finish, read f, n, q.shoe);
+    }
+    var h: ContactHull = trialHull(read p, read b, q.shoe, t);
+    return spanGap(read h, read f, n, q.shoe);
+}
+fn trialGap(p: read Part, b: read Body, q: read GroundTrace, f: read TerrainFace, t: f64) -> Gap {
+    var h: ContactHull = trialHull(read p, read b, q.shoe, t);
+    return traceGap(read h, read f, q.shoe);
+}
+fn crossFacet(
+    p: read Part,
+    b: read Body,
+    q: mut GroundTrace,
+    f: read TerrainFace,
+    lo: f64,
+    hi: f64,
+    gap: Gap
+) -> unit {
+    if lo >= q.time {
+        return;
+    }
+    if gap.meters <= strikeSkin {
+        q.time = lo;
+        return;
+    }
+    var width: f64 = hi - lo;
+    var last: f64 = endGap(read p, read b, read q, read f, gap.axis, hi);
+    var bound: f64 = q.curve * sq(width);
+    if last > 0f64 && (
+        last >= gap.meters + bound || lesser64(gap.meters, last) > bound * 0.25f64
+    ) {
+        return;
+    }
+    var fraction: f64 = gap.meters / (gap.meters - last + bound);
+    if fraction > 0.15f64 && fraction < 1f64 {
+        var safe: f64 = lo + width * fraction;
+        if safe >= q.time {
+            return;
+        }
+        if safe > lo && safe < hi {
+            var next: Gap = trialGap(read p, read b, read q, read f, safe);
+            crossFacet(read p, read b, mut q, read f, safe, hi, next);
+            return;
+        }
+    }
+    var mid: f64 = lo + width * 0.5f64;
+    if mid == lo || mid == hi {
+        q.time = lesser64(q.time, hi);
+        return;
+    }
+    crossFacet(read p, read b, mut q, read f, lo, mid, gap);
+    if mid < q.time {
+        var next: Gap = trialGap(read p, read b, read q, read f, mid);
+        crossFacet(read p, read b, mut q, read f, mid, hi, next);
+    }
+}
+fn recordFloor(q: mut GroundTrace, b: read Body, f: read TerrainFace, gap: Gap) -> unit {
+    if gap.meters > supportSkin || inner(gap.axis, f.up) <= 0f64 {
+        return;
+    }
+    var patch: FacePolygon = impactPolygon(read q.start, read f, gap);
+    if patch.count == 0usize {
+        return;
+    }
+    var c: Contact = q.closest;
+    c.gap = gap.meters as f32;
+    c.axis = local(read b.pose, gap.axis);
+    c.arm = local(read b.pose, patch.points[0usize]);
+    if c.gap < q.closest.gap {
+        q.closest = c;
+    }
+    var basis: Axes = horizontalFrame(b.pos);
+    var i: usize = 0usize;
+    while i < patch.count {
+        var r: Vec = patch.points[i];
+        c.arm = local(read b.pose, r);
+        var j: usize = 0usize;
+        while j < 4usize {
+            var n: Vec = basis.x;
+            if j >= 2usize {
+                n = basis.z;
+            }
+            if j % 2usize != 0usize {
+                n = mul(n, -1f64);
+            }
+            var dir: Vec = local(read b.pose, n);
+            if q.points[j].gap > supportSkin as f32 || inner(
+                dir,
+                sub(c.arm, q.points[j].arm)
+            ) > 0f64 {
+                q.points[j] = c;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+}
+fn traceFace(p: read Part, b: read Body, q: mut GroundTrace, f: read TerrainFace) -> unit {
+    var gap: Gap = traceGap(read q.start, read f, q.shoe);
+    if q.interval == 0f64 {
+        recordFloor(mut q, read b, read f, gap);
+        return;
+    }
+    if gap.meters <= strikeSkin {
+        return;
+    }
+    if b.support > 0f64 && gap.meters <= supportSkin {
+        var end: f64 = spanGap(read q.finish, read f, gap.axis, q.shoe);
+        if end - gap.meters - q.curve * sq(q.interval) >= -0.3f64 * q.interval {
+            return;
+        }
+    }
+    var hi: f64 = q.interval;
+    crossFacet(read p, read b, mut q, read f, 0f64, hi, gap);
+}
+fn scanGround(
+    land: read Atlas,
+    cache: mut FloorCache,
+    p: read Part,
+    b: read Body,
+    q: mut GroundTrace
+) -> unit {
+    var face: u32 = 0u32;
+    while face < 6u32 {
+        var region: CellRange = cellRange(face, q.site, q.span);
+        if region.left <= region.right && region.top <= region.bottom {
+            traceBlocks(read land, mut cache, read p, read b, mut q, face, region);
+        }
+        face = face + 1u32;
+    }
+}

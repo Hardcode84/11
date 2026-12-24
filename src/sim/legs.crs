@@ -105,14 +105,14 @@ fn shoePosition(p: read Part) -> Vec {
 fn legGap(p: read Part, b: read Body, n: Vec, height: f64) -> f64 {
     return height + inner(n, sub(legEnd(read p), b.center));
 }
-fn gearCommand(w: mut World) -> unit {
+fn gearCommand(land: read Atlas, w: mut World) -> unit {
     var state: u32 = legStatus(read w);
     if state == gearFailed {
         w.event = evNoLegs;
         return;
     }
     var extend: bool = state == gearUp || state == gearRetracting;
-    if w.phase != flying || !gearClear(read w, extend) {
+    if w.phase != flying || !gearClear(read land, read w, extend) {
         w.event = evLegBlocked;
         return;
     }
@@ -146,10 +146,16 @@ fn gearEvent(state: u32) -> u32 {
     }
     return evLegsUp;
 }
-fn gearClear(w: read World, extend: bool) -> bool {
+fn footSurface(land: read Atlas, b: read Body, end: Vec) -> SurfacePlane {
+    var pos: Vec = add(b.pos, global(read b.pose, sub(end, b.center)));
+    if padRegion(read b, 0f64) {
+        return launchPlane(pos);
+    }
+    return lyraSurface(read land, pos);
+}
+fn gearClear(land: read Atlas, w: read World, extend: bool) -> bool {
     var b: read Body = read w.bodies[0usize];
-    var surface: SurfacePlane = lyraSurface(b.pos);
-    var n: Vec = local(read b.pose, surface.up);
+
     var i: usize = 0usize;
     while i < w.n as usize {
         var p: read Part = read w.parts[i];
@@ -158,7 +164,7 @@ fn gearClear(w: read World, extend: bool) -> bool {
             if extend {
                 end = legAt(read p, legTravelTicks);
             }
-            if surface.height + inner(n, sub(end, b.center)) <= supportSkin || p.legLoad > 0f64 {
+            if footSurface(read land, read b, end).height <= supportSkin || p.legLoad > 0f64 {
                 return false;
             }
         }
@@ -166,29 +172,36 @@ fn gearClear(w: read World, extend: bool) -> bool {
     }
     return true;
 }
-fn springFoot(patch: mut SurfacePatch, b: read Body, p: read Part, index: usize) -> unit {
+fn springFoot(
+    land: read Atlas,
+    patch: mut SurfacePatch,
+    b: read Body,
+    p: read Part,
+    index: usize
+) -> unit {
     var dt: f64 = patch.interval;
-    var gap: f64 = legGap(read p, read b, patch.axis, patch.height);
-    if gap > supportSkin || patch.axis.y <= 0f64 {
+    var surface: SurfacePlane = footSurface(read land, read b, shoePosition(read p));
+    var axis: Vec = local(read b.pose, surface.up);
+    var gap: f64 = surface.height - p.compression * axis.y;
+    if gap > supportSkin || axis.y <= 0f64 {
         return;
     }
     var arm: Vec = sub(shoePosition(read p), b.center);
     var response: f64 = dt * (p.leg.damping + dt * p.leg.spring);
-    var effective: f64 = pointMass(read b, arm, patch.axis);
-    var scale: f64 = effective / (patch.axis.y * effective + response);
+    var effective: f64 = pointMass(read b, arm, axis);
+    var scale: f64 = effective / (axis.y * effective + response);
     var drive: Vec = legSpeed(read p);
     patch.points[patch.count] = make Footprint {
+        axis: axis,
         drive: drive,
         part: index,
         arm: arm,
         normalMass: response * scale,
-        biasImpulse: -dt * (
-            gap * p.leg.spring + inner(drive, patch.axis) * p.leg.damping
-        ) * scale,
-        softness: patch.axis.y * scale,
+        biasImpulse: -dt * (gap * p.leg.spring + inner(drive, axis) * p.leg.damping) * scale,
+        softness: axis.y * scale,
         pressure: 0f64,
         grip: zero(),
-        roll: 0f64
+        roll: zero()
     };
     patch.count = patch.count + 1usize;
 }
@@ -200,22 +213,59 @@ fn failLeg(p: mut Part, event: mut u32) -> unit {
         event = evLegBroke;
     }
 }
-fn updateSuspension(w: mut World, id: i32, hit: read Contact) -> i32 {
+fn compressionAt(land: read Atlas, b: read Body, end: Vec, stroke: f64, estimate: f64) -> f64 {
+    if padRegion(read b, 0f64) {
+        return estimate;
+    }
+    var low: f64 = 0f64;
+    var high: f64 = stroke;
+    var offset: f64 = lesser64(stroke, estimate);
+    while high - low > 1e-8f64 {
+        var shoe: Vec = end;
+        shoe.y = shoe.y + offset;
+        var gap: f64 = footSurface(read land, read b, shoe).height;
+        if absolute(gap) < 1e-9f64 {
+            return offset;
+        }
+        if gap < 0f64 {
+            if offset == stroke {
+                return stroke - gap;
+            }
+            low = offset;
+            if high == stroke && offset == estimate {
+                offset = stroke;
+                continue;
+            }
+        } else {
+            high = offset;
+        }
+        offset = 0.5f64 * (low + high);
+    }
+    return high;
+}
+fn updateSuspension(land: read Atlas, w: mut World, id: i32) -> i32 {
     var b: read Body = read w.bodies[id as usize];
-    var surface: SurfacePlane = lyraSurface(b.pos);
     var high: f64 = 0f64;
     var support: i32 = -1i32;
     var i: usize = 0usize;
     while i < w.n as usize {
         var p: mut Part = mut w.parts[i];
         if p.body == id && p.travel > 0u32 {
-            var gap: f64 = legGap(read p, read b, hit.axis, surface.height);
+            var surface: SurfacePlane = footSurface(read land, read b, legEnd(read p));
+            var gap: f64 = surface.height;
+            var axis: Vec = local(read b.pose, surface.up);
             p.compression = 0f64;
-            if gap < 0f64 && hit.axis.y > 0f64 {
-                p.compression = -gap / hit.axis.y;
+            if gap < 0f64 && axis.y > 0f64 {
+                p.compression = compressionAt(
+                    read land,
+                    read b,
+                    legEnd(read p),
+                    p.leg.strokeM * legProgress(p.travel),
+                    -gap / axis.y
+                );
             }
             if p.compression > p.leg.strokeM * legProgress(p.travel) || (
-                gap < 0f64 && hit.axis.y <= 0f64
+                gap < 0f64 && axis.y <= 0f64
             ) {
                 failLeg(mut p, mut w.event);
             } else if gap <= supportSkin && p.legLoad > high {
@@ -229,7 +279,10 @@ fn updateSuspension(w: mut World, id: i32, hit: read Contact) -> i32 {
 }
 fn legCrossing(w: read World, id: i32, t: f64) -> f64 {
     var b: read Body = read w.bodies[id as usize];
-    var surface: SurfacePlane = lyraSurface(b.pos);
+    var surface: SurfacePlane = launchPlane(b.pos);
+    if !padRegion(read b, t) {
+        surface = datumPlane(read b);
+    }
     var n: Vec = local(read b.pose, surface.up);
     var i: usize = 0usize;
     while i < w.n as usize {

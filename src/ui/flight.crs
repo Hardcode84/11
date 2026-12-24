@@ -1,10 +1,10 @@
-fn flightView(
-    g: mut Canvas,
-    layer: usize,
-    game: read Game,
-    view: read ViewState,
-    exhaust: read Exhaust
-) -> unit {
+record FlightCamera {
+    lens: Camera;
+    focus: Vec;
+    basis: Axes;
+    anchor: Vec;
+}
+fn flightCamera(game: read Game, view: read ViewState) -> FlightCamera {
     var w: read World = read game.w;
     var b: read Body = read w.bodies[0usize];
     var alt: f32 = altitude(read b);
@@ -27,11 +27,69 @@ fn flightView(
         -1.42f32,
         1.42f32
     );
-    if alt < 1.6f32 * focal / scale {
-        pitch = max(pitch, -max(0f32, alt - 1f32) * scale / focal);
+    var agl: f32 = aboveTerrain(planetData(read game.planet.atlas), b.pos) as f32;
+    if agl < 1.6f32 * focal / scale {
+        pitch = max(pitch, -max(0f32, agl - 1f32) * scale / focal);
     }
     var m: Camera = camera(640f32, 392f32, scale, view.yaw, pitch, 0f32);
     m.view = compose(read basis, read m.view);
+
+    var dist: f64 = (focal / scale) as f64;
+    if agl < 4f32 * dist as f32 {
+        var eye: Vec = add(focus, mul(m.view.z, dist));
+        var clearance: f64 = aboveTerrain(planetData(read game.planet.atlas), eye);
+        while clearance < 1f64 && pitch < 1.42f32 {
+            pitch = min(
+                1.42f32,
+                pitch + max(0.04f32, (1f32 - clearance as f32) / dist as f32)
+            );
+            var rotated: Axes = viewAxes(view.yaw, pitch);
+            m.view = compose(read basis, read rotated);
+            eye = add(focus, mul(m.view.z, dist));
+            clearance = aboveTerrain(planetData(read game.planet.atlas), eye);
+        }
+    }
+    return make FlightCamera {
+        lens: m,
+        focus: focus,
+        basis: basis,
+        anchor: anchor
+    };
+}
+fn flightSight(game: read Game, shot: read FlightCamera, area: Viewport) -> Sight {
+    var m: Camera = shot.lens;
+    var dist: f64 = (focal / m.scale) as f64;
+    var eye: Vec = add(shot.focus, mul(m.view.z, dist));
+    var agl: f64 = greater64(
+        1f64,
+        aboveTerrain(planetData(read game.planet.atlas), shot.focus)
+    );
+    return make Sight {
+        lens: focal as f64,
+        shift: (m.y - 400f32) as f64,
+        cut: 0.4f64 * dist,
+        eye: eye,
+        view: m.view,
+        anchor: mul(shot.focus, 1f64 / cubeMax(shot.focus)),
+        altitude: agl,
+        scale: agl * 0.16f64 / worldRadius,
+        area: area
+    };
+}
+fn flightView(
+    g: mut Canvas,
+    layer: usize,
+    game: read Game,
+    shot: read FlightCamera,
+    exhaust: read Exhaust
+) -> unit {
+    var w: read World = read game.w;
+    var b: read Body = read w.bodies[0usize];
+    var m: Camera = shot.lens;
+    var scale: f32 = m.scale;
+    var basis: Axes = shot.basis;
+    var focus: Vec = shot.focus;
+    var anchor: Vec = shot.anchor;
     if layer == 0usize {
         var observer: Vec = add(focus, mul(m.view.z, (focal / scale) as f64));
         sky(mut g, 2u32, read m, mul(observer, 1f64 / radius as f64));

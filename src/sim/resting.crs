@@ -14,7 +14,6 @@ record ContactGroup {
     count: usize;
     feet: SurfacePatch;
     start: [usize; 49];
-    axes: [Vec; 48];
     pairs: [SupportPair; 1128];
 }
 fn joinContact(
@@ -46,14 +45,6 @@ fn joinContact(
     if approachSpeed(read a, read b, at, gap.axis) > 0.3f64 {
         return;
     }
-    var bias: f64 = 0f64;
-    var dt: f64 = plan.spans[x.body as usize].seconds;
-    if gap.meters < -supportSkin {
-        bias = -0.15f64 * (gap.meters + supportSkin) / dt;
-        if bias > 0.1f64 {
-            bias = 0.1f64;
-        }
-    }
     group.pairs[group.count] = make SupportPair {
         first: i,
         second: k,
@@ -69,27 +60,91 @@ fn joinContact(
             )
         ),
         push: 0f64,
-        bias: bias
+        bias: greater64(0f64, -0.15f64 * (gap.meters + supportSkin))
     };
     group.count = group.count + 1usize;
     plan.paired[i] = plan.paired[i] | (1u64 << k as u64);
 }
-fn pairSupports(w: read World, plan: mut TickPlan, group: mut ContactGroup, active: u64) -> unit {
-    var i: usize = 0usize;
-    while i < w.n as usize {
-        var a: usize = w.parts[i].body as usize;
-        if (active & (1u64 << a as u64)) != 0u64 {
-            var k: usize = i + 1usize;
-            while k < w.n as usize {
-                var b: usize = w.parts[k].body as usize;
-                if a != b && (active & (1u64 << b as u64)) != 0u64 && plan.spans[a].offset == plan.spans[
-                    b
-                ].offset {
-                    joinContact(read w, mut plan, mut group, i, k);
-                }
-                k = k + 1usize;
+fn connectSupport(
+    w: read World,
+    plan: mut TickPlan,
+    group: mut ContactGroup,
+    i: usize,
+    k: usize
+) -> unit {
+    if i < k {
+        joinContact(read w, mut plan, mut group, i, k);
+    } else {
+        joinContact(read w, mut plan, mut group, k, i);
+    }
+}
+fn supportNeighbors(
+    w: read World,
+    plan: mut TickPlan,
+    group: mut ContactGroup,
+    i: usize,
+    seen: u64
+) -> u64 {
+    var a: usize = w.parts[i].body as usize;
+    var adjacent: u64 = 0u64;
+    var k: usize = 0usize;
+    while k < w.n as usize {
+        var b: usize = w.parts[k].body as usize;
+        var bit: u64 = 1u64 << b as u64;
+        if a != b && (seen & bit) == 0u64 && plan.spans[b].motion == localMotion && plan.spans[b].seconds > 0f64 && plan.spans[
+            b
+        ].offset == plan.spans[a].offset {
+            var count: usize = group.count;
+            connectSupport(read w, mut plan, mut group, i, k);
+            if count != group.count {
+                adjacent = adjacent | bit;
             }
         }
+        k = k + 1usize;
+    }
+    return adjacent;
+}
+fn pairSupports(w: read World, plan: mut TickPlan, group: mut ContactGroup, active: u64) -> u64 {
+    var seen: u64 = 0u64;
+    while active != seen {
+        var id: u64 = 0u64;
+        while ((active & ~seen) & (1u64 << id)) == 0u64 {
+            id = id + 1u64;
+        }
+        seen = seen | (1u64 << id);
+        var i: usize = 0usize;
+        while i < w.n as usize {
+            if w.parts[i].body as u64 == id {
+                active = active | supportNeighbors(read w, mut plan, mut group, i, seen);
+            }
+            i = i + 1usize;
+        }
+    }
+    return active;
+}
+fn alignSupports(w: read World, plan: mut TickPlan, g: mut ContactGroup) -> unit {
+    var changed: bool = true;
+    while changed {
+        changed = false;
+        var i: usize = 0usize;
+        while i < g.count {
+            var pair: read SupportPair = read g.pairs[i];
+            var a: usize = w.parts[pair.first].body as usize;
+            var b: usize = w.parts[pair.second].body as usize;
+            var dt: f64 = lesser64(plan.spans[a].seconds, plan.spans[b].seconds);
+            if plan.spans[a].seconds != plan.spans[b].seconds {
+                plan.spans[a].seconds = dt;
+                plan.spans[b].seconds = dt;
+                changed = true;
+            }
+            i = i + 1usize;
+        }
+    }
+    var i: usize = 0usize;
+    while i < g.count {
+        var pair: mut SupportPair = mut g.pairs[i];
+        var id: usize = w.parts[pair.first].body as usize;
+        pair.bias = lesser64(0.1f64, pair.bias / plan.spans[id].seconds);
         i = i + 1usize;
     }
 }
@@ -126,7 +181,7 @@ fn supportLoad(w: mut World, index: usize, arm: Vec, force: Vec) -> unit {
     b.force = add(b.force, force);
     b.torque = add(b.torque, wedge(arm, force));
 }
-fn groupSweep(w: read World, g: mut ContactGroup) -> f64 {
+fn groupSweep(w: read World, g: mut ContactGroup, mask: u64) -> f64 {
     var errorSum: f64 = 0f64;
     var i: usize = 0usize;
     while i < g.count {
@@ -135,12 +190,16 @@ fn groupSweep(w: read World, g: mut ContactGroup) -> f64 {
     }
     i = 0usize;
     while i < w.nb as usize {
+        if (mask & (1u64 << i as u64)) == 0u64 {
+            i = i + 1usize;
+            continue;
+        }
         var k: usize = g.start[i];
         while k < g.start[i + 1usize] {
             errorSum = errorSum + solveFoot(
                 mut g.motion[i],
                 read w.bodies[i],
-                g.axes[i],
+                g.feet.points[k].axis,
                 mut g.feet.points[k]
             );
             k = k + 1usize;
@@ -164,17 +223,50 @@ fn applySupportGroup(w: mut World, plan: read TickPlan, g: read ContactGroup) ->
         var foot: read Footprint = read g.feet.points[i];
         var owner: usize = w.parts[foot.part].body as usize;
         var dt: f64 = plan.spans[owner].seconds;
-        var force: Vec = mul(surfacePush(read foot, g.axes[owner]), 1f64 / dt);
+        var force: Vec = mul(surfacePush(read foot), 1f64 / dt);
         w.bodies[owner].support = w.bodies[owner].support + foot.pressure / dt;
         supportLoad(mut w, foot.part, foot.arm, force);
-        w.parts[foot.part].torque.y = w.parts[foot.part].torque.y + foot.roll / dt;
-        w.bodies[owner].torque.y = w.bodies[owner].torque.y + foot.roll / dt;
+        var moment: Vec = mul(foot.roll, 1f64 / dt);
+        w.parts[foot.part].torque = add(w.parts[foot.part].torque, moment);
+        w.bodies[owner].torque = add(w.bodies[owner].torque, moment);
         i = i + 1usize;
     }
 }
-fn solveSupports(w: mut World, plan: mut TickPlan, active: u64, g: mut ContactGroup) -> bool {
-    if (active & (active - 1u64)) != 0u64 {
-        pairSupports(read w, mut plan, mut g, active);
+fn nearBalance(w: read World, g: read ContactGroup) -> u64 {
+    var active: u64 = 0u64;
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        if g.start[i] < g.start[i + 1usize] {
+            var v: read Twist = read g.motion[i];
+            var linearRatio: f64 = inner(v.linear, v.linear) / sq(0.002f64);
+            var spinRatio: f64 = inner(v.angular, v.angular) / sq(0.002f64);
+            var motion: f64 = linearRatio + spinRatio;
+            var limit: f64 = 1f64;
+            if i == 0usize {
+                limit = sq(idleSpin / 0.002f64);
+            }
+            if motion < sq(5f64) && (linearRatio > 1f64 || spinRatio > limit) {
+                active = active | (1u64 << i as u64);
+            }
+        }
+        i = i + 1usize;
+    }
+    if active != 0u64 && g.count != 0usize {
+        return ~0u64;
+    }
+    return active;
+}
+fn solveSupports(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: mut World,
+    plan: mut TickPlan,
+    active: u64,
+    g: mut ContactGroup
+) -> bool {
+    if w.nb > 1i32 {
+        active = pairSupports(read w, mut plan, mut g, active);
+        alignSupports(read w, mut plan, mut g);
     }
     var i: usize = 0usize;
     while i < w.nb as usize {
@@ -185,11 +277,24 @@ fn solveSupports(w: mut World, plan: mut TickPlan, active: u64, g: mut ContactGr
                 linear: add(local(read b.pose, b.vel), mul(b.force, t / b.mass)),
                 angular: add(b.spin, mul(angularAccel(read b), t))
             };
-            var hit: Contact = ground(read w, i as i32);
-            var rigid: bool = hit.gap <= supportSkin as f32 && contactSpeed(read b, read hit) > -0.3f64;
+            var hit: Contact = ground(read land, mut maps.blocks[i], read w, i as i32);
+            var closing: f64 = -contactSpeed(read b, read hit);
+            if hit.gap <= strikeSkin as f32 && closing > 0.3f64 {
+                if touchdown(read land, mut maps.blocks[i], mut w, i as i32, read hit) {
+                    splitFailed(mut w, mut plan);
+                }
+                return true;
+            }
+            var rigid: bool = hit.gap <= supportSkin as f32 && closing <= 0.3f64;
             g.feet.interval = t;
-            collectFeet(read w, i as i32, mut g.feet, rigid);
-            g.axes[i] = g.feet.axis;
+            collectFeet(
+                read land,
+                mut maps.blocks[i],
+                read w,
+                i as i32,
+                mut g.feet,
+                rigid
+            );
         }
         g.start[i + 1usize] = g.feet.count;
         i = i + 1usize;
@@ -197,16 +302,27 @@ fn solveSupports(w: mut World, plan: mut TickPlan, active: u64, g: mut ContactGr
     if g.feet.count == 0usize && g.count == 0usize {
         return false;
     }
-    var pass: usize = 0usize;
-    while pass < 64usize {
-        if groupSweep(read w, mut g) < 1e-14f64 {
-            break;
-        }
-        pass = pass + 1usize;
-    }
+    balanceSupports(read w, mut g);
     if collapseOverloaded(mut w, read plan, read g.feet) {
         return true;
     }
     applySupportGroup(mut w, read plan, read g);
     return false;
+}
+
+fn balanceSupports(w: read World, g: mut ContactGroup) -> unit {
+    var mask: u64 = ~0u64;
+    var pass: usize = 0usize;
+    while pass < 4096usize {
+        if groupSweep(read w, mut g, mask) < 1e-14f64 {
+            break;
+        }
+        pass = pass + 1usize;
+        if pass % 64usize == 0usize {
+            mask = nearBalance(read w, read g);
+            if mask == 0u64 {
+                break;
+            }
+        }
+    }
 }

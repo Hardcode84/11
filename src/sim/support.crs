@@ -1,7 +1,9 @@
 const supportSkin: f64 = 0.0005f64;
+const rollingArm: f64 = 0.02f64;
 const standingGrip: f64 = 0.75f64;
 const slidingGrip: f64 = 0.55f64;
 record Footprint {
+    axis: Vec;
     drive: Vec;
     part: usize;
     arm: Vec;
@@ -10,14 +12,14 @@ record Footprint {
     softness: f64;
     pressure: f64;
     grip: Vec;
-    roll: f64;
+    roll: Vec;
 }
 record SurfacePatch {
     axis: Vec;
     height: f64;
     interval: f64;
     count: usize;
-    points: [Footprint; 240];
+    points: [Footprint; 288];
 }
 record Twist {
     linear: Vec;
@@ -47,6 +49,7 @@ fn addFoot(patch: mut SurfacePatch, b: read Body, part: usize, arm: Vec) -> unit
     }
     var effective: f64 = pointMass(read b, arm, patch.axis);
     patch.points[patch.count] = make Footprint {
+        axis: patch.axis,
         drive: zero(),
         part: part,
         arm: arm,
@@ -55,7 +58,7 @@ fn addFoot(patch: mut SurfacePatch, b: read Body, part: usize, arm: Vec) -> unit
         softness: 0f64,
         pressure: 0f64,
         grip: zero(),
-        roll: 0f64
+        roll: zero()
     };
     patch.count = patch.count + 1usize;
 }
@@ -90,9 +93,21 @@ fn partFeet(patch: mut SurfacePatch, b: read Body, p: read Part, index: usize, s
     addFoot(mut patch, read b, index, sub(base, across));
     addFoot(mut patch, read b, index, add(base, across));
 }
-fn collectFeet(w: read World, id: i32, patch: mut SurfacePatch, rigid: bool) -> unit {
+fn collectFeet(
+    land: read Atlas,
+    cache: mut FloorCache,
+    w: read World,
+    id: i32,
+    patch: mut SurfacePatch,
+    rigid: bool
+) -> unit {
     var b: read Body = read w.bodies[id as usize];
-    var surface: SurfacePlane = lyraSurface(b.pos);
+    var flat: bool = padRegion(read b, 0f64);
+    var surface: SurfacePlane = launchPlane(b.pos);
+    if !flat && openSea(read land, read b, 0f64) {
+        flat = true;
+        surface = datumPlane(read b);
+    }
     patch.axis = local(read b.pose, surface.up);
     patch.height = surface.height;
     var side: Vec = vec(patch.axis.x, 0f64, patch.axis.z);
@@ -105,10 +120,21 @@ fn collectFeet(w: read World, id: i32, patch: mut SurfacePatch, rigid: bool) -> 
     while i < w.n as usize {
         if w.parts[i].body == id {
             if rigid {
-                partFeet(mut patch, read b, read w.parts[i], i, side);
+                if flat {
+                    partFeet(mut patch, read b, read w.parts[i], i, side);
+                } else {
+                    terrainFeet(
+                        read land,
+                        mut cache,
+                        mut patch,
+                        read b,
+                        read w.parts[i],
+                        i
+                    );
+                }
             }
             if patch.interval > 0f64 && w.parts[i].travel > 0u32 {
-                springFoot(mut patch, read b, read w.parts[i], i);
+                springFoot(read land, mut patch, read b, read w.parts[i], i);
             }
         }
         i = i + 1usize;
@@ -141,20 +167,25 @@ fn solveFoot(v: mut Twist, b: read Body, n: Vec, foot: mut Footprint) -> f64 {
     var delta: Vec = sub(grip, foot.grip);
     foot.grip = grip;
     applyPush(mut v, read b, foot.arm, delta);
-    var resistance: f64 = 0f64;
-    if absolute(n.y) < 0.05f64 {
-        var limit: f64 = foot.pressure * 0.02f64;
-        var roll: f64 = foot.roll - v.angular.y / b.inv.y.y;
-        if roll > limit {
-            roll = limit;
-        } else if roll < -limit {
-            roll = -limit;
-        }
-        resistance = roll - foot.roll;
-        foot.roll = roll;
-        v.angular = add(v.angular, mul(b.inv.y, resistance));
+    var roll: Vec = resistRoll(read b, read foot, v.angular);
+    var resistance: Vec = sub(roll, foot.roll);
+    foot.roll = roll;
+    v.angular = add(v.angular, global(read b.inv, resistance));
+    return sq(change) + inner(delta, delta) + inner(resistance, resistance);
+}
+fn resistRoll(b: read Body, foot: read Footprint, spin: Vec) -> Vec {
+    var tangent: Vec = sub(spin, mul(foot.axis, inner(foot.axis, spin)));
+    var roll: Vec = foot.roll;
+    if inner(tangent, tangent) > 1e-24f64 {
+        var axis: Vec = normal(tangent);
+        var invMoment: f64 = inner(axis, global(read b.inv, axis));
+        roll = sub(roll, mul(tangent, 1f64 / invMoment));
     }
-    return sq(change) + inner(delta, delta) + sq(resistance);
+    var limit: f64 = foot.pressure * rollingArm;
+    if inner(roll, roll) > sq(limit) {
+        return mul(normal(roll), limit);
+    }
+    return roll;
 }
 fn solvePatch(b: read Body, patch: mut SurfacePatch) -> Twist {
     var v: Twist = make Twist {
@@ -162,14 +193,14 @@ fn solvePatch(b: read Body, patch: mut SurfacePatch) -> Twist {
         angular: b.spin
     };
     var pass: usize = 0usize;
-    while pass < 48usize {
+    while pass < 512usize {
         var i: usize = 0usize;
         var errorSum: f64 = 0f64;
         while i < patch.count {
             errorSum = errorSum + solveFoot(
                 mut v,
                 read b,
-                patch.axis,
+                patch.points[i].axis,
                 mut patch.points[i]
             );
             i = i + 1usize;
@@ -178,9 +209,42 @@ fn solvePatch(b: read Body, patch: mut SurfacePatch) -> Twist {
             break;
         }
         pass = pass + 1usize;
+        if pass == 48usize && mag(v.angular) * b.hullRadius > supportSkin * tickRate as f64 {
+            break;
+        }
     }
     return v;
 }
-fn surfacePush(foot: read Footprint, axis: Vec) -> Vec {
-    return add(mul(axis, foot.pressure), foot.grip);
+fn surfacePush(foot: read Footprint) -> Vec {
+    return add(mul(foot.axis, foot.pressure), foot.grip);
+}
+fn terrainFeet(
+    land: read Atlas,
+    cache: mut FloorCache,
+    patch: mut SurfacePatch,
+    b: read Body,
+    p: read Part,
+    index: usize
+) -> unit {
+    var q: GroundTrace = terrainTrace(read p, read b, index, 0f64, false);
+    scanGround(read land, mut cache, read p, read b, mut q);
+    var i: usize = 0usize;
+    var deepest: bool = false;
+    while i < 4usize {
+        var c: Contact = q.points[i];
+        if c.gap == q.closest.gap {
+            deepest = true;
+        }
+        if c.gap <= supportSkin as f32 {
+            patch.axis = c.axis;
+            patch.height = c.gap as f64 - inner(c.arm, c.axis);
+            addFoot(mut patch, read b, index, c.arm);
+        }
+        i = i + 1usize;
+    }
+    if !deepest && q.closest.gap <= supportSkin as f32 {
+        patch.axis = q.closest.axis;
+        patch.height = q.closest.gap as f64 - inner(q.closest.arm, q.closest.axis);
+        addFoot(mut patch, read b, index, q.closest.arm);
+    }
 }

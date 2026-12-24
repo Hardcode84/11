@@ -2,11 +2,17 @@ record SurfacePlane {
     up: Vec;
     height: f64;
 }
-fn lyraSurface(pos: Vec) -> SurfacePlane {
-    var r: f64 = mag(pos);
+fn lyraSurface(land: read Atlas, pos: Vec) -> SurfacePlane {
+    var hit: GroundHit = surfaceHit(read land, pos);
     return make SurfacePlane {
-        up: mul(pos, 1f64 / r),
-        height: r - radius as f64
+        up: hit.up,
+        height: inner(sub(pos, hit.point), hit.up)
+    };
+}
+fn launchPlane(pos: Vec) -> SurfacePlane {
+    return make SurfacePlane {
+        up: vec(0f64, 1f64, 0f64),
+        height: pos.y - worldRadius
     };
 }
 record Contact {
@@ -15,9 +21,41 @@ record Contact {
     arm: Vec;
     axis: Vec;
 }
-fn ground(w: read World, id: i32) -> Contact {
+fn ground(land: read Atlas, cache: mut FloorCache, w: read World, id: i32) -> Contact {
     var b: read Body = read w.bodies[id as usize];
-    var surface: SurfacePlane = lyraSurface(b.pos);
+    if padRegion(read b, 0f64) {
+        return planeGround(read w, id, launchPlane(b.pos));
+    }
+    if openSea(read land, read b, 0f64) {
+        return planeGround(read w, id, datumPlane(read b));
+    }
+    if !nearSurface(read land, read b, 0f64) {
+        var surface: SurfacePlane = datumPlane(read b);
+        surface.height = aboveTerrain(read land, b.pos);
+        return planeGround(read w, id, surface);
+    }
+    var best: Contact = make Contact {
+        part: -1i32,
+        gap: 1e10f32,
+        axis: zero(),
+        arm: zero()
+    };
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = read w.parts[i];
+        if p.body == id {
+            var trace: GroundTrace = terrainTrace(read p, read b, i, 0f64, false);
+            scanGround(read land, mut cache, read p, read b, mut trace);
+            if trace.closest.gap < best.gap {
+                best = trace.closest;
+            }
+        }
+        i = i + 1usize;
+    }
+    return best;
+}
+fn planeGround(w: read World, id: i32, surface: SurfacePlane) -> Contact {
+    var b: read Body = read w.bodies[id as usize];
     var axis: Vec = local(read b.pose, surface.up);
     var side: Vec = vec(axis.x, 0f64, axis.z);
     if mag(side) > 1e-10f64 {
@@ -63,9 +101,15 @@ fn contactSpeed(b: read Body, hit: read Contact) -> f64 {
         wedge(hit.arm, hit.axis)
     );
 }
-fn touchdown(w: mut World, id: i32, hit: read Contact) -> bool {
+fn touchdown(
+    land: read Atlas,
+    cache: mut FloorCache,
+    w: mut World,
+    id: i32,
+    hit: read Contact
+) -> bool {
     var patch: SurfacePatch = blankPatch();
-    collectFeet(read w, id, mut patch, true);
+    collectFeet(read land, mut cache, read w, id, mut patch, true);
     var b: read Body = read w.bodies[id as usize];
     var v: Twist = solvePatch(read b, mut patch);
     var dv: Vec = sub(v.linear, local(read b.pose, b.vel));
@@ -81,11 +125,11 @@ fn touchdown(w: mut World, id: i32, hit: read Contact) -> bool {
     var i: usize = 0usize;
     while i < patch.count {
         var f: read Footprint = read patch.points[i];
-        var push: Vec = surfacePush(read f, patch.axis);
+        var push: Vec = surfacePush(read f);
         subtractImpulse(
             mut w.parts[f.part],
             push,
-            add(wedge(f.arm, push), vec(0f64, f.roll, 0f64))
+            add(wedge(f.arm, push), f.roll)
         );
         i = i + 1usize;
     }
@@ -100,15 +144,22 @@ fn wakeBody(b: mut Body) -> unit {
     b.grounded = false;
     b.support = 0f64;
 }
-fn finishSurface(w: mut World, id: i32, hit: read Contact, t: f64) -> bool {
-    var supportingLeg: i32 = updateSuspension(mut w, id, read hit);
+fn finishSurface(
+    land: read Atlas,
+    cache: mut FloorCache,
+    w: mut World,
+    id: i32,
+    hit: read Contact,
+    t: f64
+) -> bool {
+    var supportingLeg: i32 = updateSuspension(read land, mut w, id);
     var b: mut Body = mut w.bodies[id as usize];
     if hit.gap < 0f32 {
         b.pos = sub(b.pos, mul(global(read b.pose, hit.axis), hit.gap as f64));
     }
     var vn: f64 = contactSpeed(read b, read hit);
     if hit.gap <= 1e-6f32 && (vn < -0.3f64 || (vn < -1e-6f64 && b.support == 0f64)) {
-        return touchdown(mut w, id, read hit);
+        return touchdown(read land, mut cache, mut w, id, read hit);
     }
     settleBody(mut w, id, read hit, supportingLeg, t);
     return false;
@@ -141,20 +192,23 @@ fn settleBody(w: mut World, id: i32, hit: read Contact, supportingLeg: i32, t: f
         }
     }
 }
-fn nearSurface(b: read Body, t: f64) -> bool {
-    var reach: f64 = b.hullRadius + mag(b.center) + supportSkin;
-    return mag(b.pos) - radius as f64 <= reach + mag(b.vel) * t + mag(b.force) / b.mass * sq(t);
-}
-fn contactTime(w: mut World, id: i32, t: f64) -> f64 {
-    if nearSurface(read w.bodies[id as usize], t) {
+fn contactTime(land: read Atlas, cache: mut FloorCache, w: mut World, id: i32, t: f64) -> f64 {
+    if nearSurface(read land, read w.bodies[id as usize], t) {
+        if !padRegion(read w.bodies[id as usize], t) && !openSea(
+            read land,
+            read w.bodies[id as usize],
+            t
+        ) {
+            return terrainTime(read land, mut cache, read w, id, t);
+        }
         t = legCrossing(read w, id, t);
         var old: Body = w.bodies[id as usize];
-        var start: Contact = ground(read w, id);
+        var start: Contact = ground(read land, mut cache, read w, id);
         if start.gap <= supportSkin as f32 && contactSpeed(read old, read start) > -0.3f64 {
             return t;
         }
         advance(mut w.bodies[id as usize], t);
-        var hit: Contact = ground(read w, id);
+        var hit: Contact = ground(read land, mut cache, read w, id);
         if hit.gap <= 0f32 && contactSpeed(read w.bodies[id as usize], read hit) <= 0f64 {
             var lo: f64 = 0f64;
             var hi: f64 = t;
@@ -163,7 +217,7 @@ fn contactTime(w: mut World, id: i32, t: f64) -> f64 {
                 var mid: f64 = (lo + hi) / 2f64;
                 w.bodies[id as usize] = old;
                 advance(mut w.bodies[id as usize], mid);
-                hit = ground(read w, id);
+                hit = ground(read land, mut cache, read w, id);
                 if hit.gap > 0f32 {
                     lo = mid;
                 } else {
@@ -199,4 +253,48 @@ fn liftOff(w: mut World) -> bool {
     w.phase = flying;
     w.event = evLiftoff;
     return true;
+}
+fn terrainTime(land: read Atlas, cache: mut FloorCache, w: read World, id: i32, t: f64) -> f64 {
+    var b: read Body = read w.bodies[id as usize];
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = read w.parts[i];
+        if p.body == id {
+            var trace: GroundTrace = terrainTrace(read p, read b, i, t, false);
+            scanGround(read land, mut cache, read p, read b, mut trace);
+            t = trace.time;
+            if p.travel > 0u32 && footSurface(read land, read b, legEnd(read p)).height > supportSkin {
+                var shoe: GroundTrace = terrainTrace(read p, read b, i, t, true);
+                scanGround(read land, mut cache, read p, read b, mut shoe);
+                t = shoe.time;
+            }
+        }
+        i = i + 1usize;
+    }
+    return t;
+}
+
+fn equalVector(a: Vec, b: Vec) -> bool {
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+fn surfaceTime(
+    window: mut SweepWindow,
+    land: read Atlas,
+    cache: mut FloorCache,
+    w: mut World,
+    id: i32,
+    t: f64
+) -> f64 {
+    var b: read Body = read w.bodies[id as usize];
+    if t == window.seconds && equalVector(b.force, window.force) && equalVector(
+        b.torque,
+        window.torque
+    ) {
+        return window.time;
+    }
+    window.seconds = t;
+    window.force = b.force;
+    window.torque = b.torque;
+    window.time = contactTime(read land, mut cache, mut w, id, t);
+    return window.time;
 }
