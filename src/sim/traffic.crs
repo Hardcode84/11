@@ -1,0 +1,287 @@
+fn intervalEnd(w: read World, plan: read TickPlan) -> f64 {
+    if plan.strikeAtCursor {
+        return plan.cursor;
+    }
+    var end: f64 = plan.duration;
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        var span: read VesselStep = read plan.spans[i];
+        if span.left > 0f64 && span.seconds < span.left {
+            end = lesser64(end, span.offset + span.seconds);
+        }
+        i = i + 1usize;
+    }
+    return end;
+}
+fn contactReach(b: read Body, span: read VesselStep, end: f64) -> f64 {
+    if b.grounded {
+        return b.hullRadius;
+    }
+    var dt: f64 = end - span.offset;
+    if span.motion == localMotion {
+        return b.hullRadius + motionRange(read b, dt);
+    }
+    return b.hullRadius + dt * (mag(b.vel) + surfaceGravity as f64 * dt);
+}
+fn partThickness(p: read Part) -> f64 {
+    return lesser64(p.width, p.half);
+}
+fn scanTraffic(
+    w: read World,
+    other: read World,
+    p: ShapeMotion,
+    q: ShapeMotion,
+    lo: f64,
+    hi: f64,
+    hit: mut Strike
+) -> unit {
+    var gap: Gap = contactAt(read w, read other, p, q, lo, mut hit);
+    if gap.meters <= contactSkin {
+        var a: Body = trialBody(read w, p, lo);
+        var b: Body = trialBody(read other, q, lo);
+        var dt: f64 = hi - lo;
+        var travel: f64 = dt * (
+            mag(sub(a.vel, b.vel)) + p.turn * p.reach + q.turn * q.reach + dt * (
+                p.curvature + q.curvature
+            )
+        );
+        var thickness: f64 = lesser64(
+            partThickness(read w.parts[p.part]),
+            partThickness(read other.parts[q.part])
+        );
+        if travel < thickness && (
+            !hit.hit || approachSpeed(read a, read b, hit.position, hit.axis) <= impactSpeed
+        ) {
+            hit = clearInterval(hi);
+            if hi > lo {
+                contactAt(read w, read other, p, q, hi, mut hit);
+            }
+            return;
+        }
+    }
+    if !hit.hit {
+        searchStrike(read w, read other, p, q, lo, hi, gap, mut hit);
+    }
+}
+fn nearFlights(
+    w: read World,
+    a: read TickPlan,
+    other: read World,
+    b: read TickPlan,
+    end: f64
+) -> bool {
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        var x: read Body = read w.bodies[i];
+        var j: usize = 0usize;
+        while j < other.nb as usize {
+            var y: read Body = read other.bodies[j];
+            if !x.grounded || !y.grounded {
+                var d: Vec = sub(x.pos, y.pos);
+                var reach: f64 = contactReach(read x, read a.spans[i], end) + contactReach(
+                    read y,
+                    read b.spans[j],
+                    end
+                ) + contactSkin;
+                if inner(d, d) <= sq(reach) {
+                    return true;
+                }
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+record TrafficStep {
+    plan: TickPlan;
+    first: i32;
+    sleeping: bool;
+    guided: bool;
+    broken: bool;
+}
+fn beginTraffic(w: mut World) -> TrafficStep {
+    advanceLegs(mut w, 1u32);
+    if !w.pilot && !w.bodies[0usize].grounded {
+        attitudeCommand(mut w);
+    }
+    return make TrafficStep {
+        plan: beginStep(read w, 1f64 / tickRate as f64),
+        first: 0i32,
+        sleeping: w.bodies[0usize].grounded,
+        guided: w.pilot,
+        broken: false
+    };
+}
+fn prepareTraffic(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    step: mut TrafficStep
+) -> Result!(Strike, Label) {
+    let value(first) = prepareInterval(read land, mut maps, read jobs, mut w, mut step.plan) else error(
+        e
+    ) {
+        return err!(Strike, Label)(move e);
+    }
+    if w.crashed {
+        return ok!(Strike, Label)(clearInterval(step.plan.duration));
+    }
+    step.first = first;
+    step.broken = false;
+    return searchLocal(read jobs, read w, read step.plan);
+}
+record TrafficHit {
+    a: usize;
+    b: usize;
+    hit: Strike;
+}
+fn chooseTraffic(best: mut TrafficHit, i: usize, j: usize, hit: Strike) -> unit {
+    if hit.time < best.hit.time || (
+        hit.time == best.hit.time && hit.hit && !best.hit.hit
+    ) {
+        best = make TrafficHit {
+            a: i,
+            b: j,
+            hit: hit
+        };
+    }
+}
+fn participates(event: TrafficHit, i: usize) -> bool {
+    return event.hit.hit && (event.a == i || event.b == i);
+}
+fn stopTraffic(w: read World, plan: mut TickPlan, event: TrafficHit, i: usize) -> unit {
+    var hit: Strike = event.hit;
+    if !participates(event, i) {
+        limitMotion(read w, mut plan, hit.time, 0u64);
+        return;
+    }
+    if event.a == event.b {
+        limitContact(read w, mut plan, hit);
+        resumeAtStrike(read w, mut plan, hit.first, hit.time);
+        resumeAtStrike(read w, mut plan, hit.second, hit.time);
+    } else {
+        var part: usize = hit.first;
+        if i == event.b {
+            part = hit.second;
+        }
+        var mask: u64 = contactMask(read w, read plan, part);
+        limitMotion(read w, mut plan, hit.time, mask);
+        resumeAtStrike(read w, mut plan, part, hit.time);
+    }
+}
+fn resolveExternal(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: mut World,
+    a: mut TrafficStep,
+    idA: u64,
+    other: mut World,
+    b: mut TrafficStep,
+    idB: u64,
+    hit: Strike
+) -> unit {
+    var patch: SurfacePatch = blankPatch();
+    var second: SurfacePatch = blankPatch();
+    var impact: StrikeImpulse = strikeSolution(
+        read land,
+        mut maps,
+        read w,
+        read other,
+        hit,
+        mut patch,
+        mut second
+    );
+    if impact.speed <= 0f64 {
+        return;
+    }
+    var brokenA: bool = applyFirst(mut w, hit, read impact, read patch);
+    var brokenB: bool = applySecond(mut other, hit, read impact, read second);
+    a.broken = a.broken || brokenA;
+    b.broken = b.broken || brokenB;
+    recordImpact(
+        mut w,
+        hit.first,
+        hit.second,
+        idB,
+        a.plan.start + hit.time,
+        read impact
+    );
+    recordImpact(
+        mut other,
+        hit.second,
+        hit.first,
+        idA,
+        b.plan.start + hit.time,
+        read impact
+    );
+}
+fn finishTraffic(w: mut World, step: mut TrafficStep, event: TrafficHit, i: usize) -> bool {
+    var pending: bool = (event.hit.hit && event.hit.time == 0f64) || remainingSteps(
+        mut step.plan,
+        read w
+    );
+    if participates(event, i) {
+        discardLoads(mut step.plan, w.nb, false);
+    }
+    if step.broken {
+        splitFailed(mut w, mut step.plan);
+        step.broken = false;
+    }
+    return pending && !w.crashed;
+}
+fn pairSpan(w: read World, other: read World, i: usize, j: usize, n: i32) -> Result!(i32, Label) {
+    var x: read Body = read w.bodies[i];
+    var y: read Body = read other.bodies[j];
+    if x.grounded || y.grounded {
+        if x.grounded && y.grounded {
+            return ok!(i32, Label)(n);
+        }
+        var pos: Vec = x.pos;
+        if y.grounded {
+            pos = y.pos;
+        }
+        if mag(pos) + x.hullRadius + y.hullRadius + contactSkin >= (radius + airTop) as f64 {
+            return ok!(i32, Label)(1i32);
+        }
+        return ok!(i32, Label)(n);
+    }
+    var end: u64 = n as u64 * unitsPerTick();
+    let value(watch) = predictPair(
+        read w,
+        read other,
+        flightBand(read w, i),
+        flightBand(read other, j),
+        instant(end),
+        false
+    ) else error(e) {
+        return err!(i32, Label)(encounterError(read e));
+    }
+    if watch.pass.enter.ticks == forever {
+        return ok!(i32, Label)(n);
+    }
+    var ticks: u64 = guardTick(read watch) - watch.origin;
+    if ticks < 1u64 {
+        ticks = 1u64;
+    }
+    return ok!(i32, Label)(ticks as i32);
+}
+fn guardFlights(w: read World, other: read World, n: i32) -> Result!(i32, Label) {
+    if w.crashed || other.crashed {
+        return ok!(i32, Label)(n);
+    }
+    var i: usize = 0usize;
+    while i < w.nb as usize && n > 1i32 {
+        var j: usize = 0usize;
+        while j < other.nb as usize && n > 1i32 {
+            let value(span) = pairSpan(read w, read other, i, j, n) else error(e) {
+                return err!(i32, Label)(move e);
+            }
+            n = span;
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return ok!(i32, Label)(n);
+}

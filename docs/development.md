@@ -79,7 +79,11 @@ The [mission](../src/game/mission.crs) assigns a new ID at each pad visit. Retry
 
 The [scheduler](../src/game/scheduler.crs) runs due callbacks and calculates the safe interval for each flight. It uses the shortest interval for all flights. A powered vehicle can limit that interval to one tick. A parked vehicle and a coasting vehicle can advance together to the next callback or physics boundary. The mission tick count increases once per batch. Each flight counts its own ticks from release. The bay, the menus, the launch hold and a crash of the selected vehicle stop the clock.
 
-The pad test compares the candidate hull sphere with every body from other launches. During flight, the contact solver and encounter search use part and body indices local to one launch. To resolve contact across launches, the search must identify both the launch and the body. The solver must advance both worlds to the first contact time and apply the two impulses before it advances either world again.
+The pad test compares the hull sphere of the new vehicle with each body from other launches. During flight, the [contact search](../src/sim/traffic.crs) uses the launch ID and the local body and part indices. It includes the selected flight and all other flights that have not crashed. The scheduler checks the full requested coast interval for close passes between launches. Each orbit keeps its own time origin.
+
+For individual ticks, the flight store reserves one motion plan per launch. The solver selects the earliest contact across all plans. It advances the two bodies to contact and applies the impulses before either body moves again. Each flight has its own ground contacts and mount loads. The impact report gives the time and parts for the largest impulse in the last tick with a collision. A zero value in `other` identifies a collision within one launch. Any other value is the ID of the other launch.
+
+The [collision tests](../tests/game/traffic.crs) drive a rover into a parked rover. They compare contact times and impulses for two vehicles in opposite orbits with and without time warp. They repeat the test with a third vehicle selected and check a close pass more than two hours after launch.
 
 The [mission replay](../tests/game/mission.crs) parks a rover, launches a rocket, changes focus during ascent and checks the orbit after a coast and a second drive. It also checks the pad interlock, map selection, controller deadlines, retry and flight removal.
 

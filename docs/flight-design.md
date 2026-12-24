@@ -647,7 +647,7 @@ The [flight forecast](../src/sim/encounters.crs) uses the retained orbits of the
 
 Use a sphere about the center of mass of each body. Include the most distant point of each part for all attitudes. For each pair, add the two radii and 1 m. Use 25 m if this sum is smaller. Reject the pair if the gap between the two orbital radius intervals exceeds this distance. Three separate circular paths at radii of 200, 210 and 220 km permit one 90-day step.
 
-Search the next two hours or to the first entry into air, whichever comes first. The [interval search](../src/forecast/core/sweep.crs) is common to the fleet forecast and the flight clock. Use bounds on relative acceleration and the change in distance to exclude intervals. Divide the other intervals until the distance changes in one direction. Find each crossing to one forecast clock unit. Stop the search for that pair at the first exit. Report an error if the clock cannot resolve a grazing contact.
+For the map, search the next two hours or to the first entry into air, whichever comes first. For two different launches, check the full interval that the scheduler can advance before the next event. Use a common time origin for the search. Keep the original orbit times in each flight. The [interval search](../src/forecast/core/sweep.crs) is common to the fleet forecast and the flight clock. Use bounds on relative acceleration and the change in distance to exclude intervals. Divide the other intervals until the distance changes in one direction. Find each crossing to one forecast clock unit. Stop the search for that pair at the first exit. Report an error if the clock cannot resolve a grazing contact.
 
 Use the same bounds to find the minimum distance in the interval. Use a distance tolerance of 1 µm. If the pair stays in range at the end of the search, show the minimum for the available interval. Show one pair on the map. Select the earliest entry. For equal times, select the lowest pair of body numbers in order.
 
@@ -663,7 +663,11 @@ During flight, check parts on different bodies. Include a released part immediat
 
 Limit the [search interval](../src/sim/sweep.crs) to the next change of motion. Reject pairs whose bounding spheres stay apart. For each remaining pair, test the face normals and the cross products of the edges. If a plane keeps the shapes apart for the full interval, skip that interval. Also test a plane that turns with the first body. If necessary, divide the interval and check the first half first. Use a contact tolerance of 1 µm and a minimum closing speed of 1 µm/s.
 
-Search pairs in parallel. Select the earliest hit. Use part order for equal times. Advance the two bodies to contact. Keep each other body on its own step until its next event. Apply [opposite impulses](../src/sim/impact.crs) at the same point along the contact normal. Set the target separation speed to 0.2 times the initial closing speed. Use zero friction between the two parts.
+Search pairs in parallel. Select the earliest hit across all launches. At equal times, give priority to contacts within one launch. Then use launch ID and part order. Each launch has its own part indices.
+
+For parts from different launches that already touch, check the closing speed. If it is at most 0.3 m/s, compare the maximum relative travel with the smaller of the two part radii and half lengths. If the travel is smaller, check the contact again at the end of the interval. Use the full search for larger movements and new contacts.
+
+Advance the two bodies to contact. Keep each other body on its own step until its next event. Apply [opposite impulses](../src/sim/impact.crs) at the same point along the contact normal. Set the target separation speed to 0.2 times the initial closing speed. If the parts overlap, use a minimum speed that removes 15 percent of the overlap in one tick. Use zero friction between the two parts.
 
 If either body has rigid ground support, solve the impact and the ground reactions together. Include ground friction and rolling resistance. Use the same target separation speed for all passes. Stop when the impulses stabilize or after 512 passes. Report one collision with the total impulse between the two parts. Calculate suspension forces only during steps that advance time.
 

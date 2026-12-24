@@ -150,7 +150,7 @@ The wheel motors use no propellant. The wheels can slip. A steep slope can cause
 
 The mission clock advances during flight and on the map. It stops in the bay and menus, on the pad before launch and after a crash of the selected vehicle. **T+** shows elapsed time for the selected vehicle. A change of vehicle sets the time multiplier to 1×. If any vehicle needs individual physics ticks, the same time limit applies to all vehicles.
 
-Keep vehicles from separate launches clear of each other. The pad checks for other vehicles and detached stages before launch. In flight, the game checks for collisions between bodies from the same launch.
+The pad must be clear of other vehicles and detached stages before launch. Vehicles and loose parts from different launches can collide. An impact can move a parked vehicle or break a mount. These checks continue when you select a different vehicle. Time warp switches to individual physics steps before a close pass.
 
 The game keeps the mission in memory until you quit. Use **Save** in the bay to keep the [design](#save-files) for another session.
 

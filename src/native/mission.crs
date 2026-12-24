@@ -1,5 +1,6 @@
 resource FlightStore {
     memory: Bytes;
+    traffic: Bytes;
     items: *StoredFlight;
     count: usize;
     capacity: usize;
@@ -7,6 +8,10 @@ resource FlightStore {
 opaque drop dropFlightStore;
 fn emptyFlights() -> FlightStore {
     return make FlightStore {
+        traffic: make Bytes {
+            ptr: null(*u8),
+            size: 0usize
+        },
         memory: make Bytes {
             ptr: null(*u8),
             size: 0usize
@@ -46,12 +51,16 @@ fn reserveFlight(store: mut FlightStore) -> Result!(bool, Failure) {
     if n == 0usize {
         n = 1usize;
     }
-    if n > 4294967295usize {
+    if n >= 4294967295usize {
         return err!(bool, Failure)(failure("Flight capacity exceeded", 0i32));
     }
     let value(memory) = array(n as u32, sizeof(StoredFlight)) else error(e) {
         return err!(bool, Failure)(move e);
     }
+    let value(traffic) = array((n + 1usize) as u32, sizeof(TrafficLane)) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    store.traffic = move traffic;
     var items: *StoredFlight = memory.ptr as *StoredFlight;
     var i: usize = 0usize;
     while i < store.count {
@@ -114,4 +123,209 @@ fn exchangeFlight(
     exchangePrograms(mut auto, mut other.auto);
     other.info = old;
     other.w = world;
+}
+record TrafficLane {
+    w: *World;
+    auto: *Autopilot;
+    id: u64;
+    step: TrafficStep;
+}
+opaque;
+fn insertLane(lanes: *TrafficLane, n: usize, w: *World, auto: *Autopilot, id: u64) -> usize {
+    if w -> crashed {
+        return n;
+    }
+    var i: usize = n;
+    while i > 0usize && lanes[i - 1usize].id > id {
+        lanes[i].w = lanes[i - 1usize].w;
+        lanes[i].auto = lanes[i - 1usize].auto;
+        lanes[i].id = lanes[i - 1usize].id;
+        i = i - 1usize;
+    }
+    lanes[i].w = w;
+    lanes[i].auto = auto;
+    lanes[i].id = id;
+    return n + 1usize;
+}
+fn findTraffic(
+    jobs: read Executor,
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    n: usize
+) -> Result!(TrafficHit, Label) {
+    var best: TrafficHit = make TrafficHit {
+        a: 0usize,
+        b: 0usize,
+        hit: clearInterval(1f64 / tickRate as f64)
+    };
+    var i: usize = 0usize;
+    while i < n {
+        var a: *World = lanes[i].w;
+        if !a -> crashed {
+            let value(localHit) = prepareTraffic(
+                read land,
+                mut maps,
+                read jobs,
+                mut a[0usize],
+                mut lanes[i].step
+            ) else error(e) {
+                return err!(TrafficHit, Label)(move e);
+            }
+            chooseTraffic(mut best, i, i, localHit);
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        var w: *World = lanes[i].w;
+        var j: usize = i + 1usize;
+        while j < n {
+            var other: *World = lanes[j].w;
+            if !w -> crashed && !other -> crashed {
+                let value(hit) = searchPairs(
+                    read jobs,
+                    read w[0usize],
+                    read lanes[i].step.plan,
+                    read other[0usize],
+                    read lanes[j].step.plan,
+                    best.hit.time
+                ) else error(e) {
+                    return err!(TrafficHit, Label)(move e);
+                }
+                chooseTraffic(mut best, i, j, hit);
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return ok!(TrafficHit, Label)(best);
+}
+fn resolveTraffic(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    event: TrafficHit
+) -> unit {
+    var a: *World = lanes[event.a].w;
+    if event.a == event.b {
+        var time: f64 = lanes[event.a].step.plan.start + event.hit.time;
+        if resolveStrike(read land, mut maps, mut a[0usize], event.hit, time) {
+            lanes[event.a].step.broken = true;
+        }
+    } else {
+        var b: *World = lanes[event.b].w;
+        resolveExternal(
+            read land,
+            mut maps,
+            mut a[0usize],
+            mut lanes[event.a].step,
+            lanes[event.a].id,
+            mut b[0usize],
+            mut lanes[event.b].step,
+            lanes[event.b].id,
+            event.hit
+        );
+    }
+}
+fn moveTraffic(
+    jobs: read Executor,
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    n: usize,
+    event: TrafficHit
+) -> Result!(bool, Label) {
+    var i: usize = 0usize;
+    while i < n {
+        var a: *World = lanes[i].w;
+        if !a -> crashed {
+            stopTraffic(read a[0usize], mut lanes[i].step.plan, event, i);
+            if !event.hit.hit || event.hit.time > 0f64 {
+                let value(broken) = moveInterval(
+                    read land,
+                    mut maps,
+                    read jobs,
+                    mut a[0usize],
+                    lanes[i].step.first,
+                    mut lanes[i].step.plan
+                ) else error(e) {
+                    return err!(bool, Label)(move e);
+                }
+                lanes[i].step.broken = broken;
+            }
+        }
+        i = i + 1usize;
+    }
+    if event.hit.hit {
+        resolveTraffic(read land, mut maps, lanes, event);
+    }
+    var pending: bool = false;
+    i = 0usize;
+    while i < n {
+        var w: *World = lanes[i].w;
+        if (!w -> crashed || lanes[i].step.broken) && finishTraffic(
+            mut w[0usize],
+            mut lanes[i].step,
+            event,
+            i
+        ) {
+            pending = true;
+        }
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(pending);
+}
+fn missionMotion(
+    jobs: read Executor,
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: mut World,
+    auto: mut Autopilot,
+    id: u64,
+    store: mut FlightStore
+) -> Result!(bool, Label) {
+    var lanes: *TrafficLane = store.traffic.ptr as *TrafficLane;
+    var n: usize = insertLane(lanes, 0usize, &w, &auto, id);
+    var i: usize = 0usize;
+    while i < store.count {
+        n = insertLane(
+            lanes,
+            n,
+            &store.items[i].w,
+            &store.items[i].auto,
+            store.items[i].info.id
+        );
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        lanes[i].step = beginTraffic(mut lanes[i].w[0usize]);
+        i = i + 1usize;
+    }
+    var pending: bool = n > 0usize;
+    while pending {
+        let value(event) = findTraffic(read jobs, read land, mut maps, lanes, n) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        let value(more) = moveTraffic(read jobs, read land, mut maps, lanes, n, event) else error(
+            e
+        ) {
+            return err!(bool, Label)(move e);
+        }
+        pending = more;
+    }
+    i = 0usize;
+    while i < n {
+        var craft: *World = lanes[i].w;
+        if lanes[i].step.sleeping && !craft -> crashed {
+            craft -> elapsed = lanes[i].step.plan.start + lanes[i].step.plan.duration;
+        }
+        craft -> ticks = craft -> ticks + 1u64;
+        if lanes[i].step.guided && !craft -> pilot {
+            clearGuidance(mut craft[0usize], mut lanes[i].auto[0usize]);
+        }
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
 }

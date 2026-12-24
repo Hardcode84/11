@@ -1,4 +1,5 @@
 record Strike {
+    depth: f64;
     hit: bool;
     time: f64;
     first: usize;
@@ -8,6 +9,7 @@ record Strike {
 }
 fn clearInterval(dt: f64) -> Strike {
     return make Strike {
+        depth: 0f64,
         hit: false,
         time: dt,
         first: 0usize,
@@ -17,6 +19,7 @@ fn clearInterval(dt: f64) -> Strike {
     };
 }
 record ShapeMotion {
+
     body: usize;
     part: usize;
     turn: f64;
@@ -117,6 +120,7 @@ fn separatedForSpan(start: f64, finish: f64, curve: f64) -> bool {
 }
 fn clearSweep(
     w: read World,
+    other: read World,
     x: ShapeMotion,
     y: ShapeMotion,
     lo: f64,
@@ -124,9 +128,9 @@ fn clearSweep(
     gap: Gap
 ) -> bool {
     var a: Body = trialBody(read w, x, hi);
-    var b: Body = trialBody(read w, y, hi);
+    var b: Body = trialBody(read other, y, hi);
     var ha: ContactHull = contactHull(read w.parts[x.part], read a, a.pos);
-    var hb: ContactHull = contactHull(read w.parts[y.part], read b, a.pos);
+    var hb: ContactHull = contactHull(read other.parts[y.part], read b, a.pos);
     var width: f64 = hi - lo;
     var curve: f64 = (x.curvature + y.curvature) * sq(width) * 0.5f64;
     if separatedForSpan(gap.meters, planeGap(read ha, read hb, gap.axis), curve) {
@@ -136,7 +140,7 @@ fn clearSweep(
         return false;
     }
     var startA: Body = trialBody(read w, x, lo);
-    var startB: Body = trialBody(read w, y, lo);
+    var startB: Body = trialBody(read other, y, lo);
     var n: Vec = global(read a.pose, local(read startA.pose, gap.axis));
     var shift: f64 = mag(sub(sub(b.pos, a.pos), sub(startB.pos, startA.pos))) + width * (
         x.turn * x.reach + y.turn * y.reach
@@ -144,11 +148,18 @@ fn clearSweep(
     var bound: f64 = curve + mag(sub(n, gap.axis)) * shift;
     return separatedForSpan(gap.meters, planeGap(read ha, read hb, n), bound);
 }
-fn contactAt(w: read World, x: ShapeMotion, y: ShapeMotion, t: f64, hit: mut Strike) -> Gap {
+fn contactAt(
+    w: read World,
+    other: read World,
+    x: ShapeMotion,
+    y: ShapeMotion,
+    t: f64,
+    hit: mut Strike
+) -> Gap {
     var a: Body = trialBody(read w, x, t);
-    var b: Body = trialBody(read w, y, t);
+    var b: Body = trialBody(read other, y, t);
     var ha: ContactHull = contactHull(read w.parts[x.part], read a, a.pos);
-    var hb: ContactHull = contactHull(read w.parts[y.part], read b, a.pos);
+    var hb: ContactHull = contactHull(read other.parts[y.part], read b, a.pos);
     var gap: Gap = hullGap(read ha, read hb);
     if gap.meters <= contactSkin {
         var spin: Vec = sub(
@@ -163,6 +174,7 @@ fn contactAt(w: read World, x: ShapeMotion, y: ShapeMotion, t: f64, hit: mut Str
             }
             if approachSpeed(read a, read b, at, gap.axis) > 1e-6f64 {
                 hit = make Strike {
+                    depth: -gap.meters,
                     hit: true,
                     time: t,
                     first: x.part,
@@ -173,23 +185,26 @@ fn contactAt(w: read World, x: ShapeMotion, y: ShapeMotion, t: f64, hit: mut Str
             }
         }
     }
+
     return gap;
 }
 fn scanContact(
     w: read World,
+    other: read World,
     x: ShapeMotion,
     y: ShapeMotion,
     lo: f64,
     hi: f64,
     hit: mut Strike
 ) -> unit {
-    var gap: Gap = contactAt(read w, x, y, lo, mut hit);
+    var gap: Gap = contactAt(read w, read other, x, y, lo, mut hit);
     if !hit.hit {
-        searchStrike(read w, x, y, lo, hi, gap, mut hit);
+        searchStrike(read w, read other, x, y, lo, hi, gap, mut hit);
     }
 }
 fn searchStrike(
     w: read World,
+    other: read World,
     x: ShapeMotion,
     y: ShapeMotion,
     lo: f64,
@@ -200,28 +215,28 @@ fn searchStrike(
     if hi <= lo {
         return;
     }
-    if clearSweep(read w, x, y, lo, hi, gap) {
+    if clearSweep(read w, read other, x, y, lo, hi, gap) {
         return;
     }
     var width: f64 = hi - lo;
     var mid: f64 = lo + width * 0.5f64;
     if mid == lo || mid == hi {
-        contactAt(read w, x, y, hi, mut hit);
+        contactAt(read w, read other, x, y, hi, mut hit);
         return;
     }
-    searchStrike(read w, x, y, lo, mid, gap, mut hit);
+    searchStrike(read w, read other, x, y, lo, mid, gap, mut hit);
     if !hit.hit {
-        scanContact(read w, x, y, mid, hi, mut hit);
+        scanContact(read w, read other, x, y, mid, hi, mut hit);
     }
 }
 fn partTravel(b: read Body, p: read Part) -> Vec {
     return add(b.pos, global(read b.pose, sub(boundsCenter(read p), b.center)));
 }
-fn closeParts(w: read World, x: ShapeMotion, y: ShapeMotion, t: f64) -> bool {
+fn closeParts(w: read World, other: read World, x: ShapeMotion, y: ShapeMotion, t: f64) -> bool {
     var a: read Body = read w.bodies[x.body];
-    var b: read Body = read w.bodies[y.body];
+    var b: read Body = read other.bodies[y.body];
     var p: read Part = read w.parts[x.part];
-    var q: read Part = read w.parts[y.part];
+    var q: read Part = read other.parts[y.part];
     var start: Vec = sub(partTravel(read a, read p), partTravel(read b, read q));
     start = add(start, sub(mul(b.vel, y.offset), mul(a.vel, x.offset)));
     var extent: f64 = hullExtent(read p) + hullExtent(read q) + contactSkin;

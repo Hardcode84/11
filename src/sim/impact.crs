@@ -1,4 +1,6 @@
 record ImpactReport {
+    tick: u64;
+    other: u64;
     count: u64;
     first: usize;
     second: usize;
@@ -41,7 +43,7 @@ fn solveStrike(
     b: read Body,
     pair: mut SupportPair,
     patch: mut SurfacePatch,
-    split: usize
+    second: mut SurfacePatch
 ) -> unit {
     var x: Twist = make Twist {
         linear: local(read a.pose, a.vel),
@@ -52,33 +54,26 @@ fn solveStrike(
         angular: b.spin
     };
     var pass: usize = 0usize;
-    var count: usize = patch.count;
+    var countA: usize = patch.count;
+    var countB: usize = second.count;
     while pass < 512usize {
         var j: f64 = pairIncrement(mut pair, read x, read y);
         applyPush(mut x, read a, pair.armA, mul(pair.axisA, j));
         applyPush(mut y, read b, pair.armB, mul(pair.axisB, j));
-        var change: f64 = sq(j) + sweepFeet(read a, mut x, mut patch, 0usize, split);
-        change = change + sweepFeet(read b, mut y, mut patch, split, count);
+        var change: f64 = sq(j) + sweepFeet(read a, mut x, mut patch, 0usize, countA);
+        change = change + sweepFeet(read b, mut y, mut second, 0usize, countB);
         if change < 1e-14f64 {
             break;
         }
         pass = pass + 1usize;
     }
 }
-fn strikePart(
-    w: mut World,
-    index: usize,
-    arm: Vec,
-    push: Vec,
-    patch: read SurfacePatch,
-    first: usize,
-    end: usize
-) -> bool {
+fn strikePart(w: mut World, index: usize, arm: Vec, push: Vec, patch: read SurfacePatch) -> bool {
     var id: i32 = w.parts[index].body;
     var total: Vec = push;
     var torque: Vec = wedge(arm, push);
-    var i: usize = first;
-    while i < end {
+    var i: usize = 0usize;
+    while i < patch.count {
         var f: read Footprint = read patch.points[i];
         var force: Vec = surfacePush(read f);
         total = add(total, force);
@@ -89,13 +84,123 @@ fn strikePart(
     var dw: Vec = global(read w.bodies[id as usize].inv, torque);
     impulseResiduals(mut w, id, dv, dw);
     subtractImpulse(mut w.parts[index], push, wedge(arm, push));
-    subtractFeet(mut w, read patch, first, end);
+    subtractFeet(mut w, read patch, 0usize, patch.count);
     var body: mut Body = mut w.bodies[id as usize];
     body.vel = add(body.vel, global(read body.pose, dv));
     body.spin = add(body.spin, dw);
     wakeBody(mut body);
     body.track.mode = localMotion;
     return mountReactions(mut w, id, true);
+}
+
+record StrikeImpulse {
+    pair: SupportPair;
+    speed: f64;
+}
+fn strikeSolution(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: read World,
+    other: read World,
+    hit: Strike,
+    patch: mut SurfacePatch,
+    second: mut SurfacePatch
+) -> StrikeImpulse {
+    var i: i32 = w.parts[hit.first].body;
+    var k: i32 = other.parts[hit.second].body;
+    var a: read Body = read w.bodies[i as usize];
+    var b: read Body = read other.bodies[k as usize];
+    var vn: f64 = approachSpeed(read a, read b, hit.position, hit.axis);
+
+    var bias: f64 = greater64(rebound * vn, 0.15f64 * hit.depth * tickRate as f64);
+    var pair: SupportPair = contactPair(
+        read a,
+        read b,
+        hit.first,
+        hit.second,
+        hit.position,
+        hit.axis,
+        bias
+    );
+
+    if vn <= 0f64 {
+        return make StrikeImpulse {
+            pair: pair,
+            speed: vn
+        };
+    }
+    strikeFeet(read land, mut maps, read w, i, mut patch);
+    strikeFeet(read land, mut maps, read other, k, mut second);
+    if patch.count > 0usize || second.count > 0usize {
+        solveStrike(read a, read b, mut pair, mut patch, mut second);
+    } else {
+        pair.push = (vn + bias) * pair.mass;
+    }
+
+    return make StrikeImpulse {
+        pair: pair,
+        speed: vn
+    };
+}
+fn recordImpact(
+    w: mut World,
+    first: usize,
+    second: usize,
+    other: u64,
+    time: f64,
+    impact: read StrikeImpulse
+) -> unit {
+    w.watch.through = 0u64;
+    w.collision.count = w.collision.count + 1u64;
+    if w.collision.tick == w.ticks && w.collision.impulse >= impact.pair.push {
+        return;
+    }
+    w.collision = make ImpactReport {
+        tick: w.ticks,
+        other: other,
+        count: w.collision.count,
+        first: first,
+        second: second,
+        time: time,
+        speed: impact.speed,
+        impulse: impact.pair.push
+    };
+    if !w.crashed {
+        w.event = evDebris;
+        if w.parts[first].body == 0i32 || (other == 0u64 && w.parts[second].body == 0i32) {
+            w.event = evCollision;
+        }
+    }
+}
+fn applyFirst(
+    w: mut World,
+    hit: Strike,
+    impact: read StrikeImpulse,
+    patch: read SurfacePatch
+) -> bool {
+    var pair: read SupportPair = read impact.pair;
+    return strikePart(
+        mut w,
+        hit.first,
+        pair.armA,
+        mul(pair.axisA, pair.push),
+        read patch
+    );
+}
+fn applySecond(
+    w: mut World,
+    hit: Strike,
+    impact: read StrikeImpulse,
+    patch: read SurfacePatch
+) -> bool {
+    var pair: read SupportPair = read impact.pair;
+    return strikePart(
+        mut w,
+        hit.second,
+        pair.armB,
+        mul(pair.axisB, pair.push),
+        read patch
+    );
 }
 fn resolveStrike(
     land: read Atlas,
@@ -104,65 +209,23 @@ fn resolveStrike(
     hit: Strike,
     time: f64
 ) -> bool {
-    var i: i32 = w.parts[hit.first].body;
-    var k: i32 = w.parts[hit.second].body;
-    var a: read Body = read w.bodies[i as usize];
-    var b: read Body = read w.bodies[k as usize];
-    var vn: f64 = approachSpeed(read a, read b, hit.position, hit.axis);
-    if vn <= 0f64 {
+    var patch: SurfacePatch = blankPatch();
+    var second: SurfacePatch = blankPatch();
+    var impact: StrikeImpulse = strikeSolution(
+        read land,
+        mut maps,
+        read w,
+        read w,
+        hit,
+        mut patch,
+        mut second
+    );
+    if impact.speed <= 0f64 {
         return false;
     }
-    var pair: SupportPair = contactPair(
-        read a,
-        read b,
-        hit.first,
-        hit.second,
-        hit.position,
-        hit.axis,
-        rebound * vn
-    );
-    var patch: SurfacePatch = blankPatch();
-    strikeFeet(read land, mut maps, read w, i, mut patch);
-    var split: usize = patch.count;
-    strikeFeet(read land, mut maps, read w, k, mut patch);
-    if patch.count > 0usize {
-        solveStrike(read a, read b, mut pair, mut patch, split);
-    } else {
-        pair.push = (1f64 + rebound) * vn * pair.mass;
-    }
-    var brokenA: bool = strikePart(
-        mut w,
-        hit.first,
-        pair.armA,
-        mul(pair.axisA, pair.push),
-        read patch,
-        0usize,
-        split
-    );
-    var brokenB: bool = strikePart(
-        mut w,
-        hit.second,
-        pair.armB,
-        mul(pair.axisB, pair.push),
-        read patch,
-        split,
-        patch.count
-    );
-    w.watch.through = 0u64;
-    w.collision = make ImpactReport {
-        count: w.collision.count + 1u64,
-        first: hit.first,
-        second: hit.second,
-        time: time,
-        speed: vn,
-        impulse: pair.push
-    };
-    if !w.crashed {
-        w.event = evDebris;
-        if i == 0i32 || k == 0i32 {
-            w.event = evCollision;
-        }
-    }
+    var brokenA: bool = applyFirst(mut w, hit, read impact, read patch);
+    var brokenB: bool = applySecond(mut w, hit, read impact, read second);
+    recordImpact(mut w, hit.first, hit.second, 0u64, time, read impact);
     return brokenA || brokenB;
 }
 fn resumeAtStrike(w: read World, plan: mut TickPlan, part: usize, time: f64) -> unit {
@@ -177,28 +240,35 @@ fn resumeAtStrike(w: read World, plan: mut TickPlan, part: usize, time: f64) -> 
         }
     }
 }
-// Keep unrelated bodies on their original step until their own event or the end of the tick.
+
+fn contactMask(w: read World, plan: read TickPlan, part: usize) -> u64 {
+    var id: usize = w.parts[part].body as usize;
+    return plan.spans[id].group | (1u64 << id as u64);
+}
 fn limitContact(w: read World, plan: mut TickPlan, hit: Strike) -> unit {
-    plan.cursor = hit.time;
-    if hit.time == 0f64 || hit.time >= plan.duration {
-        return;
-    }
     var involved: u64 = 0u64;
     if hit.hit {
-        var a: usize = w.parts[hit.first].body as usize;
-        var b: usize = w.parts[hit.second].body as usize;
-        involved = plan.spans[a].group | plan.spans[b].group | (1u64 << a as u64) | (
-            1u64 << b as u64
+        involved = contactMask(read w, read plan, hit.first) | contactMask(
+            read w,
+            read plan,
+            hit.second
         );
+    }
+    limitMotion(read w, mut plan, hit.time, involved);
+}
+fn limitMotion(w: read World, plan: mut TickPlan, time: f64, involved: u64) -> unit {
+    plan.cursor = time;
+    if time == 0f64 || time >= plan.duration {
+        return;
     }
     var id: usize = 0usize;
     while id < w.nb as usize {
         var span: mut VesselStep = mut plan.spans[id];
-        if span.left > 0f64 && span.offset + span.seconds > hit.time {
+        if span.left > 0f64 && span.offset + span.seconds > time {
             span.seconds = 0f64;
             span.entry = false;
             if (involved & (1u64 << id as u64)) != 0u64 {
-                span.seconds = hit.time - span.offset;
+                span.seconds = time - span.offset;
             }
         }
         id = id + 1usize;

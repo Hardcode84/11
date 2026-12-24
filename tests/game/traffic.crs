@@ -1,0 +1,181 @@
+fn checkTraffic(jobs: read Executor) -> unit {
+    var game: Game = roverPreset(read jobs);
+    var view: ViewState = startViews();
+    parkAway(read jobs, mut game, mut view);
+    var stop: Vec = game.w.bodies[0usize].pos;
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    dispatch(read jobs, mut game, press(actGoToPad));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 180i32));
+    manualControl(mut game.w, vec(-1f64, 0f64, 0f64), 0f32, false, 16667u64);
+    var frames: i32 = 0i32;
+    while game.w.collision.count == 0u64 && frames < 420i32 {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        frames = frames + 1i32;
+    }
+    report(
+        "Rover separation along road at first impact m",
+        (game.w.bodies[0usize].pos.z - stop.z) as f32,
+        5i32
+    );
+    expect(
+        game.w.collision.count > 0u64,
+        "A rover strikes the parked vehicle from the previous launch"
+    );
+    var stored: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var parked: read World = read stored.w;
+    var hit: ImpactReport = game.w.collision;
+    expect(
+        hit.other == stored.info.id && parked.collision.other == game.mission.current.id && parked.collision.first == hit.second && parked.collision.second == hit.first,
+        "Identify both launches and their contact parts"
+    );
+    expect(
+        parked.collision.impulse == hit.impulse && hit.impulse > 0f64 && !parked.bodies[0usize].grounded && game.w.bodies[
+            0usize
+        ].pos.z > stop.z,
+        "Transfer the impact to the parked vehicle before crossing it"
+    );
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    expect(
+        game.w.bodies[0usize].pos.z > storedFlight(read game.mission.others, 0usize).w.bodies[
+            0usize
+        ].pos.z,
+        "Keep both rovers in order under power"
+    );
+}
+fn launchTraffic(jobs: read Executor, game: mut Game, dir: f64) -> unit {
+    dispatch(read jobs, mut game, press(actGoToPad));
+    expect(
+        game.w.phase == padReady && game.screen.kind == inFlight,
+        "Launch an independent vehicle"
+    );
+    game.w.phase = flying;
+    var b: mut Body = mut game.w.bodies[0usize];
+    var r: f64 = 210000f64;
+    var v: f64 = sqrt64(mu() / r);
+    var angle: Rotation = rotation(0.01f64);
+    b.pos = vec(r * angle.c, dir * r * angle.s, 0f64);
+    b.vel = vec(v * angle.s, -dir * v * angle.c, 0f64);
+}
+fn setUpTraffic(jobs: read Executor, game: mut Game) -> unit {
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    launchTraffic(read jobs, mut game, 1f64);
+    requireSuccess(simulate(read jobs, mut game, 31i32));
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    launchTraffic(read jobs, mut game, -1f64);
+}
+fn orbitalTraffic(jobs: read Executor, background: bool, warp: bool) -> ImpactReport {
+    var game: Game = newGame(read jobs);
+    setUpTraffic(read jobs, mut game);
+    var id: u64 = storedFlight(read game.mission.others, 0usize).info.id;
+    var start: u64 = game.mission.ticks;
+    if background {
+        dispatch(read jobs, mut game, press(actReturnToBay));
+        launchTraffic(read jobs, mut game, 1f64);
+        circularStage(mut game.w.bodies[0usize], -230000f64);
+    }
+    if warp {
+        var span: i32 = scheduledAdvance(read jobs, mut game, 36000i32);
+        report("Ticks to cross-launch guard", span as f32, 0i32);
+        expect(
+            span > 1i32 && span < 36000i32 && !fastCoast(read game),
+            "Stop the orbital jump before the two vehicles meet"
+        );
+        expect(
+            scheduledAdvance(read jobs, mut game, 36000i32) == 1i32,
+            "Use full ticks at the encounter"
+        );
+    } else {
+        var i: usize = 0usize;
+        while i < 98usize {
+            expect(
+                scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+                "Advance one reference tick"
+            );
+            i = i + 1usize;
+        }
+    }
+    if background {
+        expect(
+            game.w.collision.count == 0u64 && game.w.nb == 1i32,
+            "Keep a distant vehicle clear of the impact"
+        );
+        cycleFlight(mut game, false);
+    }
+    var other: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var hit: ImpactReport = game.w.collision;
+    report("Orbital closing speed m/s", hit.speed as f32, 3i32);
+    expect(
+        hit.other == id && hit.speed > 1000f64 && hit.impulse == other.w.collision.impulse,
+        "Detect an impact between opposing orbits within one tick"
+    );
+    expect(
+        near(other.w.collision.time - hit.time, 31f64 / tickRate as f64, 1e-8f64) && game.mission.ticks == start + game.w.ticks,
+        "Align local impact times on the mission clock"
+    );
+    expect(
+        game.w.nb > 1i32 && other.w.nb > 1i32,
+        "Apply structural damage on both launches"
+    );
+    return hit;
+}
+fn checkOrbitalTraffic(jobs: read Executor) -> unit {
+    var focused: ImpactReport = orbitalTraffic(read jobs, false, true);
+    var remote: ImpactReport = orbitalTraffic(read jobs, true, true);
+    var reference: ImpactReport = orbitalTraffic(read jobs, true, false);
+    expect(
+        focused.time == remote.time && remote.time == reference.time && focused.impulse == remote.impulse && remote.impulse == reference.impulse,
+        "Preserve the impact time and impulse across focus changes and warp schedules"
+    );
+}
+fn checkLongApproach(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    launchTraffic(read jobs, mut game, 1f64);
+    var r: f64 = 210000f64;
+    circularStage(mut game.w.bodies[0usize], r);
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    launchTraffic(read jobs, mut game, -1f64);
+    var outer: f64 = r + 5f64;
+    var v: f64 = sqrt64(mu() / outer);
+    var angle: Rotation = rotation(400f64 / r);
+    game.w.bodies[0usize].pos = vec(outer * angle.c, outer * angle.s, 0f64);
+    game.w.bodies[0usize].vel = vec(-v * angle.s, v * angle.c, 0f64);
+    var n: i32 = scheduledAdvance(read jobs, mut game, 720000i32);
+    report("Ticks to a distant approach", n as f32, 0i32);
+    expect(
+        n > 432000i32 && n < 720000i32 && !fastCoast(read game),
+        "Guard an encounter more than two hours after launch"
+    );
+    var other: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var meters: f64 = mag(
+        sub(other.w.bodies[0usize].pos, game.w.bodies[0usize].pos)
+    );
+    expect(
+        meters > approachDistance && meters < approachDistance + 0.001f64,
+        "Stop one tick before the close pass"
+    );
+}
+fn checkTrafficMiss(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    setUpTraffic(read jobs, mut game);
+    game.w.bodies[0usize].pos.z = 15f64;
+    var span: i32 = scheduledAdvance(read jobs, mut game, 36000i32);
+    expect(span == 97i32 && !fastCoast(read game), "Check the geometry of a close pass");
+    requireSuccess(simulate(read jobs, mut game, 3i32));
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 600i32 && fastCoast(read game),
+        "Resume orbital jumps after a miss"
+    );
+    var other: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    expect(
+        game.w.collision.count == 0u64 && other.w.collision.count == 0u64 && game.w.bodies[0usize].track.epoch == 0u64 && other.w.bodies[
+            0usize
+        ].track.epoch == 0u64,
+        "Keep both original orbits through the pass"
+    );
+}
