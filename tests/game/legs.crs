@@ -1,0 +1,246 @@
+fn legVehicle(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyC);
+    handleKey(read jobs, mut game, mut view, read h, keyEight);
+    handleKey(read jobs, mut game, mut view, read h, keyOne);
+    handleKey(read jobs, mut game, mut view, read h, keyThree);
+    handleKey(read jobs, mut game, mut view, read h, keyX);
+    handleKey(read jobs, mut game, mut view, read h, keyX);
+    handleKey(read jobs, mut game, mut view, read h, keyPageDown);
+    var name: ScriptName = scriptName("stock.leg");
+    var gearId: i32 = findPart(read game.catalog, read name);
+    var slot: i32 = 0i32;
+    while slot < visibleParts(read game) && catalog(read game, slot) != gearId {
+        slot = slot + 1i32;
+    }
+    expect(slot < visibleParts(read game), "Find the landing leg on the second shelf");
+    handleKey(read jobs, mut game, mut view, read h, keyOne + slot);
+    expect(
+        game.launch.ok && game.w.n == 8i32 && game.w.parts[7usize].parent == 2i32,
+        "Fit four legs to the tank above the engine"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    handleKey(read jobs, mut game, mut view, read h, keyL);
+    expect(game.w.event == evLegBlocked, "Prevent deployment through the pad");
+    handleKey(read jobs, mut game, mut view, read h, keySpace);
+    requireSuccess(simulate(read jobs, mut game, 300i32));
+    handleKey(read jobs, mut game, mut view, read h, keyX);
+    handleKey(read jobs, mut game, mut view, read h, keyL);
+    expect(legStatus(read game.w) == gearDown, "Extend legs in flight");
+    return move game;
+}
+fn checkLegLanding(jobs: read Executor) -> unit {
+    var game: Game = legVehicle(read jobs);
+    requireSuccess(simulate(read jobs, mut game, 900i32));
+    dispatch(read jobs, mut game, press(actStage));
+    expect(game.w.deployed, "Deploy chute with gear down");
+    var peak: f64 = 0f64;
+    var travel: f64 = 0f64;
+    while game.w.ticks < 18000u64 && !game.w.bodies[0usize].grounded && !game.w.crashed {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        var leg: read Part = read game.w.parts[4usize];
+        if leg.legLoad > peak {
+            peak = leg.legLoad;
+        }
+        if leg.compression > travel {
+            travel = leg.compression;
+        }
+    }
+    var c: Contact = ground(read game.w, 0i32);
+    report("Leg landing tick", game.w.ticks as f32, 0i32);
+    report("Peak leg load N", peak as f32, 1i32);
+    report("Peak compression m", travel as f32, 5i32);
+    report("Engine clearance m", c.gap, 5i32);
+    report("Static leg compression m", game.w.parts[4usize].compression as f32, 6i32);
+    expect(
+        game.w.bodies[0usize].grounded && c.gap > 0.5f32 && game.w.impact >= 4i32,
+        "Recover clear of the engine on deployed legs"
+    );
+    expect(
+        peak > 150000f64 && peak < game.w.parts[4usize].leg.capacityN && travel > 0.3f64 && travel < game.w.parts[
+            4usize
+        ].leg.strokeM,
+        "Damping and spring travel absorb the first strike"
+    );
+    var rest: Body = game.w.bodies[0usize];
+    checkLegWeight(read game, read rest);
+    checkLegRender(read jobs, read game, 4usize);
+    dispatch(read jobs, mut game, press(actLegs));
+    expect(
+        game.w.event == evLegBlocked && legStatus(read game.w) == gearDown,
+        "Lock loaded gear"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 36000i32,
+        "Sleep on four compressed springs"
+    );
+    sameCoast(read rest, read game.w.bodies[0usize]);
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    expect(
+        game.w.parts[4usize].compression == 0f64 && game.w.parts[4usize].legLoad == 0f64 && altitude(
+            read game.w.bodies[0usize]
+        ) > 20f32,
+        "Unload springs on relaunch"
+    );
+    var view: ViewState = startViews();
+    clickAt(read jobs, mut game, mut view, 110f32, 594f32);
+    expect(legStatus(read game.w) == gearUp, "Retract unloaded legs from the flight panel");
+    checkLegRender(read jobs, read game, 0usize);
+}
+fn checkLegRender(jobs: read Executor, game: read Game, count: usize) -> unit {
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var cloud: Exhaust = emptyExhaust();
+    var lists: DrawLists = newDrawLists();
+    let value(drawn) = display(
+        read jobs,
+        mut lists,
+        read game,
+        read view,
+        read h,
+        read cloud
+    ) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    checkGroups(read lists.plan);
+    expect(
+        meshCopies(read lists.plan, shoeMesh) == count && meshCopies(
+            read lists.plan,
+            pistonMesh
+        ) == 2usize * count,
+        "Render one shoe and two struts per extended leg"
+    );
+}
+fn checkLegFailure(jobs: read Executor) -> unit {
+    var game: Game = legVehicle(read jobs);
+    var tilt: Axes = orient(
+        read game.w.bodies[0usize].pose,
+        deltaRotation(vec(0.1f64, 0f64, -0.1f64), 1f64)
+    );
+    var arm: Vec = sub(
+        legEnd(read game.w.parts[4usize]),
+        game.w.bodies[0usize].center
+    );
+    game.w.bodies[0usize].pose = tilt;
+    game.w.bodies[0usize].pos = vec(
+        0f64,
+        radius as f64 + 0.05f64 - global(read tilt, arm).y,
+        0f64
+    );
+    game.w.bodies[0usize].vel = vec(0f64, -15f64, 0f64);
+    var before: World = game.w;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var failed: Part = game.w.parts[4usize];
+    report("Asymmetric landing load N", failed.legLoad as f32, 1i32);
+    expect(
+        failed.gear == gearFailed && failed.legLoad > failed.leg.capacityN && game.w.event == evLegBroke && game.w.nb == 1i32,
+        "A hard off-center landing collapses only the foot that strikes first"
+    );
+    checkLegRender(read jobs, read game, 3usize);
+    game.w = before;
+    game.w.bodies[0usize].vel.y = -3f64;
+    game.w.parts[4usize].leg.strokeM = 0.01f64;
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.w.parts[4usize].gear == gearFailed && game.w.parts[4usize].legLoad < failed.leg.capacityN && game.w.parts[
+            5usize
+        ].gear == gearDown,
+        "Exhaustion of travel can break a single leg below its force limit"
+    );
+}
+fn peakRebound(jobs: read Executor, game: mut Game) -> f64 {
+    var peak: f64 = 0f64;
+    var step: usize = 0usize;
+    while step < 40usize {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        var verticalRate: f64 = game.w.bodies[0usize].vel.y;
+        if verticalRate > peak {
+            peak = verticalRate;
+        }
+        step = step + 1usize;
+    }
+    expect(
+        game.w.nb == 1i32 && game.w.parts[4usize].gear == gearDown && ground(read game.w, 0i32).gap > 0.5f32,
+        "Compare rebound on intact suspension"
+    );
+    return peak;
+}
+fn checkLegDamping(jobs: read Executor) -> unit {
+    var game: Game = legVehicle(read jobs);
+    var arm: Vec = sub(
+        legEnd(read game.w.parts[4usize]),
+        game.w.bodies[0usize].center
+    );
+    game.w.bodies[0usize].pos = vec(0f64, radius as f64 + 0.05f64 - arm.y, 0f64);
+    game.w.bodies[0usize].vel = vec(0f64, -3f64, 0f64);
+    var before: World = game.w;
+    var damped: f64 = peakRebound(read jobs, mut game);
+    game.w = before;
+    var i: usize = 4usize;
+    while i < 8usize {
+        game.w.parts[i].leg.damping = 0f64;
+        i = i + 1usize;
+    }
+    var undamped: f64 = peakRebound(read jobs, mut game);
+    report("Peak rebound with damping m/s", damped as f32, 3i32);
+    report("Peak rebound without damping m/s", undamped as f32, 3i32);
+    expect(
+        undamped > 1f64 && damped < 0.5f64 * undamped,
+        "Damping reduces rebound speed by more than half"
+    );
+}
+fn checkLegWeight(game: read Game, rest: read Body) -> unit {
+    var weight: f64 = rest.mass * mu() / inner(rest.pos, rest.pos);
+    var i: usize = 4usize;
+    while i < 8usize {
+        var p: read Part = read game.w.parts[i];
+        expect(
+            p.gear == gearDown && near(p.legLoad, weight / 4f64, weight * 0.00025f64) && near(
+                p.compression,
+                weight / (4f64 * p.leg.spring),
+                0.0001f64
+            ),
+            "Each spring carries one quarter of the weight at rest"
+        );
+        i = i + 1usize;
+    }
+}
+fn checkLegLimits(jobs: read Executor) -> unit {
+    var game: Game = legVehicle(read jobs);
+    var arm: Vec = sub(
+        legEnd(read game.w.parts[4usize]),
+        game.w.bodies[0usize].center
+    );
+    game.w.bodies[0usize].vel = vec(0f64, -3f64, 0f64);
+    var before: World = game.w;
+    var tilt: Axes = orient(
+        read game.w.bodies[0usize].pose,
+        deltaRotation(vec(1.12f64, 0f64, -1.12f64), 1f64)
+    );
+    game.w.bodies[0usize].pose = tilt;
+    game.w.bodies[0usize].pos = vec(
+        0f64,
+        radius as f64 + 0.02f64 - global(read tilt, arm).y,
+        0f64
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.parts[4usize].gear == gearFailed && game.w.parts[5usize].gear == gearDown,
+        "A sideways strike cannot compress the leg away from the ground"
+    );
+    game.w = before;
+    game.w.bodies[0usize].pos = vec(0f64, radius as f64 + 0.02f64 - arm.y, 0f64);
+    game.w.parts[4usize].leg.spring = 1e-308f64;
+    game.w.parts[4usize].leg.damping = 0f64;
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.w.parts[4usize].legLoad >= 0f64 && game.w.parts[4usize].legLoad < 1e-10f64 && game.w.parts[
+            5usize
+        ].legLoad > 0f64,
+        "A very soft undamped spring leaves the load on the other legs"
+    );
+}

@@ -75,6 +75,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Hold F | Temporarily reverse the SAS setting during manual flight |
 | Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
 | 1 to 8 | Switch one script on or off |
+| L | Extend or retract the landing legs on the main vehicle. |
 | G | Switch all active scripts off. If all scripts are off, switch on all available scripts. |
 | M | Switch between the vehicle and the orbital map |
 | Hold Tab | Show flight data and key controls. On the map, also show the color key. |
@@ -95,11 +96,20 @@ The first stage command keeps your program selection. Steering, throttle changes
 
 ### Land and launch again
 
-For a short recovery flight, press **C**, **8**, **1**, **3** in the bay. Keep manual control. Press **Enter**, then **Space**. Press **X** after five seconds. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep the vehicle upright. Reduce sideways speed before touchdown. Friction can tip the vehicle onto its side. A strike at 11 m/s or more along the ground normal ends the mission. A mount can break at a lower speed.
+For a short recovery flight, use manual control.
+
+1. Press **C**, **8**, **1**, **3** in the bay. This adds a parachute, a tank and an engine to the pod.
+2. To land on four legs, press **X** until the indicator shows **4X**. Press **Page Down**. Press the number next to **LANDING LEG**. To land on the engine, omit this step.
+3. Press **Enter**, then **Space**. Press **X** after five seconds to cut thrust. If you installed legs, press **L** or click **LEGS UP** to extend them. Check for **LEGS DOWN**.
+4. Press **Space** near the top of the flight. Deploy the parachute at or below 6 km and 290 m/s. Keep the vehicle upright. Reduce sideways speed before touchdown.
+
+The legs need clearance to extend. You cannot retract them under load. Each leg has its own spring and damper. Excess force or travel causes that leg to collapse. Its housing turns red. The other legs can still operate.
+
+Friction can tip the vehicle onto its side. A rigid part that hits the ground at 11 m/s or more along the ground normal ends the mission. A mount can break at a lower speed.
 
 Cut thrust and switch off attitude hold. Wait for **LANDED**. The parachute collapses and the mission clock continues. A released stage can still hit the vehicle.
 
-Press **/** to select 1×. If the vehicle is upright and the engine still has fuel, press **Z** to lift off again. The vehicle keeps its remaining fuel and stage assignments. You can use the parachute only once.
+Press **/** to select 1×. If the vehicle is upright and the engine still has fuel, press **Z** to lift off again. Press **L** to retract the legs after liftoff. The vehicle keeps its remaining fuel and stage assignments. You can use the parachute only once.
 
 ## Assemble a vehicle
 

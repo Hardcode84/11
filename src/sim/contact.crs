@@ -65,7 +65,7 @@ fn contactSpeed(b: read Body, hit: read Contact) -> f64 {
 }
 fn touchdown(w: mut World, id: i32, hit: read Contact) -> bool {
     var patch: SurfacePatch = blankPatch();
-    collectFeet(read w, id, mut patch);
+    collectFeet(read w, id, mut patch, true);
     var b: read Body = read w.bodies[id as usize];
     var v: Twist = solvePatch(read b, mut patch);
     var dv: Vec = sub(v.linear, local(read b.pose, b.vel));
@@ -101,6 +101,7 @@ fn wakeBody(b: mut Body) -> unit {
     b.support = 0f64;
 }
 fn finishSurface(w: mut World, id: i32, hit: read Contact, t: f64) -> bool {
+    var supportingLeg: i32 = updateSuspension(mut w, id, read hit);
     var b: mut Body = mut w.bodies[id as usize];
     if hit.gap < 0f32 {
         b.pos = sub(b.pos, mul(global(read b.pose, hit.axis), hit.gap as f64));
@@ -109,13 +110,20 @@ fn finishSurface(w: mut World, id: i32, hit: read Contact, t: f64) -> bool {
     if hit.gap <= 1e-6f32 && (vn < -0.3f64 || (vn < -1e-6f64 && b.support == 0f64)) {
         return touchdown(mut w, id, read hit);
     }
-    if b.support <= 0f64 || hit.gap > supportSkin as f32 || mag(b.vel) > 0.002f64 || mag(b.spin) > 0.002f64 {
+    settleBody(mut w, id, read hit, supportingLeg, t);
+    return false;
+}
+fn settleBody(w: mut World, id: i32, hit: read Contact, supportingLeg: i32, t: f64) -> unit {
+    var b: mut Body = mut w.bodies[id as usize];
+    if b.support <= 0f64 || (supportingLeg < 0i32 && hit.gap > supportSkin as f32) || mag(b.vel) > 0.002f64 || mag(
+        b.spin
+    ) > 0.002f64 {
         b.quiet = 0f64;
-        return false;
+        return;
     }
     if hasThrust(read w, id) || (id == 0i32 && underControl(read w)) {
         w.bodies[id as usize].quiet = 0f64;
-        return false;
+        return;
     }
     var body: mut Body = mut w.bodies[id as usize];
     body.quiet = body.quiet + t;
@@ -127,16 +135,19 @@ fn finishSurface(w: mut World, id: i32, hit: read Contact, t: f64) -> bool {
             w.deployed = false;
             w.event = evLanded;
             w.impact = hit.part;
+            if supportingLeg >= 0i32 {
+                w.impact = supportingLeg;
+            }
         }
     }
-    return false;
 }
 fn nearSurface(b: read Body, t: f64) -> bool {
     var reach: f64 = b.hullRadius + mag(b.center) + supportSkin;
     return mag(b.pos) - radius as f64 <= reach + mag(b.vel) * t + mag(b.force) / b.mass * sq(t);
 }
 fn contactTime(w: mut World, id: i32, t: f64) -> f64 {
-    if w.bodies[id as usize].support == 0f64 && nearSurface(read w.bodies[id as usize], t) {
+    if nearSurface(read w.bodies[id as usize], t) {
+        t = legCrossing(read w, id, t);
         var old: Body = w.bodies[id as usize];
         var start: Contact = ground(read w, id);
         if start.gap <= supportSkin as f32 && contactSpeed(read old, read start) > -0.3f64 {

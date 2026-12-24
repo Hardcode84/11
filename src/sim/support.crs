@@ -5,7 +5,8 @@ record Footprint {
     part: usize;
     arm: Vec;
     normalMass: f64;
-    target: f64;
+    biasImpulse: f64;
+    softness: f64;
     pressure: f64;
     grip: Vec;
     roll: f64;
@@ -15,7 +16,7 @@ record SurfacePatch {
     height: f64;
     interval: f64;
     count: usize;
-    points: [Footprint; 192];
+    points: [Footprint; 240];
 }
 record Twist {
     linear: Vec;
@@ -43,11 +44,13 @@ fn addFoot(patch: mut SurfacePatch, b: read Body, part: usize, arm: Vec) -> unit
     } else if vn < -1f64 {
         target = -0.12f64 * vn;
     }
+    var effective: f64 = pointMass(read b, arm, patch.axis);
     patch.points[patch.count] = make Footprint {
         part: part,
         arm: arm,
-        normalMass: pointMass(read b, arm, patch.axis),
-        target: target,
+        normalMass: effective,
+        biasImpulse: effective * target,
+        softness: 0f64,
         pressure: 0f64,
         grip: zero(),
         roll: 0f64
@@ -85,7 +88,7 @@ fn partFeet(patch: mut SurfacePatch, b: read Body, p: read Part, index: usize, s
     addFoot(mut patch, read b, index, sub(base, across));
     addFoot(mut patch, read b, index, add(base, across));
 }
-fn collectFeet(w: read World, id: i32, patch: mut SurfacePatch) -> unit {
+fn collectFeet(w: read World, id: i32, patch: mut SurfacePatch, rigid: bool) -> unit {
     var b: read Body = read w.bodies[id as usize];
     var surface: SurfacePlane = lyraSurface(b.pos);
     patch.axis = local(read b.pose, surface.up);
@@ -99,7 +102,12 @@ fn collectFeet(w: read World, id: i32, patch: mut SurfacePatch) -> unit {
     var i: usize = 0usize;
     while i < w.n as usize {
         if w.parts[i].body == id {
-            partFeet(mut patch, read b, read w.parts[i], i, side);
+            if rigid {
+                partFeet(mut patch, read b, read w.parts[i], i, side);
+            }
+            if patch.interval > 0f64 && w.parts[i].gear == gearDown {
+                springFoot(mut patch, read b, read w.parts[i], i);
+            }
         }
         i = i + 1usize;
     }
@@ -119,7 +127,8 @@ fn groundGrip(b: read Body, foot: read Footprint, slip: Vec) -> Vec {
     return next;
 }
 fn solveFoot(v: mut Twist, b: read Body, n: Vec, foot: mut Footprint) -> f64 {
-    var change: f64 = (foot.target - inner(atFoot(read v, foot.arm), n)) * foot.normalMass;
+    var vn: f64 = inner(atFoot(read v, foot.arm), n);
+    var change: f64 = foot.biasImpulse - foot.softness * foot.pressure - vn * foot.normalMass;
     if change < -foot.pressure {
         change = -foot.pressure;
     }

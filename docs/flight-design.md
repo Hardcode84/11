@@ -671,9 +671,9 @@ For the 6 km/s crossing, require both booster mounts to break within one tick. R
 
 ### Ground contact and relaunch
 
-Use the [local tangent plane](../src/sim/contact.crs) of Lyra at each body center. Check the lowest point on each part. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. End the mission for a strike on the main vehicle at 11 m/s or more along the normal.
+Use the [local tangent plane](../src/sim/contact.crs) of Lyra at each body center. Check the lowest point on each part. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. End the mission for a rigid strike on the main vehicle at 11 m/s or more along the normal.
 
-Use up to four [support points](../src/sim/support.crs) per part. Solve the normal reaction and the two components of friction in the tangent plane. Apply the impulse at each point to the part that touches the surface. Sum the impulses before the check of the mount limits. For a sustained load, divide the support impulse by the active physics interval. Include the force and its moment in the continuous load calculation.
+Use up to four rigid [support points](../src/sim/support.crs) per part. Solve the normal reaction and the two components of friction in the tangent plane. Apply the impulse at each point to the part that touches the surface. Sum the impulses before the check of the mount limits. For a sustained load, divide the support impulse by the active physics interval. Include the force and its moment in the continuous load calculation.
 
 | Parameter | Value |
 | --- | ---: |
@@ -688,6 +688,16 @@ For parts that stay in contact near the ground, [solve their normal reactions](.
 After 0.4 s of steady support with low speed and no active thrust or steering, stop the motion of the body. Keep its pose and support loads. The clock can advance directly while the other bodies coast or stay at rest. Resume motion on thrust, steering, separation or impact. Keep the impact time within the tick when a moving stage hits a stationary body.
 
 Run the [recovery flight](../tests/game/flight.crs) and the [landing tests](../tests/game/landing.crs). Check that the engine supports the full weight. Its mount carries the weight of the parts above the engine. Advance ten minutes in one request. Check that the pose stays fixed. Apply low thrust and check the decrease in support. Then apply full thrust and check the increase in altitude.
+
+### Landing legs
+
+The [leg control](../src/sim/legs.crs) changes all serviceable legs on the main vehicle in one command. Extension and retraction take effect immediately. Keep the mass at the housing. The leg keeps its state when the stage separates.
+
+Use one additional contact point at the center of each extended foot. Estimate the time to first contact from the normal speed of the foot. Include the rotation of the vehicle. Measure compression along the vehicle axis while the axis points above the local horizon. Use the same friction limits as for rigid supports.
+
+Solve the spring and damper together with the other supports. Use the compression and the rate of compression at the end of the interval. Limit the normal force to zero during release if the damper would pull the foot toward the ground. If the force exceeds the leg limit, remove that support and calculate the loads again before application. Collapse the leg if the travel exceeds its limit or if compression cannot move the foot out of the ground. A collapsed leg stays in that state for the rest of the flight. The housing can still hit the ground.
+
+Run the [leg tests](../tests/game/legs.crs). Compare the same 3 m/s landing with and without damping. Check the first foot on a tilted vehicle with excess load. Repeat with a short stroke at lower speed. In the parachute test, check the weight on each foot, the engine clearance and the compression after the vehicle comes to rest.
 
 ### Control flight before integration
 
