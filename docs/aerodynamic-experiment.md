@@ -8,8 +8,10 @@ vehicles](#one-rule-for-all-vehicles) for the pressure sweep. See the
 [local flow test](#local-flow-test) for rotation, lift and changes in shape.
 See [partial wake coverage](#partial-wake-coverage) for the integration
 rule and [bounds on ray travel](#bounds-on-ray-travel) for the search.
-See [wall friction](#separate-exposure-for-wall-friction) for flush joints
-and [free flight](#free-flight) for damping and time step error.
+See [wall friction](#separate-exposure-for-wall-friction) for flush joints,
+[free flight](#free-flight) for damping and time step error, and
+[abrupt changes](#abrupt-changes-in-flight) for staging, fin reversal
+and parachute deployment.
 
 ## Test conditions
 
@@ -1021,8 +1023,133 @@ error. The reference uses the same surface geometry and load law.
 These results measure time integration error.
 
 A stage separation changes the mass, inertia and exposed surfaces.
-The acceleration of the old assembly can give an incorrect estimate
-for each new body. Before using prediction in flight, compare three
-choices on both bodies. Keep the previous estimate, set it to zero
-or calculate the load again at separation. Measure the error in
-angular impulse and velocity and the cost of the separation step.
+The next test measures the effect of this change on both bodies.
+
+## Abrupt changes in flight
+
+Run the [event tests](../experiments/aero/events.crs) with `make bench-aero`.
+Use the same air, rigid body and load rules as in [free flight](#free-flight).
+Test one change at a time. Use one step at 60 Hz before the change to
+get the last midpoint acceleration. Apply the change at the tick boundary.
+Save the body states at that time. Start each comparison from these states.
+
+| Change | Initial velocity, m/s | Initial angular velocity, rad/s |
+|---|---|---|
+| Separate a six-part stack | (30, 450, −25) | (0.25, 0.2, −0.15) |
+| Reverse two opposite fins | (0, 450, 0) | (0, 0, 0) |
+| Open one side parachute, full tank | (2, −14, 1) | (0.1, 0.2, 0.1) |
+| Open the same parachute, empty tank | (2, −14, 1) | (0.1, 0.2, 0.1) |
+
+Use the flight staging command for separation and canopy opening.
+At separation the game changes the centers of mass, changes the
+inertia tensors and applies the separation impulse. Start the
+measurement after these operations. Calculate loads on both bodies
+in the same task batch. Each body has its own search tree and motion.
+For the fin test, change the angles from +0.12 and −0.12 rad to
+−0.12 and +0.12 rad. Keep the angles fixed after the change.
+
+### First tick
+
+Compare four methods at 60 Hz. All four use average velocity to
+advance the position. Only the last load calculation advances the body.
+
+1. **Retain.** Use the last midpoint acceleration. At separation,
+   give both bodies the acceleration of the old assembly.
+2. **Clear.** Set the initial acceleration estimate to zero.
+3. **Refresh.** Calculate the acceleration at the start of the tick.
+   Use it to predict the midpoint. Calculate the loads again there.
+4. **Correct.** Start with the two calculations in Refresh. Use the
+   midpoint accelerations to calculate the midpoint velocities again.
+   For position and attitude at the midpoint, use the average of the
+   initial and new midpoint velocities and angular velocities. Calculate
+   the loads a third time at this corrected state.
+
+Use 32 equal steps of Refresh as the reference for the first tick.
+Calculate aerodynamic angular impulse from the change in angular
+momentum about each center of mass in world axes. Divide the length
+of the error vector by the length of the reference impulse.
+
+| Body | Reference, N m s | Retain, % | Clear, % | Refresh, % | Correct, % |
+|---|---:|---:|---:|---:|---:|
+| Upper stage | 29.592 | 0.0586 | 0.3299 | 0.0536 | 0.0504 |
+| Released stage | 85.342 | 0.1826 | 0.2267 | 0.0458 | 0.0045 |
+| Fins | 9,220.262 | 0.5750 | 0.4439 | 0.0720 | 0.0184 |
+| Canopy, full | 1,594.962 | 0.6235 | 0.6300 | 0.0161 | 0.0043 |
+| Canopy, empty | 1,505.972 | 1.9903 | 2.0078 | 0.0932 | 0.0303 |
+
+Set test limits of 0.1% for angular impulse error and 0.01% for
+work error relative to kinetic energy loss. Check the two quantities
+separately. With Retain, fin reversal gave a work error of 0.00714%
+and an impulse error of 0.575%. With Refresh, the empty tank gave a
+work error of 0.03506% and an impulse error of 0.0932%. Correct met
+both limits on all five bodies.
+
+### Motion after the change
+
+Compare 30 successive ticks, including the first tick. For the
+reference, use 16 steps of Refresh per tick after the first tick.
+Repeat the reference at half both rates. The largest differences
+between the references were 0.000326° in attitude, 0.000017 rad/s
+in angular velocity, 0.000013 m/s in velocity and 0.012 mm in position.
+
+Use Correct on the first tick. Test two predictions on the next 29
+ticks. Each prediction needs one load calculation per tick.
+
+- Use the last midpoint acceleration as in the free flight test.
+- Extrapolate the midpoint acceleration from the last two samples.
+  For equal time steps, use twice the latest value minus the previous
+  value. Use world axes for linear acceleration and body axes for
+  angular acceleration. Use the same midpoint position and attitude
+  rule as in Correct. At the change, put the corrected acceleration
+  in both history entries for each body. This keeps all samples from
+  before the change out of the prediction.
+
+The table gives maximum attitude errors in degrees and work errors
+as a percentage of the total energy loss at 0.5 s. For separation,
+take the larger error of the two bodies for each quantity.
+
+| Change | Last sample, ° | Extrapolation, ° | Last sample, work % | Extrapolation, work % |
+|---|---:|---:|---:|---:|
+| Separation | 0.00218 | 0.00127 | 0.001993 | 0.000066 |
+| Fin reversal | 0.00098 | 0.00110 | 0.000374 | 0.000016 |
+| Canopy, full | 0.00864 | 0.00198 | 0.006972 | 0.000157 |
+| Canopy, empty | 0.06498 | 0.00937 | 0.053626 | 0.002425 |
+
+After canopy opening with an empty tank, the last sample gave a
+maximum angular velocity error of 0.00329 rad/s. Extrapolation reduced
+it to 0.000895 rad/s. After fin reversal, extrapolation increased the
+maximum velocity error from 0.000169 to 0.000639 m/s. All four cases
+with extrapolation met the motion and work limits.
+
+Repeat the seven eight-second free flight tests with Correct on the
+first tick and extrapolation on subsequent ticks. Against the 240 Hz
+reference, the maximum errors were 0.01047° in attitude, 0.000578 rad/s
+in angular velocity, 0.00207 m/s in velocity and 2.37 mm in position.
+
+### Cost of the first tick
+
+Use eight workers on CPUs 8 to 15. Restore the same state before
+each of 51 measurements. Include all surface calculations, integration
+and energy checks. Exclude state restoration, assembly changes and
+the separation impulse. The table gives the median of three runs in
+microseconds. The separation row includes both bodies.
+
+| Change | Retain | Clear | Refresh | Correct | Correct, 95th percentile |
+|---|---:|---:|---:|---:|---:|
+| Separation | 145 | 148 | 284 | 428 | 437 |
+| Fin reversal | 125 | 125 | 249 | 374 | 378 |
+| Canopy, full | 174 | 173 | 342 | 510 | 525 |
+| Canopy, empty | 172 | 172 | 335 | 499 | 512 |
+
+### Decision
+
+Keep Correct followed by extrapolation in the CPU experiment for
+isolated changes. The first tick uses three load calculations. The
+full tank canopy test exceeded the 500 µs median target by 10 µs on
+that tick. The subsequent ticks use one calculation each.
+
+The fin test holds the command for 30 ticks. If the command changes
+on every tick, resetting the history each time would require three
+load calculations per tick. Test repeated reversals and gradual
+changes against the same reference. Measure the error in angular
+impulse and the delay between the command and the response.

@@ -1,0 +1,271 @@
+fn jumpBefore(jobs: read Executor, w: mut World, store: mut FlowStore) -> FreeSlope {
+    var motion: Table!(FreeBody) = sizedTable!(FreeBody)(1usize);
+    freeStep(read jobs, mut w, mut store, 1f64 / tickRate as f64, freeRefresh, mut motion);
+    return tableValue!(FreeBody)(read motion, 0usize).slope;
+}
+fn jumpReset(
+    w: mut World,
+    initial: read Table!(Body),
+    motion: mut Table!(FreeBody),
+    slope: FreeSlope
+) -> unit {
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        putValue!(Body)(mut w.bodies, i, tableValue!(Body)(read initial, i));
+        var state: mut FreeBody = atMut!(FreeBody)(mut motion, i);
+        state.slope = slope;
+        state.work = 0f64;
+        i = i + 1usize;
+    }
+}
+fn jumpMomentum(b: read Body) -> Vec {
+    return global(read b.pose, global(read b.inertia, b.spin));
+}
+fn jumpTick(
+    jobs: read Executor,
+    w: mut World,
+    store: mut FlowStore,
+    motion: mut Table!(FreeBody),
+    mode: i32,
+    steps: usize
+) -> unit {
+    var i: usize = 0usize;
+    var dt: f64 = 1f64 / (tickRate as f64 * steps as f64);
+    while i < steps {
+        freeStep(read jobs, mut w, mut store, dt, mode, mut motion);
+        i = i + 1usize;
+    }
+}
+fn jumpReport(
+    w: read World,
+    initial: read Table!(Body),
+    ref: read Table!(Body),
+    motion: read Table!(FreeBody),
+    mode: i32
+) -> unit {
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        var b: read Body = atRead!(Body)(read w.bodies, i);
+        var start: read Body = atRead!(Body)(read initial, i);
+        var goal: read Body = atRead!(Body)(read ref, i);
+        var loss: f64 = freeEnergy(read start) - freeEnergy(read b);
+        var errorJ: f64 = mag(sub(jumpMomentum(read goal), jumpMomentum(read b)));
+        var scale: f64 = mag(sub(jumpMomentum(read goal), jumpMomentum(read start)));
+        var work: f64 = atRead!(FreeBody)(read motion, i).work;
+        expect(
+            scale > 1f64 && loss > 0f64,
+            "Resolve a nonzero aerodynamic angular impulse and energy loss on each body"
+        );
+        if mode == freeCorrect {
+            expect(
+                errorJ < 0.001f64 * scale && absolute(loss + work) < 0.0001f64 * loss,
+                "Keep the event impulse error below 0.1 percent and work error below 0.01 percent"
+            );
+        }
+        report("Body", i as f32, 0i32);
+        report("Impulse Nm s", scale as f32, 3i32);
+        report("Impulse error Nm s", errorJ as f32, 6i32);
+        report("Impulse error pct", (100f64 * errorJ / scale) as f32, 6i32);
+        report("Velocity error m/s", mag(sub(goal.vel, b.vel)) as f32, 8i32);
+        report("Spin error rad/s", mag(sub(goal.spin, b.spin)) as f32, 8i32);
+        report("Work residual pct", (100f64 * absolute(loss + work) / loss) as f32, 6i32);
+        i = i + 1usize;
+    }
+}
+fn jumpTime(
+    jobs: read Executor,
+    w: mut World,
+    store: mut FlowStore,
+    initial: read Table!(Body),
+    motion: mut Table!(FreeBody),
+    slope: FreeSlope,
+    mode: i32
+) -> unit {
+    var count: usize = 51usize;
+    var durations: Table!(f64) = sizedTable!(f64)(count);
+    var i: usize = 0usize;
+    while i < count {
+        jumpReset(mut w, read initial, mut motion, slope);
+        var before: u64 = clockUs();
+        jumpTick(read jobs, mut w, mut store, mut motion, mode, 1usize);
+        putValue!(f64)(mut durations, i, (clockUs() - before) as f64);
+        i = i + 1usize;
+    }
+    airTiming(mut durations);
+}
+const jumpTicks: usize = 30usize;
+fn jumpTrace(
+    jobs: read Executor,
+    w: mut World,
+    store: mut FlowStore,
+    motion: mut Table!(FreeBody),
+    mode: i32,
+    steps: usize
+) -> Table!(FreeSample) {
+    var count: usize = w.nb as usize;
+    var samples: Table!(FreeSample) = sizedTable!(FreeSample)(jumpTicks * count);
+    var tickIndex: usize = 0usize;
+    while tickIndex < jumpTicks {
+        if tickIndex > 0usize {
+            jumpTick(read jobs, mut w, mut store, mut motion, mode, steps);
+        }
+        var i: usize = 0usize;
+        while i < count {
+            putValue!(FreeSample)(
+                mut samples,
+                tickIndex * count + i,
+                freeSample(atRead!(Body)(read w.bodies, i))
+            );
+            i = i + 1usize;
+        }
+        tickIndex = tickIndex + 1usize;
+    }
+    return move samples;
+}
+fn jumpWork(w: read World, initial: read Table!(Body), motion: read Table!(FreeBody)) -> f64 {
+    var residual: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        var loss: f64 = freeEnergy(atRead!(Body)(read initial, i)) - freeEnergy(
+            atRead!(Body)(read w.bodies, i)
+        );
+        var work: f64 = atRead!(FreeBody)(read motion, i).work;
+        residual = greater64(residual, absolute(loss + work) / loss);
+        i = i + 1usize;
+    }
+    report("Cumulative work residual pct", (100f64 * residual) as f32, 6i32);
+    return residual;
+}
+fn jumpCheck(follow: i32, diff: FreeError, residual: f64) -> unit {
+    if follow == freeExtrapolate {
+        expect(
+            freeWithinLimits(diff) && residual < 0.0001f64,
+            "Stay within the motion and work limits after the event"
+        );
+    }
+    if follow == freeRefresh {
+        expect(
+            diff.degrees < 0.001f64 && diff.spin < 0.00005f64 && diff.velocity < 0.0001f64 && diff.distance < 0.0001f64,
+            "Resolve the event trajectory at both reference rates"
+        );
+    }
+}
+fn jumpCase(jobs: read Executor, w: mut World, store: mut FlowStore, prior: FreeSlope) -> unit {
+    var initial: Table!(Body) = copyTable!(Body)(read w.bodies);
+    var motion: Table!(FreeBody) = sizedTable!(FreeBody)(w.nb as usize);
+    jumpTick(read jobs, mut w, mut store, mut motion, freeRefresh, 32usize);
+    var ref: Table!(Body) = copyTable!(Body)(read w.bodies);
+    var reference: Table!(FreeSample) = jumpTrace(
+        read jobs,
+        mut w,
+        mut store,
+        mut motion,
+        freeRefresh,
+        16usize
+    );
+    var i: usize = 0usize;
+    while i < 6usize {
+        var slope: FreeSlope = prior;
+        var mode: i32 = freeAverage;
+        var steps: usize = 1usize;
+        var later: usize = 1usize;
+        var follow: i32 = freeAverage;
+        if i == 0usize {
+            airPrint(caption("Retain acceleration"));
+        } else if i == 1usize {
+            airPrint(caption("Clear acceleration"));
+            slope = freeRest();
+        } else if i == 2usize {
+            airPrint(caption("Refresh acceleration"));
+            mode = freeRefresh;
+        } else if i == 3usize {
+            airPrint(caption("Correct midpoint"));
+            mode = freeCorrect;
+        } else if i == 4usize {
+            airPrint(caption("Correct then extrapolate"));
+            mode = freeCorrect;
+            follow = freeExtrapolate;
+        } else {
+            airPrint(caption("Reference at half rate"));
+            follow = freeRefresh;
+            mode = freeRefresh;
+            steps = 16usize;
+            later = 8usize;
+        }
+        jumpReset(mut w, read initial, mut motion, slope);
+        jumpTick(read jobs, mut w, mut store, mut motion, mode, steps);
+        jumpReport(read w, read initial, read ref, read motion, mode);
+        var samples: Table!(FreeSample) = jumpTrace(
+            read jobs,
+            mut w,
+            mut store,
+            mut motion,
+            follow,
+            later
+        );
+        var diff: FreeError = freeDiff(
+            read samples,
+            read reference,
+            jumpTicks * w.nb as usize
+        );
+        var residual: f64 = jumpWork(read w, read initial, read motion);
+        jumpCheck(follow, diff, residual);
+        if follow == freeAverage {
+            jumpTime(read jobs, mut w, mut store, read initial, mut motion, slope, mode);
+        }
+        i = i + 1usize;
+    }
+}
+fn jumpStage(jobs: read Executor) -> unit {
+    var game: Game = flowStages(read jobs);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowPatches(w.n as usize);
+    stageVehicle(mut w);
+    flowState(mut w, vec(30f64, 450f64, -25f64), vec(0.25f64, 0.2f64, -0.15f64));
+    var prior: FreeSlope = jumpBefore(read jobs, mut w, mut store);
+    stageVehicle(mut w);
+    expect(w.nb == 2i32, "Separate the two stages in flight");
+    airPrint(caption("Stage"));
+    jumpCase(read jobs, mut w, mut store, prior);
+}
+fn jumpFins(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.fin"), 2i32, 4i32, 0i32, 0i32);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowPatches(w.n as usize);
+    flowState(mut w, vec(0f64, 450f64, 0f64), zero());
+    putValue!(f64)(mut store.angles, 4usize, 0.12f64);
+    putValue!(f64)(mut store.angles, 6usize, -0.12f64);
+    var prior: FreeSlope = jumpBefore(read jobs, mut w, mut store);
+    putValue!(f64)(mut store.angles, 4usize, -0.12f64);
+    putValue!(f64)(mut store.angles, 6usize, 0.12f64);
+    airPrint(caption("Fins"));
+    jumpCase(read jobs, mut w, mut store, prior);
+}
+fn jumpCanopy(jobs: read Executor, dry: bool) -> unit {
+    var game: Game = airCraft(read jobs, 1i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.parachute"), 1i32, 1i32, 6i32, 2i32);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowPatches(w.n as usize);
+    stageVehicle(mut w);
+    if dry {
+        var tankPart: mut Part = atMut!(Part)(mut w.parts, 1usize);
+        tankPart.mass = tankPart.dryMass;
+        tankPart.fuel = 0f64;
+        properties(mut w, 0i32);
+    }
+    flowState(mut w, vec(2f64, -14f64, 1f64), vec(0.1f64, 0.2f64, 0.1f64));
+    var prior: FreeSlope = jumpBefore(read jobs, mut w, mut store);
+    expect(!hasOpenChute(read w, 0i32), "Keep the canopy packed before the command");
+    stageVehicle(mut w);
+    expect(hasOpenChute(read w, 0i32), "Open the canopy during descent");
+    jumpCase(read jobs, mut w, mut store, prior);
+}
+fn jumpTests(jobs: read Executor) -> unit {
+    jumpStage(read jobs);
+    jumpFins(read jobs);
+    airPrint(caption("Canopy"));
+    jumpCanopy(read jobs, false);
+    airPrint(caption("Dry canopy"));
+    jumpCanopy(read jobs, true);
+}
