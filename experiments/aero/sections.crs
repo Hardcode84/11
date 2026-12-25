@@ -10,24 +10,28 @@ record AirProfile {
     nx: f64;
     nz: f64;
 }
+record SectionBounds {
+    extent: AirBounds;
+    groups: usize;
+}
 record AirRanges {
     profiles: Table!(AirProfile);
     starts: Table!(usize);
     ends: Table!(AirEnd);
-    bounds: Table!(AirBounds);
+    bounds: Table!(SectionBounds);
 }
 fn airRanges() -> AirRanges {
     return make AirRanges {
         profiles: emptyTable!(AirProfile)(),
         starts: emptyTable!(usize)(),
         ends: emptyTable!(AirEnd)(),
-        bounds: emptyTable!(AirBounds)()
+        bounds: emptyTable!(SectionBounds)()
     };
 }
 record AirProjection {
     shapes: *AirCylinder;
     ends: *AirEnd;
-    bounds: *AirBounds;
+    bounds: *SectionBounds;
     source: *Part;
     origin: Vec;
     view: AirView;
@@ -43,6 +47,7 @@ fn projectSection(data: *u8, index: usize) -> unit {
     var start: usize = index * p.chunk;
     var limit: usize = airMin(p.count, start + p.chunk);
     var extent: AirBounds = airEmptyExtent();
+    var groups: usize = 0usize;
     var i: usize = start;
     while i < limit {
         var shape: AirCylinder = airPart(p.source, i, p.origin, p.view);
@@ -57,12 +62,24 @@ fn projectSection(data: *u8, index: usize) -> unit {
         if i == start || !sameAirSection(read p.shapes[start], read shape) {
             start = i;
             p.shapes[i] = shape;
+            groups = groups + 1usize;
         } else {
             p.ends[start].until = i + 1usize;
+            p.shapes[start].bounds.lo = lesser64(
+                p.shapes[start].bounds.lo,
+                shape.bounds.lo
+            );
+            p.shapes[start].bounds.hi = greater64(
+                p.shapes[start].bounds.hi,
+                shape.bounds.hi
+            );
         }
         i = i + 1usize;
     }
-    p.bounds[index] = extent;
+    p.bounds[index] = make SectionBounds {
+        extent: extent,
+        groups: groups
+    };
 }
 fn sectionProjection(
     jobs: read Executor,
@@ -72,11 +89,11 @@ fn sectionProjection(
     ranges: mut AirRanges,
     chunk: usize,
     parallel: bool
-) -> AirBounds {
+) -> SectionBounds {
     var n: usize = w.n as usize;
     var count: usize = (n + chunk - 1usize) / chunk;
     ensureTable!(AirEnd)(mut ranges.ends, n);
-    ensureTable!(AirBounds)(mut ranges.bounds, count);
+    ensureTable!(SectionBounds)(mut ranges.bounds, count);
     var p: AirProjection = make AirProjection {
         shapes: store.shapes.base,
         ends: ranges.ends.base,
@@ -100,13 +117,14 @@ fn sectionProjection(
             j = j + 1usize;
         }
     }
-    var extent: AirBounds = p.bounds[0usize];
+    var bounds: SectionBounds = p.bounds[0usize];
     var i: usize = 1usize;
     while i < count {
-        airExpand(mut extent, p.bounds[i]);
+        airExpand(mut bounds.extent, p.bounds[i].extent);
+        bounds.groups = bounds.groups + p.bounds[i].groups;
         i = i + 1usize;
     }
-    return extent;
+    return bounds;
 }
 fn sectionProfile(p: read AirCylinder, t: Rotation, z: f64) -> AirProfile {
     var dz: f64 = z - p.center.z;
@@ -179,7 +197,12 @@ fn sectionProfiles(jobs: read Executor, work: read AirWork, ranges: mut AirRange
         trap;
     }
 }
+const sectionDirect: u32 = 0u32;
+const sectionStaged: u32 = 1u32;
+const sectionCulled: u32 = 2u32;
 record AirSections {
+    groups: *usize;
+    stride: usize;
     profiles: *AirProfile;
     work: *AirWork;
     ends: *AirEnd;
@@ -236,13 +259,20 @@ fn sectionSamples(
     bin: AirBin,
     row: usize,
     z: f64,
-    pixels: *AirPixel
+    pixels: *AirPixel,
+    groups: *usize,
+    count: usize
 ) -> unit {
     airClearRow(bin, pixels);
     var work: read AirWork = read batch.work[0usize];
-    var i: usize = 0usize;
+    var j: usize = 0usize;
     var cursor: usize = bin.base;
-    while i < work.parts {
+    while j < count {
+        var i: usize = j;
+        if groups != null(*usize) {
+            i = groups[j];
+        }
+
         var p: read AirCylinder = read work.shapes[i];
         var limit: usize = batch.ends[i].until;
         if z > p.bounds.bottom && z < p.bounds.top {
@@ -264,9 +294,47 @@ fn sectionSamples(
             );
         }
         row = row + work.raster.rows;
-        i = limit;
+        if groups != null(*usize) {
+            j = j + 1usize;
+        } else {
+            j = limit;
+        }
     }
     airPixelLoads(read work, bin, z, pixels);
+}
+fn sectionCull(batch: read AirSections, bin: mut AirBin, groups: *usize) -> usize {
+    var work: read AirWork = read batch.work[0usize];
+    var g: AirGrid = work.raster;
+    var first: f64 = g.extent.bottom + (bin.low as f64 + 0.5f64) * g.dz;
+    var last: f64 = g.extent.bottom + ((bin.high - 1usize) as f64 + 0.5f64) * g.dz;
+    var lo: f64 = g.extent.hi;
+    var hi: f64 = g.extent.lo;
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    while i < work.parts {
+        var b: AirBounds = work.shapes[i].bounds;
+        if b.bottom < last && b.top > first && (
+            g.across == 1usize || (
+                airColumn(read g, b.hi) > bin.first && airColumn(read g, b.lo) < bin.last
+            )
+        ) {
+            lo = lesser64(lo, b.lo);
+            hi = greater64(hi, b.hi);
+            groups[count] = i;
+            count = count + 1usize;
+        }
+        i = batch.ends[i].until;
+    }
+    var firstColumn: usize = airColumn(read g, lo);
+    if firstColumn > bin.first {
+        bin.first = firstColumn;
+    }
+    bin.last = airMin(bin.last, airColumn(read g, hi));
+    if bin.first >= bin.last {
+        bin.first = bin.last;
+        return 0usize;
+    }
+    return count;
 }
 fn sectionTile(data: *u8, index: usize) -> unit {
     var batch: read AirSections = read(data as *AirSections)[0usize];
@@ -282,7 +350,6 @@ fn sectionTile(data: *u8, index: usize) -> unit {
         base: index * work.parts,
         count: work.parts
     };
-    work.bins[index] = bin;
     var i: usize = 0usize;
     while i < work.parts {
         work.cells[bin.base + i] = make AirCell {
@@ -291,12 +358,30 @@ fn sectionTile(data: *u8, index: usize) -> unit {
         };
         i = i + 1usize;
     }
+    var groups: *usize = batch.groups;
+    var count: usize = work.parts;
+    if groups != null(*usize) {
+        groups = &groups[index * batch.stride];
+        count = sectionCull(read batch, mut bin, groups);
+        groups[batch.stride - 1usize] = count;
+    }
+    work.bins[index] = bin;
+    if bin.first == bin.last {
+        return;
+    }
     i = bin.low;
     while i < bin.high {
         var z: f64 = g.extent.bottom + (i as f64 + 0.5f64) * g.dz;
-        sectionSamples(read batch, bin, i, z, &work.pixels[index * g.dx]);
+        var pixels: *AirPixel = &work.pixels[index * g.dx];
+        sectionSamples(read batch, bin, i, z, pixels, groups, count);
         i = i + 1usize;
     }
+}
+record SectionStats {
+    ready: u64;
+    groups: usize;
+    tiles: usize;
+    pixels: usize;
 }
 fn sectionPass(
     jobs: read Executor,
@@ -307,9 +392,9 @@ fn sectionPass(
     side: usize,
     chunk: usize,
     parallel: bool,
-    staged: bool
-) -> u64 {
-    var extent: AirBounds = sectionProjection(
+    method: u32
+) -> SectionStats {
+    var bounds: SectionBounds = sectionProjection(
         read jobs,
         read w,
         view,
@@ -318,7 +403,11 @@ fn sectionPass(
         chunk,
         parallel
     );
-    var g: AirGrid = airGrid(extent, view.pitch, airMode(side, airBudget, false, true));
+    var g: AirGrid = airGrid(
+        bounds.extent,
+        view.pitch,
+        airMode(side, airBudget, false, true)
+    );
     var count: usize = g.across * g.down;
     var n: usize = w.n as usize;
     ensureTable!(AirBin)(mut store.bins, count);
@@ -342,11 +431,17 @@ fn sectionPass(
         loads: store.loads.base
     };
     var profiles: *AirProfile = null(*AirProfile);
-    if staged {
+    var groups: *usize = null(*usize);
+    if method == sectionStaged {
         sectionProfiles(read jobs, read work, mut ranges);
         profiles = ranges.profiles.base;
+    } else if method == sectionCulled {
+        ensureTable!(usize)(mut ranges.starts, (bounds.groups + 1usize) * count);
+        groups = ranges.starts.base;
     }
     var batch: AirSections = make AirSections {
+        stride: bounds.groups + 1usize,
+        groups: groups,
         profiles: profiles,
         work: &work,
         ends: ranges.ends.base
@@ -357,5 +452,29 @@ fn sectionPass(
     };
     var ready: u64 = clockUs();
     airDrawPass(read jobs, mut work, mut store, airFan, draw);
-    return ready;
+    return make SectionStats {
+        ready: ready,
+        tiles: count,
+        groups: bounds.groups,
+        pixels: g.width * g.rows
+    };
+}
+fn sectionCounts(store: read AirScratch, ranges: read AirRanges, info: SectionStats) -> bool {
+    var full: usize = 0usize;
+    var actual: usize = 0usize;
+    var pixels: usize = 0usize;
+    var i: usize = 0usize;
+    while i < info.tiles {
+        var b: AirBin = store.bins.base[i];
+        var count: usize = ranges.starts.base[i * (info.groups + 1usize) + info.groups];
+        full = full + info.groups * (b.high - b.low);
+        actual = actual + count * (b.high - b.low);
+        pixels = pixels + (b.last - b.first) * (b.high - b.low);
+        i = i + 1usize;
+    }
+    report("All row checks", full as f32, 0i32);
+    report("Active row checks", actual as f32, 0i32);
+    report("All pixels", info.pixels as f32, 0i32);
+    report("Active pixels", pixels as f32, 0i32);
+    return actual < full && pixels < info.pixels;
 }
