@@ -7,6 +7,8 @@ flexure checks. See the [depth map trial](aerodynamic-raster.md) for
 the effect of raster coverage on flight and damage.
 See [direct pressure from pixels](aerodynamic-pixels.md) for higher
 resolutions, worker counts and a test without wake recovery.
+See [adaptive sampling](aerodynamic-adaptive.md) for variable pixel
+spacing and reduction trees with different branch depths.
 
 Run `make bench-aero`. For a test with one worker, run
 `./build/aero-bench --single-worker --test`. The [test](../experiments/aero/bench.crs)

@@ -1,0 +1,495 @@
+record AdaptiveNode {
+    region: AirBounds;
+    start: usize;
+    count: usize;
+    children: usize;
+    depth: usize;
+    horizontal: bool;
+    priority: f64;
+}
+record AdaptiveStore {
+    nodes: Table!(AdaptiveNode);
+    links: Table!(usize);
+    ids: Table!(usize);
+    used: usize;
+    entries: usize;
+    leaves: usize;
+    deepest: usize;
+    pitch: Rotation;
+    scale: f64;
+    width: usize;
+    rows: usize;
+    fan: usize;
+}
+opaque;
+fn adaptiveStore() -> AdaptiveStore {
+    return make AdaptiveStore {
+        nodes: emptyTable!(AdaptiveNode)(),
+        links: emptyTable!(usize)(),
+        ids: emptyTable!(usize)(),
+        used: 0usize,
+        entries: 0usize,
+        leaves: 0usize,
+        deepest: 0usize,
+        pitch: rotation(0f64),
+        scale: 0f64,
+        width: 0usize,
+        rows: 0usize,
+        fan: 0usize
+    };
+}
+fn adaptiveNode(region: AirBounds, depth: usize, start: usize) -> AdaptiveNode {
+    return make AdaptiveNode {
+        region: region,
+        start: start,
+        count: 0usize,
+        children: 0usize,
+        depth: depth,
+        horizontal: false,
+        priority: 0f64
+    };
+}
+fn adaptiveBox(region: AirBounds, both: bool, horizontal: bool, index: usize) -> AirBounds {
+    if both || horizontal {
+        var mid: f64 = (region.lo + region.hi) * 0.5f64;
+        if index % 2usize == 0usize {
+            region.hi = mid;
+        } else {
+            region.lo = mid;
+        }
+    }
+    if both || !horizontal {
+        var mid: f64 = (region.bottom + region.top) * 0.5f64;
+        if index == 0usize || (both && index == 1usize) {
+            region.top = mid;
+        } else {
+            region.bottom = mid;
+        }
+    }
+    return region;
+}
+record AdaptiveWeight {
+    x: f64;
+    z: f64;
+}
+fn adaptiveScore(
+    p: read AirCylinder,
+    t: Rotation,
+    region: AirBounds,
+    scale: f64,
+    weight: mut AdaptiveWeight
+) -> bool {
+    var a: f64 = greater64(region.bottom, p.bounds.bottom) - p.center.z;
+    var b: f64 = lesser64(region.top, p.bounds.top) - p.center.z;
+    if a >= b || region.hi <= p.bounds.lo || region.lo >= p.bounds.hi {
+        return false;
+    }
+    var near: f64 = greater64(0f64, greater64(a, -b));
+    var far: f64 = greater64(absolute(a), absolute(b));
+    var narrow: f64 = sqrt64(greater64(0f64, sq(p.radius) - sq(far)));
+    var widest: f64 = sqrt64(greater64(0f64, sq(p.radius) - sq(near)));
+    var edge: f64 = (p.center.x + narrow) * t.c - (p.center.y + p.half) * t.s;
+    var lo: f64 = edge;
+    var factor: f64 = t.s * widest / p.radius;
+    if p.cap {
+        lo = (p.center.x - widest) * t.c - (p.center.y + p.half) * t.s;
+        factor = greater64(factor, t.c);
+    }
+    var hi: f64 = (p.center.x + widest) * t.c - (p.center.y - p.half) * t.s;
+    var span: f64 = lesser64(hi, region.hi) - greater64(lo, region.lo);
+    if span <= 0f64 {
+        return false;
+    }
+    var rimTravel: f64 = (widest - narrow) * t.c;
+    var strength: f64 = factor * (1f64 + mag(p.center) * scale);
+    if lo + rimTravel >= region.lo || hi - rimTravel <= region.hi || (
+        p.cap && edge <= region.hi && edge + rimTravel >= region.lo
+    ) {
+        weight.x = weight.x + strength * (b - a);
+    }
+    weight.z = weight.z + strength * (
+        lesser64(rimTravel, span) + span * (b - a) / p.radius
+    );
+    return true;
+}
+fn adaptiveRank(plan: read AdaptiveStore, node: mut AdaptiveNode, cost: AdaptiveWeight) -> unit {
+    var region: AirBounds = node.region;
+    var x: f64 = cost.x * (region.hi - region.lo) / plan.width as f64;
+    var z: f64 = cost.z * (region.top - region.bottom) / plan.rows as f64;
+    node.horizontal = x >= z;
+    var benefit: f64 = greater64(x, z);
+    if plan.fan == 4usize {
+        benefit = x + z;
+    }
+    node.priority = benefit / (plan.width + node.count) as f64;
+}
+fn adaptiveChild(
+    plan: mut AdaptiveStore,
+    shapes: *AirCylinder,
+    parent: AdaptiveNode,
+    region: AirBounds
+) -> unit {
+    var node: AdaptiveNode = adaptiveNode(region, parent.depth + 1usize, plan.entries);
+    var cost: AdaptiveWeight = make AdaptiveWeight {
+        x: 0f64,
+        z: 0f64
+    };
+    var i: usize = parent.start;
+    while i < parent.start + parent.count {
+        var part: usize = plan.ids.base[i];
+        if adaptiveScore(read shapes[part], plan.pitch, region, plan.scale, mut cost) {
+            plan.ids.base[plan.entries] = part;
+            plan.links.base[plan.entries] = i;
+            plan.entries = plan.entries + 1usize;
+            node.count = node.count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    adaptiveRank(read plan, mut node, cost);
+    plan.nodes.base[plan.used] = node;
+    plan.used = plan.used + 1usize;
+    if node.count > 0usize {
+        plan.leaves = plan.leaves + 1usize;
+    }
+}
+fn adaptiveSplit(plan: mut AdaptiveStore, shapes: *AirCylinder, id: usize) -> unit {
+    var parent: AdaptiveNode = plan.nodes.base[id];
+    plan.nodes.base[id].children = plan.used;
+    plan.leaves = plan.leaves - 1usize;
+    var end: usize = plan.entries + parent.count * plan.fan;
+    ensureTable!(usize)(mut plan.ids, end);
+    ensureTable!(usize)(mut plan.links, end);
+    var j: usize = 0usize;
+    while j < plan.fan {
+        var region: AirBounds = adaptiveBox(
+            parent.region,
+            plan.fan == 4usize,
+            parent.horizontal,
+            j
+        );
+        adaptiveChild(mut plan, shapes, parent, region);
+        j = j + 1usize;
+    }
+    if plan.deepest <= parent.depth {
+        plan.deepest = parent.depth + 1usize;
+    }
+}
+fn adaptiveBest(plan: read AdaptiveStore) -> usize {
+    var best: usize = 0usize;
+    var score: f64 = -1f64;
+    var i: usize = 0usize;
+    while i < plan.used {
+        var node: read AdaptiveNode = read plan.nodes.base[i];
+        if node.count > 0usize && node.children == 0usize && node.priority > score {
+            score = node.priority;
+            best = i;
+        }
+        i = i + 1usize;
+    }
+    return best;
+}
+fn adaptiveSize(plan: mut AdaptiveStore, raster: AirGrid, leaves: usize) -> unit {
+    var pixels: usize = raster.width * raster.rows / leaves;
+    var ratio: f64 = raster.width as f64 / raster.rows as f64;
+    if ratio >= 1f64 {
+        plan.rows = greater64(1f64, sqrt64(pixels as f64 / ratio) + 0.5f64) as usize;
+        plan.width = pixels / plan.rows;
+    } else {
+        plan.width = greater64(1f64, sqrt64(pixels as f64 * ratio) + 0.5f64) as usize;
+        plan.rows = pixels / plan.width;
+    }
+}
+fn adaptiveBuild(
+    plan: mut AdaptiveStore,
+    raster: AirGrid,
+    shapes: *AirCylinder,
+    n: usize,
+    fan: usize
+) -> unit {
+    var pixels: usize = raster.width * raster.rows;
+    var splits: usize = ((pixels - 1usize) / airTilePixels + fan - 2usize) / (fan - 1usize);
+    ensureTable!(AdaptiveNode)(mut plan.nodes, 1usize + splits * fan);
+    ensureTable!(usize)(mut plan.ids, n);
+    var i: usize = 0usize;
+    while i < n {
+        plan.ids.base[i] = i;
+        i = i + 1usize;
+    }
+    plan.pitch = raster.pitch;
+    plan.scale = 1f64 / norm(
+        raster.extent.hi - raster.extent.lo,
+        raster.extent.top - raster.extent.bottom
+    );
+    plan.fan = fan;
+    plan.used = 1usize;
+    plan.entries = n;
+    plan.deepest = 0usize;
+    plan.leaves = 1usize;
+    plan.nodes.base[0usize] = adaptiveNode(raster.extent, 0usize, 0usize);
+    plan.nodes.base[0usize].count = n;
+    adaptiveSize(mut plan, raster, 1usize + splits * (fan - 1usize));
+    if fan == 2usize {
+        var cost: AdaptiveWeight = make AdaptiveWeight {
+            x: 0f64,
+            z: 0f64
+        };
+        i = 0usize;
+        while i < n {
+            adaptiveScore(
+                read shapes[i],
+                plan.pitch,
+                raster.extent,
+                plan.scale,
+                mut cost
+            );
+            i = i + 1usize;
+        }
+        var first: AdaptiveNode = plan.nodes.base[0usize];
+        adaptiveRank(read plan, mut first, cost);
+        plan.nodes.base[0usize] = first;
+    }
+    i = 0usize;
+    while i < splits {
+        var id: usize = adaptiveBest(read plan);
+        adaptiveSplit(mut plan, shapes, id);
+        i = i + 1usize;
+    }
+    adaptiveSize(mut plan, raster, plan.leaves);
+}
+record AdaptiveBatch {
+    plan: *AdaptiveStore;
+    work: AirWork;
+}
+opaque;
+fn adaptiveRaster(batch: read AdaptiveBatch, index: usize) -> unit {
+    var plan: read AdaptiveStore = read batch.plan[0usize];
+    var node: AdaptiveNode = plan.nodes.base[index];
+    var work: AirWork = batch.work;
+    work.raster = airPartition(
+        node.region,
+        plan.pitch,
+        plan.width,
+        plan.rows,
+        plan.width,
+        1usize,
+        plan.rows
+    );
+    var bin: AirBin = make AirBin {
+        first: 0usize,
+        last: plan.width,
+        low: 0usize,
+        high: plan.rows,
+        base: node.start,
+        count: node.count
+    };
+    var i: usize = 0usize;
+    while i < plan.rows {
+        var z: f64 = node.region.bottom + (i as f64 + 0.5f64) * work.raster.dz;
+        airPixels(read work, bin, z, &work.pixels[index * plan.width]);
+        i = i + 1usize;
+    }
+}
+fn adaptiveCompute(batch: read AdaptiveBatch, index: usize) -> unit {
+    var plan: read AdaptiveStore = read batch.plan[0usize];
+    var node: read AdaptiveNode = read plan.nodes.base[index];
+    var cells: *AirCell = batch.work.cells;
+    var i: usize = node.start;
+    while i < node.start + node.count {
+        cells[i] = make AirCell {
+            part: plan.ids.base[i],
+            load: airZero()
+        };
+        i = i + 1usize;
+    }
+    if node.children == 0usize {
+        adaptiveRaster(read batch, index);
+    } else {
+        var first: usize = plan.nodes.base[node.children].start;
+        var last: AdaptiveNode = plan.nodes.base[node.children + plan.fan - 1usize];
+        while first < last.start + last.count {
+            airInclude(
+                mut cells[plan.links.base[first]].load,
+                read cells[first].load
+            );
+            first = first + 1usize;
+        }
+    }
+    if index == 0usize {
+        i = 0usize;
+        while i < node.count {
+            batch.work.loads[i] = cells[i].load;
+            i = i + 1usize;
+        }
+    }
+}
+fn adaptiveTask(data: *u8, index: usize) -> Step {
+    adaptiveCompute(read(data as *AdaptiveBatch)[0usize], index);
+    return done();
+}
+fn adaptiveSubmit(ctx: read Context, batch: read AdaptiveBatch, index: usize) -> Result!(
+    Event,
+    usize
+) {
+    var deps: Dependencies = deps_new();
+    var plan: read AdaptiveStore = read batch.plan[0usize];
+    var first: usize = plan.nodes.base[index].children;
+    if first != 0usize {
+        var i: usize = first;
+        while i < first + plan.fan {
+            if plan.nodes.base[i].count > 0usize {
+                let value(child) = adaptiveSubmit(read ctx, read batch, i) else error(code) {
+                    return err!(Event, usize)(code);
+                }
+                var status: usize = deps_add(mut deps, move child);
+                if status != TASK_OK {
+                    return err!(Event, usize)(status);
+                }
+            }
+            i = i + 1usize;
+        }
+    }
+    var lane: Lane = make Lane {
+        data: &batch as *u8,
+        index: index,
+        run: adaptiveTask
+    };
+    let value(handle) = spawn!(Lane)(read ctx, move lane, runLane, move deps) else error(rejected) {
+        return err!(Event, usize)(rejected.error);
+    }
+    return ok!(Event, usize)(task_event!(Lane)(read handle));
+}
+fn adaptiveStart(ctx: read Context, batch: read AdaptiveBatch) -> usize {
+    let value(finished) = adaptiveSubmit(read ctx, read batch, 0usize) else error(code) {
+        return code;
+    }
+    drop finished;
+    return TASK_OK;
+}
+fn adaptiveExecute(jobs: read Executor, batch: read AdaptiveBatch) -> Result!(bool, usize) {
+    let value(scope) = scope_open(read jobs.pool) else error(code) {
+        return err!(bool, usize)(code);
+    }
+    var fault: usize = TASK_OK;
+    {
+        var ctx: Context = scope_context(read scope);
+        fault = adaptiveStart(read ctx, read batch);
+    }
+    var finish: Event = scope_finish(mut scope);
+    var status: usize = event_join(read jobs.host, read finish);
+    if fault != TASK_OK {
+        return err!(bool, usize)(fault);
+    }
+    if status != TASK_OK {
+        return err!(bool, usize)(status);
+    }
+    return ok!(bool, usize)(true);
+}
+record AdaptiveStats {
+    samples: usize;
+    leaves: usize;
+    depth: usize;
+    entries: usize;
+    ready: u64;
+}
+fn adaptiveRun(
+    jobs: read Executor,
+    w: read World,
+    store: mut AirScratch,
+    plan: mut AdaptiveStore,
+    view: AirView,
+    n: usize,
+    fan: usize,
+    parallel: bool
+) -> AdaptiveStats {
+    var mode: AirMode = airMode(n, airBudget, false, parallel);
+    if fan == 0usize {
+        var work: AirWork = airPrepare(read w, mut store, view, mode);
+        var ready: u64 = clockUs();
+        airTreePass(read jobs, mut work, mut store, airFan);
+        return make AdaptiveStats {
+            samples: work.raster.width * work.raster.rows,
+            leaves: work.raster.across * work.raster.down,
+            depth: 0usize,
+            entries: work.entries,
+            ready: ready
+        };
+    }
+    var extent: AirBounds = projectAir(read w, view, mut store);
+    var raster: AirGrid = airGrid(extent, view.pitch, mode);
+    adaptiveBuild(mut plan, raster, store.shapes.base, w.n as usize, fan);
+    ensureTable!(AirCell)(mut store.cells, plan.entries);
+    ensureTable!(AirChord)(mut store.chords, plan.entries);
+    ensureTable!(AirPixel)(mut store.pixels, plan.used * plan.width);
+    var batch: AdaptiveBatch = make AdaptiveBatch {
+        plan: &plan,
+        work: make AirWork {
+            raster: raster,
+            bins: null(*AirBin),
+            shapes: store.shapes.base,
+            starts: null(*AirStart),
+            cells: store.cells.base,
+            chords: store.chords.base,
+            edges: null(*f64),
+            edgeCount: 0usize,
+            pixels: store.pixels.base,
+            spans: false,
+            parallel: parallel,
+            parts: w.n as usize,
+            entries: plan.entries,
+            loads: store.loads.base
+        }
+    };
+    var prepared: u64 = clockUs();
+    if parallel {
+        let value(finished) = adaptiveExecute(read jobs, read batch) else error(code) {
+            report("Adaptive tasks failed", code as f32, 0i32);
+            trap;
+        }
+    } else {
+        var i: usize = plan.used;
+        while i > 0usize {
+            i = i - 1usize;
+            if plan.nodes.base[i].count > 0usize {
+                adaptiveCompute(read batch, i);
+            }
+        }
+    }
+    return make AdaptiveStats {
+        samples: plan.width * plan.rows * plan.leaves,
+        leaves: plan.leaves,
+        depth: plan.deepest,
+        entries: plan.entries,
+        ready: prepared
+    };
+}
+fn adaptiveBoundary(jobs: read Executor, w: read World, view: AirView, fan: usize) -> unit {
+    var plan: AdaptiveStore = adaptiveStore();
+    var tiled: AirScratch = airScratch(w.n as usize);
+    var single: AirScratch = airScratch(w.n as usize);
+    var stats: AdaptiveStats = adaptiveRun(
+        read jobs,
+        read w,
+        mut tiled,
+        mut plan,
+        view,
+        128usize,
+        fan,
+        true
+    );
+    expect(stats.depth == 1usize, "Compare one split with a single image");
+    var width: usize = plan.width;
+    var rows: usize = plan.rows;
+    if fan == 4usize || plan.nodes.base[0usize].horizontal {
+        width = width * 2usize;
+    }
+    if fan == 4usize || !plan.nodes.base[0usize].horizontal {
+        rows = rows * 2usize;
+    }
+    var mode: AirMode = airMode(128usize, airFitted, false, false);
+    var extent: AirBounds = projectAir(read w, view, mut single);
+    var raster: AirGrid = airTiles(extent, view.pitch, mode, width, rows);
+    var work: AirWork = airWorkspace(mut single, raster, w.n as usize, mode);
+    airDispatch(read jobs, mut work);
+    airReduce(read work);
+    airClose(read single, read tiled, 1e-7f64);
+}

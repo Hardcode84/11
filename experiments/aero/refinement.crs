@@ -1,0 +1,158 @@
+fn adaptiveTime(jobs: read Executor, w: read World, view: AirView, n: usize, fan: usize) -> unit {
+    var plan: AdaptiveStore = adaptiveStore();
+    var result: AirScratch = airScratch(w.n as usize);
+    var base: AirScratch = airScratch(w.n as usize);
+    var info: AdaptiveStats = adaptiveRun(
+        read jobs,
+        read w,
+        mut base,
+        mut plan,
+        view,
+        n,
+        fan,
+        false
+    );
+    report("Fan", fan as f32, 0i32);
+    report("Size", n as f32, 0i32);
+    report("Samples", info.samples as f32, 0i32);
+    report("Leaves", info.leaves as f32, 0i32);
+    report("Depth", info.depth as f32, 0i32);
+    report("Part entries", info.entries as f32, 0i32);
+    var reps: usize = 51usize;
+    var times: Table!(f64) = sizedTable!(f64)(reps);
+    var prep: Table!(f64) = sizedTable!(f64)(reps);
+    var i: usize = 0usize;
+    while i <= reps {
+        var before: u64 = clockUs();
+        var stats: AdaptiveStats = adaptiveRun(
+            read jobs,
+            read w,
+            mut result,
+            mut plan,
+            view,
+            n,
+            fan,
+            true
+        );
+        var end: u64 = clockUs();
+        airClose(read base, read result, 0f64);
+        if i > 0usize {
+            putValue!(f64)(mut times, i - 1usize, (end - before) as f64);
+            putValue!(f64)(mut prep, i - 1usize, (stats.ready - before) as f64);
+        }
+        i = i + 1usize;
+    }
+    airPrint(caption("Preparation"));
+    airTiming(mut prep);
+    airPrint(caption("Complete"));
+    airTiming(mut times);
+    airRun(
+        read jobs,
+        read w,
+        mut base,
+        view,
+        airMode(1024usize, airFitted, true, false)
+    );
+    var diff: AirError = flowErrors();
+    airMeasure(mut diff, read base, read result);
+    flowReport(diff);
+    report("Missing", pixelMissing(read base, read result) as f32, 0i32);
+}
+fn adaptiveCase(jobs: read Executor, w: read World, view: AirView) -> unit {
+    adaptiveBoundary(read jobs, read w, view, 2usize);
+    adaptiveBoundary(read jobs, read w, view, 4usize);
+    var size: usize = 256usize;
+    while size <= 512usize {
+        var fan: usize = 0usize;
+        while fan <= 4usize {
+            adaptiveTime(read jobs, read w, view, size, fan);
+            fan = fan + 2usize;
+        }
+        size = size + 128usize;
+    }
+}
+fn adaptiveTests(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 12i32, 1i32, false);
+    var stackGame: Game = benchmarkStack(read jobs, 1000i32, tank);
+    var cluster: Game = airCraft(read jobs, 3i32, 6i32, false);
+    airPrint(caption("Single booster"));
+    adaptiveCase(read jobs, read game.w, airView(70f64, 15f64));
+    airPrint(caption("Six boosters"));
+    adaptiveCase(read jobs, read cluster.w, airView(10f64, 15f64));
+    airPrint(caption("Across"));
+    adaptiveCase(read jobs, read stackGame.w, airView(70f64, 15f64));
+    airPrint(caption("Axial"));
+    adaptiveCase(read jobs, read stackGame.w, airView(1f64, 15f64));
+
+    var diagonalGame: Game = airWide(read jobs, 34i32);
+    airPrint(caption("Diagonal"));
+    adaptiveCase(read jobs, read diagonalGame.w, airView(0f64, 45f64));
+    var spacers: Game = airCraft(read jobs, 128i32, 1i32, true);
+    airPrint(caption("Thin parts"));
+    adaptiveCase(read jobs, read spacers.w, airView(70f64, 15f64));
+    airPrint(caption("Damage tests"));
+    var sizes: [usize; 5] = {
+        256usize,
+        320usize,
+        384usize,
+        448usize,
+        512usize
+    };
+    var i: usize = 0usize;
+    while i < countof(sizes) {
+        var fan: usize = 0usize;
+        while fan <= 4usize {
+            report("Samples across", sizes[i] as f32, 0i32);
+            report("Fan", fan as f32, 0i32);
+            pixelDamage(read jobs, mut game.w, sizes[i], fan);
+            adaptiveRotation(read jobs, read game.w, sizes[i], fan);
+            fan = fan + 2usize;
+        }
+        i = i + 1usize;
+    }
+}
+fn adaptiveRotation(jobs: read Executor, w: read World, size: usize, fan: usize) -> unit {
+    var plan: AdaptiveStore = adaptiveStore();
+    var result: AirScratch = airScratch(w.n as usize);
+    var base: AirScratch = airScratch(w.n as usize);
+    var lastForce: Vec = zero();
+    var lastMoment: Vec = zero();
+    var peakForce: f64 = 0f64;
+    var peakMoment: f64 = 0f64;
+    var worstPitch: f64 = 0f64;
+    var squareSum: f64 = 0f64;
+    var i: usize = 0usize;
+    while i <= 240usize {
+        var pitch: f64 = 30f64 + i as f64 * 0.125f64;
+        var view: AirView = airView(pitch, 15f64);
+        airRun(
+            read jobs,
+            read w,
+            mut base,
+            view,
+            airMode(1024usize, airFitted, true, false)
+        );
+        adaptiveRun(read jobs, read w, mut result, mut plan, view, size, fan, true);
+        var ref: AirLoad = airTotal(read base);
+        var actual: AirLoad = airTotal(read result);
+        var df: Vec = sub(actual.force, ref.force);
+        var dm: Vec = sub(actual.moment, ref.moment);
+        if i > 0usize {
+            var forceStep: f64 = mag(sub(df, lastForce)) / mag(ref.force);
+            var armStep: f64 = mag(sub(dm, lastMoment)) / mag(ref.force);
+            peakForce = greater64(peakForce, forceStep);
+            squareSum = squareSum + sq(armStep);
+            if armStep > peakMoment {
+                peakMoment = armStep;
+                worstPitch = pitch;
+            }
+        }
+        lastForce = df;
+        lastMoment = dm;
+        i = i + 1usize;
+    }
+    report("Peak force step %", (peakForce * 100f64) as f32, 5i32);
+    report("RMS arm step mm", (sqrt64(squareSum / 240f64) * 1000f64) as f32, 4i32);
+    report("Peak arm step mm", (peakMoment * 1000f64) as f32, 4i32);
+    report("Pitch at peak", worstPitch as f32, 3i32);
+}

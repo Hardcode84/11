@@ -4,6 +4,8 @@ Use one Crust task per tile. The [direct pressure test](aerodynamic-pixels.md)
 uses a target area of 12,288 pixels and a binary reduction tree.
 The worker count limits the number of tasks that can run at the same time.
 The raster dimensions determine the number of tasks.
+See [adaptive sampling](aerodynamic-adaptive.md) for variable pixel
+spacing and reduction trees with different branch depths.
 
 ## Partition and dependencies
 
