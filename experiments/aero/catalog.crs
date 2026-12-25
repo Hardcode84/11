@@ -10,6 +10,8 @@ record SurfaceSource {
     end: usize;
 }
 record SurfaceStore {
+    body: i32;
+    flightSamples: usize;
     caps: Table!(ShellEnds);
     owners: Table!(usize);
     drafts: Drafts;
@@ -115,6 +117,8 @@ fn surfaceCatalog(jobs: read Executor, book: read Catalog, sides: usize, trimEnd
         "Pack the mesh coordinates"
     );
     return make SurfaceStore {
+        body: 0i32,
+        flightSamples: 0usize,
         offsets: move offsets,
         coordinates: move coordinates,
         caps: move caps,
@@ -159,19 +163,25 @@ extern fn projectVertices(
     view: *AirView,
     bounds: *AirBounds
 ) -> unit = "projectVertices";
-fn surfaceOwner(w: read World, mesh: usize, current: mut usize) -> usize {
+fn nextSurfacePart(w: read World, id: i32, index: usize) -> usize {
+    while index < w.n as usize && w.parts.base[index].body != id {
+        index = index + 1usize;
+    }
+    return index;
+}
+fn surfaceOwner(w: read World, id: i32, mesh: usize, current: mut usize) -> usize {
     if mesh == movingBell || mesh == openCanopyMesh {
         expect(current > 0usize, "Attach the auxiliary mesh to a part");
         return current - 1usize;
     }
-    var owner: usize = current;
+    var owner: usize = nextSurfacePart(read w, id, current);
     expect(owner < w.n as usize, "Find the owner of the placement");
     if mesh >= partMeshStart {
         expect(
             mesh == partMeshStart + w.parts.base[owner].definition as usize,
             "Match each placement to its part definition"
         );
-        current = current + 1usize;
+        current = owner + 1usize;
     } else {
         expect(
             mesh == pistonMesh || mesh == shoeMesh || mesh == tireMesh,
@@ -180,13 +190,30 @@ fn surfaceOwner(w: read World, mesh: usize, current: mut usize) -> usize {
     }
     return owner;
 }
+fn omitCanopies(g: mut Canvas) -> unit {
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    while i < g.instances {
+        if g.storage.placements[i].mesh != openCanopyMesh {
+            if i != count {
+                g.storage.placements[count] = g.storage.placements[i];
+            }
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    g.instances = count;
+}
 fn surfaceInstances(s: mut SurfaceStore, w: read World, group: bool) -> usize {
-    expect(w.nb == 1i32 && w.n > 0i32, "Use one assembled vehicle for the projection");
+    var id: i32 = s.body;
     var g: mut Canvas = mut s.lists.storage.layers[0usize];
     var m: Camera = camera(0f32, 0f32, 1f32, 0f32, 0f32, 0f32);
-    m.view = w.bodies.base[0usize].pose;
+    m.view = w.bodies.base[id as usize].pose;
     g.instances = 0usize;
-    vessel(mut g, mut m, read w, 0i32, zero(), noSelection(), -1i32);
+    vessel(mut g, mut m, read w, id, zero(), noSelection(), -1i32);
+    if s.flightSamples > 0usize {
+        omitCanopies(mut g);
+    }
     expect(!g.storage.failed, "Allocate the surface placements");
     var ptr: *MeshBuilder = s.drafts.buffers.ptr as *MeshBuilder;
     ensureTable!(SurfaceSource)(mut s.sources, g.instances);
@@ -197,7 +224,7 @@ fn surfaceInstances(s: mut SurfaceStore, w: read World, group: bool) -> usize {
     var vertices: usize = 0usize;
     while i < g.instances {
         var item: read Placement = read g.storage.placements[i];
-        var owner: usize = surfaceOwner(read w, item.mesh, mut current);
+        var owner: usize = surfaceOwner(read w, id, item.mesh, mut current);
         if item.mesh >= partMeshStart {
             s.owners.base[owner] = i;
         }
@@ -218,9 +245,20 @@ fn surfaceInstances(s: mut SurfaceStore, w: read World, group: bool) -> usize {
         first = end;
         i = i + 1usize;
     }
-    expect(current == w.n as usize && first > 0usize, "Project the complete assembly");
+    expect(
+        nextSurfacePart(read w, id, current) == w.n as usize && first > 0usize,
+        "Project the complete assembly"
+    );
     if s.caps.capacity > 0usize {
-        shellTrim(read w, read g, s.sources.base, s.caps.base, s.owners.base);
+        shellTrim(
+            read w,
+            id,
+            s.flightSamples,
+            read g,
+            s.sources.base,
+            s.caps.base,
+            s.owners.base
+        );
     }
     return g.instances;
 }

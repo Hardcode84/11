@@ -1,5 +1,7 @@
 # Four-lane SIMD for the pressure mesh
 
+See the [powered flight test](aerodynamic-flight.md) for complete tick times and damage results.
+
 The [pressure mesh experiment](aerodynamic-depth.md) uses Crust SIMD
 for projection, triangle preparation and rasterization. Run
 `make bench-aero`. Find "Shared mesh checks" and then "Depth blocks"

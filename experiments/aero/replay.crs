@@ -1,0 +1,278 @@
+const flightSide: usize = 304usize;
+fn windTick(jobs: read Executor, game: mut Game) -> unit {
+    let value(span) = flightBatch(read jobs, mut game, 1i32) else error(e) {
+        airPrint(e);
+        trap;
+    }
+    expect(span == 1i32, "Advance one mission tick");
+}
+fn windSteps(jobs: read Executor, game: mut Game, ticks: usize) -> unit {
+    while ticks > 0usize {
+        windTick(read jobs, mut game);
+        ticks = ticks - 1usize;
+    }
+}
+fn windProbe(jobs: read Executor, w: mut World) -> unit {
+    var plan: TickPlan = beginStep(read w, 1f64 / tickRate as f64);
+    let value(prepared) = applyForces(read jobs, mut w, 0i32, mut plan) else error(e) {
+        airPrint(e);
+        trap;
+    }
+    totalForces(mut w, 0i32);
+}
+fn windArea(jobs: read Executor, w: mut World, airspeed: f32) -> f32 {
+    flowState(mut w, vec(0f64, airspeed as f64, 0f64), zero());
+    windProbe(read jobs, mut w);
+    var field: ForceField = forceField(read w, 0i32);
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    return -(b.force.y - b.mass * field.gravity.y) as f32 / (
+        0.5f32 * field.rho as f32 * airSq(airspeed)
+    );
+}
+fn windAscent(jobs: read Executor, side: usize) -> unit {
+    var game: Game = newGame(read jobs);
+    enterPad(read jobs, mut game);
+    if side != 0usize {
+        rasterFlight(read jobs, mut game, side);
+    }
+    report("Projection size", side as f32, 0i32);
+    dispatch(read jobs, mut game, press(actStage));
+    var times: Table!(f32) = sizedTable!(f32)(3300usize);
+    var allTicks: Table!(f32) = sizedTable!(f32)(18000usize);
+    var i: usize = 0usize;
+    var cutoff: usize = 0usize;
+    var second: usize = 0usize;
+    var boostersAt: usize = 0usize;
+    while i < 18000usize {
+        var before: u64 = clockUs();
+        windTick(read jobs, mut game);
+        var duration: f32 = (clockUs() - before) as f32;
+        putValue!(f32)(mut allTicks, i, duration);
+        if i < 3300usize {
+            putValue!(f32)(mut times, i, duration);
+        }
+        i = i + 1usize;
+        if i == 3600usize {
+            report(
+                "Altitude at 60 s",
+                altitude(atRead!(Body)(read game.w.bodies, 0usize)),
+                2i32
+            );
+        }
+        if game.w.boosters == 0i32 && boostersAt == 0usize {
+            boostersAt = i;
+        }
+        if game.w.split < 0i32 && second == 0usize {
+            second = i;
+        }
+        if !game.w.pilot && game.w.throttle == 0f32 && cutoff == 0usize {
+            cutoff = i;
+        }
+    }
+    airPrint(caption("First 55 seconds"));
+    windTiming(mut times);
+    airPrint(caption("Full ascent"));
+    windOrbit(read game, boostersAt, second, cutoff);
+    report(
+        "Booster release us",
+        tableValue!(f32)(read allTicks, boostersAt - 1usize),
+        0i32
+    );
+    report("Stage release us", tableValue!(f32)(read allTicks, second - 1usize), 0i32);
+    windTiming(mut allTicks);
+}
+fn windOrbit(game: read Game, boostersAt: usize, second: usize, cutoff: usize) -> unit {
+    report("Booster separation", boostersAt as f32, 0i32);
+    report("Second separation", second as f32, 0i32);
+    report("Cutoff", cutoff as f32, 0i32);
+    report("Fuel", fuelLeft(read game.w), 3i32);
+    var o: Orbit = elements(atRead!(Body)(read game.w.bodies, 0usize));
+    report("Periapsis", o.peri, 2i32);
+    report("Apoapsis", o.apo, 2i32);
+    report("Peak kN", game.w.peak / 1000f32, 2i32);
+    report("Bodies", game.w.nb as f32, 0i32);
+    expect(
+        0usize < boostersAt && boostersAt < second && second < cutoff,
+        "Release the boosters and lower stage before cutoff"
+    );
+    expect(
+        game.w.nb == 4i32 && game.w.failed < 0i32 && o.peri > 80000f32 && o.apo < 110000f32,
+        "Reach the stock orbit with intact mounts"
+    );
+    expect(
+        ab(fuelLeft(read game.w) - 1781f32) < 35.62f32 && ab(cutoff as f32 - 14049f32) < 140.49f32,
+        "Keep fuel within two percent and cutoff time within one percent"
+    );
+}
+fn windTrials(jobs: read Executor) -> unit {
+    airPrint(caption("Wind trials"));
+    var game: Game = newGame(read jobs);
+    enterPad(read jobs, mut game);
+    var reference: f32 = windArea(read jobs, mut game.w, 150f32);
+    report("Game axial area", reference, 5i32);
+    rasterFlight(read jobs, mut game, flightSide);
+    var axialArea: f32 = windArea(read jobs, mut game.w, 150f32);
+    var transonic: f32 = windArea(read jobs, mut game.w, 340f32);
+    report("Raster axial area", axialArea, 5i32);
+    report("Raster transonic area", transonic, 5i32);
+    expect(
+        ab(reference - axialArea) < 0.05f32 * reference && transonic > axialArea,
+        "Keep axial drag within five percent and increase drag at Mach one"
+    );
+    windFlex(read jobs);
+    windTumble(read jobs, 0usize);
+    windTumble(read jobs, flightSide);
+    windDamage(read jobs);
+    windMarginal(read jobs, 256usize);
+    windMarginal(read jobs, flightSide);
+    windMarginal(read jobs, 512usize);
+    windMarginal(read jobs, 1024usize);
+    windMarginal(read jobs, 2048usize);
+    windBreakup(read jobs, 0usize);
+    var splitAt: i32 = windBreakup(read jobs, flightSide);
+    expect(
+        splitAt == windBreakup(read jobs, 1024usize),
+        "Match the first mount failure at higher resolution"
+    );
+    windSteering(read jobs, 0usize);
+    windSteering(read jobs, flightSide);
+    windAscent(read jobs, 0usize);
+    windAscent(read jobs, flightSide);
+    windStack(read jobs, 0usize);
+    windStack(read jobs, flightSide);
+    windRecovery(read jobs, 0usize);
+    windRecovery(read jobs, flightSide);
+    airPrint(caption("Wind trials complete"));
+}
+fn windSteering(jobs: read Executor, side: usize) -> unit {
+    var game: Game = newGame(read jobs);
+    setScripts(read jobs, mut game, blankScripts());
+    enterPad(read jobs, mut game);
+    if side != 0usize {
+        rasterFlight(read jobs, mut game, side);
+    }
+    dispatch(read jobs, mut game, press(actStage));
+    game.w.throttle = 1f32;
+    windSteps(read jobs, mut game, 1800usize);
+    manualControl(mut game.w, vec(1f64, 0f64, 0f64), 0f32, false, 16667u64);
+    windSteps(read jobs, mut game, 6usize);
+    var rate: f32 = atRead!(Body)(read game.w.bodies, 0usize).spin.x as f32;
+    report("Pitch rate", rate, 6i32);
+    manualControl(mut game.w, zero(), 0f32, false, 16667u64);
+    windSteps(read jobs, mut game, 54usize);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    report("Incidence at 31 s", freeIncidence(b.pose.y, b.vel) as f32, 5i32);
+    windSteps(read jobs, mut game, 1440usize);
+    var last: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    report("Height at 55 s", altitude(read last), 2i32);
+    report("Speed at 55 s", speed(read last), 3i32);
+    expect(
+        ab(altitude(read last) - 16829.06f32) < 0.02f32 * 16829.06f32 && ab(
+            speed(read last) - 702.408f32
+        ) < 0.02f32 * 702.408f32,
+        "Keep the steering trajectory within two percent"
+    );
+    expect(
+        rate > 0f32 && game.w.failed < 0i32,
+        "Keep the steering response positive with all mounts intact"
+    );
+}
+const stackRuns: usize = 100usize;
+const stackTicks: usize = 50usize;
+fn windStackInterval(
+    jobs: read Executor,
+    game: mut Game,
+    times: mut Table!(f32),
+    runIndex: usize
+) -> unit {
+    var i: usize = 0usize;
+    while i < stackTicks {
+        var before: u64 = clockUs();
+        windTick(read jobs, mut game);
+        putValue!(f32)(mut times, runIndex * stackTicks + i, (clockUs() - before) as f32);
+        i = i + 1usize;
+    }
+    if runIndex == 0usize {
+        windDiagnostics(read game.w);
+        windCheckStack(read jobs, read game.w);
+    }
+}
+fn windStack(jobs: read Executor, side: usize) -> unit {
+    var game: Game = benchmarkStack(read jobs, 1000i32, longTank);
+    var straight: Table!(f32) = sizedTable!(f32)(stackTicks * stackRuns);
+    var bent: Table!(f32) = sizedTable!(f32)(stackTicks * stackRuns);
+    var i: usize = 0usize;
+    while i < stackRuns {
+        if i > 0usize {
+            returnToBay(read jobs, mut game, false);
+        }
+        enterPad(read jobs, mut game);
+        if side != 0usize {
+            rasterFlight(read jobs, mut game, side);
+        }
+        dispatch(read jobs, mut game, press(actStage));
+        windSteps(read jobs, mut game, 10usize);
+        windStackInterval(read jobs, mut game, mut straight, i);
+        manualControl(mut game.w, vec(1f64, 0f64, 0f64), 0f32, false, 16667u64);
+        windStackInterval(read jobs, mut game, mut bent, i);
+        expect(
+            game.w.nb == 1i32 && game.w.failed < 0i32 && game.w.phase == flying && game.w.ticks == 110u64,
+            "Fly the full stack with all mounts intact"
+        );
+        i = i + 1usize;
+    }
+    airPrint(caption("Powered stack"));
+    windTiming(mut straight);
+    airPrint(caption("Steering stack"));
+    windTiming(mut bent);
+    report("Stack peak kN", game.w.peak / 1000f32, 2i32);
+}
+fn windRecovery(jobs: read Executor, side: usize) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, ring);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    quickAdd(mut game, chute);
+    quickAdd(mut game, chute);
+    enterPad(read jobs, mut game);
+    if side != 0usize {
+        rasterFlight(read jobs, mut game, side);
+    }
+    dispatch(read jobs, mut game, press(actStage));
+    windSteps(read jobs, mut game, 45usize);
+    manualControl(mut game.w, vec(0f64, 0f64, -1f64), 0f32, false, 0u64);
+    windSteps(read jobs, mut game, 18usize);
+    manualControl(mut game.w, zero(), 0f32, false, 0u64);
+    dispatch(read jobs, mut game, press(actSas));
+    windSteps(read jobs, mut game, 57usize);
+    dispatch(read jobs, mut game, press(actCut));
+    dispatch(read jobs, mut game, press(actStage));
+    windSteps(read jobs, mut game, 331usize);
+    expect(
+        game.w.nb == 2i32 && hasOpenChute(read game.w, 1i32) && !hasOpenChute(
+            read game.w,
+            0i32
+        ),
+        "Deploy the tank canopies separately"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    windSteps(read jobs, mut game, 900usize);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 1usize);
+    report("Tank descent m/s", speed(read b), 4i32);
+    report("Tank altitude m", altitude(read b), 3i32);
+    expect(
+        speed(read b) < 7f32 && altitude(read b) > 10f32,
+        "Slow the tank before contact"
+    );
+    windSteps(read jobs, mut game, 2400usize);
+    expect(
+        game.w.nb == 2i32 && !game.w.crashed && atRead!(Body)(read game.w.bodies, 0usize).grounded && atRead!(
+            Body
+        )(read game.w.bodies, 1usize).grounded && !hasOpenChute(read game.w, 0i32) && !hasOpenChute(
+            read game.w,
+            1i32
+        ),
+        "Land both bodies intact and collapse the canopies"
+    );
+}

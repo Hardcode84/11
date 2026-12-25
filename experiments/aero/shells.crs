@@ -160,8 +160,90 @@ fn shellJoin(
     }
     return true;
 }
+fn rimBound(a: read Transform, b: read Transform, height: f32, radius: f32) -> f32 {
+    var rim: f32 = 0f32;
+    var extent: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < 3usize {
+        rim = rim + airSq(a.right[i] - b.right[i]) + airSq(a.forward[i] - b.forward[i]);
+        extent = extent + airSq(a.up[i] - b.up[i]);
+        i = i + 1usize;
+    }
+    return radius * sqrt(rim) + height * sqrt(extent);
+}
+fn shellGap(a: read Transform, b: read Transform, height: f32) -> f32 {
+    return airLength(
+        av(
+            a.right[3usize] - b.right[3usize] + height * a.up[0usize],
+            a.up[3usize] - b.up[3usize] + height * a.up[1usize],
+            a.forward[3usize] - b.forward[3usize] + height * a.up[2usize]
+        )
+    );
+}
+fn nearShell(
+    placements: *Placement,
+    sources: *SurfaceSource,
+    i: usize,
+    j: usize,
+    ends: ShellEnds,
+    radius: f32,
+    samples: usize
+) -> bool {
+    if samples == 0usize || ends.count == 0usize || sources[i].mesh != sources[j].mesh {
+        return false;
+    }
+    var a: read Transform = read placements[i].transform;
+    var b: read Transform = read placements[j].transform;
+    if a.lens[3usize] != b.lens[3usize] {
+        return false;
+    }
+    var budget: f32 = 0.5f32 * radius / samples as f32 - rimBound(read a, read b, 0f32, radius);
+    if shellGap(read a, read b, ends.height) <= budget {
+        shellHide(mut sources[i], ends.first + ends.count, ends);
+        shellHide(mut sources[j], ends.first, ends);
+        return true;
+    }
+    if shellGap(read b, read a, ends.height) <= budget {
+        shellHide(mut sources[j], ends.first + ends.count, ends);
+        shellHide(mut sources[i], ends.first, ends);
+        return true;
+    }
+    return false;
+}
+fn alignShellCopies(
+    w: read World,
+    g: read Canvas,
+    sources: *SurfaceSource,
+    caps: *ShellEnds,
+    samples: usize
+) -> unit {
+    var previous: usize = 0usize;
+    var i: usize = 1usize;
+    while i < g.instances {
+        var item: mut Transform = mut g.storage.placements[i].transform;
+        var ref: read Transform = read g.storage.placements[previous].transform;
+        var ends: ShellEnds = caps[sources[i].mesh];
+        var r: f32 = w.parts.base[sources[i].part].width as f32;
+        if ends.count > 0usize && sources[i].mesh == sources[previous].mesh && !sources[i].retainOrigin && item.lens[
+            3usize
+        ] == ref.lens[3usize] && rimBound(read item, read ref, ends.height, r) <= 0.25f32 * r / samples as f32 {
+            var j: usize = 0usize;
+            while j < 3usize {
+                item.right[j] = ref.right[j];
+                item.up[j] = ref.up[j];
+                item.forward[j] = ref.forward[j];
+                j = j + 1usize;
+            }
+        } else {
+            previous = i;
+        }
+        i = i + 1usize;
+    }
+}
 fn shellTrim(
     w: read World,
+    id: i32,
+    samples: usize,
     g: read Canvas,
     sources: *SurfaceSource,
     caps: *ShellEnds,
@@ -170,19 +252,34 @@ fn shellTrim(
     var k: usize = 0usize;
     while k < w.n as usize {
         var p: read Part = read w.parts.base[k];
+        if p.body != id {
+            k = k + 1usize;
+            continue;
+        }
         var i: usize = owners[k];
         var ends: ShellEnds = caps[sources[i].mesh];
-        if p.parent >= 0i32 && !p.sideLink && !shellJoin(
+        if p.parent >= 0i32 && w.parts.base[p.parent as usize].body == id && !p.sideLink && !shellJoin(
             g.storage.placements,
             sources,
             i,
             owners[p.parent as usize],
             ends
+        ) && !nearShell(
+            g.storage.placements,
+            sources,
+            i,
+            owners[p.parent as usize],
+            ends,
+            p.width as f32,
+            samples
         ) {
             sources[i].retainOrigin = true;
             sources[owners[p.parent as usize]].retainOrigin = true;
         }
         k = k + 1usize;
+    }
+    if samples > 0usize {
+        alignShellCopies(read w, read g, sources, caps, samples);
     }
     var cursor: usize = 0usize;
     k = 0usize;

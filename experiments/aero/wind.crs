@@ -1,0 +1,125 @@
+const pressureScale: f32 = 0.18f32;
+const projectedDrag: f32 = 0.13f32;
+record PartWind {
+    center: AirVec;
+    velocity: AirVec;
+    rotation: AirVec;
+    coefficient: f32;
+}
+fn windView(v: AirVec, airspeed: f32) -> AirView {
+    var r: f32 = airNorm(v.x, v.z);
+    var view: AirView = airView(0f32, 0f32);
+    if airspeed > 0f32 {
+        view.pitch = make AirTurn {
+            c: v.y / airspeed,
+            s: r / airspeed
+        };
+        if r > 0f32 {
+            view.roll = make AirTurn {
+                c: v.x / r,
+                s: v.z / r
+            };
+        }
+    }
+    return view;
+}
+fn partWind(p: read Part, field: read ForceField, coefficient: f32) -> PartWind {
+    var lever: AirVec = airRelative(partCenter(read p), field.center);
+    var spinRate: AirVec = airVector(field.spin);
+    var delta: AirVec = avAdd(avCross(spinRate, lever), airVector(p.vibration.shift));
+    return make PartWind {
+        center: lever,
+        coefficient: coefficient,
+        velocity: avAdd(airVector(field.vel), delta),
+        rotation: avAdd(spinRate, airVector(p.vibration.turn))
+    };
+}
+fn rolledWind(w: PartWind, roll: AirTurn) -> PartWind {
+    roll.s = -roll.s;
+    return make PartWind {
+        center: pixelVector(w.center, roll),
+        coefficient: w.coefficient,
+        velocity: pixelVector(w.velocity, roll),
+        rotation: pixelVector(w.rotation, roll)
+    };
+}
+fn localPressure(w: read PartWind, sitePoint: AirVec, push: AirVec) -> AirVec {
+    var vel: AirVec = avAdd(
+        w.velocity,
+        avCross(w.rotation, avSub(sitePoint, w.center))
+    );
+    var length2: f32 = avDot(push, push);
+    if length2 == 0f32 {
+        return avZero();
+    }
+    var normalLoad: AirVec = avMul(
+        push,
+        w.coefficient * max(0f32, -avDot(vel, push)) / length2
+    );
+    return avSub(normalLoad, avMul(vel, 0.5f32 * projectedDrag));
+}
+fn pressureFactor(airspeed: f32) -> f32 {
+    var m2: f32 = airSq(airspeed / 340f32);
+    var scale: f32 = 1f32 + 0.14f32 * m2 / (m2 + 4f32 * airSq(m2 - 1f32));
+    return pressureScale * scale;
+}
+fn localDrag(p: read Part, wind: PartWind, bulk: AirVec, rho: f32) -> PressureLoad {
+    var velocity: AirVec = wind.velocity;
+    var airspeed: f32 = airLength(velocity);
+    var delta: AirVec = avSub(velocity, bulk);
+    var radius: f32 = p.width as f32;
+    var half: f32 = p.half as f32;
+    var area: f32 = 4f32 * half * radius;
+    var load: PressureLoad = pressureZero();
+    var slip: f32 = airLength(delta);
+    if slip > 0f32 {
+        var rate: f32 = min(slip, max(0f32, avDot(delta, velocity) / slip));
+        load.force = avMul(delta, -pressureScale * rho * area * rate);
+    }
+    var rateAtRim: f32 = radius * airLength(wind.rotation);
+    load.moment = avMul(
+        wind.rotation,
+        -pressureScale * rho * area * radius * radius * rateAtRim
+    );
+    if (p.features & stabilizer) != 0i32 {
+        var side: AirVec = airVector(
+            flexAxis(read p, wedge(p.radialDir, vec(0f64, 1f64, 0f64)))
+        );
+        load.force = avSub(
+            load.force,
+            avMul(side, rho * airspeed * 0.3f32 * avDot(velocity, side))
+        );
+    }
+    if p.chute == chuteOpen {
+        var canopyArea: f32 = 1200f32 / (1f32 + airSq(airspeed / 14f32));
+        load.force = avSub(
+            load.force,
+            avMul(velocity, 0.5f32 * rho * airspeed * canopyArea)
+        );
+    }
+    load.moment = avAdd(load.moment, avCross(airVector(p.flex.shift), load.force));
+    return load;
+}
+fn windLoads(
+    p: mut Part,
+    field: read ForceField,
+    load: PressureLoad,
+    roll: AirTurn,
+    factor: f32
+) -> unit {
+    var wind: PartWind = partWind(read p, read field, 0f32);
+    var drag: PressureLoad = localDrag(
+        read p,
+        wind,
+        airVector(field.vel),
+        field.rho as f32
+    );
+    var force: AirVec = avMul(pixelVector(load.force, roll), factor);
+    var aboutBody: AirVec = avMul(pixelVector(load.moment, roll), factor);
+    var torque: AirVec = avSub(
+        aboutBody,
+        avCross(airRelative(p.pos, field.center), force)
+    );
+    p.force = add(p.force, bodyVector(avAdd(force, drag.force)));
+    p.torque = add(p.torque, bodyVector(avAdd(torque, drag.moment)));
+}

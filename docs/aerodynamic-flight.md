@@ -1,0 +1,171 @@
+# Flight test of the pressure mesh
+
+Run `make bench-aero`. Read the results from "Wind trials" through
+"Wind trials complete". For a check with one worker, run
+`./build/aero-bench --single-worker --test`.
+
+The [replay](../experiments/aero/replay.crs) uses the mission scheduler,
+the flight controller, the structural solver and the contact solver.
+The game build keeps the [standard forces](../src/sim/forces.crs).
+Only the experiment can select the [mesh calculation](../experiments/aero/flight_host.crs).
+Select it after vehicle assembly. Each test world owns its mesh catalog,
+projection plan and raster buffers. The buffers last until the world
+is discarded. The test uses a fixed part list. A separation changes
+the body and parent of each released part.
+
+## Calculate the loads
+
+1. Prepare gravity, thrust and control loads for each active body.
+   Use the force field for the current interval. Skip the air calculation
+   in a vacuum. Repeat the calculation when the solver requests new
+   loads after a separation or a contact.
+2. Use the velocity of the center of mass in body coordinates for the
+   projection direction. Project each body separately. Keep the world
+   part index for each surface. Exclude the open canopy mesh.
+3. At the center of each visible span, calculate the velocity of the
+   surface. Include body rotation, the linear velocity of the flexible
+   mount and its angular velocity about the displaced part center.
+   Use the [four-lane mesh pass](aerodynamic-simd.md) and single precision
+   for the air calculation. Convert the result to the precision of the
+   flight solver at the part boundary.
+4. Let V be the speed of the center of mass, v the local velocity,
+   n the unit normal toward the upstream side and A the projected
+   span area. Use the following force in the [trial](../experiments/aero/wind.crs).
+
+       F = -density * V * A * (C * max(0, v dot n) * n + 0.065 * v)
+       M = V / 340
+       C = 0.18 * (1 + 0.14 * M² / (M² + 4 * (M² - 1)²))
+
+   The coefficients are game parameters. With a normal force alone,
+   a scale of 0.43 gave the correct axial drag within 1%. It also
+   reduced the height after steering by 5.5%. The second force term
+   acts along the local flow. It permits a smaller normal force.
+5. At zero translation, omit the projection. At all speeds, use the
+   velocity relative to the center of mass for additional damping.
+   Limit the force so that it cannot add energy at the part center.
+   Use the speed at the rim for angular damping. Apply the fin side
+   force along the deflected fin normal. Apply the canopy force once
+   at its mount. Use the standard canopy area as a function of speed.
+6. Sum the moment of each span about the body center of mass. Transfer
+   the sum to the nominal part center. Add the offset moment of the
+   local damping, fin and canopy forces. The structural solver then
+   gets the force and torque on each part.
+
+The projection gives one visibility direction per body. A rotation
+can change the local force without exposing a hidden surface.
+The test excludes wake recovery and shielding between separate bodies.
+
+## Flight results
+
+Use the [calibration limits](aerodynamic-calibration.md) and the
+standard ascent controller. Advance 18,000 ticks at 60 Hz. Both
+rockets reached orbit with all mounts intact. Repeat the flight
+checks with one worker and eight workers. All reported flight values
+agreed at the displayed precision. Exclude wall times from this check.
+
+| Measurement | Game | Mesh |
+| --- | ---: | ---: |
+| Axial drag area at 150 m/s, m² | 1.470 | 1.426 |
+| Height at 60 s, m | 20,227.07 | 20,056.91 |
+| Booster separation, tick | 3,523 | 3,523 |
+| Lower stage separation, tick | 5,736 | 6,039 |
+| Cutoff, tick | 14,049 | 14,178 |
+| Fuel at cutoff, kg | 1,781.083 | 1,772.351 |
+| Periapsis, m | 80,007.92 | 80,015.39 |
+| Apoapsis, m | 93,548.24 | 92,627.66 |
+| Peak mount load, kN | 206.25 | 200.75 |
+
+Disable guidance for the steering test. Apply full pitch for six ticks
+at 30 s. The pitch rate changed from 0.041980 to 0.041969 rad/s.
+At 55 s, the height changed from 16,829.06 to 16,764.07 m.
+The speed changed from 702.408 to 698.003 m/s.
+
+Start the [tumble](../experiments/aero/wind_checks.crs) with zero
+translation. Remove gravity and check the sign of the aerodynamic
+power on each of 120 steps. The remaining kinetic energy was 99.872%
+with the game model and 99.252% with the mesh. In the recovery test,
+the tank speed changed from 6.068 to 6.064 m/s before contact.
+Both bodies landed intact. All three canopies collapsed.
+
+## Damage
+
+Use a mixed vehicle with a side tank, a cone, a radial port and four
+fins. Apply rotation and flex. Test 37 directions and five speeds
+from 250 to 1,250 m/s. The mesh predicted breakup in 120 of 185 states.
+The 304² and 1,024² budgets gave the same failed mounts in all states.
+Relative to the game, 39 survival results and 112 sets of failed
+mounts changed. These differences require a decision about game
+balance before a change to the flight model.
+
+One additional mount failed at 256². Repeat the state at 80° pitch,
+54° azimuth and 500 m/s. Check the maximum load ratio of part 2 and
+advance one full tick.
+
+| Pixel budget | Load relative to limit | Bodies after one tick |
+| ---: | ---: | ---: |
+| 256² | 100.200% | 3 |
+| 304² | 98.762% | 2 |
+| 512² | 99.501% | 2 |
+| 1,024² | 99.248% | 2 |
+| 2,048² | 99.496% | 2 |
+
+In a separate test, give the standard rocket a transverse speed of
+900 m/s. The game produced five bodies. Both mesh runs produced
+nine bodies. The first recorded failure changed from part 5 to part 14.
+
+## Cost of flex
+
+The first powered test at 512² took approximately 50 ms per tick
+on the straight stack. A displacement of 16 micrometers prevented
+the exact joint test from removing internal caps. The raster had
+394,022 triangles and no shared projections.
+
+For a cylindrical section of radius r and a budget of N² pixels,
+use a distance limit of r / (2 N). Remove two matching ends only
+when their centers and rim displacement fit this limit. For repeated
+sections, allow half this distance for a shared orientation and half
+for alignment across raster rows. Compare each copy with the common
+orientation and row. Keep its own depth, part index and local velocity.
+
+The 1,001 placements used eight projections. Compare the forces at
+ticks 60 and 110 with a second pass that uses the original geometry
+at the same resolution. Divide the sum of force differences by the
+sum of reference force magnitudes. The errors were below 0.00001%
+and 0.019%. Both tests gave the same survival result. In the short
+steering test, 320² took 1.05 ms at the 95th percentile.
+The 304² budget kept the same damage results with less work.
+
+## Complete tick times
+
+Use a Threadripper PRO 7995WX, CPUs 48–55, eight workers, Crust
+`c67f293` and LLVM at `-O3`. Use a nominal budget of 304² pixels.
+Adjust the width and height to the aspect ratio of each projection.
+Measure one call to `flightBatch` with a limit of one tick.
+Include scripts, forces, structural response, contacts and staging.
+Exclude vehicle assembly, catalog construction, rendering and exhaust
+particles.
+
+For each model, launch the 1,000-part stack 100 times. Omit the
+first ten ticks of each launch. Measure 50 ticks with no steering
+input and 50 ticks with full pitch. The table also gives the results
+for the separate 18,000-tick ascent of the standard rocket.
+
+| Test | Model | Median, µs | 95th percentile, µs | Maximum, µs |
+| --- | --- | ---: | ---: | ---: |
+| Standard ascent | Game | 8 | 104 | 1,071 |
+| Standard ascent | Mesh | 379 | 592 | 1,543 |
+| Straight stack | Game | 288 | 306 | 470 |
+| Straight stack | Mesh | 644 | 667 | 806 |
+| Steering stack | Game | 287 | 306 | 464 |
+| Steering stack | Mesh | 865 | 892 | 1,054 |
+
+The booster and lower stage release ticks took 53 and 34 µs in the
+game and 622 and 598 µs in the trial. No measured tick exceeded
+the 16.67 ms interval. Both stack tests met the
+[1 ms target](vehicle-physics.md#timing-experiment-and-decision)
+at the 95th percentile.
+
+The stack test covers repeated axial sections and one pitch input.
+A vehicle with many distinct meshes or many separate fragments
+can require more projections. Each active body uses a separate pass.
+Measure these cases before application to a fleet.
