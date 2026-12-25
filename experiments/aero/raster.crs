@@ -1,0 +1,243 @@
+record RasterChanges {
+    mounts: usize;
+    survival: usize;
+}
+fn rasterCounts() -> RasterChanges {
+    return make RasterChanges {
+        mounts: 0usize,
+        survival: 0usize
+    };
+}
+fn rasterCount(changes: mut RasterChanges, reference: u32, actual: u32) -> unit {
+    if actual != reference {
+        changes.mounts = changes.mounts + 1usize;
+    }
+    if (actual == 0u32) != (reference == 0u32) {
+        changes.survival = changes.survival + 1usize;
+    }
+}
+fn rasterReport(title: Label, changes: RasterChanges) -> unit {
+    airPrint(title);
+    report("Changed survival", changes.survival as f32, 0i32);
+    report("Changed set of failed mounts", changes.mounts as f32, 0i32);
+}
+fn rasterFailures(w: mut World, store: read FlowStore) -> u32 {
+    flowApply(mut w, read store);
+    var failed: bool = forceLoads(mut w, 0i32);
+    var mask: u32 = 0u32;
+    var k: usize = 0usize;
+    while k < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, k);
+        if p.fail {
+            mask = mask | (1u32 << k as u32);
+            p.fail = false;
+        }
+        k = k + 1usize;
+    }
+    expect(failed == (mask != 0u32), "Account for each failed mount");
+    return mask;
+}
+fn rasterPair(
+    jobs: read Executor,
+    w: mut World,
+    store: mut FlowStore,
+    map: mut ShadowStore,
+    u: Rotation,
+    z: f64
+) -> u32 {
+    var r: f64 = sqrt64(1f64 - sq(z));
+    flowState(mut w, mul(vec(r * u.c, r * u.s, z), 1010f64), zero());
+    shadowRun(read jobs, read w, mut store, mut map, flightLaw());
+    return rasterFailures(mut w, read store);
+}
+record RasterSweep {
+    none: RasterChanges;
+    small: RasterChanges;
+    large: RasterChanges;
+    failures: usize;
+    states: usize;
+}
+fn rasterProbe(jobs: read Executor, w: mut World, counts: mut RasterSweep) -> unit {
+    var n: usize = w.n as usize;
+    expect(n <= 32usize && w.nb == 1i32, "Use one vessel with one bit for each mount");
+    var store: FlowStore = flowPatches(n);
+    var none: ShadowStore = shadowStore(n, 0usize);
+    var small: ShadowStore = shadowStore(n, 32usize);
+    var large: ShadowStore = shadowStore(n, 64usize);
+    var law: FlowModel = flightLaw();
+    var reference: FlowModel = law;
+    reference.patchScale = 2usize;
+    var speeds: [f64; 5] = {
+        450f64,
+        650f64,
+        865f64,
+        1010f64,
+        1300f64
+    };
+    var i: usize = 0usize;
+    while i <= 180usize {
+        var u: Rotation = rotation(i as f64 * fullCircle / 180f64);
+        var a: u32 = rasterPair(read jobs, mut w, mut store, mut small, u, 0.9f64 - 1e-10f64);
+        var b: u32 = rasterPair(read jobs, mut w, mut store, mut small, u, 0.9f64 + 1e-10f64);
+        expect(a == b, "Preserve mount outcomes across the change of projection axes");
+        var direction: Vec = flowDirection(airView(i as f64, 137.507764f64 * i as f64));
+        var j: usize = 0usize;
+        while j < countof(speeds) {
+            flowState(mut w, mul(direction, speeds[j]), zero());
+            flowRun(read jobs, read w, mut store, reference, true);
+            var mask: u32 = rasterFailures(mut w, read store);
+            counts.states = counts.states + 1usize;
+            if mask != 0u32 {
+                counts.failures = counts.failures + 1usize;
+            }
+            shadowRun(read jobs, read w, mut store, mut none, law);
+            rasterCount(mut counts.none, mask, rasterFailures(mut w, read store));
+            shadowRun(read jobs, read w, mut store, mut small, law);
+            rasterCount(mut counts.small, mask, rasterFailures(mut w, read store));
+            shadowRun(read jobs, read w, mut store, mut large, law);
+            rasterCount(mut counts.large, mask, rasterFailures(mut w, read store));
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+}
+fn rasterDamage(jobs: read Executor) -> unit {
+    var counts: RasterSweep = make RasterSweep {
+        none: rasterCounts(),
+        small: rasterCounts(),
+        large: rasterCounts(),
+        failures: 0usize,
+        states: 0usize
+    };
+    var game: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.fin"), 2i32, 4i32, 0i32, 0i32);
+    rasterProbe(read jobs, mut game.w, mut counts);
+    var slot: i32 = 0i32;
+    while slot < 3i32 {
+        var shield: Game = finShield(read jobs, slot);
+        rasterProbe(read jobs, mut shield.w, mut counts);
+        slot = slot + 1i32;
+    }
+    var mixed: Game = flowMixed(read jobs);
+    atMut!(Part)(mut mixed.w.parts, 7usize).vibration.turn = zero();
+    atMut!(Part)(mut mixed.w.parts, 7usize).vibration.shift = zero();
+    rasterProbe(read jobs, mut mixed.w, mut counts);
+    report("States", counts.states as f32, 0i32);
+    report("Reference breakups", counts.failures as f32, 0i32);
+    rasterReport(caption("No depth map"), counts.none);
+    rasterReport(caption("32 by 32"), counts.small);
+    rasterReport(caption("64 by 64"), counts.large);
+    expect(
+        counts.states == 4525usize && counts.failures > 0usize && counts.failures < counts.states,
+        "Exercise survival and breakup in the complete sweep"
+    );
+    expect(
+        counts.small.survival < counts.none.survival && counts.small.mounts < counts.none.mounts,
+        "Improve both survival and individual mount predictions with the depth map"
+    );
+}
+fn rasterStage(jobs: read Executor) -> unit {
+    var game: Game = flowStages(read jobs);
+    var w: mut World = mut game.w;
+    var n: usize = w.n as usize;
+    var store: FlowStore = flowStore(n, 0usize);
+    var map: ShadowStore = shadowStore(n, 32usize);
+    var law: FlowModel = flightLaw();
+    law.skin = 0f64;
+    stageVehicle(mut w);
+    flowState(mut w, vec(0f64, 100f64, 0f64), zero());
+    shadowRun(read jobs, read w, mut store, mut map, law);
+    expect(
+        w.nb == 1i32 && mag(flowValue(read store, 3usize).force) == 0f64,
+        "Close the separator face during ignition"
+    );
+    stageVehicle(mut w);
+    shadowRun(read jobs, read w, mut store, mut map, law);
+    expect(
+        w.nb == 2i32 && flowValue(read store, 3usize).force.y < 0f64,
+        "Load the exposed separator on the first pass after release"
+    );
+}
+fn rasterThin(jobs: read Executor) -> unit {
+    var game: Game = benchmarkStack(read jobs, 1000i32, tank);
+    var w: mut World = mut game.w;
+    var n: usize = w.n as usize;
+    var view: AirView = airView(1f64, 15f64);
+    var spans: AirScratch = airScratch(n);
+    var pixels: AirScratch = airScratch(n);
+    airRun(read jobs, read w, mut spans, view, airPolicy(true));
+    airRun(read jobs, read w, mut pixels, view, airMode(32usize, airBands, false, true));
+    flowState(mut w, mul(flowDirection(view), 150f64), zero());
+    var store: FlowStore = flowStore(n, 0usize);
+    var map: ShadowStore = shadowStore(n, 32usize);
+    var law: FlowModel = flightLaw();
+    law.skin = 0f64;
+    shadowRun(read jobs, read w, mut store, mut map, law);
+    var missed: usize = 0usize;
+    var lost: usize = 0usize;
+    var i: usize = 0usize;
+    while i < n {
+        if tableValue!(AirLoad)(read spans.loads, i).area > 0f64 {
+            if tableValue!(AirLoad)(read pixels.loads, i).area == 0f64 {
+                missed = missed + 1usize;
+            }
+            if!(mag(flowValue(read store, i).force) > 0f64) {
+                lost = lost + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    report("Missing pressure loads from pixel centers", missed as f32, 0i32);
+    report("Missing pressure loads from depth map", lost as f32, 0i32);
+    expect(
+        missed > 0usize && lost == 0usize,
+        "Preserve pressure on each thin section at one degree"
+    );
+}
+fn rasterTests(jobs: read Executor) -> unit {
+    airPrint(caption("Depth map exposure"));
+    rasterThin(read jobs);
+    rasterStage(read jobs);
+    rasterDamage(read jobs);
+    rasterSeparation(read jobs);
+}
+
+fn rasterRelease(jobs: read Executor, size: usize, scale: usize) -> i32 {
+    var game: Game = finShield(read jobs, 2i32);
+    var w: mut World = mut game.w;
+    var n: usize = w.n as usize;
+    var store: FlowStore = flowPatches(n);
+    var law: FlowModel = flightLaw();
+    var direction: Vec = flowDirection(airView(50f64, 137.507764f64 * 50f64));
+    flowState(mut w, mul(direction, 865f64), zero());
+    if size == 0usize {
+        law.patchScale = scale;
+        flowRun(read jobs, read w, mut store, law, true);
+    } else {
+        var map: ShadowStore = shadowStore(n, size);
+        shadowRun(read jobs, read w, mut store, mut map, law);
+    }
+    flowApply(mut w, read store);
+    if forceLoads(mut w, 0i32) {
+        release(mut w, false);
+    }
+    return w.nb;
+}
+fn rasterSeparation(jobs: read Executor) -> unit {
+    airPrint(caption("Tank slot 2 at 865 m/s and 50 degrees"));
+    var coarse: i32 = rasterRelease(read jobs, 0usize, 2usize);
+    var fine: i32 = rasterRelease(read jobs, 0usize, 4usize);
+    report("Bodies with double grid", coarse as f32, 0i32);
+    report("Bodies with quadruple grid", fine as f32, 0i32);
+    report(
+        "Bodies with 32 by 32 map",
+        rasterRelease(read jobs, 32usize, 1usize) as f32,
+        0i32
+    );
+    report(
+        "Bodies with 64 by 64 map",
+        rasterRelease(read jobs, 64usize, 1usize) as f32,
+        0i32
+    );
+    expect(coarse == fine && fine == 1i32, "Keep the reference vehicle intact on both grids");
+}

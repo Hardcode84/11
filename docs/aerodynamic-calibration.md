@@ -4,6 +4,8 @@
 match to the stock ascent. The cheaper surface calculation met the
 1 ms target on a rigid stack. It exceeded that target on a flexible
 stack and changed three breakup results.
+See the [depth map trial](aerodynamic-raster.md) for a test with a
+shared projection on each body.
 
 Run `make bench-aero` for the [calibration checks](../experiments/aero/calibration.crs)
 and the [numerical tests](aerodynamic-experiment.md). The benchmark

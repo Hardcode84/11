@@ -1,0 +1,503 @@
+record ShadowSample {
+    angle: Rotation;
+    weight: f64;
+}
+fn shadowSamples(samples: *ShadowSample) -> unit {
+    var total: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < 4usize {
+        var angle: Rotation = rotation(fullCircle * (i as f64 + 0.5f64) / 16f64);
+        samples[i] = make ShadowSample {
+            angle: angle,
+            weight: sq(angle.c)
+        };
+        total = total + sq(angle.c) * angle.c;
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < 4usize {
+        samples[i].weight = samples[i].weight * 4f64 / (3f64 * total);
+        i = i + 1usize;
+    }
+}
+record ShadowStore {
+    pixels: Table!(AirPixel);
+    shapes: Table!(ShadowShape);
+    walls: Table!(usize);
+    samples: Table!(ShadowSample);
+    size: usize;
+}
+fn shadowStore(n: usize, size: usize) -> ShadowStore {
+    expect(
+        size == 0usize || size >= 2usize,
+        "Use at least two pixels per dimension for depth comparisons"
+    );
+    var store: ShadowStore = make ShadowStore {
+        pixels: sizedTable!(AirPixel)(2usize * size * size),
+        shapes: sizedTable!(ShadowShape)(n),
+        walls: sizedTable!(usize)(n),
+        samples: sizedTable!(ShadowSample)(4usize),
+        size: size
+    };
+    shadowSamples(store.samples.base);
+    return move store;
+}
+record ShadowShape {
+    surface: FlowSurface;
+    bounds: AirBounds;
+}
+record ShadowView {
+    frame: Axes;
+    top: f64;
+    left: f64;
+    bottom: f64;
+    du: f64;
+    dv: f64;
+    size: usize;
+    pixels: *AirPixel;
+}
+opaque;
+record ShadowBatch {
+    view: ShadowView;
+    other: ShadowView;
+    blend: f64;
+    samples: *ShadowSample;
+    ids: *usize;
+    walls: *usize;
+    shapes: *ShadowShape;
+    parts: *FlowSurface;
+    loads: *AirLoad;
+    count: usize;
+    groups: usize;
+    lanes: usize;
+    law: FlowModel;
+}
+opaque;
+fn shadowFrame(d: Vec, up: Vec) -> Axes {
+    var x: Vec = normal(wedge(d, up));
+    return axes(x, d, wedge(x, d));
+}
+fn shadowRange(s: read FlowSurface, a: read Axes) -> AirBounds {
+    return make AirBounds {
+        lo: -flowProtrusion(read s, zero(), mul(a.x, -1f64)),
+        hi: flowProtrusion(read s, zero(), a.x),
+        bottom: -flowProtrusion(read s, zero(), mul(a.z, -1f64)),
+        top: flowProtrusion(read s, zero(), a.z)
+    };
+}
+fn shadowJoin(s: mut FlowSurface, p: read FlowSurface) -> unit {
+    var n: Vec = s.shape.axis;
+    if inner(sub(p.shape.base, s.shape.base), n) < 0f64 {
+        s.shape.base = p.shape.base;
+    }
+    if inner(sub(p.shape.tip, s.shape.tip), n) > 0f64 {
+        s.shape.tip = p.shape.tip;
+    }
+    s.extent = sub(s.shape.tip, s.shape.base);
+    s.height = inner(s.extent, n);
+}
+fn shadowGroups(job: mut ShadowBatch, w: read World) -> unit {
+    var k: usize = 0usize;
+    while k < job.count {
+        var i: usize = job.ids[k];
+        var p: mut FlowSurface = mut job.parts[i];
+        p.wallRoot = i;
+        var parent: i32 = w.parts.base[i].parent;
+        if parent >= 0i32 {
+            flowContact(
+                mut p,
+                mut job.parts[parent as usize],
+                read w.parts.base[i],
+                read w.parts.base[parent as usize]
+            );
+        }
+        if p.wallRoot == i {
+            job.walls[job.groups] = i;
+            job.groups = job.groups + 1usize;
+            job.shapes[i].surface = p;
+        } else {
+            shadowJoin(mut job.shapes[p.wallRoot].surface, read p);
+        }
+        k = k + 1usize;
+    }
+}
+fn shadowExtent(job: mut ShadowBatch) -> unit {
+    var a: Axes = job.view.frame;
+    var right: f64 = -flowMiss;
+    var high: f64 = -flowMiss;
+    var k: usize = 0usize;
+    while k < job.groups {
+        var s: mut ShadowShape = mut job.shapes[job.walls[k]];
+        s.bounds = shadowRange(read s.surface, read a);
+        job.view.left = lesser64(job.view.left, s.bounds.lo);
+        job.view.bottom = lesser64(job.view.bottom, s.bounds.bottom);
+        right = greater64(right, s.bounds.hi);
+        high = greater64(high, s.bounds.top);
+        job.view.top = greater64(
+            job.view.top,
+            flowProtrusion(read s.surface, zero(), a.y)
+        );
+        k = k + 1usize;
+    }
+    job.view.top = job.view.top + 1f64;
+    job.view.du = (right - job.view.left) / job.view.size as f64;
+    job.view.dv = (high - job.view.bottom) / job.view.size as f64;
+}
+fn shadowDraw(view: read ShadowView, s: read ShadowShape, lane: usize, lanes: usize) -> unit {
+    var lo: usize = ((s.bounds.lo - view.left) / view.du + 0.5f64) as usize;
+    var hi: usize = airMin(
+        view.size,
+        ((s.bounds.hi - view.left) / view.du + 0.5f64) as usize
+    );
+    var a: Vec = mul(view.frame.y, -1f64);
+    var j: usize = lane;
+    while j < view.size {
+        var y: f64 = view.bottom + (j as f64 + 0.5f64) * view.dv;
+        if y >= s.bounds.bottom && y <= s.bounds.top {
+            var origin: Vec = add(
+                mul(view.frame.y, view.top),
+                mul(view.frame.z, y)
+            );
+            var i: usize = lo;
+            while i < hi {
+                var x: f64 = view.left + (i as f64 + 0.5f64) * view.du;
+                var sitePoint: Vec = add(origin, mul(view.frame.x, x));
+                var dist: f64 = flowHit(read s.surface, sitePoint, a);
+                var pix: mut AirPixel = mut view.pixels[j * view.size + i];
+                if dist < pix.depth {
+                    pix.depth = dist;
+                    pix.id = s.surface.wallRoot;
+                }
+                i = i + 1usize;
+            }
+        }
+        j = j + lanes;
+    }
+}
+fn shadowLane(data: *u8, lane: usize) -> unit {
+    var job: *ShadowBatch = data as *ShadowBatch;
+    var view: read ShadowView = read job -> view;
+    var j: usize = lane;
+    while j < view.size {
+        var i: usize = j * view.size;
+        while i < (j + 1usize) * view.size {
+            view.pixels[i] = make AirPixel {
+                depth: flowMiss,
+                id: ~0usize
+            };
+            i = i + 1usize;
+        }
+        j = j + job -> lanes;
+    }
+    var k: usize = 0usize;
+    while k < job -> groups {
+        shadowDraw(read view, read job -> shapes[job -> walls[k]], lane, job -> lanes);
+        k = k + 1usize;
+    }
+}
+fn shadowTest(p: AirPixel, wall: usize, d: f64) -> f64 {
+    if p.id == wall || p.depth >= d {
+        return 0f64;
+    }
+    return 1f64;
+}
+fn shadowOpen(view: read ShadowView, wall: usize, x: Vec, dir: Vec) -> f64 {
+    if view.size == 0usize {
+        return 1f64;
+    }
+    var u: f64 = lesser64(
+        view.size as f64 - 1f64,
+        greater64(0f64, (inner(view.frame.x, x) - view.left) / view.du - 0.5f64)
+    );
+    var v: f64 = lesser64(
+        view.size as f64 - 1f64,
+        greater64(0f64, (inner(view.frame.z, x) - view.bottom) / view.dv - 0.5f64)
+    );
+    var i: usize = airMin(u as usize, view.size - 2usize);
+    var j: usize = airMin(v as usize, view.size - 2usize);
+    var idx: usize = i + j * view.size;
+    var d: f64 = view.top - inner(view.frame.y, x);
+    u = u - i as f64;
+    v = v - j as f64;
+    var a: f64 = shadowTest(view.pixels[idx], wall, d) * (1f64 - u) + shadowTest(
+        view.pixels[idx + 1usize],
+        wall,
+        d
+    ) * u;
+    idx = idx + view.size;
+    var b: f64 = shadowTest(view.pixels[idx], wall, d) * (1f64 - u) + shadowTest(
+        view.pixels[idx + 1usize],
+        wall,
+        d
+    ) * u;
+    return 1f64 - sq(lesser64(1f64, greater64(0f64, inner(view.frame.y, dir)))) * (
+        a * (1f64 - v) + b * v
+    );
+}
+fn shadowExposure(job: read ShadowBatch, wall: usize, x: Vec, dir: Vec) -> f64 {
+    var primary: f64 = shadowOpen(read job.view, wall, x, dir);
+    if job.blend == 0f64 {
+        return primary;
+    }
+    return primary * job.blend + shadowOpen(read job.other, wall, x, dir) * (1f64 - job.blend);
+}
+fn shadowRing(job: read ShadowBatch, p: read FlowSurface, h: f64, load: mut AirLoad) -> unit {
+    var x: Vec = add(p.shape.base, mul(p.extent, h));
+    var v: Vec = flowSpeed(read p, x, h);
+    var n: Vec = p.shape.axis;
+    var crossFlow: Vec = sub(v, mul(n, inner(v, n)));
+    var moment: Vec = mul(
+        add(p.spin, mul(n, inner(n, p.spin))),
+        0.5f64 * sq(p.radius)
+    );
+    var airMag: f64 = sqrt64(inner(v, v) + inner(p.spin, moment));
+    var q: f64 = -0.25f64 * p.density * p.radius * p.height * flowMach(airMag, job.law.sound);
+    var skin: f64 = q * job.law.skin * fullCircle * airMag;
+    var force: Vec = mul(sub(v, mul(crossFlow, 0.5f64)), skin);
+    load.moment = add(load.moment, mul(moment, skin));
+    var sideSpeed: f64 = mag(crossFlow);
+    if sideSpeed > 0f64 {
+        var ray: Vec = normal(v);
+        var k: f64 = p.radius / sideSpeed;
+        var transverse: Vec = wedge(n, crossFlow);
+        var j: usize = 0usize;
+        while j < 4usize {
+            var u: Rotation = job.samples[j].angle;
+            var a: Vec = add(mul(crossFlow, u.c), mul(transverse, u.s));
+            var b: Vec = sub(mul(crossFlow, u.c), mul(transverse, u.s));
+            var l: f64 = shadowExposure(read job, p.wallRoot, add(x, mul(a, k)), ray);
+            var r: f64 = shadowExposure(read job, p.wallRoot, add(x, mul(b, k)), ray);
+            force = add(
+                force,
+                mul(
+                    add(mul(a, l), mul(b, r)),
+                    q * job.samples[j].weight * sideSpeed
+                )
+            );
+            j = j + 1usize;
+        }
+    }
+    flowPush(mut load, p.anchor, x, force);
+}
+fn shadowSite(
+    job: read ShadowBatch,
+    p: read FlowSurface,
+    load: mut AirLoad,
+    x: Vec,
+    n: Vec,
+    area: f64,
+    h: f64
+) -> unit {
+    var v: Vec = flowSpeed(read p, x, h);
+    var m: f64 = mag(v);
+    if m == 0f64 {
+        return;
+    }
+    var ray: Vec = mul(v, 1f64 / m);
+    var sine: f64 = inner(n, ray);
+    var coeff: Vec = mul(n, -2f64 * sq(greater64(0f64, sine)));
+    if p.fin {
+        coeff = panelForce(n, ray, sine, job.law.skin);
+    }
+    var visible: f64 = shadowExposure(read job, p.wallRoot, x, ray);
+    var q: f64 = 0.5f64 * p.density * sq(m) * area * flowMach(m, job.law.sound);
+    flowPush(mut load, p.anchor, x, mul(coeff, q * visible));
+}
+fn shadowFin(job: read ShadowBatch, p: read FlowSurface, load: mut AirLoad) -> unit {
+    var s: read RoundShape = read p.shape;
+    var area: f64 = mag(wedge(s.u, s.v)) / 16f64;
+    var i: usize = 0usize;
+    while i < 16usize {
+        var u: f64 = ((i % 4usize) as f64 + 0.5f64) * 0.25f64;
+        var v: f64 = ((i / 4usize) as f64 + 0.5f64) * 0.25f64;
+        var x: Vec = add(s.base, add(mul(s.u, u), mul(s.v, (1f64 - u) * v)));
+        shadowSite(read job, read p, mut load, x, s.axis, (1f64 - u) * area, 0f64);
+        i = i + 1usize;
+    }
+}
+fn shadowEnds(job: read ShadowBatch, p: read FlowSurface, load: mut AirLoad) -> unit {
+    var s: read RoundShape = read p.shape;
+    var limit: f64 = mag(wedge(s.axis, p.spin)) * p.radius;
+    var upper: bool = p.top && inner(flowSpeed(read p, s.tip, 1f64), s.axis) > -limit;
+    var lower: bool = p.bottom && inner(flowSpeed(read p, s.base, 0f64), s.axis) < limit;
+    if !upper && !lower && !s.nose {
+        return;
+    }
+    var i: usize = 0usize;
+    while i < 16usize {
+        var a: Rotation = rotation(fullCircle * (i as f64 + 0.5f64) / 16f64);
+        var rim: Vec = add(mul(s.u, a.c), mul(s.v, a.s));
+        var area: f64 = fullCircle * sq(p.radius) / 128f64;
+        var j: usize = 0usize;
+        while j < 4usize {
+            var h: f64 = (j as f64 + 0.5f64) * 0.25f64;
+            var disk: Vec = mul(rim, sqrt64(h));
+            if upper {
+                shadowSite(
+                    read job,
+                    read p,
+                    mut load,
+                    add(s.tip, disk),
+                    s.axis,
+                    area,
+                    1f64
+                );
+            }
+            if lower {
+                shadowSite(
+                    read job,
+                    read p,
+                    mut load,
+                    add(s.base, disk),
+                    mul(s.axis, -1f64),
+                    area,
+                    0f64
+                );
+            }
+            if s.nose {
+                var side: Vec = sub(p.extent, rim);
+                var tangent: Vec = sub(mul(s.v, a.c), mul(s.u, a.s));
+                var n: Vec = wedge(side, tangent);
+                var x: Vec = add(add(s.base, rim), mul(side, h));
+                shadowSite(
+                    read job,
+                    read p,
+                    mut load,
+                    x,
+                    normal(n),
+                    mag(n) * (1f64 - h) * fullCircle / 64f64,
+                    h
+                );
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+}
+fn shadowLoad(data: *u8, lane: usize) -> unit {
+    var job: read ShadowBatch = read(data as *ShadowBatch)[0usize];
+    var k: usize = job.count * lane / job.lanes;
+    var end: usize = job.count * (lane + 1usize) / job.lanes;
+    while k < end {
+        var i: usize = job.ids[k];
+        var p: read FlowSurface = read job.parts[i];
+        var load: AirLoad = airZero();
+        if p.fin {
+            shadowFin(read job, read p, mut load);
+        } else {
+            if !p.shape.nose {
+                shadowRing(read job, read p, (1f64 - edgeGauss) * 0.5f64, mut load);
+                shadowRing(read job, read p, (1f64 + edgeGauss) * 0.5f64, mut load);
+            }
+            shadowEnds(read job, read p, mut load);
+        }
+        load.force = mul(load.force, job.law.surfaceScale);
+        load.moment = mul(load.moment, job.law.surfaceScale);
+        if p.open {
+            flowChute(mut load, read p);
+        }
+        job.loads[i] = load;
+        k = k + 1usize;
+    }
+}
+fn shadowProject(jobs: read Executor, job: mut ShadowBatch) -> unit {
+    shadowExtent(mut job);
+    if job.view.du <= 0f64 || job.view.dv <= 0f64 {
+        job.view.size = 0usize;
+        return;
+    }
+    expect(
+        runBatch(read jobs, job.lanes, &job as *u8, shadowLane) == TASK_OK,
+        "Complete the depth map"
+    );
+}
+fn shadowBody(
+    jobs: read Executor,
+    w: read World,
+    span: MemberRange,
+    vel: Vec,
+    store: mut FlowStore,
+    map: mut ShadowStore,
+    law: FlowModel
+) -> unit {
+    var size: usize = map.size;
+    var pixels: *AirPixel = map.pixels.base;
+    var blank: ShadowView = make ShadowView {
+        frame: identity(),
+        top: -flowMiss,
+        left: flowMiss,
+        bottom: flowMiss,
+        du: 0f64,
+        dv: 0f64,
+        size: size,
+        pixels: pixels
+    };
+    var job: ShadowBatch = make ShadowBatch {
+        view: blank,
+        other: blank,
+        blend: 0f64,
+        ids: &w.members.base[span.begin],
+        walls: map.walls.base,
+        shapes: map.shapes.base,
+        parts: store.surfaces.base,
+        loads: store.loads.base,
+        samples: map.samples.base,
+        count: span.end - span.begin,
+        groups: 0usize,
+        lanes: airMin(airStripes, jobs.pool.runtime -> width),
+        law: law
+    };
+    shadowGroups(mut job, read w);
+    if job.groups > 1usize && inner(vel, vel) > 0f64 && size > 0usize {
+        var d: Vec = normal(vel);
+        var t: f64 = (absolute(d.z) - 0.8f64) / 0.15f64;
+        if t < 1f64 {
+            job.view.frame = shadowFrame(d, vec(0f64, 0f64, 1f64));
+            shadowProject(read jobs, mut job);
+        }
+        if t > 0f64 {
+            if t < 1f64 {
+                job.other = job.view;
+                job.blend = flowFactor(t);
+                blank.pixels = &pixels[size * size];
+            }
+            job.view = blank;
+            job.view.frame = shadowFrame(d, vec(1f64, 0f64, 0f64));
+            shadowProject(read jobs, mut job);
+        }
+    } else {
+        job.view.size = 0usize;
+    }
+    expect(
+        runBatch(read jobs, job.lanes, &job as *u8, shadowLoad) == TASK_OK,
+        "Complete the surface loads"
+    );
+}
+
+fn shadowRun(
+    jobs: read Executor,
+    w: read World,
+    store: mut FlowStore,
+    map: mut ShadowStore,
+    law: FlowModel
+) -> unit {
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        var b: read Body = read w.bodies.base[id];
+        var field: ForceField = forceField(read w, id as i32);
+        field.vel = sub(field.vel, local(read b.pose, law.wind));
+        var range: MemberRange = b.members;
+        while range.begin < range.end {
+            var i: usize = nextMember(read w.members, mut range);
+            store.surfaces.base[i] = flowSurface(
+                read w.parts.base[i],
+                read field,
+                store.angles.base[i]
+            );
+        }
+        if b.members.begin < b.members.end {
+            shadowBody(read jobs, read w, b.members, field.vel, mut store, mut map, law);
+        }
+        id = id + 1usize;
+    }
+}
