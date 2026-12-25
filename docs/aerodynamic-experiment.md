@@ -7,8 +7,9 @@ uses the vehicle assembly code and the Crust task pool. Flight still uses
 vehicles](#one-rule-for-all-vehicles) for the pressure sweep. See the
 [local flow test](#local-flow-test) for rotation, lift and changes in shape.
 See [partial wake coverage](#partial-wake-coverage) for the integration
-rule and [bounds on ray travel](#bounds-on-ray-travel) for the latest
-results and the check of skin friction.
+rule and [bounds on ray travel](#bounds-on-ray-travel) for the search.
+See [wall friction](#separate-exposure-for-wall-friction) for the latest
+results.
 
 ## Test conditions
 
@@ -276,7 +277,8 @@ vehicles, use these test targets.
    the gap by four times the diameter of the obstruction. For a fin, use
    the span in place of the diameter. Set `f` to the smallest ratio, with
    an upper limit of one. Use one for a clear ray.
-6. Multiply the dynamic pressure by the sample area, the wake factor
+6. In the first test, multiply the dynamic pressure by the sample area,
+   the wake factor
    `f² (3 − 2 f)` and the Mach factor below. Apply the force at the
    sample position. Sum the force and the moment about the displaced
    part center. Use eight groups with a fixed summation order. One set of
@@ -744,9 +746,151 @@ the same wake factor to both terms removes much of the skin load on
 one side of the stack. Each additional joint changes the distance
 to the next disk and thus the wake factor.
 
-Keep the two-group search in the experiment. Before flight integration,
-test a separate exposure rule for skin friction. A continuous outer
-wall must retain its tangential load across internal joints. Check
-that torque tends to zero from both directions on the symmetric stack.
-Compare the two 12 m configurations. Also check that a separate
-upstream part can still shield a surface across a real gap.
+## Separate exposure for wall friction
+
+Use the [joint test](#check-of-skin-friction-at-a-joint) as the
+control. Keep the two groups of obstructions. Compare two rules for
+the friction load on a round wall.
+
+1. In the first test, exclude other sections of the same straight,
+   continuous cylinder from the search. Require equal radii and
+   contact at the ends. This removed the torque jump at an aligned
+   joint. Then move the upper half of the two-tank stack by 1e-8 m
+   along the axis. At a transverse velocity of 1e-8 m/s, the torque
+   increased to 908.46 N·m. The contact test put the two halves in
+   separate groups.
+2. In the second test, measure how far each obstruction extends past
+   the local tangent plane. A part that stays on the inner side of
+   this plane cannot reduce the skin load. Use this rule for all
+   round walls, including cones. Keep the pressure rule for the end
+   disks and the two-sided load rule for fins.
+
+### Calculation
+
+For each hit, let `g` be the gap divided by the recovery length. For
+the point **x** on the wall with unit outward normal **n**, let `h`
+be the maximum of `n · (y − x)` over all points **y** on the
+obstruction. Let `r` be the obstruction radius. For a fin, use half
+the span.
+
+Use the [surface calculation](../experiments/aero/surface.crs) to
+find `h`. On a disk with center **c** and radius vectors **u** and
+**v**, the maximum is
+
+```
+n · (c − x) + sqrt((n · u)² + (n · v)²).
+```
+
+Take the larger result for the two end disks. For a cone, use its tip
+in place of the second disk. For a fin, take the largest result for
+the three vertices.
+
+Start both ratios at one. Use the same ray for both loads. Update
+the ratios for each hit.
+
+```
+pressure = min(pressure, g)
+skin     = min(skin, max(g, 1 − h/r))
+```
+
+Apply `f² (3 − 2f)` to each final ratio. Multiply the normal pressure
+and projected area by the pressure factor. Multiply the tangential
+load by the skin factor. Use the obstruction radius as the distance
+for the transition to full shielding. This is a choice for the test
+model. It requires comparison with measured loads.
+
+The skin ratio is always at least the pressure ratio. Use the skin
+ratio to limit ray travel in both the tree search and the patch
+search. A hit that stops pressure can leave some friction. For the
+probes that only locate pressure edges, calculate only the pressure
+factor.
+
+If only the wall of a straight cylinder remains after the end contact
+tests, omit round obstructions entirely inside the infinite cylinder
+with the same axis and radius. To check containment, add the obstruction
+radius to the radial distance of each end center. Both sums must be at
+most the wall radius. Such an obstruction stays inside every wall
+tangent plane. A windward ray cannot enter it, and its height for the
+skin calculation is at most zero. Keep the obstruction if either end
+disk of the source cylinder can receive a load.
+
+### Checks
+
+The [skin tests](../experiments/aero/skin.crs) use both fixed samples
+and patches. Apply the loads to the body. Compare the moments about
+the capsule center because the two assemblies have different centers
+of mass.
+
+- Use 12 m of tank, a 2.3 m capsule and a 1.7 m engine. At 225 m/s
+  along the axis, the total drag was 189,793.12 N. This agrees with
+  the load on one end disk and the friction on 16 m of wall.
+- Divide the tank into two or 96 sections. Use transverse velocities
+  of 0, ±1e-8 and 4 m/s. The force differences stayed below 1e-4 N.
+  The moment differences stayed below 1e-3 N·m. At the three smallest
+  speeds, the sum of the two moment magnitudes was below 1e-4 N·m.
+- Open an axial gap of 1e-8 m in the two-tank stack. Then test a
+  lateral step of 1e-8 m. Both moment magnitudes stayed below
+  1e-3 N·m.
+- Put a port with a radius of 0.58 m behind a tank with a radius of
+  1 m. The distance from the tank to points on the port wall varies
+  from 2.45 to 3 m. The height above the tangent plane is 0.42 m.
+  For an 8 m wake, `1 − h/r = 0.58` exceeds all the gap ratios.
+  Subtract the disk pressure from the measured axial force. The
+  remaining friction was 61.8976% of the clear value. For a 2 m
+  wake the port recovered 100% of the clear load.
+
+Repeat the original 100-part test. At both signs of 1e-8 m/s, axial
+force stayed at 189,971.52 N and torque rounded to 0.000 N·m. At
+0.01 and 0.1 m/s the torques were −0.482 and −5.228 N·m.
+
+### Cost and integration error
+
+Use eight workers, a warm-up and 51 timed evaluations. Each entry is
+the median of three runs of the patch calculation. In one control run
+the small vehicles took 595 to 701 µs. The other two control runs
+gave medians between 328 and 404 µs.
+
+| Vehicle | Before, µs | After, µs | After, 95th percentile, µs |
+|---|---:|---:|---:|
+| 12 mixed | 404 | 392 | 418 |
+| 15 without spin | 335 | 244 | 248 |
+| 15 with spin | 329 | 241 | 253 |
+| 100 thin | 3,486 | 1,222 | 1,230 |
+| 130 transverse | 5,544 | 5,882 | 5,975 |
+
+The transverse stack has exposed end disks. These parts still require
+the full list of obstructions. Each hit on a wall can now require a
+height calculation. On the thin stack the containment test removes
+most of this work before the patch search.
+
+Compare the patch calculation with 65,536 samples per surface using
+the same load rule. Use the same two [direction sets](#partial-wake-coverage)
+as before. The table gives maximum errors.
+
+| Vehicle | Directions | Sum of part force errors | Equivalent lever arm |
+|---|---:|---:|---:|
+| 12 mixed | 61 | 0.0697% | 4.688 mm |
+| 15 with spin | 61 | 0.0080% | 1.672 mm |
+| 12 mixed | 181 | 0.0756% | 4.596 mm |
+| 15 with spin | 181 | 0.0101% | 2.179 mm |
+
+The pressure comparison with the span solution gave a maximum part
+force error of 0.0056% and a lever arm error of 0.468 mm. Omitting
+contained obstructions can change which patches require subdivision.
+
+In a separate run of the 13 directions, the patch medians ranged
+from 1.357 to 1.675 ms on the thin stack and from 4.390 to 7.034 ms
+on the transverse stack. At 180 degrees on the thin stack, the patch
+median was 1.671 ms. Fixed sampling took 25.126 ms. The fixed method
+repeats the containment test for each ray that reaches a leaf. The
+patch method can remove that leaf once per part and task group.
+
+### Decision
+
+Keep the separate wall exposure rule in the CPU experiment. It passed
+the joint and gap checks. The integration comparisons use the same
+geometry and load law in both calculations. They measure numerical
+error. To check flight stability, let the loads change the attitude
+over many steps. Compare the damping and angular motion at different
+time steps and with different divisions of the same wall. Keep the
+mass, center of mass and inertia the same in that comparison.

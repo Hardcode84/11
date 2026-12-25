@@ -185,9 +185,16 @@ fn flowCrosses(bounds: read FlowBox, sitePoint: Vec, inv: Vec, limit: f64) -> bo
     var far: f64 = lesser64(high.x, lesser64(high.y, high.z));
     return far >= 0f64 && near <= far && near <= limit;
 }
-fn flowExposure(job: read FlowJob, index: usize, sitePoint: Vec, ray: Vec) -> f64 {
+fn flowExposure(
+    job: read FlowJob,
+    index: usize,
+    sitePoint: Vec,
+    ray: Vec,
+    n: Vec,
+    wall: bool
+) -> FlowWake {
     if job.candidates != null(*usize) {
-        return localExposure(read job, sitePoint, ray);
+        return localExposure(read job, sitePoint, ray, n, wall);
     }
     var inv: Vec = vec(
         flowInverse(ray.x),
@@ -196,28 +203,38 @@ fn flowExposure(job: read FlowJob, index: usize, sitePoint: Vec, ray: Vec) -> f6
     );
     var node: usize = job.roots[index];
     var end: usize = job.boxes[node].end;
-    var f: f64 = 1f64;
+    var wake: FlowWake = flowClear();
     while node < end {
         var bounds: read FlowBox = read job.boxes[node];
         if bounds.source == index || !flowCrosses(
             read bounds,
             sitePoint,
             inv,
-            bounds.reach * f
+            bounds.reach * wake.skin
         ) {
             node = bounds.end;
         } else {
-            if bounds.source < job.count {
-                var gap: f64 = flowHit(read job.surfaces[bounds.source], sitePoint, ray);
-                if gap <= flowContactGap {
-                    return 0f64;
+            if bounds.source < job.count && !flowInsideWall(
+                read job.surfaces[index],
+                read job.surfaces[bounds.source]
+            ) {
+                flowAttenuate(
+                    mut wake,
+                    read job.surfaces[bounds.source],
+                    sitePoint,
+                    ray,
+                    bounds.reach,
+                    n,
+                    wall
+                );
+                if wake.skin == 0f64 {
+                    break;
                 }
-                f = lesser64(f, gap / bounds.reach);
             }
             node = node + 1usize;
         }
     }
-    return f * f * (3f64 - 2f64 * f);
+    return wake;
 }
 fn flowSample(
     job: read FlowJob,
@@ -241,20 +258,34 @@ fn flowSample(
     if !p.fin && sine <= 0f64 && !wall {
         return 1f64;
     }
-    var factor: f64 = flowExposure(read job, index, sitePoint, ray);
-    if factor == 0f64 || area == 0f64 {
+    var wake: FlowWake = flowExposure(
+        read job,
+        index,
+        sitePoint,
+        ray,
+        n,
+        wall && area > 0f64 && job.law.skin > 0f64
+    );
+    var factor: f64 = flowFactor(wake.pressure);
+    if wake.skin == 0f64 || area == 0f64 {
         return factor;
     }
-    var pressure: f64 = 0.5f64 * p.density * v2 * area * factor;
+    var pressure: f64 = 0.5f64 * p.density * v2 * area;
     var coeff: Vec = zero();
     if p.fin {
-        coeff = panelForce(n, ray, sine, job.law.skin);
+        coeff = mul(panelForce(n, ray, sine, job.law.skin), factor);
     } else {
         if sine > 0f64 {
-            coeff = mul(n, -2f64 * sq(sine));
+            coeff = mul(n, -2f64 * sq(sine) * factor);
         }
         if wall {
-            coeff = sub(coeff, mul(sub(ray, mul(n, sine)), job.law.skin));
+            coeff = sub(
+                coeff,
+                mul(
+                    sub(ray, mul(n, sine)),
+                    job.law.skin * flowFactor(wake.skin)
+                )
+            );
         }
     }
     var f: Vec = mul(coeff, pressure * flowMach(airspeed, job.law.sound));

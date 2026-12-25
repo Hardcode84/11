@@ -1,0 +1,97 @@
+fn skinGap(jobs: read Executor, w: mut World, store: mut FlowStore) -> unit {
+    var law: FlowModel = flowModel();
+    flowState(mut w, vec(0f64, -100f64, 0f64), zero());
+    var port: Part = tableValue!(Part)(read w.parts, 7usize);
+    var q: f64 = 5000f64 * forceField(read w, 0i32).rho * flowMach(100f64, law.sound);
+    var fullDrag: f64 = q * law.skin * fullCircle * port.width * 2f64 * port.half;
+    var i: usize = 0usize;
+    while i < 2usize {
+        var ratio: f64 = 0.58f64;
+        if i == 1usize {
+            law.recoveryLengths = 1f64;
+            ratio = 1f64;
+        }
+        flowRun(read jobs, read w, mut store, law, true);
+        flowVerify(read jobs, read w, read store, law);
+        var load: AirLoad = flowValue(read store, 7usize);
+        var drag: f64 = load.force.y - 2f64 * q * load.area;
+        var expected: f64 = sq(ratio) * (3f64 - 2f64 * ratio);
+        report("Port skin fraction", (drag / fullDrag) as f32, 6i32);
+        expect(
+            absolute(drag / fullDrag - expected) < 1e-8f64,
+            "Shield the port wall across a gap and recover skin friction beyond the wake"
+        );
+        i = i + 1usize;
+    }
+}
+fn skinLoad(jobs: read Executor, w: mut World, store: mut FlowStore, side: f64) -> AirLoad {
+    var law: FlowModel = flowModel();
+    flowState(mut w, vec(side, -225f64, 0f64), zero());
+    flowRun(read jobs, read w, mut store, law, true);
+    flowVerify(read jobs, read w, read store, law);
+    flowApply(mut w, read store);
+    var b: Body = tableValue!(Body)(read w.bodies, 0usize);
+    var origin: Vec = atRead!(Part)(read w.parts, 0usize).pos;
+    var out: AirLoad = airZero();
+    out.force = b.force;
+    out.moment = add(b.torque, wedge(sub(b.center, origin), b.force));
+    return out;
+}
+fn skinJoints(jobs: read Executor, patches: bool) -> unit {
+    var short: Game = airCraft(read jobs, 2i32, 0i32, false);
+    var thin: Game = airCraft(read jobs, 96i32, 0i32, true);
+    var a: FlowStore = flowControl(short.w.n as usize, patches);
+    var b: FlowStore = flowControl(thin.w.n as usize, patches);
+    var straight: AirLoad = skinLoad(read jobs, mut short.w, mut a, 0f64);
+    var law: FlowModel = flowModel();
+    var q: f64 = 0.5f64 * forceField(read short.w, 0i32).rho * sq(225f64) * flowMach(
+        225f64,
+        law.sound
+    );
+    var drag: f64 = q * fullCircle * (1f64 + law.skin * 16f64);
+    report("Joint drag N", straight.force.y as f32, 2i32);
+    expect(
+        absolute(straight.force.y / drag - 1f64) < 1e-9f64,
+        "Retain skin friction over the full 16 metre stack"
+    );
+    var i: usize = 0usize;
+    while i < 4usize {
+        var side: f64 = 0f64;
+        if i == 1usize {
+            side = 1e-8f64;
+        } else if i == 2usize {
+            side = -1e-8f64;
+        } else if i == 3usize {
+            side = 4f64;
+        }
+        var x: AirLoad = skinLoad(read jobs, mut short.w, mut a, side);
+        var y: AirLoad = skinLoad(read jobs, mut thin.w, mut b, side);
+        var diff: f64 = mag(sub(x.moment, y.moment));
+        report("Joint moment difference Nm", diff as f32, 6i32);
+        if i < 3usize {
+            expect(
+                mag(sub(y.force, straight.force)) < 1e-5f64 && mag(x.moment) + mag(y.moment) < 1e-4f64,
+                "Keep drag continuous and torque near zero on both sides of axial flow"
+            );
+        }
+        expect(
+            mag(sub(x.force, y.force)) < 1e-4f64 && diff < 1e-3f64,
+            "Keep the force and moment about the capsule when two tanks become 96 sections"
+        );
+        i = i + 1usize;
+    }
+    atMut!(Part)(mut short.w.parts, 0usize).flex.shift = vec(0f64, 1e-8f64, 0f64);
+    atMut!(Part)(mut short.w.parts, 1usize).flex.shift = vec(0f64, 1e-8f64, 0f64);
+    var gap: AirLoad = skinLoad(read jobs, mut short.w, mut a, 1e-8f64);
+    expect(
+        mag(gap.moment) < 1e-4f64 && mag(sub(gap.force, straight.force)) < 1e-5f64,
+        "Keep the wall load across a small axial gap"
+    );
+    atMut!(Part)(mut short.w.parts, 0usize).flex.shift = vec(1e-8f64, 0f64, 0f64);
+    atMut!(Part)(mut short.w.parts, 1usize).flex.shift = vec(1e-8f64, 0f64, 0f64);
+    var offset: AirLoad = skinLoad(read jobs, mut short.w, mut a, 0f64);
+    expect(
+        mag(offset.moment) < 1e-3f64 && mag(sub(offset.force, straight.force)) < 1e-5f64,
+        "Keep the wall load across a small lateral step"
+    );
+}
