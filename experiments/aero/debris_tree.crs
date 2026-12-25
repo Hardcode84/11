@@ -1,0 +1,213 @@
+record DebrisTree {
+    nodes: *SupportBox;
+    first: *usize;
+    deferred: *usize;
+    entries: *SweepBound;
+    pairs: *DebrisPair;
+    count: usize;
+    visits: usize;
+}
+opaque;
+fn spatialOrder(a: *u8, b: *u8) -> i32 {
+    var x: read SweepBound = read(a as *SweepBound)[0usize];
+    var y: read SweepBound = read(b as *SweepBound)[0usize];
+    if x.lower < y.lower || (x.lower == y.lower && x.path.part < y.path.part) {
+        return -1i32;
+    }
+    if x.path.part == y.path.part {
+        return 0i32;
+    }
+    return 1i32;
+}
+fn debrisTree(tree: read DebrisTree, node: usize, low: usize, high: usize) -> unit {
+    var c: Vec = tree.entries[low].position;
+    var bounds: SupportBox = make SupportBox {
+        low: c,
+        high: c,
+        owner: tree.entries[low].path.body as i32
+    };
+    var i: usize = low;
+    while i < high {
+        var entry: read SweepBound = read tree.entries[i];
+        var r: f64 = entry.extent;
+        var pos: Vec = entry.position;
+        bounds.low = vec(
+            lesser64(bounds.low.x, pos.x - r),
+            lesser64(bounds.low.y, pos.y - r),
+            lesser64(bounds.low.z, pos.z - r)
+        );
+        bounds.high = vec(
+            greater64(bounds.high.x, pos.x + r),
+            greater64(bounds.high.y, pos.y + r),
+            greater64(bounds.high.z, pos.z + r)
+        );
+        if entry.path.body as i32 != bounds.owner {
+            bounds.owner = -1i32;
+        }
+        i = i + 1usize;
+    }
+    tree.nodes[node] = bounds;
+    if high - low <= 1usize {
+        return;
+    }
+    var axis: Vec = debrisAxis(sub(bounds.high, bounds.low));
+    i = low;
+    while i < high {
+        tree.entries[i].lower = inner(tree.entries[i].position, axis);
+        i = i + 1usize;
+    }
+    sortRows(&tree.entries[low] as *u8, high - low, sizeof(SweepBound), spatialOrder);
+    var mid: usize = (low + high) / 2usize;
+    debrisTree(read tree, node * 2usize, low, mid);
+    debrisTree(read tree, node * 2usize + 1usize, mid, high);
+}
+record DebrisQuery {
+    part: usize;
+    end: usize;
+    budget: usize;
+}
+fn queuedDebris(tree: read DebrisTree, i: usize, j: usize) -> bool {
+    if j > i {
+        return false;
+    }
+    var k: usize = tree.first[j];
+    while k < tree.first[j + 1usize] {
+        if tree.pairs[k].b == i {
+            return true;
+        }
+        k = k + 1usize;
+    }
+    return false;
+}
+fn debrisLeaf(w: read World, tree: mut DebrisTree, q: DebrisQuery, j: usize) -> unit {
+    if !distinctDebris(read w, tree.entries[q.part].path, tree.entries[j].path) || queuedDebris(
+        read tree,
+        q.part,
+        j
+    ) {
+        return;
+    }
+    if tree.count == q.end {
+        tree.deferred[q.part] = 1usize;
+        return;
+    }
+    tree.pairs[tree.count] = make DebrisPair {
+        a: q.part,
+        b: j
+    };
+    tree.count = tree.count + 1usize;
+}
+fn debrisNeighbors(
+    w: read World,
+    tree: mut DebrisTree,
+    q: DebrisQuery,
+    node: usize,
+    lo: usize,
+    hi: usize
+) -> unit {
+    if tree.deferred[q.part] != 0usize {
+        return;
+    }
+    if tree.visits == q.budget {
+        tree.deferred[q.part] = 1usize;
+        return;
+    }
+    var a: read SweepBound = read tree.entries[q.part];
+    var bounds: SupportBox = tree.nodes[node];
+    tree.visits = tree.visits + 1usize;
+    if bounds.owner == a.path.body as i32 || missesSupport(bounds, a.position, a.extent) {
+        return;
+    }
+    if hi - lo == 1usize {
+        debrisLeaf(read w, mut tree, q, lo);
+        return;
+    }
+    var mid: usize = (lo + hi) / 2usize;
+    if q.part >= mid {
+        debrisNeighbors(read w, mut tree, q, node * 2usize + 1usize, mid, hi);
+    }
+    debrisNeighbors(read w, mut tree, q, node * 2usize, lo, mid);
+    if q.part < mid {
+        debrisNeighbors(read w, mut tree, q, node * 2usize + 1usize, mid, hi);
+    }
+}
+fn limitDebris(
+    w: read World,
+    list: read SweepList,
+    plan: mut TickPlan,
+    deferred: *usize,
+    travel: f64
+) -> usize {
+    var limited: usize = 0usize;
+    var i: usize = 0usize;
+    while i < list.count {
+        var a: read SweepBound = read list.entries[i];
+        var span: mut VesselStep = mut plan.spans.base[a.path.body];
+        if deferred[i] != 0usize && span.motionScale == 1f64 {
+            var body: read Body = read w.bodies.base[a.path.body];
+            var distance: f64 = motionRange(read body, plan.duration) + plan.duration * a.path.turn * body.hullRadius;
+            if !body.grounded && distance > travel {
+                span.motionScale = travel / distance;
+                limited = limited + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < list.count {
+        var path: mut ShapeMotion = mut list.entries[i].path;
+        path.motionScale = plan.spans.base[path.body].motionScale;
+        i = i + 1usize;
+    }
+    return limited;
+}
+const debrisVisits: usize = 64usize;
+fn denseDebris(
+    w: read World,
+    list: read SweepList,
+    plan: mut TickPlan,
+    queue: mut DebrisQueue
+) -> unit {
+    var index: SupportIndex = workViews(read w).support;
+    var tree: DebrisTree = make DebrisTree {
+        nodes: index.nodes.base,
+        first: index.first.base,
+        deferred: index.next.base,
+        entries: list.entries,
+        pairs: queue.pairs.base,
+        count: 0usize,
+        visits: 0usize
+    };
+    var travel: f64 = overlapLimit(read w.parts.base[0usize]);
+    var i: usize = 0usize;
+    while i < list.count {
+        var entry: mut SweepBound = mut list.entries[i];
+        var part: read Part = read w.parts.base[entry.path.part];
+        entry.extent = entry.extent + hullExtent(read part);
+        travel = lesser64(travel, overlapLimit(read part));
+        tree.deferred[i] = 0usize;
+        i = i + 1usize;
+    }
+    debrisTree(read tree, 1usize, 0usize, list.count);
+    i = 0usize;
+    while i < list.count {
+        tree.first[i] = tree.count;
+        var q: DebrisQuery = make DebrisQuery {
+            part: i,
+            end: tree.count + debrisSlots,
+            budget: tree.visits + debrisVisits
+        };
+        debrisNeighbors(read w, mut tree, q, 1usize, 0usize, list.count);
+        i = i + 1usize;
+    }
+    queue.stats.limited = limitDebris(
+        read w,
+        read list,
+        mut plan,
+        tree.deferred,
+        0.5f64 * travel
+    );
+    queue.stats.dense = true;
+    queue.stats.visits = queue.stats.visits + tree.visits;
+    queue.stats.tested = tree.count;
+}

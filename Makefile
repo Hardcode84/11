@@ -255,7 +255,7 @@ build/vehicle-bench: build/apsides benchmarks/vehicle.crs benchmarks/stack.crs b
 bench-vehicle: build/vehicle-bench
 	./build/vehicle-bench --single-worker --test
 
-AERO_HOST := experiments/aero/loose.crs experiments/aero/debris_host.crs experiments/aero/flight_host.crs experiments/aero/host.crs experiments/aero/sweep.crs experiments/aero/flow.crs experiments/aero/coverage.crs experiments/aero/shadow.crs experiments/aero/reduction.crs experiments/aero/adaptive.crs experiments/aero/sections.crs experiments/aero/facets.crs experiments/aero/catalog.crs experiments/aero/shells.crs experiments/aero/instances.crs experiments/aero/span_index.crs experiments/aero/depth.crs
+AERO_HOST := experiments/aero/debris_tree.crs experiments/aero/loose.crs experiments/aero/debris_host.crs experiments/aero/flight_host.crs experiments/aero/host.crs experiments/aero/sweep.crs experiments/aero/flow.crs experiments/aero/coverage.crs experiments/aero/shadow.crs experiments/aero/reduction.crs experiments/aero/adaptive.crs experiments/aero/sections.crs experiments/aero/facets.crs experiments/aero/catalog.crs experiments/aero/shells.crs experiments/aero/instances.crs experiments/aero/span_index.crs experiments/aero/depth.crs
 AERO := benchmarks/stack.crs $(filter-out $(AERO_HOST),$(wildcard experiments/aero/*.crs))
 AERO_SIMD := experiments/aero/layout.crs $(wildcard experiments/aero/simd/*.crs)
 build/aero-simd.o: $(AERO_SIMD) $(wildcard tools/simd/*.crs crust/lib/simd/*.crs crust/stages/llvm/simd/*.crs) $(LLVM_INPUTS) crust/build/crust Makefile

@@ -1,4 +1,4 @@
-fn fragmentSplit(jobs: read Executor, count: i32, side: usize) -> Game {
+fn fragmentStack(jobs: read Executor, count: i32, side: usize) -> Game {
     var game: Game = benchmarkStack(read jobs, count, tank);
     enterPad(read jobs, mut game);
     if side != 0usize {
@@ -6,6 +6,10 @@ fn fragmentSplit(jobs: read Executor, count: i32, side: usize) -> Game {
     }
     game.w.phase = flying;
     flowState(mut game.w, vec(20f64, 130f64, -50f64), vec(0.1f64, 0.2f64, 0.3f64));
+    return move game;
+}
+fn fragmentSplit(jobs: read Executor, count: i32, side: usize) -> Game {
+    var game: Game = fragmentStack(read jobs, count, side);
     splitAll(mut game.w);
     return move game;
 }
@@ -51,10 +55,15 @@ fn fragmentCost(jobs: read Executor, count: i32, side: usize, steps: usize) -> u
             game.w.collision.count > 0u64 && windPasses(read game.w) - passes <= 2usize * count as usize,
             "Use at most two passes per free fragment during a tick"
         );
-        fragmentBacklog(read jobs, mut game, 60usize);
+        expect(
+            fragmentBacklog(read jobs, mut game, 60usize) == 0usize,
+            "Allow full motion throughout the free release"
+        );
     }
 }
-fn fragmentBacklog(jobs: read Executor, game: mut Game, steps: usize) -> unit {
+fn fragmentBacklog(jobs: read Executor, game: mut Game, steps: usize) -> usize {
+    var limited: usize = 0usize;
+    var totalLimited: usize = 0usize;
     var samples: Table!(f32) = sizedTable!(f32)(steps);
     var backlog: f32 = 0f32;
     var peak: f32 = 0f32;
@@ -64,6 +73,11 @@ fn fragmentBacklog(jobs: read Executor, game: mut Game, steps: usize) -> unit {
         var before: u64 = clockUs();
         windTick(read jobs, mut game);
         var duration: f32 = (clockUs() - before) as f32;
+        var stats: DebrisStats = checkDebrisBudget(read game.w);
+        if stats.limited > 0usize {
+            limited = limited + 1usize;
+            totalLimited = totalLimited + stats.limited;
+        }
         putValue!(f32)(mut samples, i, duration);
         backlog = max(0f32, backlog + duration - 1000000f32 / tickRate as f32);
         peak = max(peak, backlog);
@@ -74,13 +88,16 @@ fn fragmentBacklog(jobs: read Executor, game: mut Game, steps: usize) -> unit {
     report("Peak backlog us", peak, 0i32);
     report("Final backlog us", backlog, 0i32);
     report("Additional projections", (windPasses(read game.w) - passes) as f32, 0i32);
+    report("Ticks with limited motion", limited as f32, 0i32);
+    report("Total body steps with limited motion", totalLimited as f32, 0i32);
+    return limited;
 }
 fn fragmentContacts(jobs: read Executor) -> unit {
     var game: Game = fragmentSplit(read jobs, 100i32, flightSide);
     var i: usize = 0usize;
     while i < game.w.nb as usize {
         var b: mut Body = atMut!(Body)(mut game.w.bodies, i);
-        b.pos = vec(i as f64 * 12f64, worldRadius() + 1000f64, 0f64);
+        b.pos = vec(i as f64 * 12f64, worldRadius() + 10000f64, 0f64);
         b.vel = zero();
         b.spin = zero();
         if i >= 2usize && i < 8usize {
@@ -99,7 +116,7 @@ fn fragmentContacts(jobs: read Executor) -> unit {
     var start: f64 = game.w.elapsed;
     windTick(read jobs, mut game);
     expect(
-        game.w.collision.count == 2u64 && game.w.collision.time > start && game.w.collision.time < game.w.elapsed,
+        debrisStats(read game.w).tested > 0usize && game.w.collision.count == 2u64 && game.w.collision.time > start && game.w.collision.time < game.w.elapsed,
         "Resolve two fast crossings and ignore a separating pair"
     );
     expect(
@@ -109,6 +126,7 @@ fn fragmentContacts(jobs: read Executor) -> unit {
 }
 fn fragmentTrials(jobs: read Executor) -> unit {
     fragmentContacts(read jobs);
+    crowdTrials(read jobs);
     looseAccuracy(read jobs);
     fragmentCost(read jobs, 100i32, 0usize, 20usize);
     fragmentCost(read jobs, 100i32, flightSide, 20usize);

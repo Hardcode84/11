@@ -1,0 +1,218 @@
+fn mixedFragments(jobs: read Executor, n: i32) -> Game {
+    var game: Game = fragmentStack(read jobs, n, flightSide);
+    var i: usize = 1usize;
+    while i < n as usize - 2usize {
+        atMut!(Part)(mut game.w.parts, i).fail = true;
+        i = i + 1usize;
+    }
+    release(mut game.w, false);
+    expect(game.w.nb == n - 2i32, "Keep the lower stage attached");
+    return move game;
+}
+fn packedCloud(jobs: read Executor, n: i32) -> Game {
+    var game: Game = fragmentSplit(read jobs, n, flightSide);
+    var i: usize = 0usize;
+    while i < n as usize {
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, i);
+        b.pos = vec(0f64, worldRadius() + 1000f64 + 0.00005f64 * i as f64, 0f64);
+        b.vel = vec(0f64, 1f64 - 0.001f64 * i as f64, 0f64);
+        b.spin = zero();
+        i = i + 1usize;
+    }
+    return move game;
+}
+fn checkDebrisBudget(w: read World) -> DebrisStats {
+    var stats: DebrisStats = debrisStats(read w);
+    expect(
+        stats.tested <= debrisCapacity(w.n as usize) && stats.visits <= (
+            debrisSweepVisits + debrisVisits
+        ) * w.n as usize,
+        "Bound the contact queue and search work"
+    );
+    return stats;
+}
+fn crowdMeasure(jobs: read Executor, game: mut Game) -> unit {
+    var passes: usize = windPasses(read game.w);
+    var start: u64 = clockUs();
+    windTick(read jobs, mut game);
+    report("First tick us", (clockUs() - start) as f32, 0i32);
+    report("Bodies", game.w.nb as f32, 0i32);
+    report("Impacts", game.w.collision.count as f32, 0i32);
+    report("Projections", (windPasses(read game.w) - passes) as f32, 0i32);
+    var stats: DebrisStats = checkDebrisBudget(read game.w);
+    report("Visits", stats.visits as f32, 0i32);
+    report("Tests", stats.tested as f32, 0i32);
+    report("Limited", stats.limited as f32, 0i32);
+}
+fn crowdTrials(jobs: read Executor) -> unit {
+    airPrint(caption("Debris contact tests"));
+    crowdImpact(read jobs);
+    crowdSleep(read jobs);
+    crowdPlane(read jobs);
+    crowdOrder(read jobs);
+    crowdedRelease(read jobs, 256i32);
+    crowdedRelease(read jobs, 1000i32);
+    mixedRelease(read jobs, 100i32);
+    mixedRelease(read jobs, 1000i32);
+}
+fn crowdedRelease(jobs: read Executor, n: i32) -> unit {
+    airPrint(caption("Overlapping parts"));
+    var cloud: Game = packedCloud(read jobs, n);
+    var initial: Vec = atRead!(Body)(read cloud.w.bodies, 0usize).pos;
+    crowdMeasure(read jobs, mut cloud);
+    var stats: DebrisStats = debrisStats(read cloud.w);
+    expect(
+        stats.dense && stats.limited > 0usize && stats.tested > 0usize,
+        "Limit motion in an overloaded contact queue"
+    );
+    expect(
+        cloud.w.collision.count > 0u64 && cloud.w.collision.count <= n as u64 / 2u64,
+        "Process disjoint contacts in a packed cloud"
+    );
+    var i: usize = 0usize;
+    while i < n as usize {
+        var b: read Body = atRead!(Body)(read cloud.w.bodies, i);
+        var origin: Vec = add(initial, vec(0f64, 0.00005f64 * i as f64, 0f64));
+        expect(
+            mag(sub(b.pos, origin)) <= 0.005001f64,
+            "Limit packed travel to half the overlap allowance"
+        );
+        i = i + 1usize;
+    }
+    if n == 1000i32 {
+        fragmentBacklog(read jobs, mut cloud, 60usize);
+    }
+}
+fn mixedRelease(jobs: read Executor, n: i32) -> unit {
+    airPrint(caption("Three attached parts"));
+    var game: Game = mixedFragments(read jobs, n);
+    crowdMeasure(read jobs, mut game);
+    var stats: DebrisStats = debrisStats(read game.w);
+    expect(
+        !stats.dense && stats.tested > 0usize && game.w.nb == n - 2i32 && game.w.collision.count > 0u64,
+        "Keep the surviving stage in the free flight sweep"
+    );
+    if n == 1000i32 {
+        expect(
+            fragmentBacklog(read jobs, mut game, 60usize) == 0usize,
+            "Allow full motion throughout the mixed release"
+        );
+    }
+}
+fn spreadCloud(w: mut World) -> unit {
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        var b: mut Body = atMut!(Body)(mut w.bodies, i);
+        b.pos = vec(i as f64 * 12f64, worldRadius() + 10000f64, 0f64);
+        b.vel = zero();
+        b.spin = zero();
+        i = i + 1usize;
+    }
+}
+fn crowdImpact(jobs: read Executor) -> unit {
+    airPrint(caption("Impact on attached parts"));
+    var game: Game = mixedFragments(read jobs, 100i32);
+    spreadCloud(mut game.w);
+    var w: read World = read game.w;
+    var stage: read Body = atRead!(Body)(read w.bodies, 97usize);
+    var target: Vec = partTravel(read stage, atRead!(Part)(read w.parts, 99usize));
+    drop w;
+    var podBody: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    podBody.pos = add(target, vec(5f64, 0f64, 0f64));
+    podBody.vel.x = -500f64;
+    drop podBody;
+    crowdMeasure(read jobs, mut game);
+    expect(
+        debrisStats(read game.w).tested > 0usize && game.w.nb == 100i32 && game.w.collision.count == 1u64,
+        "Break the surviving stage with one impact"
+    );
+    var time: f64 = game.w.collision.time;
+    expect(
+        time > 0f64 && time < game.w.elapsed && absolute(game.w.failureTime - time) < 1e-10f64,
+        "Split at the contact time"
+    );
+    var total: u64 = game.w.history.total;
+    var breaks: usize = 0usize;
+    while total > oldestEntry(read game.w.history) {
+        total = total - 1u64;
+        var item: LogEntry = game.w.history.entries[(total % logCapacity) as usize];
+        if item.kind == evBroken {
+            expect(
+                absolute(item.time - time) < 1e-10f64,
+                "Log each broken mount at its impact time"
+            );
+            breaks = breaks + 1usize;
+        }
+    }
+    expect(breaks == 2usize, "Log both broken mounts");
+}
+fn crowdPlane(jobs: read Executor) -> unit {
+    airPrint(caption("Separated grid"));
+    var game: Game = fragmentSplit(read jobs, 1600i32, flightSide);
+    var i: usize = 0usize;
+    while i < 1600usize {
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, i);
+        b.pos = vec(
+            (i % 40usize) as f64 * 10f64,
+            worldRadius() + 10000f64,
+            (i / 40usize) as f64 * 10f64
+        );
+        b.vel = vec(0f64, 10f64, 0f64);
+        b.spin = zero();
+        i = i + 1usize;
+    }
+    crowdMeasure(read jobs, mut game);
+    var stats: DebrisStats = debrisStats(read game.w);
+    expect(
+        stats.dense && stats.limited == 0usize && stats.tested == 0usize,
+        "Preserve free motion across a grid of separated parts"
+    );
+}
+fn crowdSleep(jobs: read Executor) -> unit {
+    airPrint(caption("Wake on contact"));
+    var game: Game = fragmentSplit(read jobs, 100i32, flightSide);
+    spreadCloud(mut game.w);
+    var podHalf: f64 = atRead!(Part)(read game.w.parts, 0usize).half;
+    atMut!(Body)(mut game.w.bodies, 0usize).pos = vec(0f64, worldRadius() + podHalf, 0f64);
+    windSteps(read jobs, mut game, 60usize);
+    expect(atRead!(Body)(read game.w.bodies, 0usize).grounded, "Rest on the pad");
+    var other: mut Body = atMut!(Body)(mut game.w.bodies, 1usize);
+    other.pos = vec(0f64, worldRadius() + 2f64 * podHalf + 0.25f64, 0f64);
+    other.vel = vec(0f64, -16f64, 0f64);
+    drop other;
+    crowdMeasure(read jobs, mut game);
+    expect(
+        debrisStats(read game.w).tested == 1usize && game.w.collision.count == 1u64 && !atRead!(
+            Body
+        )(read game.w.bodies, 0usize).grounded,
+        "Wake the resting capsule on contact"
+    );
+    expect(
+        absolute(game.w.elapsed - 61f64 / tickRate as f64) < 1e-10f64,
+        "Advance the resting craft clock exactly once"
+    );
+}
+fn crowdOrder(jobs: read Executor) -> unit {
+    airPrint(caption("Fast crossing near packed parts"));
+    var game: Game = packedCloud(read jobs, 100i32);
+    var i: usize = 2usize;
+    while i < 5usize {
+        var p: mut Body = atMut!(Body)(mut game.w.bodies, i);
+        p.pos = vec(0f64, worldRadius() + 10000f64 + (i as f64 - 3f64) * 0.6f64, 0f64);
+        p.vel = zero();
+        i = i + 1usize;
+    }
+    atMut!(Body)(mut game.w.bodies, 2usize).vel.y = 65f64;
+    atMut!(Body)(mut game.w.bodies, 4usize).vel.y = -110f64;
+    crowdMeasure(read jobs, mut game);
+    var hit: Strike = checkContactOrder(read game.w);
+
+    expect(
+        debrisStats(read game.w).dense && hit.first == 3usize && hit.second == 4usize && hit.time > 0f64 && hit.time < game.w.elapsed,
+        "Resolve the earlier fast crossing outside a packed group"
+    );
+    expect(
+        atRead!(Body)(read game.w.bodies, 2usize).vel.y > 0f64,
+        "Exclude the later contact with the same body"
+    );
+}
