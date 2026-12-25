@@ -20,8 +20,10 @@ the body and parent of each released part.
    in a vacuum. Repeat the calculation when the solver requests new
    loads after a separation or a contact.
 2. Use the velocity of the center of mass in body coordinates for the
-   projection direction. Project each body separately. Keep the world
-   part index for each surface. Exclude the open canopy mesh.
+   projection direction. Project each body separately. Use the world
+   part index for each surface of an assembly. Exclude the open canopy
+   mesh. Use the [separate part test](aerodynamic-debris.md) for
+   the impulse limit and the smaller images after separation.
 3. At the center of each visible span, calculate the velocity of the
    surface. Include body rotation, the linear velocity of the flexible
    mount and its angular velocity about the displaced part center.
@@ -94,8 +96,43 @@ fins. Apply rotation and flex. Test 37 directions and five speeds
 from 250 to 1,250 m/s. The mesh predicted breakup in 120 of 185 states.
 The 304² and 1,024² budgets gave the same failed mounts in all states.
 Relative to the game, 39 survival results and 112 sets of failed
-mounts changed. These differences require a decision about game
-balance before a change to the flight model.
+mounts changed. Each change in survival was an additional breakup.
+Both grids gave the same overload component for every failed mount.
+
+| Speed at 1 km, m/s | Dynamic pressure, kPa | Additional breakups out of 37 |
+| ---: | ---: | ---: |
+| 250 | 32.15 | 0 |
+| 500 | 128.61 | 17 |
+| 750 | 289.37 | 8 |
+| 1,000 | 514.44 | 8 |
+| 1,250 | 803.82 | 6 |
+
+For each additional breakup, count the first failed mount in the
+structural check. This check visits the parts in reverse index order.
+Several mounts can fail at the same instant. Bending at tank 3
+accounted for 21 cases. Shear at side tank 5 accounted for 13.
+Cone 6 had four shear overloads and one axial overload. The game
+assigns a fixed drag area to a tank. The mesh uses the visible
+surface and applies the load at the center of each visible span.
+
+Keep the current mount strengths for the trial. The standard rocket
+survived ascent and atmospheric entry with both calculations. The
+first additional breakups in the sweep occurred at 128.61 kPa.
+This is the lowest sampled pressure with a change in survival.
+The pressure at failure also depends on the vehicle and its attitude.
+
+| Maximum dynamic pressure, kPa | Game | Mesh |
+| --- | ---: | ---: |
+| Ascent | 33.172 | 32.819 |
+| Entry to 100 m above terrain | 128.190 | 51.056 |
+
+For the [entry test](../experiments/aero/envelope.crs), hold
+retrograde for 20 s after the ascent replay. Apply full thrust for
+11 s. Cut thrust and release the hold. Advance to the predicted
+entry tick. Check that the upper stage retains all its parts until
+the surface impact tick. In the mesh test, the height above the
+reference sphere was 1,163 m at 99.5 m above terrain. Use terrain
+clearance for the end of the entry measurement.
 
 One additional mount failed at 256². Repeat the state at 80° pitch,
 54° azimuth and 500 m/s. Check the maximum load ratio of part 2 and
@@ -111,7 +148,7 @@ advance one full tick.
 
 In a separate test, give the standard rocket a transverse speed of
 900 m/s. The game produced five bodies. Both mesh runs produced
-nine bodies. The first recorded failure changed from part 5 to part 14.
+nine bodies. The recorded failure changed from part 5 to part 14.
 
 ## Cost of flex
 
@@ -165,7 +202,11 @@ the 16.67 ms interval. Both stack tests met the
 [1 ms target](vehicle-physics.md#timing-experiment-and-decision)
 at the 95th percentile.
 
+In the full suite with the debris tests, the straight stack took
+669 µs and the steering stack took 1,061 µs at the 95th percentile.
+A separate replay gave 669 µs and 891 µs. The steering result can
+exceed the 1 ms target. Both runs completed each tick within 16.67 ms.
+
 The stack test covers repeated axial sections and one pitch input.
-A vehicle with many distinct meshes or many separate fragments
-can require more projections. Each active body uses a separate pass.
-Measure these cases before application to a fleet.
+See the [debris test](aerodynamic-debris.md) for the cost of the
+release tick and the next 60 ticks after breakup.

@@ -68,6 +68,10 @@ fn windDamage(jobs: read Executor) -> unit {
     var fine: Game = flowMixed(read jobs);
     rasterFlight(read jobs, mut trial, flightSide);
     rasterFlight(read jobs, mut fine, 1024usize);
+    var gameOnly: Table!(usize) = sizedTable!(usize)(game.w.n as usize * 5usize);
+    var meshOnly: Table!(usize) = sizedTable!(usize)(game.w.n as usize * 5usize);
+    var lost: Table!(usize) = sizedTable!(usize)(5usize);
+    var saved: Table!(usize) = sizedTable!(usize)(5usize);
     var changed: RasterChanges = rasterCounts();
     var resolution: RasterChanges = rasterCounts();
     var failed: usize = 0usize;
@@ -81,6 +85,17 @@ fn windDamage(jobs: read Executor) -> unit {
         var current: u32 = windFailure(read jobs, mut game.w, v);
         var candidate: u32 = windFailure(read jobs, mut trial.w, v);
         var reference: u32 = windFailure(read jobs, mut fine.w, v);
+        checkFailureComponents(read trial.w, read fine.w, candidate & reference);
+        if candidate == 0u32 && current != 0u32 {
+            damageCase(read game.w, current, mut gameOnly);
+            var count: mut usize = atMut!(usize)(mut saved, i % 5usize);
+            count = count + 1usize;
+        }
+        if candidate != 0u32 && current == 0u32 {
+            damageCase(read trial.w, candidate, mut meshOnly);
+            var count: mut usize = atMut!(usize)(mut lost, i % 5usize);
+            count = count + 1usize;
+        }
         rasterCount(mut changed, current, candidate);
         rasterCount(mut resolution, reference, candidate);
         if candidate != reference {
@@ -93,6 +108,21 @@ fn windDamage(jobs: read Executor) -> unit {
         }
         i = i + 1usize;
     }
+    damageReport(caption("Game only"), read gameOnly, game.w.n as usize);
+    damageReport(caption("Mesh only"), read meshOnly, game.w.n as usize);
+    i = 0usize;
+    while i < 5usize {
+        var velocity: f64 = (i + 1usize) as f64 * 250f64;
+        flowState(mut trial.w, vec(velocity, 0f64, 0f64), zero());
+        report("Pressure kPa", windPressure(read trial.w), 2i32);
+        report("Saved", tableValue!(usize)(read saved, i) as f32, 0i32);
+        report("Lost", tableValue!(usize)(read lost, i) as f32, 0i32);
+        i = i + 1usize;
+    }
+    expect(
+        tableValue!(usize)(read lost, 0usize) == 0usize,
+        "Preserve survival at the lowest test pressure"
+    );
     report("Breakups in 185 states", failed as f32, 0i32);
     rasterReport(caption("Relative to game"), changed);
     rasterReport(caption("Relative to 1024"), resolution);
@@ -111,9 +141,12 @@ fn windBreakup(jobs: read Executor, side: usize) -> i32 {
     }
     game.w.phase = flying;
     flowState(mut game.w, vec(900f64, 0f64, 0f64), zero());
+    var before: u64 = clockUs();
     windTick(read jobs, mut game);
+    report("Breakup tick us", (clockUs() - before) as f32, 0i32);
+    report("Passes", windPasses(read game.w) as f32, 0i32);
     report("Breakup bodies", game.w.nb as f32, 0i32);
-    report("First failure", game.w.failed as f32, 0i32);
+    report("Recorded failure", game.w.failed as f32, 0i32);
     expect(
         game.w.nb > 1i32 && game.w.failed >= 0i32 && !atRead!(Part)(
             read game.w.parts,
@@ -121,7 +154,11 @@ fn windBreakup(jobs: read Executor, side: usize) -> i32 {
         ).failure.impact,
         "Separate the rocket under aerodynamic load"
     );
-    return game.w.failed;
+    var last: i32 = game.w.failed;
+    if side == flightSide {
+        fragmentBacklog(read jobs, mut game, 60usize);
+    }
+    return last;
 }
 fn windMarginal(jobs: read Executor, side: usize) -> unit {
     var game: Game = flowMixed(read jobs);

@@ -4,6 +4,9 @@ record RasterFlight {
     raster: AirScratch;
     side: usize;
     passes: usize;
+    pieces: Table!(LoosePart);
+    pending: Table!(usize);
+    looseSide: usize;
 }
 resource SimulationScratch {
     data: Table!(u8);
@@ -31,6 +34,9 @@ fn rasterFlight(jobs: read Executor, game: mut Game, side: usize) -> unit {
         plan: instancePlan(),
         raster: airScratch(game.w.n as usize),
         side: side,
+        pieces: emptyTable!(LoosePart)(),
+        pending: emptyTable!(usize)(),
+        looseSide: airMin(side, looseSideLimit),
         passes: 0usize
     };
     expect(
@@ -50,7 +56,8 @@ fn windPass(
     w: mut World,
     flight: mut RasterFlight,
     id: i32,
-    field: read ForceField
+    field: read ForceField,
+    looseDt: f32
 ) -> unit {
     var airspeed: f32 = airLength(airVector(field.vel));
     var view: AirView = windView(airVector(field.vel), airspeed);
@@ -87,7 +94,7 @@ fn windPass(
         if airspeed > 0f32 {
             load = flight.raster.loads.base[i];
         }
-        windLoads(mut w.parts.base[i], read field, load, view.roll, factor);
+        windLoads(mut w.parts.base[i], read field, load, view.roll, factor, looseDt);
     }
 }
 fn applyForces(jobs: read Executor, w: mut World, first: i32, plan: mut TickPlan) -> Result!(
@@ -106,13 +113,54 @@ fn applyForces(jobs: read Executor, w: mut World, first: i32, plan: mut TickPlan
     }
     if flight != null(*RasterFlight) {
         var work: WorkViews = workViews(read w);
+        var pending: usize = 0usize;
+        if w.nb > 1i32 {
+            ensureTable!(LoosePart)(mut flight -> pieces, w.n as usize);
+            ensureTable!(usize)(mut flight -> pending, w.n as usize);
+            if plan.work <= w.nb as usize {
+                clear(flight -> pieces.base as *u8, w.n as usize * sizeof(LoosePart));
+            }
+        }
         var id: i32 = first;
         while id < w.nb {
             var field: read ForceField = read work.fields.base[id as usize];
             if work.active.base[id as usize] && field.rho > 0f64 {
-                windPass(read jobs, mut w, mut flight[0usize], id, read field);
+                var range: MemberRange = w.bodies.base[id as usize].members;
+                var looseDt: f32 = 0f32;
+                if range.end == range.begin + 1usize {
+                    looseDt = plan.spans.base[id as usize].seconds as f32;
+                }
+                if id > 0i32 && looseDt > 0f32 && flight -> looseSide > 0usize {
+                    var i: usize = nextMember(read w.members, mut range);
+                    prepareLoose(
+                        mut flight[0usize],
+                        mut w,
+                        read plan,
+                        read field,
+                        i,
+                        mut pending
+                    );
+                } else {
+                    windPass(
+                        read jobs,
+                        mut w,
+                        mut flight[0usize],
+                        id,
+                        read field,
+                        looseDt
+                    );
+                }
             }
             id = id + 1i32;
+        }
+        if pending > 0usize && !projectLoose(
+            read jobs,
+            mut w,
+            mut flight[0usize],
+            read work,
+            pending
+        ) {
+            return err!(bool, Label)(caption("FRAGMENT AIR TASK FAILED"));
         }
     }
     return ok!(bool, Label)(prepared);
@@ -152,7 +200,7 @@ fn windSnapshot(jobs: read Executor, w: read World, f: mut RasterFlight, samples
     }
     var field: ForceField = forceField(read w, 0i32);
     f.surfaces.flightSamples = samples;
-    windPass(read jobs, mut snapshot, mut f, 0i32, read field);
+    windPass(read jobs, mut snapshot, mut f, 0i32, read field, 0f32);
     totalForces(mut snapshot, 0i32);
     return move snapshot;
 }
@@ -205,4 +253,11 @@ fn windTiming(times: mut Table!(f32)) -> unit {
         count = count + 1usize;
     }
     report("Over one tick", count as f32, 0i32);
+}
+fn windPasses(w: read World) -> usize {
+    var f: *RasterFlight = w.scratch.model.ptr as *RasterFlight;
+    if f == null(*RasterFlight) {
+        return 0usize;
+    }
+    return f -> passes;
 }

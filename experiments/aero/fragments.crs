@@ -1,0 +1,197 @@
+fn fragmentSplit(jobs: read Executor, count: i32, side: usize) -> Game {
+    var game: Game = benchmarkStack(read jobs, count, tank);
+    enterPad(read jobs, mut game);
+    if side != 0usize {
+        rasterFlight(read jobs, mut game, side);
+    }
+    game.w.phase = flying;
+    flowState(mut game.w, vec(20f64, 130f64, -50f64), vec(0.1f64, 0.2f64, 0.3f64));
+    splitAll(mut game.w);
+    return move game;
+}
+fn splitAll(w: mut World) -> unit {
+    var i: usize = 1usize;
+    while i < w.n as usize {
+        atMut!(Part)(mut w.parts, i).fail = true;
+        i = i + 1usize;
+    }
+    release(mut w, false);
+    expect(w.nb == w.n, "Release one body per part");
+}
+fn fragmentCost(jobs: read Executor, count: i32, side: usize, steps: usize) -> unit {
+    var game: Game = fragmentSplit(read jobs, count, side);
+    report("Grid", side as f32, 0i32);
+    var before: u64 = clockUs();
+    windProbe(read jobs, mut game.w);
+    report("First load us", (clockUs() - before) as f32, 0i32);
+    var samples: Table!(f32) = sizedTable!(f32)(steps);
+    var i: usize = 0usize;
+    while i < steps {
+        before = clockUs();
+        windProbe(read jobs, mut game.w);
+        putValue!(f32)(mut samples, i, (clockUs() - before) as f32);
+        i = i + 1usize;
+    }
+    airPrint(caption("Force evaluation"));
+    var dragRatio: f32 = fragmentImpulse(read game.w);
+    report("Peak drag impulse fraction", dragRatio, 5i32);
+    expect(
+        dragRatio > 0f32 && dragRatio < 1f32,
+        "Slow the fragments without reversing their motion"
+    );
+    windTiming(mut samples);
+    var passes: usize = windPasses(read game.w);
+    before = clockUs();
+    windTick(read jobs, mut game);
+    report("First tick us", (clockUs() - before) as f32, 0i32);
+    report("Impacts", game.w.collision.count as f32, 0i32);
+    report("Pass count", (windPasses(read game.w) - passes) as f32, 0i32);
+    if side != 0usize {
+        expect(
+            game.w.collision.count > 0u64 && windPasses(read game.w) - passes <= 2usize * count as usize,
+            "Use at most two passes per free fragment during a tick"
+        );
+        fragmentBacklog(read jobs, mut game, 60usize);
+    }
+}
+fn fragmentBacklog(jobs: read Executor, game: mut Game, steps: usize) -> unit {
+    var samples: Table!(f32) = sizedTable!(f32)(steps);
+    var backlog: f32 = 0f32;
+    var peak: f32 = 0f32;
+    var passes: usize = windPasses(read game.w);
+    var i: usize = 0usize;
+    while i < steps {
+        var before: u64 = clockUs();
+        windTick(read jobs, mut game);
+        var duration: f32 = (clockUs() - before) as f32;
+        putValue!(f32)(mut samples, i, duration);
+        backlog = max(0f32, backlog + duration - 1000000f32 / tickRate as f32);
+        peak = max(peak, backlog);
+        i = i + 1usize;
+    }
+    report("Follow-up ticks", steps as f32, 0i32);
+    windTiming(mut samples);
+    report("Peak backlog us", peak, 0i32);
+    report("Final backlog us", backlog, 0i32);
+    report("Additional projections", (windPasses(read game.w) - passes) as f32, 0i32);
+}
+fn fragmentContacts(jobs: read Executor) -> unit {
+    var game: Game = fragmentSplit(read jobs, 100i32, flightSide);
+    var i: usize = 0usize;
+    while i < game.w.nb as usize {
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, i);
+        b.pos = vec(i as f64 * 12f64, worldRadius() + 1000f64, 0f64);
+        b.vel = zero();
+        b.spin = zero();
+        if i >= 2usize && i < 8usize {
+            b.pos.x = (i / 2usize) as f64 * 24f64;
+            b.vel.y = 90f64;
+            if i % 2usize != 0usize {
+                b.pos.y = b.pos.y + 0.5f64;
+                b.vel.y = -90f64;
+            }
+            if i >= 6usize {
+                b.vel.y = -b.vel.y;
+            }
+        }
+        i = i + 1usize;
+    }
+    var start: f64 = game.w.elapsed;
+    windTick(read jobs, mut game);
+    expect(
+        game.w.collision.count == 2u64 && game.w.collision.time > start && game.w.collision.time < game.w.elapsed,
+        "Resolve two fast crossings and ignore a separating pair"
+    );
+    expect(
+        absolute(game.w.elapsed - start - 1f64 / tickRate as f64) < 1e-10f64,
+        "Advance one tick after independent collisions"
+    );
+}
+fn fragmentTrials(jobs: read Executor) -> unit {
+    fragmentContacts(read jobs);
+    looseAccuracy(read jobs);
+    fragmentCost(read jobs, 100i32, 0usize, 20usize);
+    fragmentCost(read jobs, 100i32, flightSide, 20usize);
+    fragmentCost(read jobs, 1000i32, 0usize, 20usize);
+    fragmentCost(read jobs, 1000i32, flightSide, 20usize);
+}
+fn looseAccuracy(jobs: read Executor) -> unit {
+    var game: Game = flowMixed(read jobs);
+    rasterFlight(read jobs, mut game, flightSide);
+    var w: mut World = mut game.w;
+    splitAll(mut w);
+    var reference: Table!(Part) = sizedTable!(Part)(w.n as usize);
+    var worst: f32 = 0f32;
+    var moment: f32 = 0f32;
+    var test: usize = 0usize;
+    while test < 13usize {
+        var direction: Vec = flowDirection(airView(15f32 * test as f32, 27f32 * test as f32));
+        var i: usize = 0usize;
+        while i < w.nb as usize {
+            atMut!(Body)(mut w.bodies, i).vel = mul(direction, 140f64);
+            i = i + 1usize;
+        }
+        looseResolution(mut w, 0usize);
+        windProbe(read jobs, mut w);
+        i = 1usize;
+        while i < w.n as usize {
+            putValue!(Part)(mut reference, i, tableValue!(Part)(read w.parts, i));
+            i = i + 1usize;
+        }
+        looseResolution(mut w, flightSide);
+        windProbe(read jobs, mut w);
+        i = 1usize;
+        while i < w.n as usize {
+            var a: read Part = atRead!(Part)(read reference, i);
+            var b: read Part = atRead!(Part)(read w.parts, i);
+            expect(
+                samePosition(a.force, b.force) && samePosition(a.torque, b.torque),
+                "Reproduce full grid loads on detached parts"
+            );
+            i = i + 1usize;
+        }
+        looseResolution(mut w, looseSideLimit);
+        windProbe(read jobs, mut w);
+        var total: f32 = 0f32;
+        var errorF: f32 = 0f32;
+        var errorM: f32 = 0f32;
+        var scale: f32 = 0f32;
+        i = 1usize;
+        while i < w.n as usize {
+            var a: read Part = atRead!(Part)(read reference, i);
+            var b: read Part = atRead!(Part)(read w.parts, i);
+            var field: ForceField = forceField(read w, b.body);
+            var magnitude: f32 = mag(sub(a.force, mul(field.gravity, a.mass))) as f32;
+            total = total + magnitude;
+            scale = scale + hullExtent(read a) as f32 * magnitude;
+            errorF = errorF + mag(sub(a.force, b.force)) as f32;
+            errorM = errorM + mag(sub(a.torque, b.torque)) as f32;
+            i = i + 1usize;
+        }
+        worst = max(worst, errorF / total);
+        moment = max(moment, errorM / scale);
+        test = test + 1usize;
+    }
+    expect(
+        worst < 0.02f32 && moment < 0.01f32,
+        "Keep detached force error below two percent and scaled moment error below one percent"
+    );
+    report("Max fragment force L1 pct", 100f32 * worst, 4i32);
+    report("Max fragment moment pct", 100f32 * moment, 4i32);
+}
+fn fragmentImpulse(w: read World) -> f32 {
+    var i: usize = 1usize;
+    var worst: f32 = 0f32;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        var field: ForceField = forceField(read w, p.body);
+        var v: AirVec = airVector(field.vel);
+        var force: AirVec = airVector(sub(p.force, mul(field.gravity, p.mass)));
+        worst = max(
+            worst,
+            -avDot(force, v) / (avDot(v, v) * p.mass as f32 * tickRate as f32)
+        );
+        i = i + 1usize;
+    }
+    return worst;
+}

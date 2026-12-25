@@ -1,0 +1,134 @@
+fn windPressure(w: read World) -> f32 {
+    var field: ForceField = forceField(read w, 0i32);
+    return 0.0005f32 * field.rho as f32 * avDot(
+        airVector(field.vel),
+        airVector(field.vel)
+    );
+}
+fn entryHeight(game: read Game) -> f32 {
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    return aboveTerrain(
+        planetData(read game.planet.atlas),
+        groundWorld(read b),
+        b.pos
+    ) as f32;
+}
+fn windEntry(jobs: read Executor, game: mut Game) -> unit {
+    var initial: MemberRange = atRead!(Body)(read game.w.bodies, 0usize).members;
+    dispatch(read jobs, mut game, press(actRetrograde));
+    windSteps(read jobs, mut game, 1200usize);
+    expect(assist(read game.w) == -1i32, "Hold retrograde before entry");
+    dispatch(read jobs, mut game, press(actFull));
+    windSteps(read jobs, mut game, 660usize);
+    dispatch(read jobs, mut game, press(actCut));
+    dispatch(read jobs, mut game, press(actRetrograde));
+    let value(prediction) = mapPreview(read game.w, 0usize) else error(e) {
+        airPrint(encounterError(read e));
+        trap;
+    }
+    if !prediction.visible {
+        airPrint(caption("NO ENTRY PATH"));
+        trap;
+    }
+    var path: LyraPath = prediction.data.path;
+    expect(path.end.kind == airEntry, "Predict entry after retrograde burn");
+    var left: i32 = (path.end.time.ticks / (ticksPerSecond / tickRate as u64)) as i32 + 1i32;
+    while left > 0i32 {
+        let value(span) = flightBatch(read jobs, mut game, left) else error(e) {
+            airPrint(e);
+            trap;
+        }
+        left = left - span;
+    }
+    expect(
+        altitude(atRead!(Body)(read game.w.bodies, 0usize)) < lyra().atmosphere as f32,
+        "Enter the atmosphere on the predicted tick"
+    );
+    var peak: f32 = 0f32;
+    var i: usize = 0usize;
+    while entryHeight(read game) > 100f32 && i < 108000usize && !game.w.crashed {
+        peak = max(peak, windPressure(read game.w));
+        windTick(read jobs, mut game);
+        var now: MemberRange = atRead!(Body)(read game.w.bodies, 0usize).members;
+        expect(
+            now.end - now.begin == initial.end - initial.begin,
+            "Keep the upper stage intact during reentry"
+        );
+        i = i + 1usize;
+    }
+    expect(
+        peak > 0f32 && !game.w.crashed && entryHeight(read game) <= 100f32,
+        "Reach 100 metres above the terrain"
+    );
+    report("Terrain clearance", entryHeight(read game), 2i32);
+    report("Entry peak kPa", peak, 3i32);
+    report(
+        "End altitude",
+        altitude(atRead!(Body)(read game.w.bodies, 0usize)),
+        2i32
+    );
+    report("Entry steps", i as f32, 0i32);
+    windImpact(read jobs, mut game, initial);
+}
+fn windImpact(jobs: read Executor, game: mut Game, initial: MemberRange) -> unit {
+    var i: usize = 0usize;
+    while i < 600usize && !game.w.crashed {
+        var before: MemberRange = atRead!(Body)(read game.w.bodies, 0usize).members;
+        expect(
+            before.end - before.begin == initial.end - initial.begin,
+            "Retain all upper stage mounts until the surface impact tick"
+        );
+        windTick(read jobs, mut game);
+        i = i + 1usize;
+    }
+    expect(
+        game.w.crashed && game.w.impact >= 0i32,
+        "Register the unpowered surface impact after reentry"
+    );
+    report("Impact clearance", entryHeight(read game), 2i32);
+    report("Surface contact part", game.w.impact as f32, 0i32);
+}
+fn damageCase(w: read World, mask: u32, counts: mut Table!(usize)) -> unit {
+    var k: usize = w.n as usize;
+    while k > 0usize {
+        k = k - 1usize;
+        if (mask & (1u32 << k as u32)) != 0u32 {
+            var overloadAt: MountFailure = atRead!(Part)(read w.parts, k).failure;
+            var slot: mut usize = atMut!(usize)(
+                mut counts,
+                5usize * k + overloadAt.component as usize
+            );
+            slot = slot + 1usize;
+            return;
+        }
+    }
+    trap;
+}
+fn damageReport(title: Label, counts: read Table!(usize), nparts: usize) -> unit {
+    airPrint(title);
+    var k: usize = 0usize;
+    while k < nparts * 5usize {
+        var n: usize = tableValue!(usize)(read counts, k);
+        if n > 0usize {
+            report("Part", (k / 5usize) as f32, 0i32);
+            report("Component", (k % 5usize) as f32, 0i32);
+            report("States", n as f32, 0i32);
+        }
+        k = k + 1usize;
+    }
+}
+fn checkFailureComponents(trial: read World, fine: read World, mask: u32) -> unit {
+    var i: usize = 0usize;
+    while mask != 0u32 {
+        if (mask & 1u32) != 0u32 {
+            var a: MountFailure = atRead!(Part)(read trial.parts, i).failure;
+            var b: MountFailure = atRead!(Part)(read fine.parts, i).failure;
+            expect(
+                a.load > a.limit && b.load > b.limit && a.component == b.component,
+                "Match each overload component against the fine grid"
+            );
+        }
+        mask = mask >> 1u32;
+        i = i + 1usize;
+    }
+}
