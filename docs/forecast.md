@@ -33,16 +33,16 @@ The client gives the position relative to the center of mass of the pair and the
 
 ## Add moons to the forecast
 
-Use `--moon distance phase inclination mu surface inner outer` once for each additional moon. The [forecast client](../tools/coast.crs) adds moon 1 from the [ephemeris](../src/forecast/ephemeris.crs). Add the other moons in order of increasing distance.
+Use `--moon distance phase inclination mu surface inner outer` once for each additional moon. The [forecast client](../tools/coast.crs) adds moon 1 from the [ephemeris](../src/forecast/ephemeris.crs). Add the other moons in order of increasing semimajor axis. To set the eccentricity, add `--ecc e` immediately after the seven values for that moon. The default is zero. Use `0 ≤ e < 1`.
 
 | Input | Unit | Meaning |
 | --- | --- | --- |
-| `distance` | m | Radius of the circular orbit about the center of mass of all interior bodies |
-| `phase`, `inclination` | rad | Initial angle in the orbit plane and tilt about the x axis |
+| `distance` | m | Semimajor axis of the orbit about the center of mass of all interior bodies |
+| `phase`, `inclination` | rad | Mean anomaly at time zero and tilt about the x axis |
 | `mu` | m³/s² | Gravitational parameter of the moon |
 | `surface`, `inner`, `outer` | m | Surface radius and the two limits of the gravity correction |
 
-Keep the three radii in increasing order. The client rejects orbits if the gravity corrections can overlap. Use `--state` for position and velocity in nonrotating axes about the center of mass of the complete system. Use meters and m/s. The outer limit of a local flight is 1.5 times the last orbit radius.
+Keep the three radii in increasing order. The client rejects orbits if the gravity corrections can overlap. Use `--state` for position and velocity in nonrotating axes about the center of mass of the complete system. Use meters and m/s. The outer limit of a local flight is 1.5 times the apoapsis distance of the last moon.
 
 ```sh
 ./build/forecast --moon 24e6 0 .2 6e10 200000 630000 1620000 --state 11700000 0 0 2000 340 70 10000
@@ -52,7 +52,7 @@ Keep the three radii in increasing order. The client rejects orbits if the gravi
 
 The first flight reaches moon 2. The second flight starts at the nominal L1 of moon 1. The outer moon causes the vessel to cross the drift limit. The last flight uses the rotating axes of moon 2 for the start, the drift event and the script command.
 
-Use `--reference N` to select the moon for `--lagrange`. The default is 1. Combine the masses of all bodies inside orbit N to calculate the nominal point. The x axis points from their center of mass to moon N. The origin is the center of mass of this group and moon N. Other moons can cause drift even at zero initial offset.
+Use `--reference N` to select the moon for `--lagrange`. The default is 1. Combine the masses of all bodies inside orbit N to calculate the nominal point. The x axis points from their center of mass to moon N. The origin is the center of mass of this group and moon N. For an elliptical orbit, the nominal point moves in the rotating frame. The initial offset and the drift event use the position and velocity of this moving point. Other moons can cause drift even at zero initial offset.
 
 ## Fly between planets
 
@@ -97,15 +97,25 @@ The vessel starts in a circular orbit about planet 1. At 200 s the first burn en
 | Argument | Meaning |
 | --- | --- |
 | `--star mu radius` | Give one stellar gravitational parameter in m³/s² and a surface radius in meters. |
-| `--planet orbit phase inclination yaw mu surface inner outer edge` | Give the circular orbit radius, three angles, the gravitational parameter and four radii. Phase is the orbital angle at time zero. Inclination tilts the orbit about x. Yaw turns the local axes about z. |
+| `--planet orbit phase inclination yaw mu surface inner outer edge` | Give the semimajor axis, three angles, the gravitational parameter and four radii. Phase is the mean anomaly at time zero. Inclination tilts the orbit about x. Yaw turns the local axes about z. |
 | `--moon distance phase inclination mu surface inner outer` | Add a [moon](#add-moons-to-the-forecast) to the last planet. A custom planet starts with zero moons. |
+| `--ecc e` | Set the eccentricity of the preceding planet or moon. Use `0 ≤ e < 1`. The default is zero. |
 | `--ship time frame mass x y z vx vy vz` | Give the initial epoch, frame number, mass in kg, position in meters and velocity in m/s. |
 | `--impulse time dx dy dz` | Add a velocity change in m/s without propellant consumption. |
 | `--burn start stop fx fy fz exhaust` | Apply a constant force in newtons until cutoff. Give the exhaust speed in m/s. |
 
 Use frame 0 for stellar coordinates. Number planetary systems from 1 in input order. For a planetary frame, give the state relative to the center of mass of the planet and its moons. Use nonrotating local axes. Supply a stellar state for a start outside all planetary regions. Maneuver vectors always use stellar axes.
 
-Keep `surface < inner < outer`. The stellar transition starts at `outer` for a planet without moons. With moons, it starts at 1.5 times the outermost orbit radius. Set `edge` above this limit. The radial ranges of planetary regions must stay separate from each other and from the star.
+Keep `surface < inner < outer`. The stellar transition starts at `outer` for a planet without moons. With moons, it starts at 1.5 times the apoapsis distance of the outermost moon. Set `edge` above this limit. The radial ranges of planetary regions must stay separate from each other and from the star.
+
+To test entry near periapsis, run this example. The ship enters the planetary region after approximately one second.
+
+```sh
+./build/forecast --star 3.06e16 1000000 \
+  --planet 3.6e9 0 0 0 3e12 600000 1560000 3480000 60000000 --ecc 0.25 \
+  --moon 12e6 0 .2 6e10 200000 630000 1620000 --ecc 0.2 \
+  --ship 0 0 1000 2760001000 0 0 -1000 3763.863263545405 0 3
+```
 
 Give commands in time order. Burns cannot overlap. Put impulses between burns, including at a common cutoff and ignition time. Keep the vehicle mass positive. A surface contact ends the flight before any command at that time. The client prints `parked_body=0` for parking about the star or the active planet. A positive number identifies a moon.
 

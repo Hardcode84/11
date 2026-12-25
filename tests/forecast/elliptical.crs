@@ -1,0 +1,146 @@
+fn checkEllipticEntry(map: read StarMap, powered: bool) -> unit {
+    var peri: f64 = 2.7e9f64;
+    var speed: f64 = sqrt64(3.06e16f64 * 1.25f64 / peri);
+    var ship: State = planarState(peri + 60001000f64, 0f64, -1000f64, speed);
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, atSecond(0u64), 0usize, ship, 1000f64)
+    );
+    if powered {
+        accepted(
+            addBurn(
+                mut plan,
+                atSecond(0u64),
+                atSecond(4u64),
+                vec(300f64, 0f64, 0f64),
+                3000f64
+            )
+        );
+    }
+    var c: SolarCursor = startFlight(read map, read plan);
+    var event: Batch = solarTo(read map, read plan, mut c, atSecond(3u64));
+    if powered {
+        event = solarTo(read map, read plan, mut c, atSecond(3u64));
+    }
+    checkFlightTime(event, systemEntry, 1f64);
+    checkHandoff(read c, read map);
+    expect(
+        absolute(mag(c.relative.pos) * lengthUnit - 6e7f64) < 0.002f64,
+        "Cross the moving boundary at periapsis"
+    );
+}
+fn checkEllipticMoon() -> unit {
+    var w: PlanetarySystem = newSystem(studyPlanet());
+    var moon: MoonOrbit = studyMoon(12e6f64, 0.9f64, 0.5f64);
+    moon.eccentricity = 0.25f64;
+    accepted(addMoon(mut w, moon));
+    var m: CoastMission = nominalStart(read w, 1usize);
+    var p: PathState = targetPath(read w, 1usize, m.nominal, instant(0u64));
+    expect(
+        !m.stationary && mag(sub(p.pos, m.initial.pos)) < 1e-14f64 && mag(
+            sub(p.vel, m.initial.vel)
+        ) < 1e-14f64,
+        "Follow the moving nominal point in the inclined plane"
+    );
+    var t: Epoch = atSecond(4738u64);
+    var a: PathState = primaryPath(read w, 0usize, moment(t));
+    var b: PathState = primaryPath(read w, 1usize, moment(t));
+    var frame: ReferenceFrame = pairFrame(read w, 1usize);
+    var d: State = relativeState(
+        motionState(a.pos, a.vel),
+        motionState(b.pos, b.vel)
+    );
+    var rotated: State = toRotating(read w, read frame, t, d);
+    expect(
+        absolute(rotated.pos.y) + absolute(rotated.pos.z) + absolute(rotated.vel.y) + absolute(
+            rotated.vel.z
+        ) < 1e-14f64 && absolute(rotated.vel.x) > 0.01f64,
+        "Only the radial speed remains in the rotating pair frame"
+    );
+    var r: f64 = mag(d.pos);
+    var g: Vec = mul(d.pos, -systemMass(read w) / (r * sq(r)));
+    expect(
+        mag(sub(sub(b.acc, a.acc), g)) < 1e-13f64 && mag(b.acc) <= b.bound,
+        "Apply inverse square acceleration and bound it over the full orbit"
+    );
+    moon.semimajor = 18e6f64;
+    var collision: Result!(usize, Problem) = addMoon(mut w, moon);
+    expect(
+        !collision.ok && moonCount(read w) == 1usize,
+        "Reject intersecting lunar ranges"
+    );
+}
+fn checkEllipticalOrbits() -> unit {
+    var map: StarMap = emptyMap();
+    accepted(addStar(mut map, 3.06e16f64, 1e6f64));
+    var w: PlanetarySystem = newSystem(
+        centralBody(3e12f64, 600000f64, 1560000f64, 3480000f64)
+    );
+    var o: PlanetOrbit = make PlanetOrbit {
+        semimajor: 3.6e9f64,
+        eccentricity: 0.25f64,
+        phase: 0f64,
+        inclination: 0f64,
+        orientation: 0f64,
+        edge: 6e7f64
+    };
+    accepted(addPlanet(mut map, read w, o));
+    var r: Region = regionAt(read map, 1usize);
+    var t: Moment = moment(atSecond(0u64));
+    var peri: State = planetCenter(read r, t);
+    t.offset = 0.5f64 * fullCircle / r.orbit.rate;
+    var apo: State = planetCenter(read r, t);
+    expect(
+        absolute(peri.pos.x - 225f64) < 1e-12f64 && absolute(apo.pos.x + 375f64) < 1e-12f64 && absolute(
+            3f64 * peri.vel.y + 5f64 * apo.vel.y
+        ) < 1e-12f64,
+        "Use the two apsides and conserve angular momentum"
+    );
+    t.offset = (0.25f64 * fullCircle - 0.25f64) / r.orbit.rate;
+    var side: State = planetCenter(read r, t);
+    expect(
+        absolute(side.pos.x + 75f64) < 1e-12f64 && absolute(
+            side.pos.y - 300f64 * sqrt64(0.9375f64)
+        ) < 1e-12f64,
+        "Solve Kepler's equation away from the apsides"
+    );
+    var parking: State = planarState(225f64, 0f64, 0f64, sqrt64(r.mu / 225f64));
+    expect(
+        !stellarParking(read map, parking),
+        "Keep searching the band swept by the eccentric planet"
+    );
+    checkOffAxisEntry(read w, o);
+    o.semimajor = 5e9f64;
+    var overlap: Result!(usize, Problem) = addPlanet(mut map, read w, o);
+    expect(!overlap.ok, "Reject intersecting planetary regions");
+    o.eccentricity = 1f64;
+    var invalid: Result!(usize, Problem) = addPlanet(mut map, read w, o);
+    expect(!invalid.ok, "Reject unbound prescribed orbits");
+    checkEllipticEntry(read map, false);
+    checkEllipticEntry(read map, true);
+    checkEllipticMoon();
+}
+fn checkOffAxisEntry(w: read PlanetarySystem, o: PlanetOrbit) -> unit {
+    var map: StarMap = emptyMap();
+    accepted(addStar(mut map, 3.06e16f64, 1e6f64));
+    o.phase = 0.9091017064379885f64;
+    o.eccentricity = 0.23f64;
+    accepted(addPlanet(mut map, read w, o));
+    var ship: State = planarState(
+        601419582.8274196f64,
+        3197315411.676598f64,
+        3013.994593372231f64,
+        -566.9366758031234f64
+    );
+    var plan: FlightPlan = flightPlan(
+        planSeed(read map, atSecond(0u64), 0usize, ship, 1000f64)
+    );
+    var c: SolarCursor = startFlight(read map, read plan);
+    var event: Batch = solarTo(read map, read plan, mut c, atSecond(25805u64));
+    expect(
+        event.changes == systemEntry && absolute(
+            seconds(elapsed(atSecond(0u64), event.time)) - 16193.9927137275f64
+        ) < 1e-6f64,
+        "Detect a retrograde approach between apsides within one microsecond"
+    );
+    checkHandoff(read c, read map);
+}

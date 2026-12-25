@@ -16,12 +16,13 @@ fn toInertial(w: read PlanetarySystem, f: read ReferenceFrame, t: Epoch, y: Stat
         return y;
     }
     var origin: PathState = groupPath(read w, f.moon, moment(t));
-    var basis: Axes = orbitAxes(read f.body, moment(t));
+    var spin: PairRotation = pairRotation(f.body.orbit, moment(t));
+    var basis: Axes = spin.basis;
     return motionState(
         add(origin.pos, global(read basis, y.pos)),
         add(
             origin.vel,
-            global(read basis, add(y.vel, spinVector(y.pos, f.body.rate)))
+            global(read basis, add(y.vel, spinVector(y.pos, spin.rate)))
         )
     );
 }
@@ -30,13 +31,14 @@ fn toRotating(w: read PlanetarySystem, f: read ReferenceFrame, t: Epoch, y: Stat
         return y;
     }
     var origin: PathState = groupPath(read w, f.moon, moment(t));
-    var basis: Axes = orbitAxes(read f.body, moment(t));
+    var spin: PairRotation = pairRotation(f.body.orbit, moment(t));
+    var basis: Axes = spin.basis;
     var p: Vec = local(read basis, sub(y.pos, origin.pos));
     return motionState(
         p,
         sub(
             local(read basis, sub(y.vel, origin.vel)),
-            spinVector(p, f.body.rate)
+            spinVector(p, spin.rate)
         )
     );
 }
@@ -47,7 +49,18 @@ fn nominalForce(x: f64, ratio: f64) -> f64 {
         sq(b) * absolute(b)
     );
 }
-// The reference is the isolated circular solution in the selected pair frame.
+fn nominalMotion(o: KeplerOrbit, center: Vec, t: Epoch) -> State {
+    if o.ecc == 0f64 {
+        return motionState(center, zero());
+    }
+    var a: Rotation = eccentricPhase(o, moment(t));
+    var ratio: f64 = 1f64 - o.ecc * a.c;
+    return motionState(
+        mul(center, ratio),
+        mul(center, o.rate * o.ecc * a.s / ratio)
+    );
+}
+// Return the isolated pair reference at a separation of one semimajor axis.
 fn equilibrium(f: read ReferenceFrame, point: u32) -> Result!(Vec, Problem) {
     if point < 1u32 || point > 5u32 || f.moon == 0usize {
         return err!(Vec, Problem)(problem("Expected a moon and L1 through L5"));
@@ -58,7 +71,9 @@ fn equilibrium(f: read ReferenceFrame, point: u32) -> Result!(Vec, Problem) {
         if point == 5u32 {
             y = -y;
         }
-        return ok!(Vec, Problem)(mul(vec(0.5f64 - ratio, y, 0f64), f.body.radius));
+        return ok!(Vec, Problem)(
+            mul(vec(0.5f64 - ratio, y, 0f64), f.body.orbit.axis)
+        );
     }
     var lo: f64 = -ratio;
     var hi: f64 = 1f64 - ratio;
@@ -73,7 +88,7 @@ fn equilibrium(f: read ReferenceFrame, point: u32) -> Result!(Vec, Problem) {
     while true {
         var mid: f64 = 0.5f64 * (lo + hi);
         if mid == lo || mid == hi {
-            return ok!(Vec, Problem)(vec(mid * f.body.radius, 0f64, 0f64));
+            return ok!(Vec, Problem)(vec(mid * f.body.orbit.axis, 0f64, 0f64));
         }
         if nominalForce(mid, ratio) < 0f64 {
             lo = mid;

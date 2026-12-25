@@ -2,7 +2,7 @@ const planetSurface: u32 = 128u32;
 const moonSurface: u32 = 256u32;
 const systemExit: u32 = 512u32;
 record Shell {
-    rate: f64;
+    orbit: KeplerOrbit;
     index: usize;
     offset: Vec;
     radius: f64;
@@ -15,7 +15,7 @@ fn surface(body: read OrbitBody, index: usize, path: PathState) -> Shell {
         kind = planetSurface;
     }
     return make Shell {
-        rate: 0f64,
+        orbit: stationaryOrbit(),
         index: index,
         offset: zero(),
         radius: body.surface,
@@ -26,14 +26,22 @@ fn surface(body: read OrbitBody, index: usize, path: PathState) -> Shell {
 fn targetPath(w: read PlanetarySystem, index: usize, offset: Vec, t: Epoch) -> PathState {
     var origin: PathState = groupPath(read w, index, moment(t));
     var body: OrbitBody = bodyAt(read w, index);
-    var basis: Axes = orbitAxes(read body, moment(t));
+    var path: PathState = orbitPath(body.orbit, moment(t));
+    var normalAxis: Vec = vec(0f64, -body.orbit.tilt.s, body.orbit.tilt.c);
+    var ratio: Vec = mul(offset, 1f64 / body.orbit.axis);
     return shiftPath(
         origin,
-        global(read basis, offset),
-        global(read basis, spinVector(offset, body.rate)),
-        body.rate,
+        make PathState {
+            pos: pairOffset(path.pos, normalAxis, ratio),
+            vel: pairOffset(path.vel, normalAxis, ratio),
+            acc: pairOffset(path.acc, normalAxis, ratio),
+            bound: path.bound * mag(ratio)
+        },
         1f64
     );
+}
+fn pairOffset(axis: Vec, pole: Vec, ratio: Vec) -> Vec {
+    return add(mul(axis, ratio.x), mul(wedge(pole, axis), ratio.y));
 }
 fn shellState(w: read PlanetarySystem, step: read CoastStep, shell: read Shell, t: Epoch) -> State {
     var y: State = interpolate(read step, t);
@@ -43,18 +51,7 @@ fn shellState(w: read PlanetarySystem, step: read CoastStep, shell: read Shell, 
     var path: PathState = shell.initial;
     if t.ticks != step.start.ticks {
         if shell.kind == systemEntry {
-            var a: Rotation = rotation(
-                meanPhase(
-                    shell.rate * velocityUnit() / lengthUnit,
-                    elapsed(step.start, t)
-                )
-            );
-            var p: Vec = add(
-                mul(path.pos, a.c),
-                mul(path.vel, a.s / shell.rate)
-            );
-            path.vel = sub(mul(path.vel, a.c), mul(path.pos, a.s * shell.rate));
-            path.pos = p;
+            return relativeState(ephemerisState(shell.orbit, moment(t)), y);
         } else if shell.kind == driftLimit || shell.kind == driftReturn {
             path = targetPath(read w, shell.index, shell.offset, t);
         } else {
@@ -127,12 +124,13 @@ fn leavesTangent(
         sum = sum + ((i + 1usize) * i * (i - 1usize)) as f64 * mag(step.coefficients[i]);
         i = i + 1usize;
     }
-    var rate: f64 = shell.rate;
+    var rate: f64 = jerkRate(shell.orbit);
     i = moonCount(read w);
     while i > 0usize {
         var b: OrbitBody = bodyAt(read w, i);
-        if b.rate > rate {
-            rate = b.rate;
+        var k: f64 = jerkRate(b.orbit);
+        if k > rate {
+            rate = k;
         }
         i = i - 1usize;
     }
@@ -212,7 +210,7 @@ fn coastBoundary(
         var body: OrbitBody = bodyAt(read w, i);
         var path: PathState = nextBody(mut origin, read body, moment(step.start));
         var shell: Shell = surface(read body, i, path);
-        if zone.orbit == 0f64 || host == i {
+        if zone.orbit.axis == 0f64 || host == i {
             let value(hit) = firstShell(read w, read step, shell, acc, step.start, limit) else error(
                 e
             ) {
@@ -220,7 +218,7 @@ fn coastBoundary(
             }
             limit = hit;
         }
-        if zone.orbit > 0f64 {
+        if zone.orbit.axis > 0f64 {
             shell.kind = bodyEntry;
             if host == i {
                 shell.kind = bodyExit;
@@ -240,7 +238,7 @@ fn coastBoundary(
         }
     }
     var edge: Shell = make Shell {
-        rate: 0f64,
+        orbit: stationaryOrbit(),
         index: 0usize,
         offset: zero(),
         radius: zone.edge,

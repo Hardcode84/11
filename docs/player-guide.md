@@ -115,6 +115,10 @@ Click a name or a marker to open a planetary system. Use **[** and **]** to sele
 | Veld | Kiln moves near the equator. Spindle crosses the poles. Rime travels in the opposite direction to Kiln. |
 | Wisp | Echo follows a wide, inclined orbit around the outer ice world. |
 
+Select a body to see its **Eccentricity**. A value of zero indicates a circle. Flint (0.24) and Wisp (0.19) follow ellipses about Vesper. Rime (0.23) and Echo (0.34) follow ellipses in their local systems. The speed is highest at the closest point of the orbit.
+
+To see the change in distance, select **Echo**. Press **Right** to advance the preview by one hour. Hold **Shift** and press **Right** to advance by one day. Watch the distance from Echo to Wisp.
+
 The arrows show the direction of motion. The chart enlarges small bodies so you can select them. The solar view marks each planetary system at its centre of mass.
 
 ### Preview a transfer
@@ -626,7 +630,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS09`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS10`. Earlier saves use different paths for the planets and moons. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

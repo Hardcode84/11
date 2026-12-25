@@ -1,24 +1,14 @@
 record Region {
     mu: f64;
-    tilt: Rotation;
-    orbit: f64;
-    rate: f64;
-    phase: f64;
+    orbit: KeplerOrbit;
     axes: Axes;
     edge: f64;
 }
-fn region(mu: f64, r: f64, phase: f64, inclination: f64, tilt: f64, edge: f64) -> Region {
+fn region(mu: f64, orbit: KeplerOrbit, tilt: f64, edge: f64) -> Region {
     var a: Rotation = rotation(tilt);
-    var rate: f64 = 0f64;
-    if r > 0f64 {
-        rate = sqrt64(mu / r) / r;
-    }
     return make Region {
         mu: mu,
-        tilt: rotation(inclination),
-        orbit: r,
-        rate: rate,
-        phase: phase,
+        orbit: orbit,
         edge: edge,
         axes: axes(
             vec(a.c, a.s, 0f64),
@@ -28,17 +18,19 @@ fn region(mu: f64, r: f64, phase: f64, inclination: f64, tilt: f64, edge: f64) -
     };
 }
 fn planetCenter(r: read Region, t: Moment) -> State {
-    var a: Rotation = rotation(angleAt(r.rate, r.phase, t));
-    var p: Vec = vec(
-        r.orbit * a.c,
-        r.orbit * a.s * r.tilt.c,
-        r.orbit * a.s * r.tilt.s
-    );
-    var v: Vec = mul(
-        vec(-a.s, a.c * r.tilt.c, a.c * r.tilt.s),
-        r.rate * r.orbit
-    );
-    return motionState(p, v);
+    return ephemerisState(r.orbit, t);
+}
+fn regionLow(r: read Region) -> f64 {
+    return orbitMin(r.orbit) - r.edge;
+}
+fn regionHigh(r: read Region) -> f64 {
+    return orbitMax(r.orbit) + r.edge;
+}
+fn orbitalDistance(o: KeplerOrbit, point: Vec) -> f64 {
+    if o.ecc == 0f64 {
+        return o.axis;
+    }
+    return mag(point);
 }
 fn stellarState(r: read Region, t: Epoch, y: State) -> State {
     var u: State = planetCenter(read r, moment(t));
@@ -80,19 +72,20 @@ fn multipole(w: read PlanetarySystem, t: Moment, p: Vec, r: f64) -> f64 {
 fn regionGravity(w: read PlanetarySystem, zone: read Region, t: Moment, p: Vec) -> Vec {
     var r: f64 = mag(p);
     var a: f64 = systemExtent(read w);
-    if zone.orbit == 0f64 || r <= a {
+    if zone.orbit.axis == 0f64 || r <= a {
         return localGravity(read w, t, p);
     }
     var u: Vec = local(read zone.axes, planetCenter(read zone, t).pos);
     var q: Vec = add(u, p);
-    var g: Vec = attraction(u, zone.orbit, zone.mu);
+    var distance: f64 = orbitalDistance(zone.orbit, u);
+    var g: Vec = attraction(u, distance, zone.mu);
     var tide: Vec = sub(attraction(q, mag(q), zone.mu), g);
     if r >= zone.edge {
         return tide;
     }
     var weight: Ramp = taper(r, a, zone.edge);
     var diff: Vec = sub(localGravity(read w, t, p), tide);
-    var potential: f64 = zone.mu * (1f64 / mag(q) - 1f64 / zone.orbit) - inner(g, p);
+    var potential: f64 = zone.mu * (1f64 / mag(q) - 1f64 / distance) - inner(g, p);
     var slope: f64 = weight.slope * (multipole(read w, t, p, r) - potential);
     return add(add(tide, mul(diff, weight.value)), mul(p, slope / r));
 }

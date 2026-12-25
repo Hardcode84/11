@@ -7,40 +7,60 @@ fn chartArrow(g: mut Canvas, a: Vec, b: Vec, tint: u32) -> unit {
     line(mut g, x, y, x - 7f32 * dx + 4f32 * dy, y - 7f32 * dy - 4f32 * dx, 1.3f32, tint);
     line(mut g, x, y, x - 7f32 * dx - 4f32 * dy, y - 7f32 * dy + 4f32 * dx, 1.3f32, tint);
 }
+record MapOrbit {
+    centre: Vec;
+    major: f64;
+    minor: f64;
+    plane: Rotation;
+}
+fn mapOrbit(focus: Vec, axis: f64, e: f64, angle: f64) -> MapOrbit {
+    return make MapOrbit {
+        centre: sub(focus, vec(axis * e, 0f64, 0f64)),
+        major: axis,
+        minor: axis * sqrt64(1f64 - sq(e)),
+        plane: rotation(angle)
+    };
+}
+fn planetRing(focus: Vec, b: SolarMember) -> MapOrbit {
+    return mapOrbit(focus, b.semimajor, b.eccentricity, b.tilt);
+}
+fn satelliteRing(data: read SolarCatalogue, p: SolarMarker, i: usize, base: Vec) -> MapOrbit {
+    var b: SolarMember = solarMember(read data, i);
+    var e: f64 = b.eccentricity;
+    if i == p.primary && p.orbitAxis > 0f64 {
+        b = solarMember(read data, i + 1usize);
+        e = -b.eccentricity;
+    }
+    return mapOrbit(add(base, p.orbitFocus), p.orbitAxis, e, b.tilt);
+}
+fn ringPoint(guideOrbit: MapOrbit, a: Rotation) -> Vec {
+    var y: f64 = guideOrbit.minor * a.s;
+    return add(
+        guideOrbit.centre,
+        vec(guideOrbit.major * a.c, y * guideOrbit.plane.c, y * guideOrbit.plane.s)
+    );
+}
 fn chartRing(g: mut Canvas, v: read SolarView, m: read Camera, i: usize) -> unit {
     var p: SolarMarker = v.plot.markers[i];
     var b: SolarMember = solarMember(read v.data, i);
-    var r: f64 = p.orbitRadius;
-    var origin: Vec = p.orbitCentre;
-    var angle: f64 = b.tilt;
-    if v.request.focus == 0usize {
-        r = b.orbit;
-        origin = zero();
-    } else if i == p.primary && r > 0f64 {
-        angle = solarMember(read v.data, i + 1usize).tilt;
+    var guideOrbit: MapOrbit = planetRing(zero(), b);
+    if v.request.focus != 0usize {
+        guideOrbit = satelliteRing(read v.data, p, i, zero());
     }
-    if r * m.scale as f64 < 2f64 {
+    if guideOrbit.major * m.scale as f64 < 2f64 {
         return;
     }
     var tint: u32 = border;
     if i == v.selected {
         tint = 0x517389u32;
     }
-    drawRing(mut g, read m, origin, r, angle, b.tint, tint);
+    drawRing(mut g, read m, guideOrbit, b.tint, tint);
 }
-fn drawRing(
-    g: mut Canvas,
-    m: read Camera,
-    origin: Vec,
-    r: f64,
-    angle: f64,
-    arrow: u32,
-    tint: u32
-) -> unit {
-    var pixels: f64 = r * m.scale as f64;
-    var plane: Rotation = rotation(angle);
+fn drawRing(g: mut Canvas, m: read Camera, guideOrbit: MapOrbit, arrow: u32, tint: u32) -> unit {
+    var pixels: f64 = guideOrbit.major * m.scale as f64;
+    var plane: Rotation = guideOrbit.plane;
     if pixels <= 1800f64 {
-        ringArc(mut g, read m, origin, r, plane, 0f64, fullCircle, arrow, tint);
+        ringArc(mut g, read m, guideOrbit, 0f64, fullCircle, arrow, tint);
         return;
     }
     var axis: Vec = m.view.x;
@@ -51,17 +71,17 @@ fn drawRing(
         reach = 402f64 + g.area.extraY as f64;
     }
     var u: f64 = axis.x;
-    var v: f64 = axis.y * plane.c + axis.z * plane.s;
+    var v: f64 = (axis.y * plane.c + axis.z * plane.s) * guideOrbit.minor / guideOrbit.major;
     var radius: f64 = pixels * norm(u, v);
-    var mid: f64 = inner(axis, sub(m.origin, origin)) * m.scale as f64;
+    var mid: f64 = inner(axis, sub(m.origin, guideOrbit.centre)) * m.scale as f64;
     if absolute(mid) >= reach + radius {
         return;
     }
     var start: f64 = ringAngle((mid + reach) / radius);
     var end: f64 = ringAngle((mid - reach) / radius);
     var phase: f64 = atan2_64(v, u);
-    ringArc(mut g, read m, origin, r, plane, phase + start, end - start, arrow, tint);
-    ringArc(mut g, read m, origin, r, plane, phase - end, end - start, arrow, tint);
+    ringArc(mut g, read m, guideOrbit, phase + start, end - start, arrow, tint);
+    ringArc(mut g, read m, guideOrbit, phase - end, end - start, arrow, tint);
 }
 fn ringAngle(c: f64) -> f64 {
     return atan2_64(sqrt64(greater64(0f64, 1f64 - c * c)), c);
@@ -77,9 +97,7 @@ fn ringVisible(area: Viewport, a: Vec, b: Vec) -> bool {
 fn ringArc(
     g: mut Canvas,
     m: read Camera,
-    origin: Vec,
-    r: f64,
-    plane: Rotation,
+    guideOrbit: MapOrbit,
     phase: f64,
     span: f64,
     arrow: u32,
@@ -93,12 +111,11 @@ fn ringArc(
     var j: usize = 0usize;
     while j <= count {
         var f: Rotation = rotation(phase + span * j as f64 / count as f64);
-        var off: Vec = vec(r * f.c, r * f.s * plane.c, r * f.s * plane.s);
-        var c: Vec = mapPoint(read m, add(origin, off));
+        var c: Vec = mapPoint(read m, ringPoint(guideOrbit, f));
         if j != 0usize && ringVisible(g.area, a, c) {
             line(mut g, a.x as f32, a.y as f32, c.x as f32, c.y as f32, 1f32, tint);
         }
-        if j == 21usize && span == fullCircle && r * m.scale as f64 > 26f64 {
+        if j == 21usize && span == fullCircle && guideOrbit.major * m.scale as f64 > 26f64 {
             chartArrow(mut g, a, c, arrow);
         }
         a = c;
@@ -219,6 +236,8 @@ fn chartInfo(g: mut Canvas, v: read SolarView) -> unit {
         );
     }
     if v.selected > 0usize {
+        text(mut g, x, 339f32, 1.5f32, muted, caption("ECCENTRICITY"));
+        num(mut g, x + 224f32, 339f32, 1.5f32, paper, b.eccentricity as f32, 2i32);
         text(mut g, x, 312f32, 1.5f32, muted, caption("TILT DEG"));
         num(
             mut g,
