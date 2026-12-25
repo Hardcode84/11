@@ -1,0 +1,131 @@
+fn extension(lanes: *TrafficLane, s: *Structure, e: read Attachment) -> Deflection {
+    if e.lock {
+        return latchExtension(e.reaction);
+    }
+    var v: read StructuralNode = read s -> nodes.base[e.a];
+    var w: *World = lanes[v.lane].w;
+    return edgeExtension(
+        read w -> parts.base[v.part],
+        read w -> bodies.base[0usize],
+        beamFrame(read w[0usize], v.part).y
+    );
+}
+fn loopResiduals(
+    lanes: *TrafficLane,
+    s: *Structure,
+    tree: TreeSpan,
+    motion: read AssemblyAcceleration,
+    trial: bool
+) -> unit {
+    if trial {
+        var i: usize = tree.start;
+        while i < tree.end {
+            s -> nodes.base[s -> order.base[i]].load = wrench(zero(), zero());
+            i = i + 1usize;
+        }
+    } else {
+        bindLoads(lanes, s, tree, read motion);
+    }
+    solveTree(mut s[0usize], tree, trial);
+    storeMounts(lanes, s, tree);
+    if tree.endLoop == tree.firstLoop {
+        return;
+    }
+    s -> nodes.base[s -> order.base[tree.start]].offset = undeformed();
+    var i: usize = tree.start + 1usize;
+    while i < tree.end {
+        var j: usize = s -> order.base[i];
+        var e: read Attachment = read s -> edges.base[s -> nodes.base[j].parent];
+        var delta: Deflection = extension(lanes, s, read e);
+        if e.b == j {
+            delta = scaleMotion(delta, -1f64);
+        }
+        var parent: usize = otherEnd(read e, j);
+        s -> nodes.base[j].offset = sumMotion(
+            s -> nodes.base[parent].offset,
+            atOffset(delta, mul(e.arm, -1f64))
+        );
+        i = i + 1usize;
+    }
+    i = tree.firstLoop;
+    while i < tree.endLoop {
+        var v: mut Redundant = mut s -> loops.base[i];
+        var e: read Attachment = read s -> edges.base[v.edge];
+        var gap: Deflection = atOffset(
+            sumMotion(
+                s -> nodes.base[e.a].offset,
+                scaleMotion(s -> nodes.base[e.b].offset, -1f64)
+            ),
+            e.arm
+        );
+        gap = sumMotion(gap, scaleMotion(extension(lanes, s, read e), -1f64));
+        v.response = wrench(gap.shift, gap.turn);
+        i = i + 1usize;
+    }
+}
+fn loopError(s: *Structure, tree: TreeSpan) -> f64 {
+    var sum: f64 = 0f64;
+    var i: usize = tree.firstLoop;
+    while i < tree.endLoop {
+        var v: mut Redundant = mut s -> loops.base[i];
+        v.residual = scaleWrench(v.response, -1f64);
+        v.direction = v.residual;
+        sum = sum + wrenchProduct(v.residual, v.residual);
+        i = i + 1usize;
+    }
+    return sum;
+}
+fn adjustLoop(s: *Structure, tree: TreeSpan, step: f64, prior: f64) -> f64 {
+    var sum: f64 = 0f64;
+    var i: usize = tree.firstLoop;
+    while i < tree.endLoop {
+        var v: mut Redundant = mut s -> loops.base[i];
+        v.solution = addWrench(v.solution, scaleWrench(v.direction, step));
+        v.residual = addWrench(v.residual, scaleWrench(v.response, -step));
+        sum = sum + wrenchProduct(v.residual, v.residual);
+        i = i + 1usize;
+    }
+    i = tree.firstLoop;
+    while i < tree.endLoop {
+        var v: mut Redundant = mut s -> loops.base[i];
+        v.direction = addWrench(v.residual, scaleWrench(v.direction, sum / prior));
+        i = i + 1usize;
+    }
+    return sum;
+}
+fn solveLocks(
+    lanes: *TrafficLane,
+    s: *Structure,
+    tree: TreeSpan,
+    motion: read AssemblyAcceleration
+) -> bool {
+    var i: usize = tree.firstLoop;
+    while i < tree.endLoop {
+        s -> loops.base[i].solution = wrench(zero(), zero());
+        i = i + 1usize;
+    }
+    loopResiduals(lanes, s, tree, read motion, false);
+    var norm2: f64 = loopError(s, tree);
+    var limit: f64 = greater64(1e-28f64, norm2 * 1e-20f64);
+    var remaining: usize = 24usize * (tree.endLoop - tree.firstLoop);
+    while norm2 > limit && remaining > 0usize {
+        loopResiduals(lanes, s, tree, read motion, true);
+        var work: f64 = 0f64;
+        i = tree.firstLoop;
+        while i < tree.endLoop {
+            var v: read Redundant = read s -> loops.base[i];
+            work = work + wrenchProduct(v.direction, v.response);
+            i = i + 1usize;
+        }
+        if!(work > 0f64) {
+            return false;
+        }
+        norm2 = adjustLoop(s, tree, norm2 / work, norm2);
+        remaining = remaining - 1usize;
+        if norm2 <= limit {
+            loopResiduals(lanes, s, tree, read motion, false);
+            norm2 = loopError(s, tree);
+        }
+    }
+    return norm2 <= limit;
+}

@@ -109,6 +109,16 @@ The estimate covers up to two hours. Both vehicles must be above the atmosphere.
 
 The ports lock automatically at a gap of 2.5 to 14 cm. The maximum lateral error at each port is 8 cm. The maximum angle is 4°. The maximum relative rotation rate is 0.05 rad/s. Both throttles must be at zero and all boosters must be off. A fast or incorrect approach can damage both vehicles.
 
+### Launch with ports connected
+
+1. Build one vehicle in the assembly building. Fit a **DOCKING PORT** on top of the pod or below a stack part. For a side connection, fit a **RADIAL PORT** to a cylinder. Use **X** to select symmetry.
+2. Fit a second port of the same type to the first port. The two faces lock together. Fit a tank or a pod to the back of the second port. For a stack that is already complete, click an occupied lower socket with **DOCKING PORT** to insert both ports.
+3. Save and launch the vehicle as usual. All sections use one name, one stage sequence and one set of flight scripts. Fuel can flow through the stack until you release the ports.
+4. After liftoff, press **X** to cut thrust. Click either port or press **F4** to select it. Check for **LOCKED TO PORT**. Press **C** to release this connection. For symmetric sections, release each pair separately.
+5. Press **[** or **]** to switch flights. The section with the original pod keeps the name, flight number and scripts. The scripts switch off. The other section gets a new flight number and a name such as `Tandem-2`. It starts with zero throttle and no scripts.
+
+Each section keeps its parts, remaining fuel and completed stages. When you retry a flight, only its section returns to the pad. You can save the mission before or after release.
+
 ### Select the ports
 
 In the assembly building, install **DOCKING PORT** on the pod or **RADIAL PORT** on the side of a cylinder. Use **X** for symmetry. Each copy has its own part number. Leave space for approaching vehicles. To try a complete design, load **Station** with **L**. Press **Enter** to go to the pad. Press **Space** to start the ascent. The upper stage carries four radial ports and one nose port.
@@ -116,7 +126,7 @@ In the assembly building, install **DOCKING PORT** on the pod or **RADIAL PORT**
 1. In orbit, select a flight with **Y**. The game selects the first free target port if one is available.
 2. Click your port in the external view or press **F4** to select the next one. The cyan ring and **FROM** identify the source.
 3. Click a port on the target flight or press **F5**. The violet ring and **TO** identify the destination. An amber **TO** indicates an occupied port. You can also click **FROM** or **TO** in either view. A change of port cancels an armed approach.
-4. Press **F6** for **CONTROL FROM HERE**. The selected port sets the axes for steering, SAS, the attitude indicator and manual RCS. **H** moves the vehicle out along the port axis. For a radial port, the top of the camera points toward the nose. Press **F6** again or click your pod to return to pod control.
+4. Press **F6** for **CONTROL FROM HERE**. The selected port sets the axes for steering, SAS, the attitude indicator and manual RCS. **H** moves the vehicle out along the port axis. For a radial port, the top of the camera points toward the nose. Press **F6** again to return to the vehicle axes. On the original vehicle, you can also click the pod.
 5. With pod control, **O** points the nose at the target vehicle. With port control, **O** aligns your port with the opposite of the target port axis. Use translation to bring the centers together.
 
 ### Use the port camera
@@ -148,7 +158,9 @@ All connected vehicles move and turn as one unit. Press **[** or **]** to select
 * Use **H N**, **J L** and **I K** to move with RCS. Press **Caps Lock** for small corrections. The throttle controls the engines on the selected vehicle.
 * To add another vehicle, select a free port and a new target. You can change targets without releasing any connections. For an incoming flight, select the station and a free station port from that flight.
 * Select a connected **FROM** port to transfer propellant. Check the vehicle name under **DOCKED**. Press **Enter** for up to 100 kg of liquid fuel or **Backspace** for up to 10 kg of monopropellant. Each transfer stops when the supply is empty or the tanks are full. Switch vehicles to reverse the transfer.
-* Cut thrust with **X**. Press **C** to release only the selected connection. If this divides the assembly, the ports push the two sections apart at 0.20 m/s. Loss of a port releases its connection. Atmospheric entry releases all connections on that vehicle.
+* Cut thrust with **X**. Press **C** to release only the selected connection. If this divides the assembly, the ports push the two sections apart at 0.20 m/s. Loss of a port releases its connection. Atmospheric entry releases the connections to other flights.
+
+A burn or a fast rotation can overload a connection. **DOCK OVERLOAD** in the flight log identifies the port on each flight. A failed lock opens without a push. If another lock holds the vehicles together, it takes the load.
 
 You can use physical time warp and save the mission while docked. Each flight keeps its launch number. Docking switches off the flight scripts. Disconnect the vehicle before you activate a stage, retry a launch or discard the flight. After release, use the number keys to start the scripts you need.
 

@@ -1,0 +1,262 @@
+fn stockPort(game: read Game, radialFace: bool) -> i32 {
+    var name: ScriptName = scriptName("stock.port");
+    if radialFace {
+        name = scriptName("stock.radial-port");
+    }
+    return findPart(read game.catalog, read name);
+}
+fn checkBayPorts(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    var port: i32 = stockPort(read game, false);
+    dispatch(
+        read jobs,
+        mut game,
+        make Command {
+            kind: cmdTool,
+            tool: port
+        }
+    );
+    placeGroup(
+        mut game,
+        make Pick {
+            face: faceBottom,
+            row: 1i32,
+            part: 1i32,
+            spot: zero()
+        }
+    );
+    quickAdd(mut game, port);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    expect(
+        game.launch.ok && game.w.n == 6i32 && localMate(read game.w, 2i32) == 3i32 && game.w.next == 1u32,
+        "Build a launch stack through a pair of opposed ports"
+    );
+    expect(
+        atRead!(Part)(read game.w.parts, 1usize).consumer == 5i32,
+        "Use normal stack fuel routing before separation"
+    );
+    var gap: PortGap = faceGap(faceAt(read game.w, 2i32), faceAt(read game.w, 3i32));
+    expect(
+        near(gap.axial, 0.1f64, 1e-8f64) && gap.angle < 1e-6f64,
+        "Point both built-in collars at their common joint"
+    );
+    game.ed.name = shipName("Ferry");
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    expect(
+        game.w.phase == flying && portOccupied(read game.w) && flightCount(
+            read game.mission.others
+        ) == 0usize && game.mission.serial == 1u64,
+        "Launch the connected stack as one flight"
+    );
+    dispatch(read jobs, mut game, press(actCut));
+    checkBayRelease(read jobs, mut game);
+}
+fn checkBayRelease(jobs: read Executor, game: mut Game) -> unit {
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    expect(
+        portOccupied(read game.w) && localMate(read game.w, 3i32) == 2i32,
+        "Restore the lock before separation"
+    );
+    dispatch(read jobs, mut game, press(actSourcePort));
+    var total: f32 = fuelLeft(read game.w);
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        game.w.n == 3i32 && flightCount(read game.mission.others) == 1usize && game.mission.serial == 2u64 && game.mission.current.id == 1u64,
+        "Create one flight when the selected port separates"
+    );
+    var after: JointMomentum = testPair(read game);
+    expect(
+        conservedPair(
+            make JointMomentum {
+                barycenter: motionState(b.pos, b.vel),
+                angular: bodyMoment(read b)
+            },
+            after
+        ),
+        "Keep both momenta during the split"
+    );
+    checkReleasedFlight(read jobs, mut game, read path, total);
+}
+fn checkReleasedFlight(jobs: read Executor, game: mut Game, path: read Bytes, total: f32) -> unit {
+    var peer: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    expect(
+        peer.info.id == 2u64 && sameShipName(read peer.info.name, shipName("Ferry-2")) && peer.w.n == 3i32 && !portOccupied(
+            read peer.w
+        ) && near(
+            (fuelLeft(read game.w) + fuelLeft(read peer.w)) as f64,
+            total as f64,
+            0.001f64
+        ),
+        "Give the branch its own name, remaining fuel and free port"
+    );
+    var height: f32 = peer.w.top - peer.w.bottom;
+    expect(
+        height > 0f32 && atRead!(Part)(read game.w.parts, 1usize).consumer < 0i32,
+        "Measure the released stack and disconnect the fuel supply"
+    );
+    drop peer;
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    dispatch(read jobs, mut game, press(actNextFlight));
+    expect(
+        game.mission.current.id == 2u64 && game.w.n == 3i32 && game.w.engine == 2i32 && game.w.ports.source == 0i32,
+        "Restore and fly the released lower stage"
+    );
+    expect(
+        game.w.top - game.w.bottom == height,
+        "Restore the camera scale for the released stack"
+    );
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    checkSectionRetry(read jobs, mut game, read path);
+}
+fn checkSectionRetry(jobs: read Executor, game: mut Game, path: read Bytes) -> unit {
+    dispatch(read jobs, mut game, press(actRetry));
+    expect(
+        game.w.phase == padReady && game.w.n == 3i32 && game.mission.current.id == 2u64 && game.w.ports.source == 0i32 && !portOccupied(
+            read game.w
+        ) && game.w.next == 1u32,
+        "Retry only the selected flight with its own parts"
+    );
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+}
+fn checkBaySymmetry(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    game.ed.selected = 1i32;
+    game.ed.count = 2i32;
+    var port: i32 = stockPort(read game, true);
+    quickAdd(mut game, port);
+    quickAdd(mut game, port);
+    quickAdd(mut game, tank);
+    expect(
+        game.launch.ok && game.w.n == 9i32 && localMate(read game.w, 3i32) == 5i32 && localMate(
+            read game.w,
+            4i32
+        ) == 6i32,
+        "Match each radial port to its own symmetric branch"
+    );
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        game.w.n == 7i32 && localMate(read game.w, 4i32) == 5i32 && !portOccupied(read game.w),
+        "Keep the other pair connected when one radial branch separates"
+    );
+    dispatch(read jobs, mut game, press(actSourcePort));
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        game.w.n == 5i32 && game.mission.serial == 3u64 && !portOccupied(read game.w),
+        "Release each radial branch independently"
+    );
+    requireSuccess(simulate(read jobs, mut game, 10i32));
+    dispatch(read jobs, mut game, press(actNextFlight));
+    expect(!portControl(read game.w), "Use vehicle axes after separation");
+    dispatch(read jobs, mut game, press(actReference));
+    expect(
+        portControl(read game.w) && game.w.ports.reference == 0i32 && absolute(
+            instrumentPose(read game.w).y.y
+        ) < 0.001f64,
+        "Select the radial port at the root of a released flight"
+    );
+}
+
+fn checkPortInsertion(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    var port: i32 = stockPort(read game, false);
+    dispatch(
+        read jobs,
+        mut game,
+        make Command {
+            kind: cmdTool,
+            tool: port
+        }
+    );
+    placeGroup(
+        mut game,
+        make Pick {
+            face: faceBottom,
+            row: 1i32,
+            part: 1i32,
+            spot: zero()
+        }
+    );
+    var saved: DesignData = encode(read game.plan, read game.catalog);
+    var restored: Design = blankDesign();
+    expect(
+        game.launch.ok && game.w.n == 6i32 && decoded(
+            decodeData(mut restored, read game.catalog, read saved)
+        ) && localMate(read game.w, 2i32) == 3i32 && atRead!(Part)(read game.w.parts, 4usize).parent == 3i32,
+        "Insert an opposed pair into an occupied socket and reload the design"
+    );
+}
+
+fn checkStageBeforeRelease(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    quickAdd(mut game, ring);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    var port: i32 = stockPort(read game, false);
+    dispatch(
+        read jobs,
+        mut game,
+        make Command {
+            kind: cmdTool,
+            tool: port
+        }
+    );
+    placeGroup(
+        mut game,
+        make Pick {
+            face: faceBottom,
+            row: 1i32,
+            part: 1i32,
+            spot: zero()
+        }
+    );
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.nb == 2i32 && portOccupied(read game.w),
+        "Stage below a preassembled pair"
+    );
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        game.w.nb == 2i32 && game.w.n == 6i32 && storedFlight(
+            read game.mission.others,
+            0usize
+        ).w.n == 2i32,
+        "Leave spent hardware in its original orbit during release"
+    );
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    dispatch(read jobs, mut game, press(actRetry));
+    expect(
+        game.w.phase == padReady && game.w.n == 3i32 && game.w.nb == 1i32,
+        "Exclude spent hardware whose original parent belongs to the other flight on retry"
+    );
+}

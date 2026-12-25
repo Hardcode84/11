@@ -1,0 +1,195 @@
+fn loadAcceleration(lanes: *TrafficLane, n: usize, root: usize) -> AssemblyAcceleration {
+    var total: AssemblyMass = assemblyTotals(lanes, n, root, false);
+    var applied: Wrench = wrench(zero(), zero());
+    var i: usize = root;
+    while i < n {
+        applied = addWrench(
+            applied,
+            memberForce(read lanes[i].w -> bodies.base[0usize], total.center)
+        );
+        i = lanes[i].next;
+    }
+    return dockAcceleration(read total, applied, lanes[root].prior.omega);
+}
+fn checkAssemblyLoads(lanes: *TrafficLane, n: usize, root: usize, s: *Structure) -> Result!(
+    bool,
+    Label
+) {
+    var tree: TreeSpan = lanes[root].tree;
+    var motion: AssemblyAcceleration = loadAcceleration(lanes, n, root);
+    var i: usize = root;
+    if !solveLocks(lanes, s, tree, read motion) {
+        return err!(bool, Label)(caption("DOCK LOAD SOLVER DID NOT CONVERGE"));
+    }
+    if releaseOverloads(lanes, s, tree) {
+        return ok!(bool, Label)(true);
+    }
+    var failed: bool = false;
+    while i < n {
+        if checkDockMounts(mut lanes[i].w[0usize]) {
+            splitFailed(mut lanes[i].w[0usize], mut lanes[i].step.plan);
+            failed = true;
+        }
+        i = lanes[i].next;
+    }
+    return ok!(bool, Label)(failed);
+}
+fn prepareFleet(
+    jobs: read Executor,
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    n: usize,
+    s: *Structure
+) -> Result!(bool, Label) {
+    while true {
+        var i: usize = 0usize;
+        while i < n {
+            let value(first) = prepareInterval(
+                read land,
+                mut maps,
+                read jobs,
+                mut lanes[i].w[0usize],
+                mut lanes[i].step.plan
+            ) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+            lanes[i].step.first = first;
+            lanes[i].step.broken = false;
+            i = i + 1usize;
+        }
+        let value(bound) = ensureStructure(lanes, n, s) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        var failed: bool = false;
+        i = 0usize;
+        while i < n {
+            if lanes[i].root == i && lanes[i].next < n && commonInterval(lanes, n, i) > 0f64 {
+                let value(broken) = checkAssemblyLoads(lanes, n, i, s) else error(e) {
+                    return err!(bool, Label)(move e);
+                }
+                failed = failed || broken;
+            }
+            i = i + 1usize;
+        }
+        if !failed {
+            return ok!(bool, Label)(true);
+        }
+        if !pruneAssemblies(lanes, n) {
+            rebuildAssemblies(lanes, n);
+        }
+        i = 0usize;
+        while i < n {
+            discardLoads(mut lanes[i].step.plan, lanes[i].w -> nb, true);
+            i = i + 1usize;
+        }
+    }
+}
+fn commonInterval(lanes: *TrafficLane, n: usize, root: usize) -> f64 {
+    var t: f64 = lanes[root].step.plan.spans.base[0usize].seconds;
+    var i: usize = lanes[root].next;
+    while i < n {
+        t = lesser64(t, lanes[i].step.plan.spans.base[0usize].seconds);
+        i = lanes[i].next;
+    }
+    i = root;
+    while i < n {
+        lanes[i].step.plan.spans.base[0usize].seconds = t;
+        i = lanes[i].next;
+    }
+    return t;
+}
+fn releaseOverloads(lanes: *TrafficLane, s: *Structure, tree: TreeSpan) -> bool {
+    var failed: bool = false;
+    var k: usize = tree.firstEdge;
+    while k < tree.endEdge {
+        var edge: read Attachment = read s -> edges.base[k];
+        if edge.lock {
+            var a: StructuralNode = s -> nodes.base[edge.a];
+            var b: StructuralNode = s -> nodes.base[edge.b];
+            var w: *World = lanes[a.lane].w;
+            var peer: *World = lanes[b.lane].w;
+            if lockOverload(read w[0usize], a.part, edge.reaction) || lockOverload(
+                read peer[0usize],
+                b.part,
+                edge.reaction
+            ) {
+                w -> parts.base[a.part].mate = noPort();
+                peer -> parts.base[b.part].mate = noPort();
+                releasePort(mut w[0usize], a.part as i32, evLockFailed);
+                releasePort(mut peer[0usize], b.part as i32, evLockFailed);
+                failed = true;
+            }
+        }
+        k = k + 1usize;
+    }
+    return failed;
+}
+fn bindLoads(
+    lanes: *TrafficLane,
+    s: *Structure,
+    tree: TreeSpan,
+    motion: read AssemblyAcceleration
+) -> unit {
+    var j: usize = tree.start;
+    while j < tree.end {
+        var v: mut StructuralNode = mut s -> nodes.base[s -> order.base[j]];
+        var w: *World = lanes[v.lane].w;
+        if v.part == 0usize {
+            dockResiduals(mut w[0usize], read motion);
+        }
+        j = j + 1usize;
+    }
+    j = tree.start;
+    while j < tree.end {
+        var v: mut StructuralNode = mut s -> nodes.base[s -> order.base[j]];
+        var w: *World = lanes[v.lane].w;
+        var p: mut Part = mut w -> parts.base[v.part];
+        v.load = nodeLoad(read w -> bodies.base[0usize], read p, motion.center);
+        j = j + 1usize;
+    }
+    j = tree.firstEdge;
+    while j < tree.endEdge {
+        var e: mut Attachment = mut s -> edges.base[j];
+        var a: StructuralNode = s -> nodes.base[e.a];
+        var w: *World = lanes[a.lane].w;
+        if e.lock {
+            var b: StructuralNode = s -> nodes.base[e.b];
+            var x: PortFace = faceAt(read w[0usize], a.part as i32);
+            var y: PortFace = faceAt(read lanes[b.lane].w[0usize], b.part as i32);
+            e.arm = mul(
+                add(
+                    sub(x.state.pos, motion.center),
+                    sub(y.state.pos, motion.center)
+                ),
+                0.5f64
+            );
+        } else {
+            var body: read Body = read w -> bodies.base[0usize];
+            e.arm = add(
+                sub(body.pos, motion.center),
+                global(
+                    read body.pose,
+                    sub(w -> parts.base[a.part].joint, body.center)
+                )
+            );
+        }
+        j = j + 1usize;
+    }
+}
+fn storeMounts(lanes: *TrafficLane, s: *Structure, tree: TreeSpan) -> unit {
+    var i: usize = tree.firstEdge;
+    while i < tree.endEdge {
+        var e: read Attachment = read s -> edges.base[i];
+        if !e.lock {
+            var a: read StructuralNode = read s -> nodes.base[e.a];
+            var w: *World = lanes[a.lane].w;
+            mountLoad(
+                mut w -> parts.base[a.part],
+                read w -> bodies.base[0usize],
+                e.reaction
+            );
+        }
+        i = i + 1usize;
+    }
+}

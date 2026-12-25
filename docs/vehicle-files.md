@@ -24,6 +24,12 @@ Each other row gives the index of its parent. The parent must come before the ro
 
 For a fuel tank with a copy count of zero, level 4 specifies the upper socket of a side tank. Level 0 specifies a lower socket or the outer face of a side decoupler. The slot is zero in both cases. A tank or booster with a positive copy count attaches directly to the cylinder wall. The level selects the height and the slot selects the angle. A fixed booster has one ignition action. Only a separate decoupler adds a release action to the stock booster assembly.
 
+Use one row for each port. An axial port on the pod top uses slot 0 and level 0. An axial port below a stack part uses slot 1 and level 0. A radial port on a cylinder uses the usual side mount fields.
+
+To connect two ports, make the first port the parent of a second port of the same type. Set the copy count to zero. The second row inherits the copies of its parent. Use slot 0 and level 4 above the pod, slot 1 and level 0 below the stack, or slot 0 and level 0 for a radial pair. Attach a cylinder or pod to the second port with copy count 0, slot 0 and the same level as the second port.
+
+A design has one name. A mission save records the flight numbers and the original part indices for each section after separation. Part indices refer to the expanded assembly, including all copies.
+
 ## Earlier formats
 
 In format G, each mount uses five bytes. The parent field uses one byte with the value `'A' + parent row`. Each stage number uses two decimal digits. The last byte gives `'A' + row count`. Format G permits up to 48 rows.

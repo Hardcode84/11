@@ -1,6 +1,7 @@
 resource FlightStore {
     memory: Bytes;
     traffic: Bytes;
+    structure: Structure;
     items: *StoredFlight;
     count: usize;
     capacity: usize;
@@ -8,6 +9,7 @@ resource FlightStore {
 opaque drop dropFlightStore;
 fn emptyFlights() -> FlightStore {
     return make FlightStore {
+        structure: emptyStructure(),
         traffic: make Bytes {
             ptr: null(*u8),
             size: 0usize
@@ -136,6 +138,10 @@ record TrafficLane {
     id: u64;
     step: TrafficStep;
     prior: DockPose;
+    tree: TreeSpan;
+    bound: u64;
+    members: usize;
+    base: usize;
     root: usize;
     next: usize;
     frame: ControlFrame;
@@ -159,8 +165,14 @@ fn findTraffic(
     land: read Atlas,
     maps: mut GroundMaps,
     lanes: *TrafficLane,
-    n: usize
+    n: usize,
+    structure: *Structure
 ) -> Result!(TrafficHit, Label) {
+    let value(ready) = prepareFleet(read jobs, read land, mut maps, lanes, n, structure) else error(
+        e
+    ) {
+        return err!(TrafficHit, Label)(move e);
+    }
     var best: TrafficHit = make TrafficHit {
         a: 0usize,
         b: 0usize,
@@ -169,12 +181,10 @@ fn findTraffic(
     var i: usize = 0usize;
     while i < n {
         var a: *World = lanes[i].w;
-        let value(localHit) = prepareTraffic(
-            read land,
-            mut maps,
+        let value(localHit) = searchLocal(
             read jobs,
-            mut a[0usize],
-            mut lanes[i].step
+            read a[0usize],
+            read lanes[i].step.plan
         ) else error(e) {
             return err!(TrafficHit, Label)(move e);
         }
@@ -258,6 +268,9 @@ fn moveTraffic(
         }
         i = i + 1usize;
     }
+    if !event.hit.hit || event.hit.time > 0f64 {
+        projectIntervals(lanes, n);
+    }
     if event.hit.hit {
         resolveTraffic(read land, mut maps, lanes, event);
     }
@@ -269,6 +282,11 @@ fn moveTraffic(
             pending = true;
         }
         i = i + 1usize;
+    }
+    if !pruneAssemblies(lanes, n) && event.hit.hit && (
+        joined(read lanes[event.a].w[0usize]) || joined(read lanes[event.b].w[0usize])
+    ) {
+        rebuildAssemblies(lanes, n);
     }
     return ok!(bool, Label)(pending);
 }
@@ -283,6 +301,7 @@ fn missionMotion(
 ) -> Result!(bool, Label) {
     var lanes: *TrafficLane = store.traffic.ptr as *TrafficLane;
     var n: usize = gatherLanes(lanes, &w, &auto, id, &store);
+    pruneAssemblies(lanes, n);
     prepareAssemblies(lanes, n, id);
     var i: usize = 0usize;
     while i < n {
@@ -291,7 +310,14 @@ fn missionMotion(
     }
     var pending: bool = true;
     while pending {
-        let value(event) = findTraffic(read jobs, read land, mut maps, lanes, n) else error(e) {
+        let value(event) = findTraffic(
+            read jobs,
+            read land,
+            mut maps,
+            lanes,
+            n,
+            &store.structure
+        ) else error(e) {
             return err!(bool, Label)(move e);
         }
         let value(more) = moveTraffic(read jobs, read land, mut maps, lanes, n, event) else error(

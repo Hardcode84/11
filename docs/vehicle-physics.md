@@ -231,6 +231,16 @@ omega = inverse(I) L_x
 
 An ideal passive lock can dissipate kinetic energy. Check that the lock conserves linear and angular momentum and that kinetic energy does not increase. Add the locked edge to the structural graph. A second docking port can create a redundant load path.
 
+### Loads on connected flights
+
+The flight solver keeps the part numbers and parent links of each flight. A locked port identifies the flight and part on the opposite face. On a change of connections, the solver builds a spanning tree over the parts of each connected assembly. It keeps each extra edge for the stiffness calculation. A pair installed before launch is a parent link in one vehicle. A manual release divides the part list and assigns a flight number to the new section.
+
+All connected flights use the same time interval for their main bodies. The first fuel supply to run out can shorten the interval. The solver sums the forces and moments about the center of mass of the assembly. It uses the full inertia tensor to get angular acceleration. Each part contributes its inertial force and moment, less its applied loads. The solver sums these contributions from the leaves to the root. It calculates the reaction at each mount and at the midpoint between each pair of locked faces.
+
+For each extra edge, the solver finds three force components and three moment components that close the gap in displacement and rotation. It uses conjugate gradients. Each iteration requires one pass up the tree and one pass down the tree. The calculation uses the stiffness of each flexible mount. A lock between flights has a linear stiffness of 500 MN/m and a rotational stiffness of 200 MN·m/rad in each direction. These values set the load distribution in a loop. The connected flights keep a common rigid motion.
+
+If either face exceeds its load rating, the lock opens without an impulse. The solver calculates the loads again before it advances time. A broken part mount can also separate a port from its flight. Each flight uses its own bending modes for the resulting mount loads. The graph calculation applies to continuous loads. For an impact, the contact solver calculates the shock loads on the struck flight and then updates the motion of the assembly.
+
 ## 6. Control the cost per tick
 
 Keep part masses, centers, inertias, parent indices and load sums in dense arrays. Store active engines, tanks and exposed aerodynamic surfaces in separate lists. Allocate the work arrays when the assembly changes. Keep allocation and graph construction out of the regular flight step.
@@ -293,7 +303,7 @@ The game uses one body for each connected tree. Each part can specify a [flexibl
 
 The two shapes describe bending in the two transverse directions of each mount. For mount `i`, let `c_i = 1 / k_i` for bending stiffness `k_i`. Let `C` be the sum of these compliances. A unit change of one coordinate turns each mount by `c_i / C` radians about its corresponding transverse axis. Each coordinate has stiffness `1 / C`. The damping ratio is the mean of the mount ratios with weights `c_i / C`. The two principal axes of the projected mass matrix give the two independent oscillators. Each oscillator uses the closed form solution for a damped spring.
 
-The solver makes a fixed number of passes over the part array per active flexible body. It uses two dynamic coordinates for the entire tree. Opposite bends on different branches can cancel in these coordinates. Their static deflections remain. A brace between two branches would require a graph with multiple load paths and the stiffness solution in section 4.
+The solver makes a fixed number of passes over the part array per active flexible body. It uses two dynamic coordinates for the entire tree. Opposite bends on different branches can cancel in these coordinates. Their static deflections remain. The calculation for multiple load paths between flights uses the static deflections described in section 4.
 
 The engine, fins, pod instruments, exhaust and collision shapes use the local deflections. The contact search holds the part shape fixed in the body frame during each trial interval. The solver updates the shape when it accepts the interval.
 

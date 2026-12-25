@@ -1,0 +1,126 @@
+fn balancedDock(w: read World) -> bool {
+    var p: read Part = atRead!(Part)(read w.parts, 0usize);
+    var sum: Wrench = wrench(p.residual, p.moment);
+    var i: usize = 1usize;
+    while i < w.n as usize {
+        var child: read Part = atRead!(Part)(read w.parts, i);
+        if child.parent == 0i32 {
+            sum = addWrench(sum, wrench(child.residual, child.moment));
+        }
+        i = i + 1usize;
+    }
+    return mag(sum.force) < 1e-5f64 && mag(sum.torque) < 1e-4f64;
+}
+fn checkLockLoads(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    game.w.throttle = 0.1f32;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var stored: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var other: read World = read stored.w;
+    var a: f32 = atRead!(Part)(read game.w.parts, 4usize).load;
+    var b: f32 = atRead!(Part)(read game.w.parts, 5usize).load;
+    report("Parallel port mount loads (N)", a, 2i32);
+    report("Second mount (N)", b, 2i32);
+    expect(
+        a > 3000f32 && b > 3000f32 && a + b < 9500f32 && atRead!(Part)(
+            read other.parts,
+            4usize
+        ).load > 3000f32 && atRead!(Part)(read other.parts, 5usize).load > 3000f32,
+        "Share the one-sided burn between both pairs of port mounts"
+    );
+    expect(
+        balancedDock(read game.w) && balancedDock(read other),
+        "Balance forces and moments at both roots during the burn"
+    );
+    expect(
+        mag(relativeBend(read other)) > 1e-7f64,
+        "Flex the unpowered vehicle through its port mounts"
+    );
+    drop other;
+    drop stored;
+    atMut!(Part)(mut game.w.parts, 5usize).strength.shear = 2000f64;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var survivor: f32 = atRead!(Part)(read game.w.parts, 4usize).load;
+    report("Surviving port mount (N)", survivor, 2i32);
+    expect(
+        !portOccupied(read game.w) && joined(read game.w) && survivor > 7500f32 && game.w.nb == 1i32,
+        "Release the overloaded latch and put its load on the other port in the same tick"
+    );
+    expect(
+        eventCount(read game.w.history, evLockFailed, 5i32) == 1i32 && eventCount(
+            read storedFlight(read game.mission.others, 0usize).w.history,
+            evLockFailed,
+            5i32
+        ) == 1i32,
+        "Log the overloaded port on each flight once"
+    );
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    var restored: Game = newGame(read jobs);
+    requireSuccess(loadMission(read jobs, mut restored, read path));
+    expect(
+        eventCount(read restored.w.history, evLockFailed, 5i32) == 1i32 && joined(
+            read restored.w
+        ) && !portOccupied(read restored.w),
+        "Restore the failed lock log and surviving joint"
+    );
+    weakenTank(editFlight(mut game.mission.others, 0usize));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var loose: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    expect(
+        !joined(read game.w) && loose.w.nb == 2i32 && eventCount(
+            read loose.w.history,
+            evBroken,
+            1i32
+        ) == 1i32,
+        "Release the peer after the load breaks the tank that carries its port"
+    );
+}
+fn spinningMember(b: mut Body, bary: State) -> Body {
+    var arm: Vec = sub(b.pos, bary.pos);
+    rigidMember(mut b, bary, arm, vec(0f64, 0.2f64, 0f64));
+    var ballistic: Body = b;
+    var dt: f64 = 1f64 / tickRate as f64;
+    var gravity: Vec = mul(
+        planetGravity(ballistic.pos, mag(ballistic.pos)),
+        ballistic.mass
+    );
+    advanceJets(mut ballistic, gravity, dt);
+    spinStep(mut ballistic, dt, zero());
+    return ballistic;
+}
+fn spinningPeer(craft: mut StoredFlight, bary: State) -> Body {
+    return spinningMember(atMut!(Body)(mut craft.w.bodies, 0usize), bary);
+}
+fn checkLockFailure(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    dispatch(read jobs, mut game, press(actDock));
+    var bary: State = game.w.group.motion;
+    var a: Body = spinningMember(atMut!(Body)(mut game.w.bodies, 0usize), bary);
+    var b: Body = spinningPeer(editFlight(mut game.mission.others, 0usize), bary);
+    atMut!(Part)(mut game.w.parts, 4usize).strength.axial = 100f64;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        !joined(read game.w) && !joined(
+            read storedFlight(read game.mission.others, 0usize).w
+        ) && eventCount(read game.w.history, evLockFailed, 4i32) == 1i32,
+        "Open the last lock under centrifugal load"
+    );
+    var expected: JointMomentum = jointMomentum(read a, read b);
+    var actual: JointMomentum = testPair(read game);
+    report(
+        "Angular momentum error after lock failure",
+        mag(sub(expected.angular, actual.angular)) as f32,
+        9i32
+    );
+    expect(
+        conservedPair(expected, actual) && mag(
+            sub(a.vel, atRead!(Body)(read game.w.bodies, 0usize).vel)
+        ) < 1e-8f64,
+        "Preserve both momenta without a release impulse when a lock fails"
+    );
+}
+fn weakenTank(peer: mut StoredFlight) -> unit {
+    atMut!(Part)(mut peer.w.parts, 1usize).strength.bending = 1f64;
+}

@@ -1,0 +1,226 @@
+fn sectionName(name: ShipName, id: u64) -> ShipName {
+    if name.size == 0usize {
+        name = shipName("Vehicle");
+    }
+    var n: usize = 1usize;
+    var rest: u64 = id;
+    while rest >= 10u64 {
+        rest = rest / 10u64;
+        n = n + 1usize;
+    }
+    if name.size + n + 1usize > shipNameLimit {
+        name.size = shipNameLimit - n - 1usize;
+    }
+    name.bytes[name.size] = 45u8;
+    name.size = name.size + n + 1usize;
+    name.bytes[name.size] = 0u8;
+    var i: usize = name.size;
+    while n > 0usize {
+        i = i - 1usize;
+        name.bytes[i] = 48u8 + (id % 10u64) as u8;
+        id = id / 10u64;
+        n = n - 1usize;
+    }
+    return name;
+}
+fn remapHistory(w: mut World, map: read Table!(i32)) -> unit {
+    var i: u64 = oldestEntry(read w.history);
+    var prior: FlightLog = w.history;
+    var out: u64 = 0u64;
+    while i < w.history.total {
+        var entry: LogEntry = prior.entries[(i % logCapacity) as usize];
+        i = i + 1u64;
+        if logPart(entry.kind) {
+            entry.subject = newIndex(read map, entry.subject);
+            if entry.subject < 0i32 {
+                continue;
+            }
+        }
+        w.history.entries[(out % logCapacity) as usize] = entry;
+        out = out + 1u64;
+    }
+    w.history.total = out;
+    w.impact = newIndex(read map, w.impact);
+    w.failed = newIndex(read map, w.failed);
+    if w.collision.count > 0u64 {
+        var part: i32 = newIndex(read map, w.collision.first as i32);
+        if part < 0i32 {
+            w.collision.count = 0u64;
+        } else {
+            w.collision.first = part as usize;
+        }
+    }
+    w.ports.reference = newIndex(read map, w.ports.reference);
+    if w.ports.reference < 0i32 {
+        w.ports.reference = bodyReference(read w);
+    }
+}
+fn sectionIndices(
+    w: read World,
+    keep: mut Table!(i32),
+    take: mut Table!(i32),
+    child: i32
+) -> usize {
+    var left: i32 = 0i32;
+    var right: i32 = 0i32;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var parent: i32 = atRead!(Part)(read w.parts, i).parent;
+        if i == child as usize || newIndex(read take, parent) >= 0i32 {
+            putValue!(i32)(mut keep, i, -1i32);
+            putValue!(i32)(mut take, i, right);
+            right = right + 1i32;
+        } else {
+            putValue!(i32)(mut take, i, -1i32);
+            putValue!(i32)(mut keep, i, left);
+            left = left + 1i32;
+        }
+        i = i + 1usize;
+    }
+    return right as usize;
+}
+fn splitMembers(
+    w: mut World,
+    other: mut World,
+    keep: read Table!(i32),
+    take: read Table!(i32),
+    book: read Catalog,
+    child: i32
+) -> unit {
+    atMut!(Part)(mut w.parts, child as usize).fail = true;
+    openMounts(mut w, false, false);
+    w.nb = w.nb - 1i32;
+    other.nb = 1i32;
+    other.phase = flying;
+    other.ticks = w.ticks;
+    other.elapsed = w.elapsed;
+    other.course = w.course;
+    other.completed = w.completed;
+    other.failed = -1i32;
+    other.impact = -1i32;
+    other.ports.source = 0i32;
+    other.ports.reference = -1i32;
+    putValue!(Body)(
+        mut other.bodies,
+        0usize,
+        tableValue!(Body)(read w.bodies, w.nb as usize)
+    );
+    var i: usize = child as usize;
+    while i < w.n as usize {
+        if tableValue!(i32)(read take, i) >= 0i32 {
+            var p: Part = tableValue!(Part)(read w.parts, i);
+            if p.features != storesMono {
+                other.totalFuel = other.totalFuel + definition(read book, p.definition).spec.propellantKg as f32;
+            }
+            p.body = 0i32;
+            remapPart(mut p, read take);
+            putValue!(Part)(mut other.parts, other.n as usize, p);
+            var prior: read Manifold = getManifold(read w.contacts, i);
+            var contact: mut Manifold = editManifold(mut other.contacts, other.n as usize);
+            contact = prior;
+            other.n = other.n + 1i32;
+        }
+        i = i + 1usize;
+    }
+    var capacity: f32 = w.totalFuel - other.totalFuel;
+    measureStack(mut other);
+    indexParts(mut other);
+    connectSources(mut other);
+    scan(mut other);
+    remapHistory(mut w, read keep);
+    selectParts(mut w, read keep);
+    w.totalFuel = capacity;
+}
+fn remapPeer(
+    craft: mut StoredFlight,
+    id: u64,
+    child: u64,
+    keep: read Table!(i32),
+    take: read Table!(i32)
+) -> unit {
+    if craft.w.tracking.id == id && craft.w.tracking.port >= 0i32 {
+        var port: i32 = craft.w.tracking.port;
+        craft.w.tracking.port = newIndex(read keep, port);
+        if craft.w.tracking.port < 0i32 {
+            craft.w.tracking.id = child;
+            craft.w.tracking.port = newIndex(read take, port);
+            craft.w.tracking.slot = ~0usize;
+        }
+    }
+    var i: usize = 0usize;
+    while i < craft.w.n as usize {
+        var p: mut Part = atMut!(Part)(mut craft.w.parts, i);
+        if p.mate.flight == id {
+            var old: i32 = p.mate.part;
+            p.mate.part = newIndex(read keep, old);
+            if p.mate.part < 0i32 {
+                p.mate.flight = child;
+                p.mate.part = newIndex(read take, old);
+            }
+        }
+        i = i + 1usize;
+    }
+}
+fn separateVehicle(game: mut Game, otherPort: i32) -> Result!(bool, Label) {
+    if game.w.phase != flying {
+        return err!(bool, Label)(caption("LAUNCH FIRST"));
+    }
+    var child: i32 = game.w.ports.source;
+    var parent: i32 = otherPort;
+    if child < parent {
+        child = parent;
+        parent = game.w.ports.source;
+    }
+    let value(space) = reserveFlight(mut game.mission.others) else error(e) {
+        diagnose(read e);
+        return err!(bool, Label)(caption("CANNOT STORE FLIGHT"));
+    }
+    var keep: Table!(i32) = emptyTable!(i32)();
+    var take: Table!(i32) = emptyTable!(i32)();
+    let value(a) = growTable!(i32)(mut keep, game.w.n as usize) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(b) = growTable!(i32)(mut take, game.w.n as usize) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if game.mission.serial >= forever - 1u64 {
+        return err!(bool, Label)(caption("FLIGHT ID OVERFLOW"));
+    }
+    var count: usize = sectionIndices(read game.w, mut keep, mut take, child);
+    var other: World = blankWorld();
+    let value(ready) = resetWorld(mut other, count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    clearGuidance(mut game.w, mut game.auto);
+    splitMembers(mut game.w, mut other, read keep, read take, read game.catalog, child);
+    game.mission.serial = game.mission.serial + 1u64;
+    var id: u64 = game.mission.serial;
+    var info: Launch = make Launch {
+        id: id,
+        name: sectionName(game.mission.current.name, id),
+        plan: copyDesign(read game.mission.current.plan)
+    };
+    info.plan.scripts = blankScripts();
+    var i: usize = 0usize;
+    while i < flightCount(read game.mission.others) {
+        remapPeer(
+            editFlight(mut game.mission.others, i),
+            game.mission.current.id,
+            id,
+            read keep,
+            read take
+        );
+        i = i + 1usize;
+    }
+    var auto: Autopilot = emptyAutopilot();
+    storeFlight(mut game.mission.others, read info, mut other, mut auto);
+    game.w.ports.source = newIndex(read keep, parent);
+    releaseConnection(
+        mut game,
+        make PortRef {
+            flight: id,
+            part: 0i32
+        }
+    );
+    return ok!(bool, Label)(true);
+}

@@ -1,0 +1,185 @@
+const noEdge: usize = 18446744073709551615usize;
+record StructuralNode {
+    lane: usize;
+    part: usize;
+    first: usize;
+    parent: usize;
+    load: Wrench;
+    offset: Deflection;
+}
+record Attachment {
+    a: usize;
+    b: usize;
+    nextA: usize;
+    nextB: usize;
+    lock: bool;
+    arm: Vec;
+    reaction: Wrench;
+}
+record Redundant {
+    edge: usize;
+    solution: Wrench;
+    residual: Wrench;
+    direction: Wrench;
+    response: Wrench;
+}
+record Structure {
+    nodes: Table!(StructuralNode);
+    edges: Table!(Attachment);
+    order: Table!(usize);
+    loops: Table!(Redundant);
+}
+record TreeSpan {
+    start: usize;
+    end: usize;
+    firstEdge: usize;
+    endEdge: usize;
+    firstLoop: usize;
+    endLoop: usize;
+}
+fn emptyStructure() -> Structure {
+    return make Structure {
+        nodes: emptyTable!(StructuralNode)(),
+        edges: emptyTable!(Attachment)(),
+        order: emptyTable!(usize)(),
+        loops: emptyTable!(Redundant)()
+    };
+}
+fn reserveStructure(s: mut Structure, parts: usize, edges: usize, loops: usize) -> Result!(
+    bool,
+    Label
+) {
+    let value(vertices) = growTable!(StructuralNode)(mut s.nodes, parts) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(links) = growTable!(Attachment)(mut s.edges, edges) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(order) = growTable!(usize)(mut s.order, parts) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    return growTable!(Redundant)(mut s.loops, loops);
+}
+fn structuralPart(s: mut Structure, index: usize, lane: usize, part: usize) -> unit {
+    var v: mut StructuralNode = atMut!(StructuralNode)(mut s.nodes, index);
+    v.lane = lane;
+    v.part = part;
+    v.first = noEdge;
+    v.parent = noEdge;
+}
+fn attachEdge(s: mut Structure, span: mut TreeSpan, a: usize, b: usize, lock: bool) -> unit {
+    var e: mut Attachment = atMut!(Attachment)(mut s.edges, span.endEdge);
+    e.a = a;
+    e.b = b;
+    e.lock = lock;
+    e.nextA = atRead!(StructuralNode)(read s.nodes, a).first;
+    e.nextB = atRead!(StructuralNode)(read s.nodes, b).first;
+    atMut!(StructuralNode)(mut s.nodes, a).first = span.endEdge;
+    atMut!(StructuralNode)(mut s.nodes, b).first = span.endEdge;
+    span.endEdge = span.endEdge + 1usize;
+}
+fn otherEnd(e: read Attachment, i: usize) -> usize {
+    if e.a == i {
+        return e.b;
+    }
+    return e.a;
+}
+fn buildStructure(s: mut Structure, span: mut TreeSpan, root: usize) -> unit {
+    putValue!(usize)(mut s.order, span.start, root);
+    span.end = span.start + 1usize;
+    var i: usize = span.start;
+    while i < span.end {
+        var index: usize = tableValue!(usize)(read s.order, i);
+        var k: usize = atRead!(StructuralNode)(read s.nodes, index).first;
+        while k != noEdge {
+            var edge: read Attachment = atRead!(Attachment)(read s.edges, k);
+            var j: usize = otherEnd(read edge, index);
+            if j != root && atRead!(StructuralNode)(read s.nodes, j).parent == noEdge {
+                atMut!(StructuralNode)(mut s.nodes, j).parent = k;
+                putValue!(usize)(mut s.order, span.end, j);
+                span.end = span.end + 1usize;
+            }
+            if index == edge.a {
+                k = edge.nextA;
+            } else {
+                k = edge.nextB;
+            }
+        }
+        i = i + 1usize;
+    }
+    var k: usize = span.firstEdge;
+    while k < span.endEdge {
+        var edge: read Attachment = atRead!(Attachment)(read s.edges, k);
+        if atRead!(StructuralNode)(read s.nodes, edge.a).parent != k && atRead!(StructuralNode)(
+            read s.nodes,
+            edge.b
+        ).parent != k {
+            atMut!(Redundant)(mut s.loops, span.endLoop).edge = k;
+            span.endLoop = span.endLoop + 1usize;
+        }
+        k = k + 1usize;
+    }
+}
+fn solveTree(s: mut Structure, span: TreeSpan, trial: bool) -> unit {
+    var i: usize = span.firstLoop;
+    while i < span.endLoop {
+        var variable: read Redundant = atRead!(Redundant)(read s.loops, i);
+        var edge: mut Attachment = atMut!(Attachment)(mut s.edges, variable.edge);
+        edge.reaction = variable.solution;
+        if trial {
+            edge.reaction = variable.direction;
+        }
+        var atRoot: Wrench = transport(edge.reaction, edge.arm);
+        var a: mut StructuralNode = atMut!(StructuralNode)(mut s.nodes, edge.a);
+        a.load = addWrench(a.load, scaleWrench(atRoot, -1f64));
+        drop a;
+        var b: mut StructuralNode = atMut!(StructuralNode)(mut s.nodes, edge.b);
+        b.load = addWrench(b.load, atRoot);
+        i = i + 1usize;
+    }
+    i = span.end;
+    while i > span.start + 1usize {
+        i = i - 1usize;
+        var j: usize = tableValue!(usize)(read s.order, i);
+        var child: read StructuralNode = atRead!(StructuralNode)(read s.nodes, j);
+        var load: Wrench = child.load;
+        var k: usize = child.parent;
+        drop child;
+        var edge: mut Attachment = atMut!(Attachment)(mut s.edges, k);
+        edge.reaction = transport(load, mul(edge.arm, -1f64));
+        if edge.a != j {
+            edge.reaction = scaleWrench(edge.reaction, -1f64);
+        }
+        var parent: mut StructuralNode = atMut!(StructuralNode)(
+            mut s.nodes,
+            otherEnd(read edge, j)
+        );
+        parent.load = addWrench(parent.load, load);
+    }
+}
+fn transport(load: Wrench, arm: Vec) -> Wrench {
+    return wrench(load.force, add(load.torque, wedge(arm, load.force)));
+}
+fn nodeLoad(b: read Body, p: read Part, cg: Vec) -> Wrench {
+    return transport(
+        wrench(global(read b.pose, p.residual), global(read b.pose, p.moment)),
+        sub(b.pos, cg)
+    );
+}
+fn mountLoad(p: mut Part, b: read Body, load: Wrench) -> unit {
+    p.residual = local(read b.pose, load.force);
+    p.moment = add(
+        local(read b.pose, load.torque),
+        wedge(sub(p.joint, b.center), p.residual)
+    );
+}
+fn edgeExtension(p: read Part, b: read Body, axis: Vec) -> Deflection {
+    if p.beam.bending == 0f64 {
+        return undeformed();
+    }
+    var d: Deflection = mountExtension(read p, axis, b.center);
+    return make Deflection {
+        shift: global(read b.pose, d.shift),
+        turn: global(read b.pose, d.turn)
+    };
+}

@@ -1,0 +1,82 @@
+record Wrench {
+    force: Vec;
+    torque: Vec;
+}
+fn wrench(force: Vec, torque: Vec) -> Wrench {
+    return make Wrench {
+        force: force,
+        torque: torque
+    };
+}
+fn scaleWrench(f: Wrench, k: f64) -> Wrench {
+    return wrench(mul(f.force, k), mul(f.torque, k));
+}
+fn addWrench(a: Wrench, b: Wrench) -> Wrench {
+    return wrench(add(a.force, b.force), add(a.torque, b.torque));
+}
+fn memberForce(b: read Body, cg: Vec) -> Wrench {
+    var force: Vec = global(read b.pose, b.force);
+    return wrench(
+        force,
+        add(global(read b.pose, b.torque), wedge(sub(b.pos, cg), force))
+    );
+}
+record AssemblyAcceleration {
+    linear: Vec;
+    angular: Vec;
+    spin: Vec;
+    center: Vec;
+}
+fn dockAcceleration(total: read AssemblyMass, applied: Wrench, spin: Vec) -> AssemblyAcceleration {
+    var inv: Axes = inverse(read total.tensor);
+    var gyro: Vec = wedge(spin, global(read total.tensor, spin));
+    return make AssemblyAcceleration {
+        linear: mul(applied.force, 1f64 / total.mass),
+        angular: global(read inv, sub(applied.torque, gyro)),
+        spin: spin,
+        center: total.center
+    };
+}
+fn dockResiduals(w: mut World, motion: read AssemblyAcceleration) -> unit {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var arm: Vec = sub(b.pos, motion.center);
+    var accel: Vec = add(
+        motion.linear,
+        add(
+            wedge(motion.angular, arm),
+            wedge(motion.spin, wedge(motion.spin, arm))
+        )
+    );
+    var a: Vec = local(read b.pose, accel);
+    var alpha: Vec = local(read b.pose, motion.angular);
+    var spin: Vec = local(read b.pose, motion.spin);
+    drop b;
+    residuals(mut w, 0i32, a, alpha, spin);
+}
+fn checkDockMounts(w: mut World) -> bool {
+    var remaining: MemberRange = atRead!(Body)(read w.bodies, 0usize).members;
+    var broken: bool = false;
+    while remaining.begin < remaining.end {
+        var i: usize = nextMember(read w.members, mut remaining);
+        if i != 0usize && checkReaction(mut w, 0i32, i, false) {
+            broken = true;
+        }
+    }
+    return broken;
+}
+fn latchExtension(load: Wrench) -> Deflection {
+    return make Deflection {
+        shift: mul(load.force, -1f64 / 5e8f64),
+        turn: mul(load.torque, -1f64 / 2e8f64)
+    };
+}
+fn wrenchProduct(a: Wrench, b: Wrench) -> f64 {
+    return inner(a.force, b.force) + inner(a.torque, b.torque);
+}
+fn lockOverload(w: read World, port: usize, load: Wrench) -> bool {
+    var p: read Part = atRead!(Part)(read w.parts, port);
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var axis: Vec = global(read b.pose, partUp(read p));
+    var demand: MountLimits = mountDemand(axis, load.force, load.torque, 0f64);
+    return mountFailure(demand, p.strength, false).component != 0u32;
+}
