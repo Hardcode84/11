@@ -19,7 +19,8 @@ extern fn ctlStart(
     turn: fn(*u8, f64, f64, f64, bool) -> f64,
     node: fn(*u8, u64, bool, *NodeInfo) -> u64,
     query: fn(*u8, usize, *PartInfo) -> bool,
-    context: *u8
+    context: *u8,
+    waiting: *bool
 ) -> *u8 = "ctlStart";
 extern fn ctlCall(
     rt: *u8,
@@ -28,9 +29,27 @@ extern fn ctlCall(
     handler: u64,
     out: *Request,
     table: *Subscriptions,
-    context: *u8
+    context: *u8,
+    waiting: *bool
 ) -> *u8 = "ctlCall";
 
+extern fn ctlResume(
+    rt: *u8,
+    sample: *Flight,
+    out: *Request,
+    table: *Subscriptions,
+    context: *u8,
+    burn: fn(*u8, *NodeInfo) -> unit,
+    forecast: fn(*Flight, *OrbitQuery, *OrbitForecast) -> unit,
+    waiting: *bool
+) -> *u8 = "ctlResume";
+fn queryBurn(context: *u8, info: *NodeInfo) -> unit {
+    var w: *World = context as *World;
+    predictNode(read w[0usize], mut info[0usize]);
+}
+fn queryOrbit(sample: *Flight, query: *OrbitQuery, out: *OrbitForecast) -> unit {
+    *out = predictOrbit(read sample[0usize], *query);
+}
 extern fn compareBytes(a: *u8, b: *u8, n: usize) -> i32 = "memcmp";
 record Controller {
     compileError: *u8;
@@ -153,21 +172,18 @@ fn queryTurn(context: *u8, x: f64, y: f64, z: f64, coasting: bool) -> f64 {
 fn queryNode(context: *u8, key: u64, byIndex: bool, out: *NodeInfo) -> u64 {
     var w: *World = context as *World;
     var nodes: read NodePlan = read w -> nodes;
-    if byIndex {
-        if key >= nodes.count as u64 {
-            return 0u64;
-        }
-        return nodeAt(read nodes, key as usize).id;
+    var index: usize = key as usize;
+    if !byIndex {
+        index = nodeIndex(read nodes, key);
     }
-    var index: usize = nodeIndex(read nodes, key);
-    if index == nodes.count {
+    if index >= nodes.count {
         return 0u64;
     }
     if out != null(*NodeInfo) {
         clear(out as *u8, sizeof(NodeInfo));
         nodeReading(read w[0usize], index, mut out[0usize]);
     }
-    return key;
+    return nodeAt(read nodes, index).id;
 }
 extern fn ctlOrder(rt: *u8, index: usize, out: *EngineOrder) -> unit = "ctlOrder";
 fn engineOrder(auto: read Autopilot, i: usize, index: usize) -> EngineOrder {
@@ -175,47 +191,53 @@ fn engineOrder(auto: read Autopilot, i: usize, index: usize) -> EngineOrder {
     ctlOrder(auto.controllers.slots[i].state, index, &order);
     return order;
 }
-fn startController(
+fn runInvocation(
     c: mut Controller,
     w: read World,
     sample: read Flight,
-    table: mut Subscriptions
+    slot: mut ScriptState,
+    call: read ScriptCall
 ) -> Result!(bool, Label) {
-    var problem: *u8 = ctlStart(
-        c.state,
-        &sample,
-        &table,
-        queryTurn,
-        queryNode,
-        queryPart,
-        &w as *u8
-    );
+    var waiting: bool = false;
+    var problem: *u8 = null(*u8);
+    if call.waiting {
+        problem = ctlResume(
+            c.state,
+            &sample,
+            &slot.pending,
+            &slot.subscriptions,
+            &w as *u8,
+            queryBurn,
+            queryOrbit,
+            &waiting
+        );
+    } else if call.initializing {
+        problem = ctlStart(
+            c.state,
+            &sample,
+            &slot.subscriptions,
+            queryTurn,
+            queryNode,
+            queryPart,
+            &w as *u8,
+            &waiting
+        );
+    } else {
+        problem = ctlCall(
+            c.state,
+            &sample,
+            &call.event,
+            call.handler,
+            &slot.pending,
+            &slot.subscriptions,
+            &w as *u8,
+            &waiting
+        );
+    }
     if problem != null(*u8) {
         return err!(bool, Label)(caption(problem));
     }
-    return ok!(bool, Label)(true);
-}
-fn invokeController(
-    c: mut Controller,
-    w: read World,
-    sample: read Flight,
-    event: FlightEvent,
-    handler: u64,
-    slot: mut ScriptState
-) -> Result!(bool, Label) {
-    var problem: *u8 = ctlCall(
-        c.state,
-        &sample,
-        &event,
-        handler,
-        &slot.pending,
-        &slot.subscriptions,
-        &w as *u8
-    );
-    if problem != null(*u8) {
-        return err!(bool, Label)(caption(problem));
-    }
-    return ok!(bool, Label)(true);
+    return ok!(bool, Label)(waiting);
 }
 fn stopController(bank: mut Controllers, index: usize) -> Result!(bool, Label) {
     var c: mut Controller = mut bank.slots[index];

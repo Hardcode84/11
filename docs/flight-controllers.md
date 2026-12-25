@@ -105,7 +105,6 @@ Use `fn() -> unit` for clock handlers. Use `fn(*FlightEvent) -> unit` for event 
 | Registration | When the game calls the handler |
 | --- | --- |
 | `eachNthTick(n, handler)` | Steps `n`, `2n`, `3n` and so on. Use a `u32` period. |
-| `onEvent(FORECAST_READY, handler)` | Once on the next active step after a forecast request. |
 | `onEvent(FUEL_EMPTY, handler)` | Once for each attached fuel source that runs dry. |
 | `onEvent(SCRIPT_RESUMED, handler)` | On the first step after you enable the script again. |
 | `onEvent(NODE_ADDED, handler)` | On the first step after insertion. |
@@ -160,7 +159,7 @@ The game records each empty fuel source during the physics step. A tank can beco
 
 At the start of the next step, each active script receives the same vehicle measurements. Scripts with scheduled work run in parallel. Each has a private instance, global variables, input records, subscriptions and poll allowance. A script has access only to its own data and the supplied interface.
 
-Each active script receives the resume event first. Target and port selection events follow in that order. The script receives a pending forecast next. Then it receives fuel events in part order, node deletions in edit order and other node edits in path order. Scheduled calls follow in registration order. Each handler gets a fresh event copy. After a stage request, subsequent handlers in the same script see the predicted vehicle after separation. Other scripts see the original vehicle until the game applies the commands.
+Each active script receives the resume event first. Target and port selection events follow in that order. The script then receives fuel events in part order, node deletions in edit order and other node edits in path order. Scheduled calls follow in registration order. Each handler gets a fresh event copy. After a stage request, subsequent handlers in the same script see the predicted vehicle after separation. Other scripts see the original vehicle until the game applies the commands.
 
 ## Inputs
 
@@ -205,13 +204,35 @@ Before you advance a stage, compare `e -> stage` with `flight.stage`. If they di
 
 For an engine, `PartInfo.thrust` gives the rated thrust. `power` gives the last power fraction. Read `exhaust` in m/s, `gimbalLimit` in radians and `slewRate` in rad/s. The `x` and `z` components of `gimbal` and `gimbalTarget` give actual and requested angles as fractions of the limit. The `position` and `axis` fields give the offset from the mass center and the thrust direction in body axes.
 
+## Script queries
+
+Each query returns its result to the calling function. You can use local variables and loops. The simulation clock and the input measurements stay the same throughout the call. The game completes the current handler before it starts the next handler of this script. Other scripts can run during the call.
+
+Each script has an allowance of 32 predictions during initialization and 32 more per simulation step. All callbacks in a step share the allowance. Each orbit forecast, turn estimate or prediction for a current or future node uses one prediction. A past node returns its stored data immediately. An absent node gives a false result immediately. Use `nodeId` to check node identity without a prediction. A request over the limit causes a **QUERY LIMIT** trap.
+
+Commands still apply after the conflict check. Events report changes to the vehicle or its plan. A query does not require an event subscription.
+
 ## Orbit forecasts
 
-Call `forecast(epoch, burn, x, y, z)` once per step at most. Use five `f64` values. Give the sample time and burn time in absolute flight seconds. Use zero for an immediate burn. Supply an inertial impulse in m/s. Use three zeros for a coast. The impulse must be at most 100000 m/s. The sample time must be positive and at or after the burn.
+Call `forecast(epoch, burn, &impulse, &result)`. Give the sample time and burn time as absolute flight times in `f64` seconds. Use zero for an immediate burn. Supply an inertial `Vec` in m/s. Use a zero vector for a coast. The impulse must be at most 100000 m/s. The sample time must be positive and at or after the burn.
 
-Each script task uses the measurements at the start of the step. The forecast assumes vacuum motion under the gravity of Lyra. It ignores planned nodes, pending controls and collisions. The impulse applies only to the requesting vehicle. The game keeps the reply private during a pause, a save or a script suspension. A reload starts a new instance.
+```crust
+fn checkPath() -> unit {
+    var impulse: Vec = make Vec { x: 1f64, y: 0f64, z: 0f64 };
+    var result: OrbitForecast = uninit;
+    forecast(flight.time + 300f64, flight.time + 60f64, &impulse, &result);
+    if result.valid && result.targetValid {
+        var gap: Vec = uninit;
+        combine(&gap, &result.targetPosition, 1f64, &result.position, -1f64);
+        if mag(&gap) < 100f64 { logMessage("CLOSE PASS"); }
+    }
+}
+wakeAfter(1u64, checkPath);
+```
 
-Read `e -> forecast` in the `FORECAST_READY` handler. The `OrbitForecast` record contains the following data.
+The forecast assumes vacuum motion under the gravity of Lyra. It ignores planned nodes, pending controls and collisions. The impulse applies only to the requesting vehicle.
+
+Read these fields from the `OrbitForecast` result.
 
 | Fields | Meaning |
 | --- | --- |
@@ -231,6 +252,8 @@ See [rendezvous.crs](../controllers/rendezvous.crs). It changes one impulse comp
 Use `addNode(epoch, p, n, r)`, `changeNode(id, epoch, p, n, r)` and `removeNode(id)` in a callback. Supply a `u64` ID. Supply the other arguments as `f64` values. Give an absolute future flight time and prograde, normal and radial components in m/s. The magnitude limit is 100000 m/s.
 
 The game inserts nodes in time order. Keep a revised time between the adjacent times. An ID must exist at the time of the edit. The game applies up to four edits from one script in call order after all callbacks. Reads during the same step show the original plan. An invalid edit traps the script and cancels all its commands. Two scripts that edit the plan on the same step cause a conflict. Check the node events on the next step for the new IDs.
+
+Use `readNodeSpec(index, &spec)` to scan nodes without a trajectory prediction. Use a zero-based `usize` index. The function returns false for an absent node. A `NodeSpec` contains the ID (`id`), time (`epoch`) and local velocity change (`deltaV`). Use the ID with `readNode` to predict the selected burn.
 
 Call `nodeCount()` to get the number of nodes, including past nodes. Use `nodeId(index)` with a zero-based `usize`. Zero indicates an absent node. Each flight assigns a stable `u64` ID. Adding a node earlier on the path changes later indices. The IDs stay the same.
 
@@ -308,7 +331,7 @@ The instance has a 64 KiB arena and 64 call frames. Initialization has an allowa
 
 ## Host contract and verification
 
-The game owns the controllers. The host reads the selected files. The Crust task pool compiles changed scripts in parallel. At pad entry, each script has a separate initialization task. At each step, one task runs all callbacks for one script in sequence. Another worker can run that script at the next step. Keep persistent data in the script instance.
+The game owns the controllers. The host reads the selected files. The Crust task pool compiles changed scripts in parallel. At pad entry, each script has a separate initialization task. At each step, one task runs all callbacks for one script in sequence. The task can resume on another worker during a query. Keep persistent data in the script instance.
 
 The host waits for all script tasks before it checks commands or releases an instance. The physics state and saved vehicle contain no JIT handles. The host retains the compiled module, source and callback data for the required lifetimes. It destroys the instance before it releases the module. Each script arena has an additional 4,096 bytes of private padding. Host transfers stay within the logical size.
 
@@ -342,7 +365,9 @@ Changing only `target_periapsis` to `26000f32` moved the 0° cutoff to step 7,15
 
 ### JIT integration notes
 
-Use `crust_script_input` for the offsets of `flight` and `incoming`. Reserve any additional transfer space from `crust_script_data_start`. Install the poll function and write the inputs before `crust_script_initialize`. Only `CRUST_SCRIPT_DONE` permits publication. The JIT rejects a second initialization. The flight controller retires a suspended instance. Resumption against a later vehicle state can apply stale commands.
+Use `crust_script_input` for the offsets of `flight` and `incoming`. Reserve any additional transfer space from `crust_script_data_start`. Install the poll function and write the inputs before `crust_script_initialize`. Only `CRUST_SCRIPT_DONE` permits publication. The JIT rejects a second initialization. At the poll after a prediction request, the JIT returns `CRUST_SCRIPT_YIELDED`. Keep the script instance, dispatch position and pending commands. Release all borrowed views before the import returns. Use the script arena offset to write the result. Call `crust_script_resume` with the same simulation state. A yield from poll exhaustion terminates the script.
+
+When several scripts are ready, the task returns the worker to the pool at a query. A single script task can continue on its worker. The game finishes all queries before it advances physics or saves the mission.
 
 Use `crust_script_start` with `dispatch` for a periodic call or `dispatchEvent` for an event. Supply one handler value. The event dispatcher passes the address of the event copy in the script arena. A rejected import traps at its call site. Use `in_interface` on the error or result to select the source for the byte offset. The host retains both sources for diagnostics. Keep the raw API records in the separate adapter. The game has a function named `length` that conflicts with an API parameter. The ownership checker also rejects the exposed pointers in the raw result and binding records.
 

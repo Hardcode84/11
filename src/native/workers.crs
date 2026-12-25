@@ -2,18 +2,26 @@ record ScriptBatch {
     auto: *Autopilot;
     world: *World;
     sample: *Flight;
+    cursors: [ScriptCursor; 8];
+    shared: bool;
     indices: [usize; 8];
 }
 opaque;
-fn runScriptSlot(data: *u8, index: usize) -> unit {
+fn runScriptSlot(data: *u8, index: usize) -> Step {
     var batch: *ScriptBatch = data as *ScriptBatch;
     var i: usize = batch -> indices[index];
-    collectScript(
+    while collectScript(
         mut batch -> auto -> controllers.slots[i],
         mut batch -> auto -> slots[i],
         read batch -> world[0usize],
-        read batch -> sample[0usize]
-    );
+        read batch -> sample[0usize],
+        mut batch -> cursors[index]
+    ) {
+        if batch -> shared {
+            return yield_task();
+        }
+    }
+    return done();
 }
 fn collectScripts(
     jobs: read Executor,
@@ -29,12 +37,14 @@ fn collectScripts(
     var i: usize = 0usize;
     while i < auto.count {
         if dueThisStep(mut auto.slots[i], read w) {
+            batch.cursors[count] = beginScript(read auto.slots[i], false);
             batch.indices[count] = i;
             count = count + 1usize;
         }
         i = i + 1usize;
     }
-    var status: usize = runBatch(read jobs, count, &batch as *u8, runScriptSlot);
+    batch.shared = count > 1usize;
+    var status: usize = runSteps(read jobs, count, &batch as *u8, runScriptSlot);
     if status != TASK_OK {
         return err!(bool, Label)(caption("SCRIPT TASK FAILED"));
     }
@@ -80,24 +90,6 @@ fn compilePrograms(jobs: read Executor, auto: mut Autopilot) -> unit {
         i = i + 1usize;
     }
 }
-fn startSlot(data: *u8, index: usize) -> unit {
-    var batch: *ScriptBatch = data as *ScriptBatch;
-    var i: usize = batch -> indices[index];
-    var slot: mut ScriptState = mut batch -> auto -> slots[i];
-    clearScriptState(mut slot);
-    let value(started) = startController(
-        mut batch -> auto -> controllers.slots[i],
-        read batch -> world[0usize],
-        read batch -> sample[0usize],
-        mut slot.subscriptions
-    ) else error(e) {
-        slot.status = scriptTrapped;
-        setProblem(mut slot, e);
-        return;
-    }
-    slot.status = scriptOn;
-    beginObserving(mut slot, read batch -> world[0usize]);
-}
 fn initializeScripts(
     jobs: read Executor,
     auto: mut Autopilot,
@@ -112,12 +104,15 @@ fn initializeScripts(
     var i: usize = 0usize;
     while i < auto.count {
         if auto.slots[i].status != scriptLoadError {
+            clearScriptState(mut auto.slots[i]);
+            batch.cursors[count] = beginScript(read auto.slots[i], true);
             batch.indices[count] = i;
             count = count + 1usize;
         }
         i = i + 1usize;
     }
-    var status: usize = runBatch(read jobs, count, &batch as *u8, startSlot);
+    batch.shared = count > 1usize;
+    var status: usize = runSteps(read jobs, count, &batch as *u8, runScriptSlot);
     if status != TASK_OK {
         i = 0usize;
         while i < count {

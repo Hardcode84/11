@@ -22,8 +22,8 @@ fn planMeeting(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit
     expect(game.auto.count == 3usize, "Load planner");
     requireSuccess(simulate(read jobs, mut game, 1i32));
     expect(
-        game.w.nodes.count == 1usize && game.auto.slots[2usize].reply.targetValid,
-        "Queue a private forecast before the next tick"
+        game.w.nodes.count == 3usize && !game.w.pilot,
+        "Solve the full transfer and publish both nodes in one tick"
     );
     checkDockPause(read jobs, mut game);
     requireSuccess(simulate(read jobs, mut game, 59i32));
@@ -144,21 +144,14 @@ fn checkScriptEdits(jobs: read Executor) -> unit {
 fn checkPrivateForecasts(jobs: read Executor) -> unit {
     var game: Game = radialPair(read jobs, 4i32, 0f64);
     var a: Label = caption(
-        "fn begin()->unit{forecast(100f64,100f64,1f64,0f64,0f64);}fn result(e:*FlightEvent)->unit{var q:OrbitForecast=e -> forecast;if !q.valid || !q.targetValid || q.velocity.x-q.departureVelocity.x<0.99f64 {trap;}logMessage(\"FIRST\");}onEvent(FORECAST_READY,result);wakeAfter(1u64,begin);"
+        "fn begin()->unit{var q:OrbitForecast=uninit;var dv:Vec=make Vec{x:1f64,y:0f64,z:0f64};forecast(100f64,100f64,&dv,&q);if !q.valid || !q.targetValid || q.velocity.x-q.departureVelocity.x<0.99f64 {trap;}logMessage(\"FIRST\");}wakeAfter(1u64,begin);"
     );
     var b: Label = caption(
-        "fn begin()->unit{forecast(100f64,100f64,-2f64,0f64,0f64);}fn result(e:*FlightEvent)->unit{var q:OrbitForecast=e -> forecast;if !q.valid || !q.targetValid || q.velocity.x-q.departureVelocity.x> -1.99f64 {trap;}logMessage(\"SECOND\");}onEvent(FORECAST_READY,result);wakeAfter(1u64,begin);"
+        "fn begin()->unit{var q:OrbitForecast=uninit;var dv:Vec=make Vec{x:-2f64,y:0f64,z:0f64};forecast(100f64,100f64,&dv,&q);if !q.valid || !q.targetValid || q.velocity.x-q.departureVelocity.x> -1.99f64 {trap;}logMessage(\"SECOND\");}wakeAfter(1u64,begin);"
     );
     loadRevision(read jobs, mut game, scriptName("first.crs"), testSource(read a));
     loadRevision(read jobs, mut game, scriptName("second.crs"), testSource(read b));
     requireSuccess(simulate(read jobs, mut game, 1i32));
-    expect(
-        game.auto.count == 2usize && game.auto.slots[0usize].reply.epoch == 100f64 && game.auto.slots[
-            1usize
-        ].reply.epoch == 100f64,
-        "Retain both forecasts until the next tick"
-    );
-    requireSuccess(simulate(read jobs, mut game, 8i32));
     expect(
         eventCount(read game.w.history, logMessage, 0i32) == 1i32 && eventCount(
             read game.w.history,
@@ -233,8 +226,80 @@ fn checkForecastBoundary(jobs: read Executor) -> unit {
     checkScriptFault(
         read jobs,
         caption(
-            "fn f()->unit{forecast(100f64,0f64,0f64,0f64,0f64);forecast(100f64,0f64,0f64,0f64,0f64);}eachNthTick(1u32,f);"
+            "fn f()->unit{var q:OrbitForecast=uninit;var i:u32=0u32;while i<17u32 {forecast(100f64,0f64,&flight.up,&q);i=i+1u32;}}fn g()->unit{f();}eachNthTick(1u32,f);eachNthTick(1u32,g);"
+        ),
+        caption("QUERY LIMIT")
+    );
+}
+fn checkQueryResume(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0f64);
+    var source: Label = caption(
+        "var q:OrbitForecast=uninit;forecast(100f64,0f64,&flight.up,&q);if !q.targetValid {trap;};var n:u32=0u32;fn run()->unit{var next:OrbitForecast=uninit;var t:u64=flight.step;forecast(200f64,0f64,&flight.up,&next);if t!=flight.step || next.epoch!=200f64 || q.epoch!=100f64 {trap;}n=n+1u32;if n==2u32 {logMessage(\"RESTORED\");}}eachNthTick(1u32,run);"
+    );
+    loadRevision(read jobs, mut game, scriptName("queries.crs"), testSource(read source));
+    expect(
+        game.auto.count == 1usize,
+        "Finish the initializer after a forecast into a script global"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    checkDockPause(read jobs, mut game);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.slots[0usize].status == scriptOn && eventCount(
+            read game.w.history,
+            logMessage,
+            0i32
+        ) == 1i32,
+        "Resume with the same flight snapshot and retain script results across a checkpoint"
+    );
+    checkScriptFault(
+        read jobs,
+        caption(
+            "fn spin()->unit{var i:u32=0u32;while i<1100u32 {i=i+1u32;}}fn tick()->unit{var q:OrbitForecast=uninit;spin();forecast(120f64,0f64,&flight.up,&q);spin();}eachNthTick(1u32,tick);"
+        ),
+        caption("POLL LIMIT")
+    );
+    checkScriptFault(
+        read jobs,
+        caption(
+            "fn tick()->unit{var q:OrbitForecast=uninit;throttle(0f32);forecast(120f64,0f64,&flight.up,&q);throttle(1f32);}eachNthTick(1u32,tick);"
         ),
         caption("CONFLICTING COMMANDS")
+    );
+    checkScriptFault(
+        read jobs,
+        caption(
+            "fn tick()->unit{forecast(120f64,0f64,&flight.up,null(*OrbitForecast));}eachNthTick(1u32,tick);"
+        ),
+        caption("INVALID QUERY OUTPUT")
+    );
+}
+fn checkPastPredictions(jobs: read Executor) -> unit {
+    var game: Game = turnVehicle(read jobs, 1i32, false);
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    var i: usize = 0usize;
+    while i < 40usize {
+        requireSuccess(insertNode(mut game.w.nodes, i, 1f64 + i as f64, 0f64));
+        i = i + 1usize;
+    }
+    requireSuccess(simulate(read jobs, mut game, 2460i32));
+    expect(
+        game.auto.slots[0usize].status == scriptOn,
+        "Skip 40 empty future nodes without predicting their burns"
+    );
+    requireSuccess(insertNode(mut game.w.nodes, i, 120f64, 41f64));
+    reviseNode(mut game.w.nodes, i, 120f64, vec(2f64, 0f64, 0f64));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var name: ScriptName = scriptName("maneuver.crs");
+    var index: usize = scriptIndex(read game.mission.current.plan.scripts, read name);
+    expect(
+        index < game.auto.count && game.auto.slots[index].status == scriptOn,
+        "Find the next burn after 40 past nodes"
+    );
+    var table: read Subscriptions = read game.auto.slots[index].subscriptions;
+    expect(
+        table.entries[table.count - 1usize].kind == NODE_DUE,
+        "Schedule the next maneuver after 40 historical nodes"
     );
 }

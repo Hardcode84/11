@@ -7,7 +7,7 @@ fn dueThisStep(slot: mut ScriptState, w: read World) -> bool {
         return false;
     }
     slot.pending = emptyRequest();
-    if slot.reply.epoch != 0f64 || selectionChanged(read slot, read w) || slot.resume || w.nodes.dirty || (
+    if selectionChanged(read slot, read w) || slot.resume || w.nodes.dirty || (
         w.emptyCount != 0usize && !slot.skipEvents
     ) {
         return true;
@@ -22,43 +22,8 @@ fn dueThisStep(slot: mut ScriptState, w: read World) -> bool {
     }
     return false;
 }
-fn afterStage(
-    c: mut Controller,
-    w: read World,
-    event: FlightEvent,
-    handler: u64,
-    slot: mut ScriptState
-) -> Result!(bool, Label) {
-    var projected: World = copyWorld(read w);
-    stageVehicle(mut projected);
-    var sample: Flight = measurements(read projected, w.ticks + 1u64);
-    return invokeController(mut c, read projected, read sample, event, handler, mut slot);
-}
-fn invokeHandler(
-    c: mut Controller,
-    slot: mut ScriptState,
-    w: read World,
-    sample: read Flight,
-    event: FlightEvent,
-    handler: u64
-) -> unit {
-    var response: Result!(bool, Label) = uninit;
-    if slot.pending.stage != 0u32 {
-        response = afterStage(mut c, read w, event, handler, mut slot);
-    } else {
-        response = invokeController(mut c, read w, read sample, event, handler, mut slot);
-    }
-    if !response.ok {
-        slot.status = scriptFault;
-        setProblem(mut slot, response.data.error);
-    } else if slot.status == scriptWatching && sendsControls(read slot.pending) {
-        slot.status = scriptFault;
-        setProblem(mut slot, caption("CONTROL IN DOCKING EVENT"));
-    }
-}
 fn scriptEvent(kind: u32) -> FlightEvent {
     return make FlightEvent {
-        forecast: blankForecast(),
         peerId: 0u64,
         peerPort: -1i32,
         kind: kind,
@@ -70,123 +35,249 @@ fn scriptEvent(kind: u32) -> FlightEvent {
         subscription: 0u64
     };
 }
-fn deliver(
-    c: mut Controller,
-    slot: mut ScriptState,
-    w: read World,
-    sample: read Flight,
-    event: FlightEvent,
-    last: u64
-) -> unit {
-    var cursor: u64 = 0u64;
+record ScriptCall {
+    event: FlightEvent;
+    handler: u64;
+    initializing: bool;
+    waiting: bool;
+}
+record ScriptCursor {
+    call: ScriptCall;
+    last: u64;
+    event: FlightEvent;
+    token: u64;
+    phase: u32;
+    index: usize;
+    prior: PortSelection;
+}
+const sendResume: u32 = 0u32;
+const sendTarget: u32 = 1u32;
+const sendPort: u32 = 2u32;
+const sendFuel: u32 = 3u32;
+const sendDeleted: u32 = 4u32;
+const sendNodes: u32 = 5u32;
+const sentAll: u32 = 6u32;
+
+fn beginScript(slot: read ScriptState, init: bool) -> ScriptCursor {
+    return make ScriptCursor {
+        call: make ScriptCall {
+            event: scriptEvent(0u32),
+            handler: 0u64,
+            initializing: init,
+            waiting: false
+        },
+        last: slot.subscriptions.serial,
+        event: scriptEvent(0u32),
+        token: ~0u64,
+        phase: sendResume,
+        index: slot.firstLink,
+        prior: slot.selection
+    };
+}
+fn nextSelection(slot: mut ScriptState, w: read World, cursor: mut ScriptCursor) -> bool {
+    if cursor.phase == sendResume {
+        cursor.phase = sendTarget;
+        cursor.index = 0usize;
+        if slot.resume {
+            slot.resume = false;
+            cursor.event = scriptEvent(SCRIPT_RESUMED);
+            return true;
+        }
+    }
+    var prior: PortSelection = cursor.prior;
+    var changed: bool = prior.vehicle != w.tracking.id;
+    var event: FlightEvent = scriptEvent(TARGET_CHANGED);
+    event.part = w.ports.source;
+    event.peerId = w.tracking.id;
+    event.peerPort = w.tracking.port;
+    if cursor.phase == sendTarget {
+        cursor.phase = sendPort;
+        if selectionChanged(read slot, read w) {
+            beginObserving(mut slot, read w);
+        }
+        if changed {
+            cursor.event = event;
+            return true;
+        }
+    }
+    cursor.phase = sendFuel;
+    if prior.source != event.part || prior.target != event.peerPort || (
+        changed && event.peerPort >= 0i32
+    ) {
+        event.kind = PORT_SELECTED;
+        cursor.event = event;
+        return true;
+    }
+    return false;
+}
+fn nextNodeEvent(slot: mut ScriptState, w: read World, cursor: mut ScriptCursor) -> bool {
+    if !w.nodes.dirty || slot.skipNodes {
+        slot.skipNodes = false;
+        return false;
+    }
+    if cursor.phase == sendDeleted {
+        if cursor.index < w.nodes.deleted {
+            cursor.event = scriptEvent(NODE_REMOVED);
+            cursor.event.nodeId = tableValue!(u64)(read w.nodes.removed, cursor.index);
+            cursor.index = cursor.index + 1usize;
+            return true;
+        }
+        cursor.phase = sendNodes;
+        cursor.index = 0usize;
+    }
+    while cursor.index < w.nodes.count {
+        var index: usize = cursor.index;
+        cursor.index = index + 1usize;
+        var item: ImpulseNode = nodeAt(read w.nodes, index);
+        if item.notified != item.revision {
+            cursor.event = scriptEvent(NODE_CHANGED);
+            if item.notified == 0u64 {
+                cursor.event.kind = NODE_ADDED;
+            }
+            cursor.event.nodeId = item.id;
+            cursor.event.index = index;
+            return true;
+        }
+    }
+    return false;
+}
+fn nextScriptEvent(slot: mut ScriptState, w: read World, cursor: mut ScriptCursor) -> bool {
+    if slot.status == scriptWatching {
+        if cursor.index >= w.linkCount {
+            return false;
+        }
+        var link: PortChange = tableValue!(PortChange)(read w.links, cursor.index);
+        cursor.index = cursor.index + 1usize;
+        cursor.event = scriptEvent(dockEventKind(link.kind));
+        cursor.event.part = link.part;
+        cursor.event.peerId = link.peer.flight;
+        cursor.event.peerPort = link.peer.part;
+        return true;
+    }
+    if cursor.phase == sentAll {
+        return false;
+    }
+    if cursor.phase <= sendPort && nextSelection(mut slot, read w, mut cursor) {
+        return true;
+    }
+    if cursor.phase == sendFuel {
+        if !slot.skipEvents && cursor.index < w.emptyCount {
+            var source: i32 = tableValue!(i32)(read w.emptied, cursor.index);
+            cursor.index = cursor.index + 1usize;
+            cursor.event = scriptEvent(FUEL_EMPTY);
+            cursor.event.stage = w.completed;
+            cursor.event.part = source;
+            cursor.event.engine = atRead!(Part)(read w.parts, source as usize).consumer;
+            return true;
+        }
+        slot.skipEvents = false;
+        cursor.index = 0usize;
+        cursor.phase = sendDeleted;
+    }
+    if nextNodeEvent(mut slot, read w, mut cursor) {
+        return true;
+    }
+    cursor.event = scriptEvent(0u32);
+    cursor.phase = sentAll;
+    return true;
+}
+fn nextHandler(slot: mut ScriptState, w: read World, cursor: mut ScriptCursor) -> bool {
+    if cursor.token >= cursor.last {
+        return false;
+    }
     var i: usize = 0usize;
-    while i < slot.subscriptions.count && (
-        slot.status == scriptOn || slot.status == scriptWatching
-    ) && !slot.pending.disengage {
+    while i < slot.subscriptions.count {
         var item: Subscription = slot.subscriptions.entries[i];
         i = i + 1usize;
-        if item.token <= cursor || item.token > last {
+        if item.token <= cursor.token || item.token > cursor.last {
             continue;
         }
-        if event.kind == 0u32 {
+        if cursor.event.kind == 0u32 {
             if callbackGap(read w, item) != 0u64 {
                 continue;
             }
             if item.kind != 0u32 {
-                removeHandler(mut slot.subscriptions, i - 1usize);
+                i = i - 1usize;
+                removeHandler(mut slot.subscriptions, i);
             }
-        } else if event.kind != item.kind {
+        } else if cursor.event.kind != item.kind {
             continue;
         }
-        cursor = item.token;
-        var data: FlightEvent = event;
-        data.kind = item.kind;
-        data.subscription = item.token;
+        cursor.token = item.token;
+        cursor.call.handler = item.handler;
+        cursor.call.event = cursor.event;
+        cursor.call.event.kind = item.kind;
+        cursor.call.event.subscription = item.token;
         if item.kind == NODE_DUE {
-            data.nodeId = item.node;
-            data.index = nodeIndex(read w.nodes, item.node);
-            if data.index == w.nodes.count {
-                i = i - 1usize;
+            cursor.call.event.nodeId = item.node;
+            cursor.call.event.index = nodeIndex(read w.nodes, item.node);
+            if cursor.call.event.index == w.nodes.count {
                 continue;
             }
         }
-        invokeHandler(mut c, mut slot, read w, read sample, data, item.handler);
-        i = 0usize;
+        return true;
     }
+    return false;
 }
-fn nodeEvents(
+fn dispatchCall(
     c: mut Controller,
     slot: mut ScriptState,
     w: read World,
     sample: read Flight,
-    last: u64
-) -> unit {
-    var i: usize = 0usize;
-    while i < w.nodes.deleted {
-        var data: FlightEvent = scriptEvent(NODE_REMOVED);
-        data.nodeId = tableValue!(u64)(read w.nodes.removed, i);
-        deliver(mut c, mut slot, read w, read sample, data, last);
-        i = i + 1usize;
+    call: read ScriptCall
+) -> Result!(bool, Label) {
+    if slot.pending.stage == 0u32 {
+        return runInvocation(mut c, read w, read sample, mut slot, read call);
     }
-    i = 0usize;
-    while i < w.nodes.count {
-        var item: ImpulseNode = nodeAt(read w.nodes, i);
-        if item.notified != item.revision {
-            var data: FlightEvent = scriptEvent(NODE_CHANGED);
-            if item.notified == 0u64 {
-                data.kind = NODE_ADDED;
-            }
-            data.nodeId = item.id;
-            data.index = i;
-            deliver(mut c, mut slot, read w, read sample, data, last);
-        }
-        i = i + 1usize;
-    }
+    var projected: World = copyWorld(read w);
+    stageVehicle(mut projected);
+    var after: Flight = measurements(read projected, w.ticks + 1u64);
+    return runInvocation(mut c, read projected, read after, mut slot, read call);
 }
 fn collectScript(
     c: mut Controller,
     slot: mut ScriptState,
     w: read World,
-    sample: read Flight
-) -> unit {
-    var last: u64 = slot.subscriptions.serial;
-    if slot.status == scriptWatching {
-        linkEvents(mut c, mut slot, read w, read sample, last);
-        return;
+    sample: read Flight,
+    cursor: mut ScriptCursor
+) -> bool {
+    while !slot.pending.disengage {
+        if !cursor.call.initializing && !cursor.call.waiting {
+            while !nextHandler(mut slot, read w, mut cursor) {
+                if !nextScriptEvent(mut slot, read w, mut cursor) {
+                    return false;
+                }
+                cursor.token = 0u64;
+            }
+        }
+        let value(waiting) = dispatchCall(
+            mut c,
+            mut slot,
+            read w,
+            read sample,
+            read cursor.call
+        ) else error(e) {
+            slot.status = scriptFault;
+            if cursor.call.initializing {
+                slot.status = scriptTrapped;
+            }
+            setProblem(mut slot, e);
+            return false;
+        }
+        cursor.call.waiting = waiting;
+        if waiting {
+            return true;
+        }
+        if cursor.call.initializing {
+            slot.status = scriptOn;
+            beginObserving(mut slot, read w);
+            return false;
+        }
+        if slot.status == scriptWatching && sendsControls(read slot.pending) {
+            slot.status = scriptFault;
+            setProblem(mut slot, caption("CONTROL IN DOCKING EVENT"));
+            return false;
+        }
     }
-    var i: usize = 0usize;
-    if slot.resume {
-        slot.resume = false;
-        deliver(mut c, mut slot, read w, read sample, scriptEvent(SCRIPT_RESUMED), last);
-    }
-    if selectionChanged(read slot, read w) {
-        selectionEvents(mut c, mut slot, read w, read sample, last);
-    }
-    if slot.reply.epoch != 0f64 {
-        var reply: FlightEvent = scriptEvent(FORECAST_READY);
-        reply.forecast = slot.reply;
-        slot.reply.epoch = 0f64;
-        deliver(mut c, mut slot, read w, read sample, reply, last);
-    }
-    if slot.skipEvents {
-        i = w.emptyCount;
-        slot.skipEvents = false;
-    }
-    while i < w.emptyCount {
-        var source: i32 = tableValue!(i32)(read w.emptied, i);
-        var event: FlightEvent = scriptEvent(FUEL_EMPTY);
-        event.stage = w.completed;
-        event.part = source;
-        event.engine = atRead!(Part)(read w.parts, source as usize).consumer;
-        deliver(mut c, mut slot, read w, read sample, event, last);
-        i = i + 1usize;
-    }
-    if w.nodes.dirty && !slot.skipNodes {
-        nodeEvents(mut c, mut slot, read w, read sample, last);
-    }
-    slot.skipNodes = false;
-    deliver(mut c, mut slot, read w, read sample, scriptEvent(0u32), last);
-    if slot.status == scriptOn && slot.pending.query.epoch != 0f64 {
-        slot.reply = predictOrbit(read sample, slot.pending.query);
-    }
+    return false;
 }

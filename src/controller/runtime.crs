@@ -10,7 +10,11 @@ record Runtime {
     step: u64;
     next: u32;
     writes: u32;
-    inEvent: bool;
+    phase: *u8;
+    queries: u32;
+    work: ScriptQuery;
+    site: usize;
+    inInterface: bool;
     turn: fn(*u8, f64, f64, f64, bool) -> f64;
     node: fn(*u8, u64, bool, *NodeInfo) -> u64;
     query: fn(*u8, usize, *PartInfo) -> bool;
@@ -105,11 +109,12 @@ fn bindController(rt: *Runtime, bindings: *CrustScriptBinding) -> unit {
     bind(rt, &bindings[21usize], "sqrt64", scriptRoot64);
     bind(rt, &bindings[22usize], "angle64", scriptAngle);
     bind(rt, &bindings[23usize], "logMessage", scriptMessage);
-    bind(rt, &bindings[24usize], "turnSeconds", scriptTurn);
+    bind(rt, &bindings[24usize], "requestTurn", scriptTurn);
     bind(rt, &bindings[25usize], "translate", translationRequest);
     bind(rt, &bindings[26usize], "disarmPort", disarmRequest);
     bind(rt, &bindings[27usize], "forecast", forecastRequest);
     bind(rt, &bindings[28usize], "editPlan", editRequest);
+    bind(rt, &bindings[29usize], "readNodeSpec", scriptNodeSpec);
 }
 fn ctlSnapshotSize(rt: *Runtime) -> usize {
     return crust_script_snapshot_size(rt -> code.instance);
@@ -131,7 +136,7 @@ fn ctlRestore(
     if rt -> code.instance != null(*u8) {
         trap;
     }
-    var bindings: [CrustScriptBinding; 29] = uninit;
+    var bindings: [CrustScriptBinding; 30] = uninit;
     bindController(rt, &bindings[0usize]);
     rt -> code.instance = crust_script_restore(
         rt -> code.program,
@@ -153,7 +158,7 @@ fn ctlRestore(
     rt -> context = null(*u8);
     rt -> registering = false;
     rt -> code.problem = null(*u8);
-    if !crust_script_set_poll(rt -> code.instance, poll, &rt -> code as *u8) {
+    if !crust_script_set_poll(rt -> code.instance, flightPoll, rt as *u8) {
         trap;
     }
     return null(*u8);
@@ -165,12 +170,13 @@ fn ctlStart(
     turn: fn(*u8, f64, f64, f64, bool) -> f64,
     node: fn(*u8, u64, bool, *NodeInfo) -> u64,
     query: fn(*u8, usize, *PartInfo) -> bool,
-    context: *u8
+    context: *u8,
+    waiting: *bool
 ) -> *u8 {
     if rt -> code.instance != null(*u8) {
         trap;
     }
-    var bindings: [CrustScriptBinding; 29] = uninit;
+    var bindings: [CrustScriptBinding; 30] = uninit;
     bindController(rt, &bindings[0usize]);
     rt -> code.instance = crust_script_create(
         rt -> code.program,
@@ -197,15 +203,12 @@ fn ctlStart(
     rt -> node = node;
     rt -> query = query;
     rt -> context = context;
-    rt -> inEvent = false;
+    rt -> phase = "INIT";
     resetRequest(rt);
     rt -> registering = true;
     rt -> code.problem = null(*u8);
     rt -> code.budget = 8192u32;
-    var empty: OrbitForecast = uninit;
-    clearRequest(&empty as *u8, 0i32, sizeof(OrbitForecast));
     var event: FlightEvent = make FlightEvent {
-        forecast: empty,
         peerId: 0u64,
         peerPort: -1i32,
         nodeId: 0u64,
@@ -217,25 +220,18 @@ fn ctlStart(
         engine: -1i32
     };
     supply(rt, sample, &event);
-    if !crust_script_set_poll(rt -> code.instance, poll, &rt -> code as *u8) {
+    if !crust_script_set_poll(rt -> code.instance, flightPoll, rt as *u8) {
         trap;
     }
     var result: CrustScriptResult = uninit;
     var status: u32 = crust_script_initialize(rt -> code.instance, &result);
-    rt -> context = null(*u8);
-    rt -> registering = false;
-    if status != CRUST_SCRIPT_DONE {
-        return outcome(&rt -> code, status, &result, "INIT");
-    }
-    if table -> count == 0usize {
-        return diagnostic(&rt -> code, "INIT", 0usize, false, "NO CONTROLLER HANDLERS");
-    }
-    rt -> table = null(*Subscriptions);
-    return null(*u8);
+    return finishCall(rt, status, &result, null(*Request), waiting);
 }
 
 extern fn clearRequest(data: *u8, byte: i32, n: usize) -> *u8 = "memset";
 fn resetRequest(rt: *Runtime) -> unit {
+    rt -> queries = queryAllowance;
+    rt -> work.kind = 0u32;
     clearRequest(&rt -> request as *u8, 0i32, sizeof(Request));
 }
 
@@ -246,7 +242,8 @@ fn ctlCall(
     handler: u64,
     out: *Request,
     table: *Subscriptions,
-    context: *u8
+    context: *u8,
+    waiting: *bool
 ) -> *u8 {
     rt -> table = table;
     supply(rt, sample, event);
@@ -260,11 +257,14 @@ fn ctlCall(
     if sample -> canStage {
         rt -> next = sample -> next;
     }
-    rt -> inEvent = event -> kind != 0u32 && event -> kind != clockWake;
+    rt -> phase = "TICK";
+    if event -> kind == FUEL_EMPTY {
+        rt -> phase = "FUEL EMPTY";
+    }
     rt -> context = context;
     var result: CrustScriptResult = uninit;
     var target: *u8 = "dispatch";
-    if rt -> inEvent {
+    if event -> kind != 0u32 && event -> kind != clockWake {
         target = "dispatchEvent";
     }
     var status: u32 = crust_script_start(
@@ -274,15 +274,5 @@ fn ctlCall(
         1usize,
         &result
     );
-    rt -> context = null(*u8);
-    rt -> table = null(*Subscriptions);
-    if status == CRUST_SCRIPT_DONE {
-        *out = rt -> request;
-        return null(*u8);
-    }
-    var phase: *u8 = "TICK";
-    if event -> kind == FUEL_EMPTY {
-        phase = "FUEL EMPTY";
-    }
-    return outcome(&rt -> code, status, &result, phase);
+    return finishCall(rt, status, &result, out, waiting);
 }

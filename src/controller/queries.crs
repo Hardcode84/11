@@ -1,0 +1,135 @@
+const workOrbit: u32 = 1u32;
+const workNode: u32 = 2u32;
+const workTurn: u32 = 3u32;
+const queryAllowance: u32 = 32u32;
+
+record ScriptQuery {
+    kind: u32;
+    offset: usize;
+    orbit: OrbitQuery;
+    node: NodeInfo;
+    direction: Vec;
+    coasting: bool;
+}
+
+fn queueQuery(rt: *Runtime, view: *u8, kind: u32, offset: usize) -> bool {
+    if rt -> queries == 0u32 {
+        return reject(rt, "QUERY LIMIT");
+    }
+    if !crust_script_view_write(view, offset, null(*u8), 0usize) {
+        return reject(rt, "INVALID QUERY OUTPUT");
+    }
+    rt -> queries = rt -> queries - 1u32;
+    rt -> work.kind = kind;
+    rt -> work.offset = offset;
+    return true;
+}
+
+fn flightPoll(user: *u8) -> bool {
+    var rt: *Runtime = user as *Runtime;
+    if poll(&rt -> code as *u8) {
+        rt -> work.kind = 0u32;
+        return true;
+    }
+    return rt -> work.kind != 0u32;
+}
+
+fn answerQuery(
+    rt: *Runtime,
+    sample: *Flight,
+    burn: fn(*u8, *NodeInfo) -> unit,
+    forecast: fn(*Flight, *OrbitQuery, *OrbitForecast) -> unit
+) -> bool {
+    var q: *ScriptQuery = &rt -> work;
+    if q -> kind == workOrbit {
+        var path: OrbitForecast = uninit;
+        forecast(sample, &q -> orbit, &path);
+        return crust_script_write(
+            rt -> code.instance,
+            q -> offset,
+            &path as *u8,
+            sizeof(OrbitForecast)
+        );
+    }
+    if q -> kind == workNode {
+        burn(rt -> context, &q -> node);
+        return crust_script_write(
+            rt -> code.instance,
+            q -> offset,
+            &q -> node as *u8,
+            sizeof(NodeInfo)
+        );
+    }
+    var seconds: f64 = rt -> turn(
+        rt -> context,
+        q -> direction.x,
+        q -> direction.y,
+        q -> direction.z,
+        q -> coasting
+    );
+    return crust_script_write(
+        rt -> code.instance,
+        q -> offset,
+        &seconds as *u8,
+        sizeof(f64)
+    );
+}
+
+fn finishCall(
+    rt: *Runtime,
+    status: u32,
+    result: *CrustScriptResult,
+    out: *Request,
+    waiting: *bool
+) -> *u8 {
+    var table: *Subscriptions = rt -> table;
+    rt -> context = null(*u8);
+    rt -> table = null(*Subscriptions);
+    *waiting = status == CRUST_SCRIPT_YIELDED && rt -> work.kind != 0u32;
+    if *waiting {
+        rt -> site = result -> offset;
+        rt -> inInterface = result -> in_interface;
+        return null(*u8);
+    }
+    if status != CRUST_SCRIPT_DONE {
+        return outcome(&rt -> code, status, result, rt -> phase);
+    }
+    if rt -> registering {
+        rt -> registering = false;
+        if table -> count == 0usize {
+            return diagnostic(&rt -> code, "INIT", 0usize, false, "NO CONTROLLER HANDLERS");
+        }
+    } else {
+        *out = rt -> request;
+    }
+    return null(*u8);
+}
+
+fn ctlResume(
+    rt: *Runtime,
+    sample: *Flight,
+    out: *Request,
+    table: *Subscriptions,
+    context: *u8,
+    burn: fn(*u8, *NodeInfo) -> unit,
+    forecast: fn(*Flight, *OrbitQuery, *OrbitForecast) -> unit,
+    waiting: *bool
+) -> *u8 {
+    rt -> table = table;
+    rt -> context = context;
+    if !answerQuery(rt, sample, burn, forecast) {
+        rt -> table = null(*Subscriptions);
+        rt -> context = null(*u8);
+        return diagnostic(
+            &rt -> code,
+            rt -> phase,
+            rt -> site,
+            rt -> inInterface,
+            "INVALID QUERY OUTPUT"
+        );
+    }
+    rt -> work.kind = 0u32;
+    var result: CrustScriptResult = uninit;
+    var status: u32 = crust_script_resume(rt -> code.instance, &result);
+    return finishCall(rt, status, &result, out, waiting);
+}

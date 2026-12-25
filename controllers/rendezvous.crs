@@ -1,25 +1,12 @@
 // Plan a transfer to a point 50 m in front of the target.
 // Use maneuver.crs to fly the plan. Keep the target spin constant.
-var peer: u64 = flight.targetId;
-var port: i32 = flight.docking.target;
-var depart: f64 = 0f64;
-var arrive: f64 = 0f64;
-var impulse: Vec = make Vec {
-    x: 0f64,
-    y: 0f64,
-    z: 0f64
-};
-var offset: Vec = uninit;
-var drift: Vec = impulse;
-var base: Vec = uninit;
-var miss: Vec = uninit;
-var dx: Vec = uninit;
-var dy: Vec = uninit;
-var axis: i32 = 0i32;
-var iteration: i32 = 0i32;
-var stepSize: f64 = 0.02f64;
-var alarm: u64 = 0u64;
-
+record Transfer {
+    depart: f64;
+    arrive: f64;
+    offset: Vec;
+    drift: Vec;
+    impulse: Vec;
+}
 fn cross(out: *Vec, a: *Vec, b: *Vec) -> unit {
     out -> x = a -> y * b -> z - a -> z * b -> y;
     out -> y = a -> z * b -> x - a -> x * b -> z;
@@ -29,30 +16,17 @@ fn stop(reason: *u8) -> unit {
     logMessage(reason);
     disengage();
 }
-fn probe() -> unit {
-    var v: Vec = impulse;
-    if axis == 1i32 {
-        v.x = v.x + stepSize;
-    }
-    if axis == 2i32 {
-        v.y = v.y + stepSize;
-    }
-    if axis == 3i32 {
-        v.z = v.z + stepSize;
-    }
-    forecast(arrive, depart, v.x, v.y, v.z);
-}
-fn aimPort() -> unit {
+fn aimPort(plan: *Transfer) -> unit {
     var spin: Vec = flight.docking.targetSpin;
     var face: Vec = flight.docking.targetNormal;
     var rate: f64 = mag(&spin);
     var orientation: Vec = face;
     if rate > 1e-10f64 {
         var axisVector: Vec = uninit;
-        combine(&axisVector, &spin, 1f64 / rate, &impulse, 0f64);
+        combine(&axisVector, &spin, 1f64 / rate, &plan -> impulse, 0f64);
         var tangent: Vec = uninit;
         cross(&tangent, &axisVector, &face);
-        var angle: f64 = rate * (arrive - flight.time);
+        var angle: f64 = rate * (plan -> arrive - flight.time);
         var c: f64 = cos(angle);
         combine(&orientation, &face, c, &tangent, sin(angle));
         combine(
@@ -63,28 +37,18 @@ fn aimPort() -> unit {
             (1f64 - c) * dot(&axisVector, &face)
         );
     }
-    combine(&offset, &orientation, 50f64, &impulse, 0f64);
-    cross(&drift, &spin, &offset);
+    combine(&plan -> offset, &orientation, 50f64, &plan -> impulse, 0f64);
+    cross(&plan -> drift, &spin, &plan -> offset);
 }
+
 fn start() -> unit {
-    peer = flight.targetId;
-    port = flight.docking.target;
-    depart = flight.time + 60f64;
-    impulse = make Vec {
-        x: 0f64,
-        y: 0f64,
-        z: 0f64
-    };
-    drift = impulse;
-    axis = 0i32;
-    iteration = 0i32;
-    if peer == 0u64 || mag(&flight.relativePosition) < 1f64 {
+    if flight.targetId == 0u64 || mag(&flight.relativePosition) < 1f64 {
         stop("SELECT A TARGET");
         return;
     }
     if nodeCount() != 0usize {
-        var item: NodeInfo = uninit;
-        if !readNode(nodeId(nodeCount() - 1usize), &item) || item.remaining > 0f64 {
+        var item: NodeSpec = uninit;
+        if !readNodeSpec(nodeCount() - 1usize, &item) || item.epoch > flight.time {
             stop("CLEAR FUTURE NODES");
             return;
         }
@@ -93,23 +57,32 @@ fn start() -> unit {
         stop("NEED ORBIT AND ENGINE");
         return;
     }
-    arrive = depart + 1.1f64 * mag(&flight.position) / mag(&flight.velocity);
-    if port >= 0i32 {
+
+    var plan: Transfer = uninit;
+    plan.depart = flight.time + 60f64;
+    plan.arrive = plan.depart + 1.1f64 * mag(&flight.position) / mag(&flight.velocity);
+    plan.impulse = make Vec {
+        x: 0f64,
+        y: 0f64,
+        z: 0f64
+    };
+    plan.drift = plan.impulse;
+    if flight.docking.target >= 0i32 {
         if mag(&flight.docking.targetSpin) > 0.04f64 {
             stop("TARGET SPIN TOO HIGH");
             return;
         }
-        aimPort();
+        aimPort(&plan);
     } else {
         combine(
-            &offset,
+            &plan.offset,
             &flight.relativePosition,
             -50f64 / mag(&flight.relativePosition),
-            &impulse,
+            &plan.impulse,
             0f64
         );
     }
-    probe();
+    solve(&plan);
 }
 fn planBurn(t: f64, pos: *Vec, vel: *Vec, dv: *Vec) -> unit {
     var n: Vec = uninit;
@@ -123,85 +96,95 @@ fn planBurn(t: f64, pos: *Vec, vel: *Vec, dv: *Vec) -> unit {
         dot(&radial, dv) / mag(&radial)
     );
 }
-fn publish(q: *OrbitForecast) -> unit {
+fn publish(plan: *Transfer, q: *OrbitForecast) -> unit {
     var matchSpeed: Vec = uninit;
     combine(&matchSpeed, &q -> targetVelocity, 1f64, &q -> velocity, -1f64);
-    combine(&matchSpeed, &matchSpeed, 1f64, &drift, 1f64);
-    planBurn(depart, &q -> departurePosition, &q -> departureVelocity, &impulse);
-    planBurn(arrive, &q -> position, &q -> velocity, &matchSpeed);
+    combine(&matchSpeed, &matchSpeed, 1f64, &plan -> drift, 1f64);
+    planBurn(
+        plan -> depart,
+        &q -> departurePosition,
+        &q -> departureVelocity,
+        &plan -> impulse
+    );
+    planBurn(plan -> arrive, &q -> position, &q -> velocity, &matchSpeed);
     stop("TRANSFER PLANNED");
 }
-// Solve for the change in all three components of departure velocity.
-fn correct(dz: *Vec) -> bool {
+
+fn sensitivity(plan: *Transfer, base: *Vec, axis: i32, column: *Vec) -> bool {
+    var step: f64 = 0.02f64;
+    var v: Vec = plan -> impulse;
+    if axis == 0i32 {
+        v.x = v.x + step;
+    }
+    if axis == 1i32 {
+        v.y = v.y + step;
+    }
+    if axis == 2i32 {
+        v.z = v.z + step;
+    }
+    var q: OrbitForecast = uninit;
+    forecast(plan -> arrive, plan -> depart, &v, &q);
+    if !q.valid {
+        return false;
+    }
+    combine(column, &q.position, 1f64 / step, base, -1f64 / step);
+    return true;
+}
+fn correct(plan: *Transfer, base: *Vec, miss: *Vec) -> bool {
+    var dx: Vec = uninit;
+    var dy: Vec = uninit;
+    var dz: Vec = uninit;
+    if !sensitivity(plan, base, 0i32, &dx) || !sensitivity(plan, base, 1i32, &dy) || !sensitivity(
+        plan,
+        base,
+        2i32,
+        &dz
+    ) {
+        return false;
+    }
     var row: Vec = uninit;
-    cross(&row, &dy, dz);
+    cross(&row, &dy, &dz);
     var det: f64 = dot(&dx, &row);
     if det * det < 1e-12f64 {
         return false;
     }
-    impulse.x = impulse.x + dot(&miss, &row) / det;
-    cross(&row, dz, &dx);
-    impulse.y = impulse.y + dot(&miss, &row) / det;
+    plan -> impulse.x = plan -> impulse.x + dot(miss, &row) / det;
+    cross(&row, &dz, &dx);
+    plan -> impulse.y = plan -> impulse.y + dot(miss, &row) / det;
     cross(&row, &dx, &dy);
-    impulse.z = impulse.z + dot(&miss, &row) / det;
-    iteration = iteration + 1i32;
-    return mag(&impulse) < mag(&flight.velocity);
+    plan -> impulse.z = plan -> impulse.z + dot(miss, &row) / det;
+    return mag(&plan -> impulse) < mag(&flight.velocity);
 }
-fn sample(event: *FlightEvent) -> unit {
-    if depart == 0f64 {
-        return;
-    }
-    var q: OrbitForecast = event -> forecast;
-    if flight.targetId != peer || q.targetId != peer || port != flight.docking.target || flight.time >= depart {
-        stop("TRANSFER CANCELED");
-        return;
-    }
-    if !q.valid || !q.targetValid {
-        stop("NO VACUUM PATH");
-        return;
-    }
-    if axis == 0i32 {
-        base = q.position;
-        combine(&miss, &q.targetPosition, 1f64, &base, -1f64);
-        combine(&miss, &miss, 1f64, &offset, 1f64);
+fn solve(plan: *Transfer) -> unit {
+    var iteration: i32 = 0i32;
+    while iteration <= 6i32 {
+        var q: OrbitForecast = uninit;
+        forecast(plan -> arrive, plan -> depart, &plan -> impulse, &q);
+        if !q.valid || !q.targetValid {
+            stop("NO VACUUM PATH");
+            return;
+        }
+        var miss: Vec = uninit;
+        combine(&miss, &q.targetPosition, 1f64, &q.position, -1f64);
+        combine(&miss, &miss, 1f64, &plan -> offset, 1f64);
         if mag(&miss) < 0.05f64 {
-            publish(&q);
+            publish(plan, &q);
             return;
         }
-        if iteration >= 6i32 {
-            stop("NO CONVERGENCE");
-            return;
+        if iteration == 6i32 {
+            break;
         }
-    } else {
-        var column: Vec = uninit;
-        combine(&column, &q.position, 1f64 / stepSize, &base, -1f64 / stepSize);
-        if axis == 1i32 {
-            dx = column;
-        }
-        if axis == 2i32 {
-            dy = column;
-        }
-        if axis == 3i32 && !correct(&column) {
+        if !correct(plan, &q.position, &miss) {
             stop("NO TRANSFER SOLUTION");
             return;
         }
+        iteration = iteration + 1i32;
     }
-    axis = (axis + 1i32) % 4i32;
-    probe();
+    stop("NO CONVERGENCE");
 }
+var alarm: u64 = wakeAfter(1u64, start);
 fn retry(event: *FlightEvent) -> unit {
-    depart = 0f64;
     cancel(alarm);
-    alarm = wakeAfter(1u64, start);
+    start();
 }
-fn edited(event: *FlightEvent) -> unit {
-    if depart != 0f64 {
-        stop("TRANSFER PLAN CHANGED");
-    }
-}
-onEvent(NODE_ADDED, edited);
-onEvent(NODE_CHANGED, edited);
-onEvent(NODE_REMOVED, edited);
 onEvent(SCRIPT_RESUMED, retry);
-onEvent(FORECAST_READY, sample);
-alarm = wakeAfter(1u64, start);
