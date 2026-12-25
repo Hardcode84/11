@@ -2,7 +2,7 @@
 
 Use a source checkout. Run the commands from the repository root.
 
-Run `make forecast` to build the Crust command line client and run the [two-vessel mission](flight-design.md#reference-mission). The client and the orbital map share the two-body forecast code. The client requires the Crust toolchain. It runs without a display, SDL or Vulkan. Run `make test-forecast` to check the simulation with one and two workers.
+Run `make forecast` to build the Crust command line client and run the [two-vessel mission](flight-design.md#reference-mission). The client and the local map share the two-body forecast code. The client and the solar chart share the system forecast. The client requires the Crust toolchain. It runs without a display, SDL or Vulkan. Run `make test-forecast` to check the simulation with one and two workers.
 
 ```sh
 ./build/forecast 1570 1571 2000
@@ -70,6 +70,14 @@ The first flight hits planet 2. One more tick of thrust at 60 Hz gives a flyby. 
 
 Run `make bench-forecast` to repeat the [fleet experiment](flight-design.md#fleet-experiment). It compares independent forecasts with the extra cost of encounter searches. Run `make bench-planning` for the [1, 7, 30 and 90 day forecasts](flight-design.md#maneuver-planning-over-days-and-months).
 
+## Use the Vesper system
+
+Use `--vesper` in place of the star, planet and moon definitions. The [body catalogue](../src/solar/catalogue.crs) gives the system order, physical data and initial orbits. The [solar chart](player-guide.md#explore-vesper) uses the same catalogue.
+
+For a single ship or a fleet, put the uppercase body name in the frame field of `--ship`. For example, use `LYRA` for a state relative to the centre of Lyra. Use `BELL` for a state relative to the moving binary companion. Give position and velocity in nonrotating axes. A numeric planetary frame refers to the centre of mass of the full planetary system.
+
+For a transfer from Lyra through the Reed system, use the initial state in [the flyby test](../tests/forecast/vesper.crs). Check for `SystemExit`, `SystemEntry` and a second `SystemExit`, in that order. The surface event for a body with an atmosphere marks entry at the top of that atmosphere.
+
 ## Define a world and a flight plan
 
 Use `--star` to supply a custom world. Add each planet with its own moons. Then give the initial state, the maneuvers and the observation times. Use SI units and radians. All times are absolute seconds from the world epoch. The following examples supply their own body data. You can run them independently of the game settings.
@@ -123,7 +131,7 @@ Put `--fleet meters` after the world data. Give one `--ship` for each vessel. Pu
 
 The two ships start 40 m apart on opposite sides of the planet's inner boundary. The first ship starts its burn at 1 s. The ships come within 10 m at approximately 1.5 s. Each ship changes gravity domain during the encounter. Separation increases to 10 m at approximately 2.5 s. The burn ends at 3 s.
 
-Read the events in time order. Ship IDs start at 0 in input order. A pair event gives both IDs. A flight event gives the frame before the change. Use `--stop` before `--star` to stop at the first event. A surface contact ends the path of that ship. Other ships continue to the deadline. The [fleet cursor](flight-design.md#fleet-forecast-api) reports approaches without changing the flight plans.
+Read the events in time order. Ship IDs start at 0 in input order. A pair event gives both IDs. A flight event gives the frame before the change. Use `--stop` before `--star` or `--vesper` to stop at the first event. A surface contact ends the path of that ship. Other ships continue to the deadline. The [fleet cursor](flight-design.md#fleet-forecast-api) reports approaches without changing the flight plans.
 
 ## Receive a drift event
 

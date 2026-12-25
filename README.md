@@ -8,7 +8,7 @@ The game and its shaders use [Crust](https://github.com/Hardcode84/9). SDL3 hand
 
 On x86-64 Linux with Vulkan 1.2, run `./apsides` from the extracted package. To build from source, install the [build dependencies](docs/player-guide.md#build-from-source) and run `make run` from the repository root.
 
-For your first flight, select **Vehicle Assembly** and keep the preset rocket. Press **Enter** to go to the pad, **Space** to launch and **M** to open the map.
+For your first flight, select **Vehicle Assembly** and keep the preset rocket. Press **Enter** to go to the pad, **Space** to launch and **M** to open the map. Press **F8** on the map to [explore Vesper](docs/player-guide.md#explore-vesper).
 
 ## Documentation
 

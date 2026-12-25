@@ -9,8 +9,9 @@ SDK := build/sdk/usr
 SHADER_LLVM ?= $(abspath build/spirv-llvm)
 SPIRV_VAL ?= $(or $(abspath $(wildcard $(SDK)/bin/spirv-val)),$(shell command -v spirv-val))
 CRUST := crust/build/crust compile.crs
+SOLAR_DATA := src/solar/api.crs
 ORBIT_CORE := $(wildcard src/forecast/core/*.crs)
-SIMULATION := crust/lib/result.crs $(ORBIT_CORE) $(wildcard src/math/*.crs src/terrain/*.crs src/sim/*.crs)
+SIMULATION := $(SOLAR_DATA) crust/lib/result.crs $(ORBIT_CORE) $(wildcard src/math/*.crs src/terrain/*.crs src/sim/*.crs)
 GAME := $(SIMULATION) $(wildcard src/game/*.crs)
 RENDER := $(GAME) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs
 SOURCES := $(RENDER) shaders/coverage.crs $(filter-out src/input/events.crs,$(wildcard src/app/*.crs src/input/*.crs src/ui/*.crs tests/game/*.crs))
@@ -19,7 +20,7 @@ SCRIPT_SOURCES := src/math/vector.crs src/sim/features.crs src/sim/blueprint.crs
 EXPORTS := loadDefinitions ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall ctlResume ctlSnapshotSize ctlSnapshot ctlRestore ctlOrder
 HIGHLIGHT := crust/api/crust0.crs crust/api/crust0_host.crs crust/stages/ascii.crs crust/stages/reader/model.crs crust/stages/reader/lex.crs crust/stages/highlight/model.crs crust/stages/highlight/scan.crs crust/stages/highlight/conditional.crs src/vim/highlight.crs
 VIM_EXPORTS := codeOpen codeDestroy codeKey codeQuit codeSaved codeFlush codePaste codeCanClose codePoint codeFrame
-LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
+LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/solar.o build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
 crust-toolchain: | build
 	@test -f crust/Makefile || git submodule update --init crust
@@ -98,7 +99,7 @@ build/scripts.o: $(SCRIPT_SOURCES) build/script-interface.crs Makefile crust/sta
 crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | crust-toolchain
 	$(MAKE) -C crust script
 
-build/apsides: build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs $(SOURCES) Makefile .gitmodules | bootstrap build build/designs
+build/apsides: build/solar.o build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs src/solar/catalogue.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs $(SOURCES) Makefile .gitmodules | bootstrap build build/designs
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all
@@ -150,7 +151,7 @@ clean:
 	rm -f build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
 	if test -L build/controllers; then unlink build/controllers; fi
 	if test -L build/designs; then unlink build/designs; fi
-	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
+	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 .PHONY: bundle
 bundle: all
@@ -169,8 +170,8 @@ bundle: all
 	cp $(addprefix shaders/,$(SPV)) build/apsides-linux-x86_64/shaders/
 	tar -czf build/apsides-linux-x86_64.tar.gz -C build apsides-linux-x86_64
 
-FORECAST := crust/lib/result.crs $(ORBIT_CORE) $(wildcard src/math/*.crs src/forecast/*.crs)
-FORECAST_DRIVER := compile.crs tools/forecast.crs tools/driver.crs tools/package.crs src/native/jobs.crs $(wildcard crust/lib/tasks/*.crs)
+FORECAST := crust/lib/result.crs $(ORBIT_CORE) $(SOLAR_DATA) $(wildcard src/math/*.crs src/forecast/*.crs)
+FORECAST_DRIVER := compile.crs src/solar/catalogue.crs tools/forecast.crs tools/driver.crs tools/package.crs src/native/jobs.crs $(wildcard crust/lib/tasks/*.crs)
 FORECAST_DRIVER += src/native/rotation.crs $(wildcard src/forecast/host/*.crs) tools/forecast/script.crs build/coast-script.o $(SCRIPT_LIBS)
 COAST_SCRIPT := src/sim/script_path.crs $(wildcard src/script/*.crs) src/forecast/drift_event.crs tools/forecast/runtime.crs build/coast-interface.crs
 FORECAST_LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/coast-script.o $(SCRIPT_LIBS)) --ldflag=-lm
@@ -185,6 +186,9 @@ build/coast-interface.crs: tools/forecast/interface.crs tools/forecast/api.crs t
 .PHONY: crust-toolchain forecast test-forecast
 
 FORECAST_CLIENT := tools/fleet.crs tools/mission.crs tools/coast.crs tools/transfer.crs tools/world.crs
+
+build/solar.o: $(FORECAST) $(FORECAST_DRIVER) Makefile | crust-toolchain
+	$(CRUST) --forecast-library --library --object --export solarBegin --export solarNext --export solarEnd -o $@ $(FORECAST)
 
 build/forecast: $(FORECAST) $(FORECAST_DRIVER) $(FORECAST_CLIENT) Makefile | crust-toolchain
 	$(CRUST) --forecast -o $@ $(FORECAST_LIBS) $(FORECAST) $(FORECAST_CLIENT)
@@ -213,7 +217,7 @@ bench-planning: build/fleet-bench
 
 TERRAIN := $(filter-out src/app/session.crs tests/game/%,$(SOURCES)) $(filter-out experiments/terrain/host.crs,$(wildcard experiments/terrain/*.crs))
 .PHONY: terrain test-terrain
-build/lyra: build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs experiments/terrain/host.crs $(TERRAIN) Makefile | bootstrap build
+build/lyra: build/solar.o build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs src/solar/catalogue.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs experiments/terrain/host.crs $(TERRAIN) Makefile | bootstrap build
 	$(CRUST) --terrain -o $@ $(LIBS) $(TERRAIN)
 
 terrain: build/lyra $(addprefix build/shaders/,$(SPV))

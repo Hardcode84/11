@@ -1,6 +1,6 @@
 # Apsides player guide
 
-[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [RCS](#use-the-reaction-control-system) · [Orbital map](#read-the-orbital-map) · [Rendezvous](#rendezvous) · [Docking](#dock-two-vehicles) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
+[First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [RCS](#use-the-reaction-control-system) · [Orbital map](#read-the-orbital-map) · [Solar chart](#explore-vesper) · [Rendezvous](#rendezvous) · [Docking](#dock-two-vehicles) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)
 
 ## Start the demo
 
@@ -87,6 +87,38 @@ A coral ring marked **CA** shows the closest approach for the next pair of coast
 The search covers up to two hours of coast above the atmosphere. The warning distance is at least 25 m. It increases for large vehicles. The clock uses individual physics ticks throughout a close pass. The marker shows the closest approach if both bodies stay on their orbits. Parts can touch before the bodies reach the marker.
 
 Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indicates a collision between released bodies. An impact can change the orbit and spin of each body. **MOUNT FAILED** indicates that a load or an impact broke an attachment. The loose parts can hit the vehicle again immediately.
+
+## Explore Vesper
+
+Press **M** in flight. Then press **F8** or click **F8 SOLAR**. The chart pauses the mission. On the pad and in the atmosphere, you can examine the bodies and their orbits.
+
+Click a name or a marker to open a planetary system. Use **[** and **]** to select the previous or next body. Press **Backspace** to see all the planets. Drag with the right mouse button to rotate the view. Use the wheel to zoom.
+
+| System | What to look for |
+| --- | --- |
+| Flint | The inner planet moves well above and below the orbit plane of Lyra. |
+| Lyra | Pip and Loom go around the home planet in opposite directions. |
+| Reed | Reed and Bell orbit a point between them. Keel orbits the pair. |
+| Veld | Kiln moves near the equator. Spindle crosses the poles. Rime travels in the opposite direction to Kiln. |
+| Wisp | Echo follows a wide, inclined orbit around the outer ice world. |
+
+The arrows show the direction of motion. The chart enlarges small bodies so you can select them. The solar view marks each planetary system at its centre of mass.
+
+### Preview a transfer
+
+Above the atmosphere, the chart starts with the position and velocity of the active vehicle. Each leg starts with an optional instantaneous burn. The vehicle then coasts. The preview ignores fuel limits, flight scripts and maneuver nodes on the local map.
+
+| Control | Effect |
+| --- | --- |
+| **Right / Left** | Increase or decrease the leg duration by an hour. Hold **Shift** for a day or **Ctrl** for a minute. |
+| **Up / Down** | Add or subtract 10 m/s along the initial velocity relative to **BURN FRAME**. Hold **Shift** for 100 m/s or **Ctrl** for 1 m/s. |
+| **X** | Clear the burn and duration of this leg. |
+| **Enter** | Use the predicted position, velocity and time to start the next leg. |
+| **F8**, **M** or **Esc** | Discard the preview and return to the local map. |
+
+The cross marks the vehicle at the end of the cyan path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. A surface contact or atmospheric entry ends the preview.
+
+Live flight uses gravity from Lyra alone. The solar chart uses the [system forecast](forecast.md#use-the-vesper-system). Preview burns and elapsed time apply only to the chart.
 
 ## Rendezvous
 

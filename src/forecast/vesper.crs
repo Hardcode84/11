@@ -1,0 +1,200 @@
+fn vesperSystem(map: mut StarMap, data: read SolarCatalogue) -> Result!(usize, Problem) {
+    var sun: CelestialBody = solarMember(read data, 0usize).body;
+    let value(star) = addStar(mut map, sun.mu, sun.radius) else error(e) {
+        return err!(usize, Problem)(move e);
+    }
+    var i: usize = 1usize;
+    while i < solarCount {
+        var planet: SolarMember = solarMember(read data, i);
+        var b: CelestialBody = planet.body;
+        var w: PlanetarySystem = newSystem(
+            centralBody(b.mu, b.radius + b.atmosphere, b.inner, b.outer)
+        );
+        i = i + 1usize;
+        while i < solarCount && solarMember(read data, i).edge == 0f64 {
+            var moon: SolarMember = solarMember(read data, i);
+            var o: MoonOrbit = make MoonOrbit {
+                radius: moon.orbit,
+                phase: moon.phase,
+                inclination: moon.tilt,
+                mu: moon.body.mu,
+                surface: moon.body.radius + moon.body.atmosphere,
+                innerRadius: moon.body.inner,
+                outerRadius: moon.body.outer
+            };
+            let value(added) = addMoon(mut w, o) else error(e) {
+                return err!(usize, Problem)(move e);
+            }
+            i = i + 1usize;
+        }
+        var orbit: PlanetOrbit = make PlanetOrbit {
+            radius: planet.orbit,
+            phase: planet.phase,
+            inclination: planet.tilt,
+            orientation: 0f64,
+            edge: planet.edge
+        };
+        let value(index) = addPlanet(mut map, read w, orbit) else error(e) {
+            return err!(usize, Problem)(move e);
+        }
+    }
+    return ok!(usize, Problem)(regionCount(read map));
+}
+fn bodyDeparture(map: read StarMap, id: usize, time: Epoch, ship: State, mass: f64) -> Result!(
+    FlightStart,
+    Problem
+) {
+    var zone: usize = 0usize;
+    while id > moonCount(systemAt(read map, zone)) {
+        id = id - 1usize - moonCount(systemAt(read map, zone));
+        zone = zone + 1usize;
+    }
+    var b: OrbitBody = bodyAt(systemAt(read map, zone), id);
+    var distance: f64 = mag(ship.pos) / lengthUnit;
+    var localStart: bool = zone != 0usize && distance < b.innerRadius;
+    var p: PathState = primaryPath(systemAt(read map, zone), id, moment(time));
+    var offset: State = asSI(motionState(p.pos, p.vel));
+    var y: State = motionState(
+        add(ship.pos, offset.pos),
+        add(ship.vel, offset.vel)
+    );
+    var r: Region = regionAt(read map, zone);
+    if zone != 0usize && mag(y.pos) > r.edge * lengthUnit {
+        y = asSI(stellarState(read r, time, fromSI(y)));
+        zone = 0usize;
+    }
+    let value(seed) = prepareFlight(read map, time, zone, y, mass) else error(e) {
+        return err!(FlightStart, Problem)(move e);
+    }
+    var start: FlightStart = seed;
+    // In a body's inner region its local coordinates determine initial contact.
+    if localStart {
+        start.limit = boundary(instant(forever), noChange);
+        if distance <= b.surface {
+            var shell: Shell = surface(read b, id, p);
+            start.limit = boundary(time, shell.kind);
+            start.limit.body = id;
+        }
+    }
+    return ok!(FlightStart, Problem)(start);
+}
+fn solarPeriod(rate: f64) -> f64 {
+    if rate == 0f64 {
+        return 0f64;
+    }
+    return fullCircle * lengthUnit / (rate * velocityUnit());
+}
+fn solarMarkers(map: read StarMap, t: Moment, plot: mut SolarPlot) -> unit {
+    var zone: usize = 0usize;
+    var primary: usize = 0usize;
+    while zone < regionCount(read map) {
+        var w: read PlanetarySystem = systemAt(read map, zone);
+        var r: Region = regionAt(read map, zone);
+        var group: Vec = mul(planetCenter(read r, t).pos, lengthUnit);
+        var origin: PathState = restPath();
+        var i: usize = moonCount(read w) + 1usize;
+        while i > 0usize {
+            i = i - 1usize;
+            var b: OrbitBody = bodyAt(read w, i);
+            var base: Vec = origin.pos;
+            var pos: PathState = nextBody(mut origin, read b, t);
+            var radius: f64 = b.radius * (1f64 - b.fraction);
+            var period: f64 = solarPeriod(b.rate);
+            if i == 0usize {
+                period = solarPeriod(r.rate);
+                if moonCount(read w) > 0usize {
+                    var first: OrbitBody = bodyAt(read w, 1usize);
+                    base = groupPath(read w, 1usize, t).pos;
+                    radius = first.radius * first.fraction;
+                }
+            }
+            plot.markers[primary + i] = make SolarMarker {
+                pos: mul(pos.pos, lengthUnit),
+                group: group,
+                orbitCentre: mul(base, lengthUnit),
+                orbitRadius: radius * lengthUnit,
+                period: period,
+                zone: zone,
+                primary: primary
+            };
+        }
+        primary = primary + moonCount(read w) + 1usize;
+        zone = zone + 1usize;
+    }
+}
+fn solarPoint(map: read StarMap, cursor: read SolarCursor, focus: usize) -> Vec {
+    var r: Region = regionAt(read map, focus);
+    return mul(
+        planetaryState(read r, cursor.through, cursor.absoluteState).pos,
+        lengthUnit
+    );
+}
+fn solarArrival(map: read StarMap, c: read SolarCursor, plot: mut SolarPlot) -> unit {
+    var index: usize = 0usize;
+    var k: usize = 0usize;
+    while k < c.zone {
+        index = index + 1usize + moonCount(systemAt(read map, k));
+        k = k + 1usize;
+    }
+    plot.zone = c.zone;
+    if c.ended {
+        plot.contact = index + c.coast.end.body;
+        return;
+    }
+    var host: usize = 0usize;
+    var w: read PlanetarySystem = systemAt(read map, c.zone);
+    if c.coast.host <= moonCount(read w) {
+        host = c.coast.host;
+    }
+    plot.reference = index + host;
+    plot.arrival = asSI(bodyRelative(read w, host, c.through, c.relative));
+}
+// For a closed parking orbit, show the last revolution in the local view.
+fn trailEpoch(c: read SolarCursor, q: read SolarRequest) -> Epoch {
+    if !c.parked || c.zone != q.focus {
+        return q.start;
+    }
+    var n: f64 = c.arc.alpha * sqrt64(c.arc.alpha) * c.arc.speed / c.arc.radius;
+    var period: f64 = solarPeriod(n);
+    if period >= q.duration as f64 {
+        return q.start;
+    }
+    return instant(
+        q.start.ticks + q.duration * ticksPerSecond - (period * ticksPerSecond as f64) as u64
+    );
+}
+fn solarAdvance(
+    map: read StarMap,
+    plan: read FlightPlan,
+    cursor: mut SolarCursor,
+    request: read SolarRequest,
+    plot: mut SolarPlot
+) -> Result!(bool, Problem) {
+    var calls: usize = 0usize;
+    var before: u64 = cursor.evaluations;
+    while plot.n < 257usize && calls < 64usize && cursor.evaluations - before < 2048u64 {
+        var dt: u64 = request.start.ticks + request.duration * ticksPerSecond - plot.trailStart.ticks;
+        var t: Epoch = instant(
+            plot.trailStart.ticks + dt / 256u64 * plot.n as u64 + (dt % 256u64) * plot.n as u64 / 256u64
+        );
+        let value(event) = nextSolar(read map, read plan, mut cursor, t) else error(e) {
+            return err!(bool, Problem)(move e);
+        }
+        calls = calls + 1usize;
+        if event.status == reached || cursor.ended {
+            plot.path[plot.n] = solarPoint(read map, read cursor, request.focus);
+            plot.n = plot.n + 1usize;
+            plot.end = cursor.through;
+            if cursor.ended {
+                break;
+            }
+        }
+    }
+    if cursor.through.ticks == plot.end.ticks {
+        solarArrival(read map, read cursor, mut plot);
+    }
+    plot.evaluations = cursor.evaluations;
+    plot.complete = cursor.ended || plot.n == 257usize;
+    solarMarkers(read map, moment(plot.end), mut plot);
+    return ok!(bool, Problem)(plot.complete);
+}
