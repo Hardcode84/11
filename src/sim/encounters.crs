@@ -196,6 +196,22 @@ record FlightBand {
     extent: f64;
     end: Epoch;
 }
+fn localCoastEnd(c: read FlightCoast, step: u64, limit: Epoch) -> Epoch {
+    if !c.solar {
+        return limit;
+    }
+    var a: read Conic = read c.arc;
+    if a.radius >= lyra().inner {
+        return instant(0u64);
+    }
+    var x: f64 = radialAnomaly(read a, lyra().inner / a.radius, true, false);
+    var dt: f64 = conicTime(read a, x, conicTerms(a.alpha, x)) * a.radius / a.speed;
+    var left: f64 = dt * ticksPerSecond as f64 - ((step - c.epoch) * unitsPerTick()) as f64;
+    if left <= 0f64 {
+        return instant(0u64);
+    }
+    return instant(lesser64(limit.ticks as f64, left) as u64);
+}
 fn flightBand(w: read World, id: usize) -> FlightBand {
     var orbitBody: read Body = atRead!(Body)(read w.bodies, id);
     var c: read FlightCoast = read orbitBody.track;
@@ -232,7 +248,7 @@ fn flightBand(w: read World, id: usize) -> FlightBand {
         high: high,
         rate: rate,
         extent: extent,
-        end: end
+        end: localCoastEnd(read c, w.ticks, end)
     };
 }
 fn watchPair(w: read World, a: FlightBand, b: FlightBand) -> Result!(EncounterWatch, Problem) {
@@ -240,7 +256,26 @@ fn watchPair(w: read World, a: FlightBand, b: FlightBand) -> Result!(EncounterWa
     if b.end.ticks < end.ticks {
         end = b.end;
     }
-    return predictPair(read w, read w, a, b, end, true);
+    var x: read Body = atRead!(Body)(read w.bodies, a.id);
+    var y: read Body = atRead!(Body)(read w.bodies, b.id);
+    if end.ticks == 0u64 {
+        return ok!(EncounterWatch, Problem)(
+            make EncounterWatch {
+                origin: w.ticks,
+                through: w.ticks + solarClearance(read x, read y),
+                pass: noApproach()
+            }
+        );
+    }
+    let value(watch) = predictPair(read w, read w, a, b, end, true) else error(e) {
+        return err!(EncounterWatch, Problem)(move e);
+    }
+    var result: EncounterWatch = watch;
+    var last: u64 = w.ticks + end.ticks / unitsPerTick();
+    if (x.track.solar || y.track.solar) && last < result.through {
+        result.through = last;
+    }
+    return ok!(EncounterWatch, Problem)(result);
 }
 fn predictPair(
     w: read World,

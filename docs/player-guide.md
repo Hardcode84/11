@@ -78,13 +78,13 @@ In flight, **ALT M** gives the altitude of the centre of mass above sea level. I
 
 ## Read the orbital map
 
-Above the atmosphere, the cyan line shows the coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** at the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. The line disappears at entry.
+On the local map of Lyra, the cyan line shows the vacuum coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** at the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. The line disappears at entry.
 
 The blue dashed lines show the coast paths of released stages. A small amber dot marks the first contact with the atmosphere. In the atmosphere, only the stage marker stays on the map. The thin blue circle shows the top of the atmosphere. The map legend gives this altitude in kilometres (**AIR LIMIT KM**). The **PE M** and **AP M** readings are in metres. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
 A coral ring marked **CA** shows the closest approach for the next pair of coasting bodies. **CLOSE PASS** shows the body numbers. Body 0 is the active vehicle. The numbers beside the stage markers identify the other bodies. Read the times to entry, closest approach and exit in seconds. **MIN M** gives the minimum distance between the centers of mass in meters.
 
-The search covers up to two hours of coast above the atmosphere. The warning distance is at least 25 m. It increases for large vehicles. The clock uses individual physics ticks throughout a close pass. The marker shows the closest approach if both bodies stay on their orbits. Parts can touch before the bodies reach the marker.
+The search covers up to two hours of coast inside the local gravity region. The warning distance is at least 25 m. It increases for large vehicles. The clock uses individual physics ticks throughout a close pass. The marker shows the closest approach if both bodies stay on their orbits. Parts can touch before the bodies reach the marker.
 
 Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indicates a collision between released bodies. An impact can change the orbit and spin of each body. **MOUNT FAILED** indicates that a load or an impact broke an attachment. The loose parts can hit the vehicle again immediately.
 
@@ -114,11 +114,19 @@ Above the atmosphere, the chart starts with the position and velocity of the act
 | **Up / Down** | Add or subtract 10 m/s along the initial velocity relative to **BURN FRAME**. Hold **Shift** for 100 m/s or **Ctrl** for 1 m/s. |
 | **X** | Clear the burn and duration of this leg. |
 | **Enter** | Use the predicted position, velocity and time to start the next leg. |
-| **F8**, **M** or **Esc** | Discard the preview and return to the local map. |
+| **F8**, **M** or **Esc** | Discard the preview and return to the live map. |
 
 The cross marks the vehicle at the end of the cyan path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. A surface contact or atmospheric entry ends the preview.
 
-Live flight uses gravity from Lyra alone. The solar chart uses the [system forecast](forecast.md#use-the-vesper-system). Preview burns and elapsed time apply only to the chart.
+Live flight and the chart use the same [Vesper gravity model](forecast.md#use-the-vesper-system). Preview burns and elapsed time apply only to the chart.
+
+### Fly a transfer
+
+Use the local map to place a maneuver node before you leave the inner gravity region of Lyra. The local path ends at the edge of this region. Press **F8** to check the rest of the transfer. Return to the live map to fly the vehicle.
+
+Outside this region, the live map shows the current planetary system or the orbits around Vesper. The flight display identifies the reference body. It shows altitude in kilometres and speed in metres per second. The horizon and the prograde and retrograde holds use this body as their reference. Use the engine or a flight script to correct the path. Open **F8** again after cutoff to check the result.
+
+Return to Lyra for a landing with terrain and atmospheric flight. Contact with another solid body ends control of the vehicle. At Veld, this occurs at the top of the atmosphere. The wreck stays with the body.
 
 ## Rendezvous
 
@@ -593,7 +601,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS07`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS08`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

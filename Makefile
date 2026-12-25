@@ -188,7 +188,7 @@ build/coast-interface.crs: tools/forecast/interface.crs tools/forecast/api.crs t
 FORECAST_CLIENT := tools/fleet.crs tools/mission.crs tools/coast.crs tools/transfer.crs tools/world.crs
 
 build/solar.o: $(FORECAST) $(FORECAST_DRIVER) Makefile | crust-toolchain
-	$(CRUST) --forecast-library --library --object --export solarBegin --export solarNext --export solarEnd -o $@ $(FORECAST)
+	$(CRUST) --forecast-library --library --object --export liveOpen --export liveMarkers --export liveRead --export liveClose --export solarBegin --export solarNext --export solarEnd -o $@ $(FORECAST)
 
 build/forecast: $(FORECAST) $(FORECAST_DRIVER) $(FORECAST_CLIENT) Makefile | crust-toolchain
 	$(CRUST) --forecast -o $@ $(FORECAST_LIBS) $(FORECAST) $(FORECAST_CLIENT)

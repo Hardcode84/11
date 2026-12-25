@@ -1,0 +1,118 @@
+fn livePrimary(map: read StarMap, zone: usize) -> usize {
+    var i: usize = 0usize;
+    var index: usize = 0usize;
+    while i < zone {
+        index = index + moonCount(systemAt(read map, i)) + 1usize;
+        i = i + 1usize;
+    }
+    return index;
+}
+fn liveZone(map: read StarMap, index: usize) -> usize {
+    var zone: usize = 0usize;
+    while index > moonCount(systemAt(read map, zone)) {
+        index = index - 1usize - moonCount(systemAt(read map, zone));
+        zone = zone + 1usize;
+    }
+    return zone;
+}
+fn liveAcceleration(r: read Region, w: read PlanetarySystem, t: Moment, pos: Vec) -> Vec {
+    var centre: State = planetCenter(read r, t);
+    if r.orbit == 0f64 {
+        return attraction(pos, mag(pos), r.mu);
+    }
+    return add(
+        attraction(centre.pos, r.orbit, r.mu),
+        global(read r.axes, regionGravity(read w, read r, t, pos))
+    );
+}
+fn liveOutput(
+    map: read StarMap,
+    zone: usize,
+    host: usize,
+    at: Epoch,
+    y: State,
+    hit: bool
+) -> LiveFix {
+    var time: Moment = moment(at);
+    var home: usize = liveZone(read map, homeBody);
+    var hr: Region = regionAt(read map, home);
+    var r: Region = regionAt(read map, zone);
+    var w: read PlanetarySystem = systemAt(read map, zone);
+    var hp: PathState = primaryPath(systemAt(read map, home), 0usize, time);
+    var ref: usize = livePrimary(read map, zone) + host;
+    var localState: State = bodyRelative(read w, host, at, y);
+    var motion: State = y;
+    if zone != home {
+        motion = planetaryState(read hr, at, stellarState(read r, at, y));
+    }
+    motion = relativeState(motionState(hp.pos, hp.vel), motion);
+    var force: Vec = zero();
+    var contact: usize = 0usize;
+    if hit {
+        contact = ref + 1usize;
+    } else {
+        var g: Vec = liveAcceleration(read r, read w, time, y.pos);
+        var centre: State = planetCenter(read hr, time);
+        var origin: Vec = attraction(centre.pos, hr.orbit, hr.mu);
+        force = mul(
+            sub(local(read hr.axes, sub(g, origin)), hp.acc),
+            sq(velocityUnit()) / lengthUnit
+        );
+    }
+    return make LiveFix {
+        time: at,
+        motion: asSI(motion),
+        relative: asSI(localState),
+        gravity: force,
+        reference: ref,
+        zone: zone,
+        contact: contact
+    };
+}
+fn fixedSurface(map: read StarMap, id: usize, offset: Vec, t: Epoch) -> LiveFix {
+    var zone: usize = liveZone(read map, id);
+    var host: usize = id - livePrimary(read map, zone);
+    var p: PathState = primaryPath(systemAt(read map, zone), host, moment(t));
+    var state: State = motionState(add(p.pos, mul(offset, 1f64 / lengthUnit)), p.vel);
+    var fix: LiveFix = liveOutput(read map, zone, host, t, state, true);
+    fix.relative.pos = offset;
+    return fix;
+}
+fn cursorFix(map: read StarMap, c: read SolarCursor) -> LiveFix {
+    var host: usize = 0usize;
+    if c.ended {
+        host = c.coast.end.body;
+    } else if c.coast.host <= moonCount(systemAt(read map, c.zone)) {
+        host = c.coast.host;
+    }
+    var y: State = c.relative;
+    if c.ended && c.zone != 0usize {
+        var p: PathState = primaryPath(
+            systemAt(read map, c.zone),
+            host,
+            moment(c.through)
+        );
+        y = motionState(add(y.pos, p.pos), add(y.vel, p.vel));
+    }
+    return liveOutput(read map, c.zone, host, c.through, y, c.ended);
+}
+fn advanceLive(
+    map: read StarMap,
+    plan: read FlightPlan,
+    c: mut SolarCursor,
+    q: read LiveQuery
+) -> Result!(LiveFix, Problem) {
+    var stop: Epoch = q.until;
+    while !c.ended && (
+        c.through.ticks < stop.ticks || c.coast.end.time.ticks == c.through.ticks
+    ) {
+        let value(batch) = nextSolar(read map, read plan, mut c, stop) else error(e) {
+            return err!(LiveFix, Problem)(move e);
+        }
+        if q.interval > 0u64 && batch.status != reached && c.through.ticks > q.now.ticks {
+            var ticks: u64 = (c.through.ticks - q.now.ticks - 1u64) / q.interval + 1u64;
+            stop = earlier(stop, instant(q.now.ticks + ticks * q.interval));
+        }
+    }
+    return ok!(LiveFix, Problem)(cursorFix(read map, read c));
+}

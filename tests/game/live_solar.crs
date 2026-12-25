@@ -1,0 +1,268 @@
+fn solarVehicle(jobs: read Executor, pos: Vec, vel: Vec) -> Game {
+    var game: Game = turnVehicle(read jobs, 1i32, false);
+    setScripts(read jobs, mut game, blankScripts());
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    game.w.hold = 0i32;
+    atMut!(Body)(mut game.w.bodies, 0usize).pos = pos;
+    atMut!(Body)(mut game.w.bodies, 0usize).vel = vel;
+    return move game;
+}
+fn reachSolarTick(jobs: read Executor, game: mut Game, end: u64, cap: i32) -> unit {
+    var calls: i32 = 0i32;
+    while game.w.ticks < end {
+        var n: i32 = cap;
+        if (end - game.w.ticks) < n as u64 {
+            n = (end - game.w.ticks) as i32;
+        }
+        var count: i32 = scheduledAdvance(read jobs, mut game, n);
+        expect(
+            count > 0i32 && count <= n,
+            "Keep the live solar clock within the requested interval"
+        );
+        calls = calls + 1i32;
+        expect(calls < 10000i32, "Advance a solar coast in bounded batches");
+    }
+    expect(
+        game.mission.ticks == game.w.launchTick + end,
+        "Advance the flight and system clocks together"
+    );
+}
+fn pipDeparture(jobs: read Executor) -> Game {
+    return solarVehicle(
+        read jobs,
+        vec(680000f64, 0f64, 0f64),
+        vec(0f64, -2820f64, 0f64)
+    );
+}
+fn checkSolarWarp(jobs: read Executor) -> unit {
+    var normalTime: Game = pipDeparture(read jobs);
+    var warp: Game = pipDeparture(read jobs);
+    var count: usize = 0usize;
+    while warp.w.ticks < 579948u64 {
+        var left: i32 = (579948u64 - warp.w.ticks) as i32;
+        var n: i32 = scheduledAdvance(read jobs, mut warp, left);
+        count = count + 1usize;
+        expect(n > 0i32 && n <= left && count < 100usize, "Coast to Pip in large steps");
+        while normalTime.w.ticks < warp.w.ticks {
+            expect(
+                scheduledAdvance(read jobs, mut normalTime, 1i32) == 1i32,
+                "Use individual flight ticks for the control"
+            );
+        }
+        var a: read Body = atRead!(Body)(read normalTime.w.bodies, 0usize);
+        var b: read Body = atRead!(Body)(read warp.w.bodies, 0usize);
+        expect(
+            a.sky.reference == b.sky.reference && a.sky.zone == b.sky.zone && a.surfaceId == b.surfaceId,
+            "Use the same gravity region at every warp stop"
+        );
+        expect(
+            mag(sub(a.pos, b.pos)) < 0.0001f64 && mag(sub(a.vel, b.vel)) < 1e-6f64,
+            "Match single ticks at each solar boundary"
+        );
+    }
+    expect(normalTime.w.crashed && warp.w.crashed, "Both flights hit Pip");
+}
+fn checkLiveSolar(jobs: read Executor) -> unit {
+    checkSolarTraffic(read jobs);
+    checkSolarReturn(read jobs);
+    checkSolarWarp(read jobs);
+    var game: Game = pipDeparture(read jobs);
+    var input: Flight = measurements(read game.w, 1u64);
+    var predicted: OrbitForecast = predictOrbit(
+        read input,
+        make OrbitQuery {
+            epoch: 9500f64,
+            burn: 0f64,
+            delta: zero()
+        }
+    );
+    reachSolarTick(read jobs, mut game, 569940u64, 1000000i32);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inOrbit, false));
+    reachSolarTick(read jobs, mut game, 570000u64, 1i32);
+    var normalFlight: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    reachSolarTick(read jobs, mut game, 570000u64, 1000000i32);
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        mag(sub(normalFlight.pos, b.pos)) < 0.0001f64 && mag(sub(normalFlight.vel, b.vel)) < 1e-6f64,
+        "Load and warp agree with single ticks at Pip"
+    );
+    expect(
+        predicted.valid && mag(sub(predicted.position, b.pos)) < 0.0001f64,
+        "Script prediction and flight reach the same point"
+    );
+    expect(
+        b.sky.reference == 3usize && b.surfaceId == 0usize,
+        "Live flight enters the Pip gravity region"
+    );
+    reachSolarTick(read jobs, mut game, 579947u64, 1000000i32);
+    expect(!game.w.crashed, "The last tick before Pip contact is clear");
+    reachSolarTick(read jobs, mut game, 579948u64, 1i32);
+    expect(
+        game.w.crashed && atRead!(Body)(read game.w.bodies, 0usize).surfaceId == 4usize,
+        "Reach Pip on the forecast tick"
+    );
+    requireSuccess(saveMission(mut game, read path, inOrbit, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    reachSolarTick(read jobs, mut game, 600000u64, 50000i32);
+    var wreck: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        near(mag(wreck.sky.relative.pos), 128000f64, 0.01f64),
+        "Keep the wreck on Pip as the moon moves"
+    );
+    requireSuccess(saveMission(mut game, read path, inOrbit, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        atRead!(Body)(read game.w.bodies, 0usize).surfaceId == 4usize,
+        "Keep the contact body through save and load"
+    );
+    var flyby: Game = solarVehicle(
+        read jobs,
+        vec(426743.8243586f64, -529423.9401197f64, 0f64),
+        vec(-2381.6925948f64, -1919.7707722f64, 14.2013126f64)
+    );
+    reachSolarTick(read jobs, mut flyby, 132000000u64, 200000000i32);
+    expect(
+        atRead!(Body)(read flyby.w.bodies, 0usize).sky.zone == 3usize,
+        "Reach Reed and Bell through stellar space"
+    );
+    requireSuccess(saveMission(mut flyby, read path, inOrbit, true));
+    requireSuccess(loadMission(read jobs, mut flyby, read path));
+    dispatch(read jobs, mut flyby, press(actPause));
+    expect(
+        atRead!(Body)(read flyby.w.bodies, 0usize).sky.zone == 3usize,
+        "Restore the binary gravity region"
+    );
+    checkSolarPower(read jobs, mut flyby);
+    reachSolarTick(read jobs, mut flyby, 156000000u64, 200000000i32);
+    expect(
+        atRead!(Body)(read flyby.w.bodies, 0usize).sky.zone == 0usize,
+        "Leave the binary on a stellar coast"
+    );
+}
+fn checkSolarPower(jobs: read Executor, game: mut Game) -> unit {
+    var before: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        mag(sub(navVelocity(read game.w), before.sky.relative.vel)) < 1e-6f64,
+        "Hold prograde in the active system"
+    );
+    var motion: State = before.sky.motion;
+    expect(
+        forecastCoast(mut motion, 0.1f64, liveEpoch(read game.w)),
+        "Sample the binary coast before ignition"
+    );
+    var acceleration: Vec = mul(sub(motion.vel, before.vel), 10f64);
+    expect(
+        mag(sub(before.sky.gravity, acceleration)) < 0.0001f64,
+        "Check powered gravity against the change in coast velocity"
+    );
+    var v: ViewState = startViews();
+    var h: InputState = newInput();
+    game.screen = playScreen(inOrbit);
+    var lists: DrawLists = newDrawLists();
+    var cloud: Exhaust = emptyExhaust();
+    let value(drawn) = display(read jobs, mut lists, read game, read v, read h, read cloud) else error(
+        e
+    ) {
+        diagnose(read e);
+        trap;
+    }
+    expect(
+        lists.plan.skyCount == 0usize && lists.plan.vertices > 1000usize,
+        "Draw the active planetary system on the live map"
+    );
+    handleKey(read jobs, mut game, mut v, read h, keyF8);
+    expect(
+        v.solar.request.origin == before.sky.reference && v.solar.request.focus == before.sky.zone,
+        "Open the chart in the active gravity frame"
+    );
+    handleKey(read jobs, mut game, mut v, read h, keyEscape);
+    var gas: f32 = fuelLeft(read game.w);
+    game.w.throttle = 1f32;
+    var n: i32 = scheduledAdvance(read jobs, mut game, 10i32);
+    var after: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        n == 1i32 && after.sky.zone == before.sky.zone && after.track.mode == localMotion && fuelLeft(
+            read game.w
+        ) < gas,
+        "Burn in the binary system at physical speed"
+    );
+    var dv: Vec = sub(after.vel, before.vel);
+    var expected: Vec = add(
+        before.sky.gravity,
+        mul(before.pose.y, game.w.thrustMax as f64 / before.mass)
+    );
+    expect(
+        mag(sub(mul(dv, 60f64), expected)) < 0.01f64,
+        "Apply gravity and engine force in the same frame"
+    );
+    game.w.throttle = 0f32;
+}
+fn solarTraffic(jobs: read Executor, cap: i32) -> ImpactReport {
+    var game: Game = newGame(read jobs);
+    setUpTraffic(read jobs, mut game);
+    setSolarTraffic(mut game.w, editFlight(mut game.mission.others, 0usize));
+    var span: i32 = scheduledAdvance(read jobs, mut game, cap);
+    if cap > 1i32 {
+        expect(span > 1i32 && span < 36i32, "Limit the solar jump before a cross-launch impact");
+    }
+    while game.w.collision.count == 0u64 && game.w.ticks <= 36u64 {
+        scheduledAdvance(read jobs, mut game, cap);
+    }
+    expect(
+        game.w.collision.speed > 1900f64 && game.w.ticks == 36u64,
+        "Detect the solar impact on its physical tick"
+    );
+    return game.w.collision;
+}
+fn checkSolarTraffic(jobs: read Executor) -> unit {
+    var first: ImpactReport = solarTraffic(read jobs, 1i32);
+    var second: ImpactReport = solarTraffic(read jobs, 36000i32);
+    expect(
+        near(first.time, second.time, 1e-8f64) && near(
+            first.impulse,
+            second.impulse,
+            0.01f64
+        ),
+        "Match impact time and impulse across solar warp schedules"
+    );
+}
+
+fn setSolarTraffic(w: mut World, peer: mut StoredFlight) -> unit {
+    var a: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    var b: mut Body = atMut!(Body)(mut peer.w.bodies, 0usize);
+    var r: f64 = 1.1f64 * lyra().inner;
+    a.pos = vec(r, -600f64, 0f64);
+    b.pos = vec(r, 600f64, 0f64);
+    a.vel = vec(0f64, 1000f64, 0f64);
+    b.vel = mul(a.vel, -1f64);
+    b.track.mode = localMotion;
+}
+
+fn checkSolarReturn(jobs: read Executor) -> unit {
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(lyra().inner * 1.01f64, 0f64, 0f64),
+        vec(-1000f64, 500f64, 0f64)
+    );
+    var batches: usize = 0usize;
+    while mag(atRead!(Body)(read game.w.bodies, 0usize).pos) > atmosphereRadius() {
+        scheduledAdvance(read jobs, mut game, 1000000i32);
+        batches = batches + 1usize;
+        expect(batches < 100usize, "Return to Lyra under accelerated time");
+    }
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        b.track.mode == localMotion && mag(b.pos) > atmosphereRadius() - mag(b.vel) / 60f64,
+        "Resume atmospheric physics on the entry tick"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 1i32,
+        "Advance through air at physical speed"
+    );
+}

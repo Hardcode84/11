@@ -18,12 +18,35 @@ fn blankForecast() -> OrbitForecast {
     };
 }
 const forecastLimit: f64 = 31536000f64;
-fn forecastCoast(s: mut State, dt: f64) -> bool {
+fn forecastCoast(s: mut State, dt: f64, start: Epoch) -> bool {
     var distance: f64 = mag(s.pos);
     if dt < 0f64 || dt > forecastLimit || distance <= atmosphereRadius() {
         return false;
     }
     var a: Conic = conic(mu(), instant(0u64), s);
+    if solarCoast(read a) {
+        var cache: LiveCache = emptyLiveCache();
+        var delta: u64 = (dt * ticksPerSecond as f64 + 0.5f64) as u64;
+        if delta >= forever - start.ticks {
+            return false;
+        }
+        var q: LiveQuery = make LiveQuery {
+            start: start,
+            now: start,
+            until: instant(start.ticks + delta),
+            interval: 0u64,
+            initial: s,
+            attached: 0usize
+        };
+        let value(fix) = liveQuery(mut cache, 0usize, q) else error(e) {
+            return false;
+        }
+        if fix.contact != 0usize {
+            return false;
+        }
+        s = fix.motion;
+        return true;
+    }
     let value(path) = vacuumPath(read a, 0f64, distance, a.radial > 0f64) else error(e) {
         return false;
     }
@@ -44,12 +67,13 @@ fn predictOrbit(sample: read Flight, query: OrbitQuery) -> OrbitForecast {
     result.targetId = sample.targetId;
     var state: State = motionState(sample.position, sample.velocity);
     var dt: f64 = query.epoch - sample.time;
+    var start: Epoch = instant(sample.missionTick * unitsPerTick());
     if sample.targetId != 0u64 {
         var peer: State = motionState(
             add(state.pos, sample.relativePosition),
             add(state.vel, sample.relativeVelocity)
         );
-        result.targetValid = forecastCoast(mut peer, dt);
+        result.targetValid = forecastCoast(mut peer, dt, start);
         result.targetPosition = peer.pos;
         result.targetVelocity = peer.vel;
     }
@@ -57,13 +81,17 @@ fn predictOrbit(sample: read Flight, query: OrbitQuery) -> OrbitForecast {
     if query.burn != 0f64 {
         coastTime = query.burn - sample.time;
     }
-    if dt > forecastLimit || !forecastCoast(mut state, coastTime) {
+    if dt > forecastLimit || !forecastCoast(mut state, coastTime, start) {
         return result;
     }
     result.departurePosition = state.pos;
     result.departureVelocity = state.vel;
     state.vel = add(state.vel, query.delta);
-    result.valid = forecastCoast(mut state, dt - coastTime);
+    result.valid = forecastCoast(
+        mut state,
+        dt - coastTime,
+        instant(start.ticks + (coastTime * ticksPerSecond as f64 + 0.5f64) as u64)
+    );
     result.position = state.pos;
     result.velocity = state.vel;
     return result;

@@ -593,7 +593,7 @@ The [map adapter](../src/game/trajectory.crs) reads the active body once for eac
 
 The map and the command line client use the [same conic solution](../src/forecast/core/conic.crs) and [radial crossing test](../src/forecast/core/radial.crs). Use the current velocity even during thrust. Assume immediate cutoff. Start the line only above the atmosphere. Stop at the first contact with the sphere of radius [`atmosphereRadius()`](../src/sim/planet.crs). Include a tangent contact. Put **AIR** at the contact point. Round the event time up to a forecast clock unit.
 
-Show one revolution for a closed orbit. Limit the line to 128 times the current distance from the center. This limit keeps an escape path finite at all zoom settings. If a crossing is beyond the range of the forecast clock, stop the line at the clock limit. The map uses 720 equal intervals of universal anomaly for the line. The crossing calculation is independent of this count. Use the same solution for each released stage. Draw a dashed line and a small amber dot at the first contact with the atmosphere. Keep the stage marker in air. Remove it when the stage reaches the ground.
+Show one revolution for a closed orbit. Stop the local line at the edge of the inner gravity region of Lyra. Use the solar chart to examine the path across this boundary. If a crossing is beyond the range of the forecast clock, stop the line at the clock limit. The map uses 720 equal intervals of universal anomaly for the line. The crossing calculation is independent of this count. Use the same solution for each released stage. Draw a dashed line and a small amber dot at the first contact with the atmosphere. Keep the stage marker in air. Remove it when the stage reaches the ground.
 
 Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Check both worker settings.
 
@@ -606,6 +606,16 @@ Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Chec
 | Retry | The script starts on the pad with the clock at zero. The old path is absent. |
 
 To compare the map with the command line client, use the first position and velocity in [`checkLyraBoundaries`](../tests/game/trajectory.crs). In the [standalone forecast](forecast.md#define-a-world-and-a-flight-plan), use `--star` with the gravitational parameter of the planet and the radius at the top of the atmosphere. Use `--ship` in frame 0 at time zero. Set the deadline after the expected entry. Compare the time of surface contact with the map entry time to within 1 ns.
+
+### Live flight in Vesper
+
+Use the mission clock for all body positions. Add the launch tick to the vehicle tick to get the mission tick. Keep vehicle positions and velocities in nonrotating axes relative to Lyra. Use the [active reference body](../src/forecast/live.crs) for the solar chart and the flight display.
+
+Use the local conic for a coast that stays inside the inner region of Lyra until entry into air. For other coasts, start a [solar forecast](../src/sim/solar.crs) at cutoff. Keep one cursor for each vehicle or released stage. Stop at a change of gravity region or the requested time. Round the change up to a flight tick. Use the shortest approved interval for all flights. Sample each path again if another flight requires an earlier stop.
+
+During thrust, calculate the acceleration of the vehicle relative to Lyra. Include the motion of the centre of each system and the motion of Lyra about its system centre. Start a new coast after cutoff. For a close pass on a solar path, use the current relative speed and an upper limit on acceleration to bound the time to possible contact. Check again at the end of that interval. Use single steps during the approach.
+
+Run the [live transfer tests](../tests/game/live_solar.crs). Compare the position at Pip with a script forecast. Compare the position, velocity and gravity region at each stop with a control flight at normal speed. Save the flight during the transfer and repeat the approach after a load. Check contact on the predicted tick. Fly through the Reed system and check the map, the engine acceleration and the return to stellar space.
 
 ### Persistent coasts and the flight clock
 

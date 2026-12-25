@@ -1,0 +1,115 @@
+record LiveSlot {
+    active: bool;
+    departure: FlightStart;
+    prior: SolarCursor;
+    initial: State;
+    cursor: SolarCursor;
+}
+record LivePool {
+    map: StarMap;
+    slots: *LiveSlot;
+    count: usize;
+}
+opaque;
+fn liveClose(raw: *u8) -> unit {
+    var pool: *LivePool = raw as *LivePool;
+    freeBodies(pool -> slots as *u8);
+    var owned: LivePool = move pool[0usize];
+    drop owned;
+    freeBodies(raw);
+}
+fn liveOpen(raw: **u8) -> *u8 {
+    var map: StarMap = emptyMap();
+    var data: SolarCatalogue = vesper();
+    let value(built) = vesperSystem(mut map, read data) else error(e) {
+        return e.message;
+    }
+    var pool: *LivePool = allocateBodies(1usize, sizeof(LivePool)) as *LivePool;
+    if pool == null(*LivePool) {
+        return "SOLAR SYSTEM ALLOCATION FAILED";
+    }
+    * pool = make LivePool {
+        map: move map,
+        slots: null(*LiveSlot),
+        count: 0usize
+    };
+    *raw = pool as *u8;
+    return null(*u8);
+}
+fn liveRead(raw: **u8, id: usize, q: *LiveQuery, out: *LiveFix) -> *u8 {
+    if *raw == null(*u8) {
+        var issue: *u8 = liveOpen(raw);
+        if issue != null(*u8) {
+            return issue;
+        }
+    }
+    var p: *LivePool = *raw as *LivePool;
+    if q -> attached != 0usize {
+        *out = fixedSurface(
+            read p -> map,
+            q -> attached - 1usize,
+            q -> initial.pos,
+            q -> until
+        );
+        return null(*u8);
+    }
+    if id >= p -> count {
+        var capacity: usize = p -> count * 2usize + 1usize;
+        if capacity <= id {
+            capacity = id + 1usize;
+        }
+        var slots: *LiveSlot = allocateBodies(capacity, sizeof(LiveSlot)) as *LiveSlot;
+        if slots == null(*LiveSlot) {
+            return "SOLAR TRACK ALLOCATION FAILED";
+        }
+        var i: usize = 0usize;
+        while i < p -> count {
+            slots[i] = p -> slots[i];
+            i = i + 1usize;
+        }
+        freeBodies(p -> slots as *u8);
+        p -> count = capacity;
+        p -> slots = slots;
+    }
+    return readLiveSlot(
+        read p -> map,
+        mut p -> slots[id],
+        read q[0usize],
+        mut out[0usize]
+    );
+}
+fn readLiveSlot(map: read StarMap, slot: mut LiveSlot, q: read LiveQuery, out: mut LiveFix) -> *u8 {
+    if !slot.active || slot.departure.time.ticks != q.start.ticks || !exactlyZero(
+        sub(slot.initial.pos, q.initial.pos)
+    ) || !exactlyZero(sub(slot.initial.vel, q.initial.vel)) {
+        let value(seed) = bodyDeparture(read map, homeBody, q.start, q.initial, 1f64) else error(
+            e
+        ) {
+            return e.message;
+        }
+        slot.initial = q.initial;
+        slot.departure = seed;
+        slot.active = false;
+    }
+    var plan: FlightPlan = flightPlan(slot.departure);
+    if slot.active && slot.cursor.through.ticks > q.now.ticks {
+        slot.cursor = slot.prior;
+    }
+    if !slot.active || slot.cursor.through.ticks > q.now.ticks || slot.cursor.ended {
+        slot.active = true;
+        slot.cursor = startFlight(read map, read plan);
+    }
+    if q.interval > 0u64 && q.until.ticks - q.now.ticks > q.interval {
+        slot.prior = slot.cursor;
+    }
+    let value(fix) = advanceLive(read map, read plan, mut slot.cursor, read q) else error(e) {
+        slot.active = false;
+        return e.message;
+    }
+    out = fix;
+    return null(*u8);
+}
+fn liveMarkers(raw: *u8, at: u64, p: *SolarPlot) -> unit {
+    var pool: *LivePool = raw as *LivePool;
+    solarMarkers(read pool -> map, moment(instant(at)), mut p[0usize]);
+}

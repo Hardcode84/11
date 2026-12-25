@@ -4,6 +4,7 @@ const localMotion: u32 = 0u32;
 const orbitWithTorque: u32 = 1u32;
 const freeOrbit: u32 = 2u32;
 record FlightCoast {
+    solar: bool;
     mode: u32;
     epoch: u64;
     elapsed: f64;
@@ -29,8 +30,9 @@ fn prepareOrbit(b: mut Body, now: u64, elapsed: f64, controlled: bool) -> unit {
         b.track.epoch = now;
         b.track.elapsed = elapsed;
         b.track.arc = a;
+        b.track.solar = solarCoast(read a);
         b.track.airStep = -1f64;
-        if x > 0f64 {
+        if x > 0f64 && !b.track.solar {
             var h: f64 = conicTime(read a, x, conicTerms(a.alpha, x));
             b.track.airStep = h * a.radius / a.speed * tickRate as f64;
         }
@@ -46,7 +48,12 @@ fn prepareOrbit(b: mut Body, now: u64, elapsed: f64, controlled: bool) -> unit {
 fn trackCoast(w: mut World, id: usize) -> unit {
     var controlled: bool = id == 0usize && underControl(read w);
     var wasFree: bool = atRead!(Body)(read w.bodies, id).track.mode == freeOrbit;
+    var initial: bool = atRead!(Body)(read w.bodies, id).track.mode == localMotion;
     prepareOrbit(atMut!(Body)(mut w.bodies, id), w.ticks, w.elapsed, controlled);
+    if initial {
+        var now: Epoch = liveEpoch(read w);
+        atMut!(Body)(mut w.bodies, id).track.arc.start = now;
+    }
     if !wasFree && atRead!(Body)(read w.bodies, id).track.mode == freeOrbit {
         if !safeRotation(read w, id) || unloadCoast(mut w, id) {
             atMut!(Body)(mut w.bodies, id).track.mode = orbitWithTorque;
@@ -58,8 +65,6 @@ fn prepareOrbits(w: mut World) -> unit {
     if joined(read w) {
         atMut!(Body)(mut w.bodies, 0usize).track.mode = localMotion;
         id = 1usize;
-    } else if w.rcs.enabled && !w.pilot && !atRead!(Body)(read w.bodies, 0usize).grounded {
-        attitudeCommand(mut w);
     }
     while id < w.nb as usize {
         prepareBodyOrbit(mut w, id);
@@ -67,6 +72,9 @@ fn prepareOrbits(w: mut World) -> unit {
     }
 }
 fn prepareBodyOrbit(w: mut World, id: usize) -> unit {
+    if atRead!(Body)(read w.bodies, id).surfaceId != 0usize {
+        return;
+    }
     var tracked: bool = atRead!(Body)(read w.bodies, id).track.mode != localMotion;
     if atRead!(Body)(read w.bodies, id).grounded && (
         hasThrust(read w, id as i32) || (id == 0usize && underControl(read w))
@@ -74,6 +82,9 @@ fn prepareBodyOrbit(w: mut World, id: usize) -> unit {
         wakeBody(atMut!(Body)(mut w.bodies, id));
     }
     if !atRead!(Body)(read w.bodies, id).grounded {
+        if id == 0usize && w.phase != padReady && !w.pilot {
+            attitudeCommand(mut w);
+        }
         if w.phase != flying || hasThrust(read w, id as i32) {
             atMut!(Body)(mut w.bodies, id).track.mode = localMotion;
         } else {
@@ -106,6 +117,21 @@ fn coastRoot(a: read Conic, steps: u64, extra: f64) -> ConicRoot {
 }
 fn sampleCenter(b: mut Body, step: u64, extra: f64) -> unit {
     var track: read FlightCoast = read b.track;
+    if track.solar {
+        if extra > 0f64 && b.sky.contact == 0usize {
+            var now: u64 = track.arc.start.ticks + (step - track.epoch) * unitsPerTick();
+            var dt: f64 = extra - (b.sky.time.ticks - now) as f64 / ticksPerSecond as f64;
+            b.pos = add(
+                b.sky.motion.pos,
+                mul(add(b.sky.motion.vel, mul(b.sky.gravity, dt * 0.5f64)), dt)
+            );
+            b.vel = add(b.sky.motion.vel, mul(b.sky.gravity, dt));
+        } else {
+            b.pos = b.sky.motion.pos;
+            b.vel = b.sky.motion.vel;
+        }
+        return;
+    }
     var steps: u64 = step - track.epoch;
     var root: ConicRoot = coastRoot(read track.arc, steps, extra);
     var y: State = stateAtTerms(read track.arc, root.terms);

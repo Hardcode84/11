@@ -167,9 +167,10 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 
 | Field | Type | Meaning |
 | --- | --- | --- |
+| `flight.missionTick` | `u64` | Number of completed steps on the common system clock. All launches use this clock. |
 | `flight.step` | `u64` | Current vehicle step. Zero at pad entry. A reload keeps the current step. |
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
-| `flight.altitude`, `flight.radius` | `f32` | Height above the surface and distance from the planet center in metres. |
+| `flight.altitude`, `flight.radius` | `f32` | Height above the reference sphere of Lyra and distance from its centre in metres. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
 | `flight.targetId` | `u64` | Launch ID of the selected target. Zero means no target. |
 | `flight.relativePosition` | `Vec` | Target position minus own position in metres. |
@@ -179,7 +180,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.monopropellant` | `f64` | Remaining monopropellant in all attached tanks in kg. |
 | `flight.mass`, `flight.thrust`, `flight.exhaust` | `f64` | Mass in kg, available liquid thrust in N and effective exhaust speed in m/s. |
 | `flight.time` | `f64` | Seconds since the first stage command. This is the node clock. |
-| `flight.position`, `flight.velocity`, `flight.gravity` | `Vec` | Position, velocity and acceleration due to gravity in the planet frame. Use SI units. |
+| `flight.position`, `flight.velocity`, `flight.gravity` | `Vec` | Position, velocity and gravitational acceleration relative to Lyra in nonrotating axes. Use SI units. |
 | `flight.forward`, `flight.right`, `flight.dorsal` | `Vec` | Pod axes +Y, +X and +Z in the planet frame. |
 | `flight.up`, `flight.courseDirection` | `Vec` | Local vertical and horizontal course unit vectors. |
 | `flight.angularVelocity`, `flight.inertia` | `Vec` | Body rates in rad/s and the diagonal moments of inertia in kg m². |
@@ -230,7 +231,7 @@ fn checkPath() -> unit {
 wakeAfter(1u64, checkPath);
 ```
 
-The forecast assumes vacuum motion under the gravity of Lyra. It ignores planned nodes, pending controls and collisions. The impulse applies only to the requesting vehicle.
+The forecast uses the [Vesper gravity model](forecast.md#use-the-vesper-system) for vacuum flight. Positions and velocities stay relative to Lyra through a change of gravity region. A surface contact or an entry into an atmosphere ends the forecast. The calculation excludes planned nodes, pending controls and collisions between vehicles. The impulse applies only to the requesting vehicle.
 
 Read these fields from the `OrbitForecast` result.
 

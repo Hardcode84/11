@@ -32,6 +32,7 @@ fn advanceLimited(b: mut Body, t: f64, scale: f64) -> unit {
         global(read b.inv, local(read b.pose, mul(external, rest)))
     );
 }
+// Supply the current control command and the prepared motion of each body.
 fn tick(
     land: read Atlas,
     maps: mut GroundMaps,
@@ -41,9 +42,6 @@ fn tick(
 ) -> Result!(bool, Label) {
     if w.phase == padReady {
         return ok!(bool, Label)(true);
-    }
-    if !w.pilot && !atRead!(Body)(read w.bodies, 0usize).grounded {
-        attitudeCommand(mut w);
     }
     actuate(mut w, dt);
     return integrateTick(read land, mut maps, read jobs, mut w, dt);
@@ -593,7 +591,10 @@ fn stepMode(w: read World, id: i32, seconds: f32) -> u32 {
 fn gravityOnly(w: read World, id: i32, seconds: f32) -> bool {
     var b: read Body = atRead!(Body)(read w.bodies, id as usize);
     var h: f32 = altitude(read b);
-    if (joined(read w) && id == 0i32) || h < lyra().atmosphere as f32 || hasThrust(read w, id) {
+    if mag(b.pos) >= lyra().inner || (joined(read w) && id == 0i32) || h < lyra().atmosphere as f32 || hasThrust(
+        read w,
+        id
+    ) {
         return false;
     }
     // Above the surface, acceleration cannot exceed 8 metres per second squared.
@@ -621,18 +622,18 @@ fn jumpSpan(w: read World, n: i32) -> i32 {
     return beforeEntry(read w, encounterSpan(read w, n));
 }
 fn prepareBatch(jobs: read Executor, w: mut World, n: i32) -> Result!(i32, Label) {
+    if !solarBound(read w, n) {
+        return err!(i32, Label)(caption("SOLAR CLOCK LIMIT"));
+    }
     prepareOrbits(mut w);
     let value(ready) = refreshWatch(read jobs, mut w) else error(e) {
         return err!(i32, Label)(move e);
-    }
-    if n == 1i32 {
-        return ok!(i32, Label)(1i32);
     }
     var span: i32 = jumpSpan(read w, n);
     if span <= 0i32 {
         span = 1i32;
     }
-    return ok!(i32, Label)(span);
+    return solarSpan(mut w, span);
 }
 // All vessels must approve the batch length before any vessel advances.
 fn advancePrepared(
@@ -642,6 +643,9 @@ fn advancePrepared(
     w: mut World,
     batch: i32
 ) -> Result!(i32, Label) {
+    let value(aligned) = alignSolar(mut w, batch) else error(e) {
+        return err!(i32, Label)(move e);
+    }
     if batch > 1i32 || jumpSpan(read w, 1i32) > 0i32 {
         var step: u64 = w.ticks + batch as u64;
         var plan: TickPlan = beginStep(read w, batch as f64 / tickRate as f64);
@@ -667,6 +671,9 @@ fn advancePrepared(
             atMut!(Part)(mut w.parts, i).burn = 0f64;
             i = i + 1usize;
         }
+        let value(synced) = updateSky(mut w) else error(e) {
+            return err!(i32, Label)(move e);
+        }
         return ok!(i32, Label)(batch);
     }
     deployArmed(mut w);
@@ -677,6 +684,9 @@ fn advancePrepared(
         return err!(i32, Label)(move e);
     }
     w.ticks = w.ticks + 1u64;
+    let value(synced) = updateSky(mut w) else error(e) {
+        return err!(i32, Label)(move e);
+    }
     return ok!(i32, Label)(1i32);
 }
 fn advanceJets(b: mut Body, force: Vec, t: f64) -> unit {

@@ -14,7 +14,7 @@ The [body definition](../src/forecast/core/bodies.crs) supplies the radius, grav
 
 For a circular orbit at altitude h, use the distance `r = radius + h` from the centre. The orbital speed is `sqrt(mu / r)`. The period is the circumference `2πr` divided by this speed.
 
-The flight solver uses the top of the atmosphere for entry. The separate solar system forecast uses the surface for contact in vacuum. Both solvers use the same radius and gravitational parameter. During a coast above the atmosphere, the flight clock and map use the [same orbit](flight-design.md#persistent-coasts-and-the-flight-clock). Each stage keeps its own position and velocity at the start of its coast. At atmospheric entry the solver divides the step at the crossing. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
+The [live solver](../src/sim/solar.crs), flight scripts and solar chart use the same [Vesper catalogue](../src/solar/catalogue.crs). Use the top of the atmosphere for entry and the surface for contact in vacuum. During a coast above the atmosphere, the flight clock and map use the [same orbit](flight-design.md#persistent-coasts-and-the-flight-clock). Each stage keeps its own position and velocity at the start of its coast. At atmospheric entry the solver divides the step at the crossing. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
 
 The flight state and the orbital solver use the native Crust `f64` type. The attitude commands use vehicle axes and `f64` values. The throttle, display values and shaders use `f32`. The build uses the standard Crust C backend.
 
@@ -35,7 +35,7 @@ The flight state and the orbital solver use the native Crust `f64` type. The att
 | `src/sim/` | Assemble the vehicle and calculate motion, loads, contacts, stage changes and orbits. |
 | `src/forecast/core/` | Calculate conic paths, radial crossings and close passes for the game and the command line client. |
 | `src/forecast/host/` | Manage forecast storage and worker tasks. |
-| `src/forecast/` | Calculate drift, transfers, encounters and interplanetary flight for the command line client. |
+| `src/forecast/` | Calculate drift, transfers, encounters and interplanetary flight for the game and the command line client. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
 | `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |
@@ -90,7 +90,7 @@ For individual ticks, the flight store reserves one motion plan per launch. The 
 
 The [collision tests](../tests/game/traffic.crs) drive a rover into a parked rover. They compare contact times and impulses for two vehicles in opposite orbits with and without time warp. They repeat the test with a third vehicle selected and check a close pass more than two hours after launch.
 
-The [mission file](../src/storage/mission.crs) stores the bay design, clocks, time multiplier, background flights and selected flight. Each launch has its own design and [physics state](../src/storage/physics.crs). On load, the game checks the part definitions and assembles each vehicle. It restores the body assignments, contact points, mass moments, elastic displacements, vibration rates and orbit epochs. Version `APSMIS07` includes engine servo positions, control ownership, script messages, the callback schedule, port selections and pending connection events. The scheduler completes all synchronous script queries before a save. The loader rejects earlier mission files. Each design uses the [vehicle file format](vehicle-files.md). The loader replaces the live mission only after it reads the complete file and restores all controllers.
+The [mission file](../src/storage/mission.crs) stores the bay design, clocks, time multiplier, background flights and selected flight. Each launch has its own design and [physics state](../src/storage/physics.crs). On load, the game checks the part definitions and assembles each vehicle. It restores the body assignments, contact points, mass moments, elastic displacements, vibration rates and orbit epochs. Version `APSMIS08` stores the contact body and the offset of each wreck on a remote body. The loader uses the mission clock and the initial state of each coast to restore its gravity region. The file also includes engine servo positions, control ownership, script messages, the callback schedule, port selections and pending connection events. The scheduler completes all synchronous script queries before a save. The loader rejects earlier mission files. Each design uses the [vehicle file format](vehicle-files.md). The loader replaces the live mission only after it reads the complete file and restores all controllers.
 
 Bit 8 of the flight phase field indicates a [flight log](../src/storage/logbook.crs).
 The log follows the last completed stage number. It contains a count and up
