@@ -9,6 +9,8 @@ SDK := build/sdk/usr
 SHADER_LLVM ?= $(abspath build/spirv-llvm)
 SPIRV_VAL ?= $(or $(abspath $(wildcard $(SDK)/bin/spirv-val)),$(shell command -v spirv-val))
 CRUST := crust/build/crust compile.crs
+LLVM_DIR := build/toolchains/llvm
+LLVM_INPUTS := tools/llvm/release.json $(wildcard tools/llvm/*.crs crust/stages/llvm/*.crs) build/llvm-directory.crs
 SOLAR_DATA := src/solar/api.crs
 ORBIT_CORE := $(wildcard src/forecast/core/*.crs)
 SIMULATION := $(SOLAR_DATA) crust/lib/result.crs $(ORBIT_CORE) $(wildcard src/math/*.crs src/terrain/*.crs src/sim/*.crs)
@@ -26,7 +28,17 @@ crust-toolchain: | build
 	@test -f crust/Makefile || git submodule update --init crust
 	$(MAKE) -C crust all build/libcrust0.a
 
-bootstrap: | crust-toolchain
+# Check the cached tools on each build. Preserve the timestamp if the path is unchanged.
+build/llvm-directory.crs: tools/llvm/release.json crust-toolchain
+	mkdir -p $(LLVM_DIR)
+	@set -e; tmp=$$(mktemp -d build/llvm.XXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
+		if ! cmp -s $< $(LLVM_DIR)/release.json; then \
+			cp $< "$$tmp/release.json"; mv "$$tmp/release.json" $(LLVM_DIR)/release.json; \
+		fi; \
+		python3 crust/tools/fetch_llvm.py release --locked --directory $(LLVM_DIR) --crust > "$$tmp/path"; \
+		if ! cmp -s "$$tmp/path" $@; then mv "$$tmp/path" $@; fi
+
+bootstrap: | build/llvm-directory.crs
 	$(MAKE) -C crust build/libcrust0_host.a
 	@test -f SDL/CMakeLists.txt || git submodule update --init SDL
 	cmake -S SDL -B build/sdl -GNinja -DCMAKE_BUILD_TYPE=Release -DSDL_TEST_LIBRARY=OFF -DSDL_X11_XTEST=OFF -DSDL_WAYLAND_LIBDECOR=ON > build/sdl-config.log || { cat build/sdl-config.log; exit 1; }
@@ -49,7 +61,7 @@ build/shaders/%.spv: shaders/%.spv | build
 	mkdir -p build/shaders
 	cp $< $@
 
-crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/build/libcrust0.a: | crust-toolchain
+crust/build/crust crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/build/libcrust0.a: | crust-toolchain
 	test -f $@
 
 crust/build/libcrust0_host.a $(filter crust/%,$(HIGHLIGHT)): | bootstrap
@@ -84,7 +96,7 @@ build/script-interface.crs: tools/interface.crs tools/embed.crs tools/parts-api.
 	mv $@.tmp $@
 
 build/highlight.o: $(HIGHLIGHT) Makefile | bootstrap
-	crust/build/crust crust/stages/build/run.crs stages/c/tool.crs --library --object --export codeHighlight -o $@ $(HIGHLIGHT)
+	$(CRUST) --raw --library --object --export codeHighlight -o $@ $(HIGHLIGHT)
 
 build/manual.crs: tools/manual.crs tools/embed.crs docs/manual/vim.txt docs/manual/crust.txt docs/manual/flight.txt | bootstrap
 	crust/build/crust $< > $@.tmp
@@ -94,7 +106,10 @@ build/vim.o: tools/vim.crs build/manual.crs $(wildcard crust/lib/vim/*.crs src/v
 	crust/build/crust $< --library --object $(addprefix --export=,$(VIM_EXPORTS)) -o $@ src/vim/interaction.crs
 
 build/scripts.o: $(SCRIPT_SOURCES) build/script-interface.crs Makefile crust/stages/script/api.crs | bootstrap
-	crust/build/crust crust/stages/build/run.crs stages/c/tool.crs --library --object $(addprefix --export ,$(EXPORTS)) -o $@ crust/stages/script/api.crs $(SCRIPT_SOURCES) build/script-interface.crs
+	$(CRUST) --raw --library --object $(addprefix --export ,$(EXPORTS)) -o $@ crust/stages/script/api.crs $(SCRIPT_SOURCES) build/script-interface.crs
+
+build/scripts.o build/coast-script.o build/highlight.o: compile.crs
+build/scripts.o build/coast-script.o build/highlight.o build/vim.o build/solar.o: $(LLVM_INPUTS) crust/build/crust
 
 crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | crust-toolchain
 	$(MAKE) -C crust script
@@ -177,7 +192,7 @@ COAST_SCRIPT := src/sim/script_path.crs $(wildcard src/script/*.crs) src/forecas
 FORECAST_LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/coast-script.o $(SCRIPT_LIBS)) --ldflag=-lm
 
 build/coast-script.o: $(COAST_SCRIPT) Makefile crust/stages/script/api.crs | crust-toolchain
-	crust/build/crust crust/stages/build/run.crs stages/c/tool.crs --library --object --export driftOpen --export driftCall --export driftClose -o $@ crust/stages/script/api.crs $(COAST_SCRIPT)
+	$(CRUST) --raw --library --object --export driftOpen --export driftCall --export driftClose -o $@ crust/stages/script/api.crs $(COAST_SCRIPT)
 
 build/coast-interface.crs: tools/forecast/interface.crs tools/forecast/api.crs tools/embed.crs src/forecast/drift_event.crs | crust-toolchain
 	crust/build/crust $< > $@.tmp

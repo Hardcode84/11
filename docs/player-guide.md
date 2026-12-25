@@ -22,6 +22,8 @@ make run
 
 The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. Set `JOBS` to change the number of SDL build jobs. The default is eight.
 
+The first build downloads the [specified LLVM release](../tools/llvm/release.json) and checks the SHA-256 digest of the archive. Use Python 3 with `tarfile.data_filter` to extract the archive. The tools use approximately 12 GiB in `build/toolchains/llvm`. Subsequent builds use this local copy.
+
 After you pull changes, run `git submodule update --init` before you build. This command selects the compiler and SDL3 versions for this revision.
 
 On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Version 1.22.0 generates the code but reports the `deprecated-since` and `frozen` attributes as unknown.

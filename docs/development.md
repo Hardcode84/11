@@ -16,7 +16,7 @@ For a circular orbit at altitude h, use the distance `r = radius + h` from the c
 
 The [live solver](../src/sim/solar.crs), flight scripts and solar chart use the same [Vesper catalogue](../src/solar/catalogue.crs). Start local flight at the top of the atmosphere or the maximum terrain height, whichever is higher. Use the actual terrain for contact. During a coast above the atmosphere, the flight clock and map use the [same orbit](flight-design.md#persistent-coasts-and-the-flight-clock). Each stage keeps its own position and velocity at the start of its coast. At atmospheric entry the solver divides the step at the crossing. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
 
-The flight state and the orbital solver use the native Crust `f64` type. The attitude commands use vehicle axes and `f64` values. The throttle, display values and shaders use `f32`. The build uses the standard Crust C backend.
+The flight state and the orbital solver use the native Crust `f64` type. The attitude commands use vehicle axes and `f64` values. The throttle, display values and shaders use `f32`.
 
 ## Source layout
 
@@ -211,6 +211,8 @@ The terrain shader uses metres for the near distance. The mesh shader and exhaus
 The host requests presentation and prepares the next frame. Two frame slots alternate. Each slot has a mapped buffer, command pool, command buffer, acquisition semaphore and fence. Before the upload tasks reuse a slot, the host waits for that slot's fence. It then signals a Crust external event. The tasks write to separate ranges in the buffer. Each swapchain image has its own depth buffer and presentation semaphore.
 
 ## Resource ownership
+
+The game, forecast tools, tests and benchmarks use the [Crust LLVM backend](../tools/llvm/package.crs). Clang compiles the LLVM IR at [level 3](../tools/llvm/options.crs) (`-O3`) with standard floating-point rules. GCC links the executables. The Crust seed and runtime libraries use the Crust build settings. Flight scripts use the Crust JIT.
 
 The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. The build uses `tools/vim.crs` to compile the CrVim library and its host adapter. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
