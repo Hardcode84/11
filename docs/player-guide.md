@@ -149,6 +149,18 @@ Keep both dots near the center. At large errors, the dot stops at the outer edge
 
 Press **F2** to return to the external view. The camera switch keeps the selected reference and arm state. Capture on the selected port returns you to the external view automatically.
 
+### Fly the final approach with a script
+
+Use [docking.crs](../controllers/docking.crs) after rendezvous. Start in front of the target port, within 100 m. Check that the approach path is clear. The script uses the two port faces for guidance. It cannot plan a route around an obstruction.
+
+1. Select the target with **Y**. Use **F4** and **F5** to select the two ports. Check **FROM** and **TO**. Point the ports approximately at each other.
+2. Cut main thrust on both vehicles. Stop any other guidance script. Switch on **RCS** with **R**. Check the monopropellant supply. Use a layout that can translate on all three axes.
+3. Press **C** to arm capture. Press **F7**, select `docking.crs` and press **Enter**. Close the manager with **Esc**.
+4. Use **F2** to monitor the approach. The script turns your port toward the target and corrects sideways drift. It reduces the closing speed as the gap decreases. The usual speed, angle and offset limits apply.
+5. Check **F3** for **DOCK COMPLETE** or the reason for an abort. To cancel before capture, press **C**. Use manual controls to brake if necessary. After capture, **C** releases the connection.
+
+A change of target or port cancels the approach. Manual translation also stops the script. If the target spins faster than 0.04 rad/s, the script disarms capture and tries to brake for up to eight seconds. If the jets lose authority, take manual control. To restart, select the ports, arm capture and press the script number.
+
 ### Operate a docked assembly
 
 All connected vehicles move and turn as one unit. Press **[** or **]** to select a flight. The game cuts thrust and releases the attitude hold on the vehicle you leave. Each vehicle keeps its own control reference.
@@ -162,7 +174,7 @@ All connected vehicles move and turn as one unit. Press **[** or **]** to select
 
 A burn or a fast rotation can overload a connection. **DOCK OVERLOAD** in the flight log identifies the port on each flight. A failed lock opens without a push. If another lock holds the vehicles together, it takes the load.
 
-You can use physical time warp and save the mission while docked. Each flight keeps its launch number. Docking switches off the flight scripts. Disconnect the vehicle before you activate a stage, retry a launch or discard the flight. After release, use the number keys to start the scripts you need.
+You can use physical time warp and save the mission while docked. Each flight keeps its launch number. Docking stops script control. Scripts that subscribe to [connection events](flight-controllers.md#docking-telemetry-and-events) show **WATCH**. Disconnect the vehicle before you activate a stage, retry a launch or discard the flight. After release, use the number keys to start the scripts you need.
 
 ## Plan a maneuver
 
@@ -536,7 +548,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS04`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

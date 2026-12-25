@@ -1,9 +1,15 @@
 fn dueThisStep(slot: mut ScriptState, w: read World) -> bool {
+    if slot.status == scriptWatching {
+        slot.pending = emptyRequest();
+        return slot.firstLink < w.linkCount;
+    }
     if slot.status != scriptOn {
         return false;
     }
     slot.pending = emptyRequest();
-    if slot.resume || w.nodes.dirty || (w.emptyCount != 0usize && !slot.skipEvents) {
+    if selectionChanged(read slot, read w) || slot.resume || w.nodes.dirty || (
+        w.emptyCount != 0usize && !slot.skipEvents
+    ) {
         return true;
     }
     slot.skipEvents = false;
@@ -45,12 +51,15 @@ fn invokeHandler(
     if !response.ok {
         slot.status = scriptFault;
         setProblem(mut slot, response.data.error);
-        return;
+    } else if slot.status == scriptWatching && sendsControls(read slot.pending) {
+        slot.status = scriptFault;
+        setProblem(mut slot, caption("CONTROL IN DOCKING EVENT"));
     }
-
 }
 fn scriptEvent(kind: u32) -> FlightEvent {
     return make FlightEvent {
+        peerId: 0u64,
+        peerPort: -1i32,
         kind: kind,
         stage: 0u32,
         part: -1i32,
@@ -70,7 +79,9 @@ fn deliver(
 ) -> unit {
     var cursor: u64 = 0u64;
     var i: usize = 0usize;
-    while i < slot.subscriptions.count && slot.status == scriptOn && !slot.pending.disengage {
+    while i < slot.subscriptions.count && (
+        slot.status == scriptOn || slot.status == scriptWatching
+    ) && !slot.pending.disengage {
         var item: Subscription = slot.subscriptions.entries[i];
         i = i + 1usize;
         if item.token <= cursor || item.token > last {
@@ -138,10 +149,17 @@ fn collectScript(
     sample: read Flight
 ) -> unit {
     var last: u64 = slot.subscriptions.serial;
+    if slot.status == scriptWatching {
+        linkEvents(mut c, mut slot, read w, read sample, last);
+        return;
+    }
     var i: usize = 0usize;
     if slot.resume {
         slot.resume = false;
         deliver(mut c, mut slot, read w, read sample, scriptEvent(SCRIPT_RESUMED), last);
+    }
+    if selectionChanged(read slot, read w) {
+        selectionEvents(mut c, mut slot, read w, read sample, last);
     }
     if slot.skipEvents {
         i = w.emptyCount;

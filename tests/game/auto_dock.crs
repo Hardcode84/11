@@ -1,0 +1,199 @@
+fn startDockPilot(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    dispatch(read jobs, mut game, press(actDock));
+    dispatch(read jobs, mut game, press(actRcs));
+    handleKey(read jobs, mut game, mut view, read h, keyF7);
+    clickScript(read jobs, mut game, mut view, scriptName("docking.crs"));
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    var name: ScriptName = scriptName("docking.crs");
+    var index: usize = scriptIndex(read game.mission.current.plan.scripts, read name);
+    expect(
+        index < game.auto.count && game.auto.slots[index].status == scriptOn,
+        "Load the docking controller in flight"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyF7);
+}
+fn checkDockPilot(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    launchPair(read jobs, mut game, mut view, read h, shipName("Tandem"));
+    dispatch(read jobs, mut game, press(actTarget));
+    dispatch(read jobs, mut game, press(actPoint));
+    dispatch(read jobs, mut game, press(actNextFlight));
+    dispatch(read jobs, mut game, press(actTarget));
+    dispatch(read jobs, mut game, press(actPoint));
+    requireSuccess(simulate(read jobs, mut game, 1800i32));
+    dispatch(read jobs, mut game, press(actNextFlight));
+    startDockPilot(read jobs, mut game, mut view);
+    finishDockPilot(read jobs, mut game);
+}
+fn finishDockPilot(jobs: read Executor, game: mut Game) -> unit {
+    var prior: u64 = game.w.collision.count;
+    var peer: u64 = storedFlight(read game.mission.others, game.w.tracking.slot).w.collision.count;
+    var i: i32 = 0i32;
+    while i < 5400i32 && !joined(read game.w) && game.w.pilot {
+        i = i + scheduledAdvance(read jobs, mut game, 1i32);
+    }
+    report("Scripted docking ticks", i as f32, 0i32);
+    expect(
+        portStatus(read game.w) == portLocked && !game.w.pilot && game.w.collision.count == prior && storedFlight(
+            read game.mission.others,
+            game.w.tracking.slot
+        ).w.collision.count == peer,
+        "Dock without a hull impact through script commands alone"
+    );
+}
+fn radialPair(jobs: read Executor, blocks: i32, spin: f64) -> Game {
+    var game: Game = jetDesign(read jobs, blocks);
+    var port: ScriptName = scriptName("stock.radial-port");
+    var index: i32 = findPart(read game.catalog, read port);
+    game.ed.count = 1i32;
+    game.ed.selected = 2i32;
+    quickAdd(mut game, index);
+    expect(game.launch.ok && game.w.ports.source >= 0i32, "Mount a radial port");
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, vec(0f64, spin, 0f64), 0f32);
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    var peer: PortFace = portFace(read storedFlight(read game.mission.others, 0usize).w);
+    var base: Axes = identity();
+    var pose: Axes = axes(mul(base.x, -1f64), base.y, mul(base.z, -1f64));
+    atMut!(Body)(mut game.w.bodies, 0usize).pose = orient(
+        read pose,
+        deltaRotation(vec(0f64, 0.19f64, 0f64), 1f64)
+    );
+    var offset: Vec = sub(peer.state.pos, portFace(read game.w).state.pos);
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    b.pos = add(
+        b.pos,
+        add(offset, add(mul(peer.normalAxis, 8f64), mul(base.y, 0.9f64)))
+    );
+    drop b;
+    dispatch(read jobs, mut game, press(actTarget));
+    return move game;
+}
+fn checkDockRadial(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0.009f64);
+    var view: ViewState = startViews();
+    var gap: PortGap = testGap(read game);
+    expect(
+        gap.lateral > 1f64 && gap.angle > 10f64 && gap.rotationRate > 0.008f64,
+        "Start with a rotating target and a misaligned radial port"
+    );
+    startDockPilot(read jobs, mut game, mut view);
+    requireSuccess(simulate(read jobs, mut game, 180i32));
+    checkDockPause(read jobs, mut game);
+    finishDockPilot(read jobs, mut game);
+}
+fn checkDockPause(jobs: read Executor, game: mut Game) -> unit {
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+}
+fn checkDockEvents(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0f64);
+    var view: ViewState = startViews();
+    var code: Label = caption(
+        "var n:i32=0i32; fn event(e:*FlightEvent)->unit{if e -> part!=flight.docking.source || e -> peerId!=flight.targetId || e -> peerPort!=flight.docking.target {trap;} if e -> kind==DOCKED {n=1i32;}else{if n!=1i32 {trap;}logMessage(\"RELEASE OK\");}}onEvent(DOCKED,event);onEvent(UNDOCKED,event);"
+    );
+    loadRevision(read jobs, mut game, scriptName("observe.crs"), testSource(read code));
+    startDockPilot(read jobs, mut game, mut view);
+    finishDockPilot(read jobs, mut game);
+    checkDockPause(read jobs, mut game);
+    requireSuccess(simulate(read jobs, mut game, 3i32));
+    expect(
+        eventCount(read game.w.history, logMessage, 1i32) == 1i32 && game.auto.slots[0usize].status == scriptWatching && !game.w.pilot,
+        "Restore the pending capture and deliver it once with controls inhibited"
+    );
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        eventCount(read game.w.history, logMessage, 0i32) == 1i32 && game.auto.slots[0usize].status == scriptOff && !game.w.pilot,
+        "Notify a release on the correct two ports and stop watching"
+    );
+}
+fn checkDockAborts(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 1i32, 0f64);
+    var view: ViewState = startViews();
+    startDockPilot(read jobs, mut game, mut view);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        !game.w.pilot && !game.w.ports.armed && game.auto.slots[0usize].status == scriptOff && eventCount(
+            read game.w.history,
+            logMessage,
+            0i32
+        ) == 1i32 && game.w.rcs.propellant == 320f64,
+        "Refuse a layout without three-axis translation and log the cause"
+    );
+    var second: Game = radialPair(read jobs, 4i32, 0f64);
+    startDockPilot(read jobs, mut second, mut view);
+    requireSuccess(simulate(read jobs, mut second, 30i32));
+    expect(second.w.pilot && second.w.rcs.propellant < 320f64, "Begin the approach");
+    dispatch(read jobs, mut second, press(actTarget));
+    requireSuccess(simulate(read jobs, mut second, 1i32));
+    expect(
+        !second.w.pilot && !second.auto.steering && mag(second.w.rcs.pulse) == 0f64 && second.auto.slots[
+            0usize
+        ].status == scriptOff,
+        "Stop all docking commands on target loss"
+    );
+}
+fn checkSelectionEvents(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0f64);
+    var code: Label = caption(
+        "var target:u64=flight.targetId; fn change(e:*FlightEvent)->unit{target=e -> peerId;} fn port(e:*FlightEvent)->unit{if e -> peerId!=target || target!=flight.targetId || e -> peerPort!=flight.docking.target || e -> part!=flight.docking.source {trap;} logMessage(\"PORT\");}onEvent(TARGET_CHANGED,change);onEvent(PORT_SELECTED,port);"
+    );
+    loadRevision(read jobs, mut game, scriptName("observe.crs"), testSource(read code));
+    dispatch(read jobs, mut game, press(actTarget));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    dispatch(read jobs, mut game, press(actTarget));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        eventCount(read game.w.history, logMessage, 0i32) == 2i32 && game.w.pilot,
+        "Notify target and port changes in order for an event-only script"
+    );
+}
+fn checkDockBraking(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0.06f64);
+    var view: ViewState = startViews();
+    startDockPilot(read jobs, mut game, mut view);
+    var before: PortGap = testGap(read game);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        before.rotationRate > 0.05f64 && !game.w.ports.armed && game.w.pilot,
+        "Disarm the port before braking for a fast rotating target"
+    );
+    requireSuccess(simulate(read jobs, mut game, 240i32));
+    expect(
+        !game.w.pilot && game.auto.slots[0usize].status == scriptOff && !joined(read game.w) && mag(
+            testGap(read game).delta.vel
+        ) < mag(before.delta.vel),
+        "Brake to reduce the port speed and leave the approach"
+    );
+}
+fn checkDockWatch(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    var unsafe: Label = caption(
+        "fn observe(e:*FlightEvent)->unit{throttle(1f32);}onEvent(UNDOCKED,observe);"
+    );
+    loadRevision(read jobs, mut game, scriptName("observe.crs"), testSource(read unsafe));
+    loadRevision(
+        read jobs,
+        mut game,
+        scriptName("disabled.crs"),
+        testSource(read unsafe)
+    );
+    toggleScript(mut game, 1usize);
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.slots[0usize].status == scriptTrapped && game.auto.slots[1usize].status == scriptOff && game.w.throttle == 0f32 && joined(
+            read game.w
+        ),
+        "Reject commands in a connection callback and skip manually disabled scripts"
+    );
+}

@@ -1,0 +1,137 @@
+var vehicle: u64 = flight.targetId;
+var source: i32 = flight.docking.source;
+var target: i32 = flight.docking.target;
+var started: u64 = flight.step;
+var brakeUntil: u64 = 0u64;
+
+fn restart(event: *FlightEvent) -> unit {
+    vehicle = flight.targetId;
+    source = flight.docking.source;
+    target = flight.docking.target;
+    started = flight.step;
+    brakeUntil = 0u64;
+}
+
+fn stop(reason: *u8) -> unit {
+    disarmPort();
+    logMessage(reason);
+    disengage();
+}
+fn cross(out: *Vec, a: *Vec, b: *Vec) -> unit {
+    out -> x = a -> y * b -> z - a -> z * b -> y;
+    out -> y = a -> z * b -> x - a -> x * b -> z;
+    out -> z = a -> x * b -> y - a -> y * b -> x;
+}
+fn limit(v: *Vec, maximum: f64) -> unit {
+    var size: f64 = mag(v);
+    if size > maximum {
+        combine(v, v, maximum / size, v, 0f64);
+    }
+}
+fn localVector(out: *Vec, v: *Vec) -> unit {
+    out -> x = dot(&flight.right, v);
+    out -> y = dot(&flight.forward, v);
+    out -> z = dot(&flight.dorsal, v);
+}
+fn checkApproach(gap: *DockingInfo) -> bool {
+    if vehicle == 0u64 || vehicle != flight.targetId || gap -> source != source || gap -> target != target {
+        stop("DOCK TARGET CHANGED");
+        return false;
+    }
+    if (!gap -> armed && brakeUntil == 0u64) || !gap -> available || gap -> manual {
+        stop("DOCK CONTROL RELEASED");
+        return false;
+    }
+    if !flight.rcsEnabled || gap -> acceleration < 0.02f64 {
+        stop("DOCK NEEDS RCS");
+        return false;
+    }
+    return true;
+}
+fn align(gap: *DockingInfo, axis: *Vec) -> unit {
+    var turn: Vec = uninit;
+    cross(&turn, &gap -> sourceNormal, axis);
+    combine(&turn, &turn, 0.7f64, &gap -> targetSpin, 1f64);
+    limit(&turn, 0.16f64);
+    var rate: Vec = uninit;
+    localVector(&rate, &turn);
+    setAngularRate(&rate);
+}
+fn closingRate(depth: f64, offset: f64, facing: f64, acceleration: f64) -> f64 {
+    if offset > 0.035f64 + 0.08f64 * depth || facing < 0.999f64 {
+        if depth < 1f64 {
+            return -0.15f64;
+        }
+        return 0f64;
+    }
+    var speed: f64 = 0.15f64 * depth + 0.025f64;
+    var safe: f64 = sqrt64(0.6f64 * acceleration * depth);
+    if speed > safe {
+        speed = safe;
+    }
+    if speed > 2f64 {
+        speed = 2f64;
+    }
+    return speed;
+}
+fn unsafeApproach(gap: *DockingInfo, depth: f64, closing: f64, facing: f64) -> bool {
+    if depth <= 0f64 || mag(&gap -> position) > 100f64 || mag(&gap -> targetSpin) > 0.04f64 || facing < 0f64 || flight.step - started > 10800u64 {
+        return true;
+    }
+    return closing > 0.18f64 && closing * closing > 1.6f64 * gap -> acceleration * depth;
+}
+fn approach() -> unit {
+    var gap: DockingInfo = flight.docking;
+    if !checkApproach(&gap) {
+        return;
+    }
+    var axis: Vec = uninit;
+    combine(&axis, &gap.targetNormal, -1f64, &gap.targetNormal, 0f64);
+    var depth: f64 = dot(&gap.position, &axis);
+    var side: Vec = uninit;
+    combine(&side, &gap.position, 1f64, &axis, -depth);
+    var offset: f64 = mag(&side);
+    var facing: f64 = dot(&gap.sourceNormal, &axis);
+    var closing: f64 = -dot(&gap.velocity, &axis);
+    if brakeUntil == 0u64 && unsafeApproach(&gap, depth, closing, facing) {
+        brakeUntil = flight.step + 480u64;
+    }
+    var request: Vec = gap.velocity;
+    if brakeUntil != 0u64 {
+        if mag(&request) < 0.03f64 || flight.step >= brakeUntil {
+            stop("DOCK APPROACH UNSAFE");
+            return;
+        }
+        disarmPort();
+        var zero: Vec = make Vec {
+            x: 0f64,
+            y: 0f64,
+            z: 0f64
+        };
+        setAngularRate(&zero);
+    } else {
+        align(&gap, &axis);
+        var speed: f64 = closingRate(depth, offset, facing, gap.acceleration);
+        var drift: Vec = uninit;
+        cross(&drift, &gap.targetSpin, &gap.targetNormal);
+        combine(&request, &request, 1f64, &drift, depth);
+        combine(&request, &request, 1f64, &side, 0.36f64);
+        combine(&request, &request, 1f64, &axis, speed);
+    }
+    limit(&request, gap.acceleration);
+    var pulse: Vec = uninit;
+    localVector(&pulse, &request);
+    translate(
+        pulse.x / gap.acceleration,
+        pulse.y / gap.acceleration,
+        pulse.z / gap.acceleration
+    );
+}
+fn captured(event: *FlightEvent) -> unit {
+    if event -> peerId == vehicle && event -> part == source && event -> peerPort == target {
+        logMessage("DOCK COMPLETE");
+    }
+}
+onEvent(SCRIPT_RESUMED, restart);
+onEvent(DOCKED, captured);
+eachNthTick(1u32, approach);

@@ -42,6 +42,7 @@ fn measurements(w: read World, step: u64) -> Flight {
         actions: w.actions,
         partCount: w.n,
         targetId: w.tracking.id,
+        docking: dockingReading(read w),
         relativePosition: w.tracking.delta.pos,
         relativeVelocity: w.tracking.delta.vel,
         closingSpeed: closingSpeed(w.tracking.delta),
@@ -87,6 +88,7 @@ fn acceptedCommands(auto: mut Autopilot) -> Request {
             continue;
         }
         var r: Request = slot.pending;
+        result.disarm = result.disarm || r.disarm;
         if r.stage != 0u32 {
             result.stage = r.stage;
         }
@@ -112,15 +114,18 @@ fn acceptedCommands(auto: mut Autopilot) -> Request {
         }
     }
     if result.aim.mode != 0u32 || result.stage != 0u32 {
-        i = 0usize;
-        while i < auto.count {
-            auto.slots[i].steering = auto.slots[i].status == scriptOn && auto.slots[i].pending.aim.mode != 0u32 && auto.slots[
-                i
-            ].pending.aim.mode != aimRelease;
-            i = i + 1usize;
-        }
+        updateSteeringOwners(mut auto);
     }
     return result;
+}
+fn updateSteeringOwners(auto: mut Autopilot) -> unit {
+    var i: usize = 0usize;
+    while i < auto.count {
+        var slot: mut ScriptState = mut auto.slots[i];
+        var mode: u32 = slot.pending.aim.mode;
+        slot.steering = slot.status == scriptOn && mode != 0u32 && mode != aimRelease;
+        i = i + 1usize;
+    }
 }
 fn applyRequest(
     w: mut World,
@@ -128,6 +133,9 @@ fn applyRequest(
     request: read Request,
     sample: read Flight
 ) -> unit {
+    if request.disarm {
+        w.ports.armed = false;
+    }
     if request.stage != 0u32 {
         stageVehicle(mut w);
     }
@@ -172,6 +180,10 @@ fn runControllers(jobs: read Executor, w: mut World, auto: mut Autopilot) -> Res
         i = i + 1usize;
     }
     rejectConflicts(mut auto, mut w);
+    logScriptNotes(mut w, read auto);
+    if w.linkCount > 0usize {
+        finishLinks(mut w, mut auto);
+    }
     var commands: Request = acceptedCommands(mut auto);
     updatePilot(mut w, mut auto);
     applyRequest(mut w, mut auto, read commands, read sample);
@@ -179,7 +191,7 @@ fn runControllers(jobs: read Executor, w: mut World, auto: mut Autopilot) -> Res
 }
 // The handler for tick K reads the state after tick K - 1.
 fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
-    if w.emptyCount != 0usize || w.nodes.dirty {
+    if w.linkCount != 0usize || w.emptyCount != 0usize || w.nodes.dirty {
         return 0i32;
     }
     var i: usize = 0usize;
@@ -189,7 +201,7 @@ fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
         if slot.status != scriptOn {
             continue;
         }
-        if slot.resume {
+        if slot.resume || selectionChanged(read slot, read w) {
             return 0i32;
         }
         var j: usize = 0usize;
@@ -212,7 +224,7 @@ fn prepareControllers(jobs: read Executor, w: mut World, auto: mut Autopilot, le
     Label
 ) {
     w.rcs.pulse = zero();
-    if !w.pilot {
+    if !w.pilot && w.linkCount == 0usize {
         acknowledgeNodes(mut w.nodes);
         return ok!(i32, Label)(left);
     }

@@ -30,7 +30,7 @@ On the pad, in flight or on the map, press **F7** or click **Scripts**. The simu
 
 A reload reads the file from disk and starts a new instance, even if the file is unchanged. The new instance runs its top-level statements with the current measurements. It starts with new global data and subscriptions. If the file cannot load, compile or finish initialization, the previous instance keeps its state and commands.
 
-A new instance starts on. If the vehicle is docked, the instance starts off. Enable it after release. To stop callbacks and keep the instance, close the manager and press the script number.
+A new instance starts on. On a docked vehicle, the instance starts in **Watch** if it subscribes to connection events. Other instances start off. To stop callbacks and keep the instance, close the manager and press the script number.
 
 An unload or a successful reload releases the old instance's commands. If it was the only source of main throttle, the game cuts that throttle. After an unload, check the slot numbers. The scripts below the empty slot move up one row. The flight log keeps the slot number at the time of each event.
 
@@ -114,6 +114,35 @@ Use `fn() -> unit` for clock handlers. Use `fn(*FlightEvent) -> unit` for event 
 | `wakeAt(seconds, handler)` | Once at the first step that starts at or after this `f64` flight time. |
 | `wakeAfter(ticks, handler)` | Once at step `flight.step + ticks`. Use a positive `u64`. |
 
+## Docking telemetry and events
+
+Use `flight.docking` to read a `DockingInfo` record. Select both ports before you start the [final approach](player-guide.md#fly-the-final-approach-with-a-script). All vectors use inertial axes. Each velocity includes the motion of the port due to rotation.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `source`, `target` | `i32` | Selected part indices on your vehicle and the target. A missing port gives −1. |
+| `position`, `velocity` | `Vec` | Target face minus source face in m and m/s. Both vectors are zero if either port is missing. |
+| `sourceNormal`, `targetNormal` | `Vec` | Outward unit vectors. When the faces align, the vectors point in opposite directions. |
+| `sourceSpin`, `targetSpin` | `Vec` | Angular velocity of each port in rad/s. A missing port gives zero spin and a zero normal. |
+| `acceleration` | `f64` | Estimate of RCS translation authority in m/s² before attitude corrections. Zero without a source port, active jets or three independent translation axes. |
+| `armed`, `occupied` | `bool` | Capture switch and connection state of the source port. |
+| `available` | `bool` | The source vehicle is free, both ports are available in vacuum and both vehicles have main thrust off. Check alignment and clearance separately. |
+| `manual` | `bool` | The pilot requests translation on this step. |
+
+Use `onEvent(kind, handler)` with these event types. Read the local part index from `e -> part`. Read the other flight ID and part index from `e -> peerId` and `e -> peerPort`. The ID is zero if there is no target. A missing port gives −1.
+
+| Event | Trigger |
+| --- | --- |
+| `TARGET_CHANGED` | The pilot selects a different vehicle or the target clears. |
+| `PORT_SELECTED` | The source or destination port changes. |
+| `DOCKED` | Two ports lock. |
+| `UNDOCKED` | A release command opens the connection. |
+| `CONNECTION_FAILED` | A connection opens due to overload, loss of a port or loss of orbital flight. |
+
+The first two events give the final selection at the next step. The three connection events identify the actual ports at the time of each change. Each vehicle receives its events in occurrence order. The mission file keeps pending events.
+
+Capture stops flight control on both vehicles. An active script with a connection subscription enters **Watch**. Only its connection handlers run. A handler can update script data, change subscriptions, call `logMessage` or call `disengage()`. A control request in **Watch** causes a trap. Press the script number to stop watching. Scripts that you switch off receive no events. After the last connection opens, the game delivers the pending events and switches the observers off.
+
 ## Timing and pilot control
 
 Step 1 starts after the first stage command. Each step takes 1/60 s of simulation time. The step number advances during a low-thrust pad hold. Mission time starts at liftoff. Pause stops the simulation. Time acceleration preserves every scheduled call.
@@ -122,7 +151,7 @@ A handler for step K reads the state at the end of step K − 1. Its controls ap
 
 On the pad, in flight or on the map, click a script row or press its number key (**1** to **8**). Move the pointer over a row to see the file path. **Off** stops callbacks. The script keeps its global data and its original tick schedule. When you switch it on again, the game skips missed calls and events.
 
-[Docking](player-guide.md#dock-two-vehicles) switches off the scripts on both vehicles. Each script keeps its data and receives no callbacks while the ports are locked. After release, select each vehicle and use the number keys to enable its scripts.
+After release, select each vehicle and use the number keys to enable its scripts.
 
 Press **G** during flight to switch all active scripts off. If all scripts are off, **G** switches on all available scripts. Steering, throttle changes, SAS selection and manual staging in flight switch off all active scripts and clear the steering target.
 
@@ -130,7 +159,7 @@ The game records each empty fuel source during the physics step. A tank can beco
 
 At the start of the next step, each active script receives the same vehicle measurements. Scripts with scheduled work run in parallel. Each has a private instance, global variables, input records, subscriptions and poll allowance. A script has access only to its own data and the supplied interface.
 
-Each script receives the resume event first, then fuel events in part order, deletions in edit order and other node edits in path order. Scheduled calls follow in registration order. Each handler gets a fresh event copy. After a stage request, subsequent handlers in the same script see the predicted vehicle after separation. Other scripts see the original vehicle until the game applies the commands.
+Each active script receives the resume event first. Target and port selection events follow in that order. Then the script receives fuel events in part order, node deletions in edit order and other node edits in path order. Scheduled calls follow in registration order. Each handler gets a fresh event copy. After a stage request, subsequent handlers in the same script see the predicted vehicle after separation. Other scripts see the original vehicle until the game applies the commands.
 
 ## Inputs
 
@@ -218,6 +247,7 @@ The estimate includes acceleration and braking. It uses the current mass distrib
 | `pointAt(&direction)` | Turn toward a fixed vector in the planet frame and brake to a stop. |
 | `trackDirection(&direction)` | Follow a moving direction. Update the vector as it changes, as in the ascent script. |
 | `setAngularRate(&rate)` | Request body rates in rad/s. |
+| `disarmPort()` | Cancel capture on your selected port. A locked connection stays closed. |
 | `translate(right, forward, dorsal)` | Request RCS translation for one step. Use `f64` components from −1 to 1 in vehicle axes. |
 | `setControls(pitch, yaw, roll)` | Request direct control fractions from −1 to 1 as `f64`. Positive pitch, yaw and roll use +X, −Z and +Y. |
 | `releaseSteering()` | Release the steering command and this script's direct gimbal settings. |
@@ -230,7 +260,7 @@ The estimate includes acceleration and braking. It uses the current mass distrib
 
 Press **R** to arm the jets. The pilot controls this switch. Check `flight.rcsEnabled`, `flight.rcsBlocks` and `flight.monopropellant` before you request translation. For example, call `translate(0f64, 0.5f64, 0f64)` each step for half thrust toward the nose. A vector with a magnitude greater than one keeps its direction at full thrust. A manual translation command has priority over the script vector for that step. The script can still steer.
 
-Request each control at most once per step. All vehicle steering commands share one control. Each engine has separate controls for power and gimbal angle. A direct gimbal setting removes the engine from automatic steering allocation. A main throttle request resets the individual power settings. The same script can set individual power in the same step. Use a stop command alone. The pilot gives the first stage command.
+Request each control at most once per step. All vehicle steering commands share one control. Each engine has separate controls for power and gimbal angle. A direct gimbal setting removes the engine from automatic steering allocation. A main throttle request resets the individual power settings. The same script can set individual power in the same step. Before a stop command, you can log a message and disarm the port. Omit other control requests. The pilot gives the first stage command.
 
 A `Vec` has three `f64` fields, `x`, `y` and `z`. Use `pointingError(&direction)` to get the angle from the nose in radians. Use `dot(&a, &b)`, `mag(&a)` and `combine(&out, &a, k, &b, m)` for the dot product, length and weighted sum `k*a + m*b`. Use `sin`, `cos`, `exp`, `sqrt64` and `angle64(y, x)` with `f64` arguments. Use `sqrt` and `atan2(y, x)` for `f32`.
 
