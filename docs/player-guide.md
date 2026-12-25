@@ -109,11 +109,21 @@ The estimate covers up to two hours. Both vehicles must be above the atmosphere.
 
 The ports lock automatically at a gap of 2.5 to 14 cm. The maximum lateral error at each port is 8 cm. The maximum angle is 4°. The maximum relative rotation rate is 0.05 rad/s. Both throttles must be at zero and all boosters must be off. A fast or incorrect approach can damage both vehicles.
 
+### Select the ports
+
+In the assembly building, install **DOCKING PORT** on the pod or **RADIAL PORT** on the side of a cylinder. Use **X** for symmetry. Each copy has its own part number. Leave space for approaching vehicles. To try a complete design, load **Station** with **L**. Press **Enter** to go to the pad. Press **Space** to start the ascent. The upper stage carries four radial ports and one nose port.
+
+1. In orbit, select a flight with **Y**. The game selects the first free target port if one is available.
+2. Click your port in the external view or press **F4** to select the next one. The cyan ring and **FROM** identify the source.
+3. Click a port on the target flight or press **F5**. The violet ring and **TO** identify the destination. An amber **TO** indicates an occupied port. You can also click **FROM** or **TO** in either view. A change of port cancels an armed approach.
+4. Press **F6** for **CONTROL FROM HERE**. The selected port sets the axes for steering, SAS, the attitude indicator and manual RCS. **H** moves the vehicle out along the port axis. For a radial port, the top of the camera points toward the nose. Press **F6** again or click your pod to return to pod control.
+5. With pod control, **O** points the nose at the target vehicle. With port control, **O** aligns your port with the opposite of the target port axis. Use translation to bring the centers together.
+
 ### Use the port camera
 
-Select a target in the flight view. Both vehicles must have a port and be above the atmosphere. Press **F2** or select **PORT CAM**. You can inspect the approach before you arm the port.
+Select a free source port above the atmosphere. Press **F2** or select **PORT CAM**. This action also selects port control. Press **Y** to select a flight with a port. You can inspect the approach before you arm the port. Both ports must be above the atmosphere for capture.
 
-The white crosshair shows the axis of your port. The green brackets show the center of the other port. If the target moves outside the central area, an amber arrow gives its direction. If **TARGET BEHIND** appears, use **O** to turn toward the target.
+The white crosshair shows the axis of your port. The green brackets show the center of the other port. If the target moves outside the central area, an amber arrow gives its direction. If **TARGET BEHIND** appears, check the approach direction in the external view.
 
 | Instrument | Action |
 | --- | --- |
@@ -127,21 +137,20 @@ For small corrections, press **Caps Lock**. Check for **FINE** next to the RCS c
 
 Keep both dots near the center. At large errors, the dot stops at the outer edge. Use the numbers to monitor the correction. Check the message below the crosshair. The target must also face your port.
 
-Press **F2** to return to the external view. The camera switch keeps the port armed. Capture returns you to the external view automatically.
+Press **F2** to return to the external view. The camera switch keeps the selected reference and arm state. Capture on the selected port returns you to the external view automatically.
 
-### Operate a docked pair
+### Operate a docked assembly
 
-The two vehicles move and turn as one unit. The selected pod sets the forward direction. Press **[** or **]** to select a flight. When the noses point at each other, a change of pod reverses the forward direction. The game cuts thrust and releases the attitude hold on the vehicle you leave.
+All connected vehicles move and turn as one unit. Press **[** or **]** to select a flight. The game cuts thrust and releases the attitude hold on the vehicle you leave. Each vehicle keeps its own control reference.
 
-* Press **R** to switch RCS on or off for both vehicles. If either vehicle has RCS on at capture, RCS stays on for the pair. Each set of jets uses its own tanks. You can still use the other jets if one vehicle has no monopropellant.
-* Use **W S**, **A D** and **Q E** to turn the pair. Both reaction wheels assist the turn. Press **T** to hold the attitude of the pair. The speed display, prograde and retrograde modes, and the orbital path use the center of mass of the pair.
-* Use **H N**, **J L** and **I K** to move the pair with RCS. Press **Caps Lock** for small corrections. The throttle controls the engines on the selected vehicle.
-* You can use physical time warp and save the mission with the ports locked. Both flights keep their launch numbers.
-* Press **Enter** or select **TAKE FUEL** to take up to 100 kg of liquid fuel from the other vehicle.
-* Press **Backspace** or select **TAKE MONO** to take up to 10 kg of monopropellant. Each transfer stops when the supply is empty or the tanks are full. Switch vehicles to reverse the transfer.
-* Cut thrust with **X**. Press **C** to undock. The ports push the vehicles apart at 0.20 m/s. They stay disarmed until you press **C** again. Atmospheric entry or loss of a port also releases the pair.
+* Press **R** to switch RCS for the assembly. If any vehicle has RCS on at capture, RCS stays on. Each set of jets uses its own tanks. **MONO KG** shows the total supply on vehicles with jets.
+* Use **W S**, **A D** and **Q E** to turn. All reaction wheels assist the turn. Press **T** to hold the attitude. Orbital speed, prograde, retrograde and the orbital path use the center of mass of the assembly.
+* Use **H N**, **J L** and **I K** to move with RCS. Press **Caps Lock** for small corrections. The throttle controls the engines on the selected vehicle.
+* To add another vehicle, select a free port and a new target. You can change targets without releasing any connections. For an incoming flight, select the station and a free station port from that flight.
+* Select a connected **FROM** port to transfer propellant. Check the vehicle name under **DOCKED**. Press **Enter** for up to 100 kg of liquid fuel or **Backspace** for up to 10 kg of monopropellant. Each transfer stops when the supply is empty or the tanks are full. Switch vehicles to reverse the transfer.
+* Cut thrust with **X**. Press **C** to release only the selected connection. If this divides the assembly, the ports push the two sections apart at 0.20 m/s. Loss of a port releases its connection. Atmospheric entry releases all connections on that vehicle.
 
-Docking switches off the flight scripts on both vehicles. After release, use the number keys to start the scripts you need. Undock before you change targets, activate a stage, retry a launch or discard a flight.
+You can use physical time warp and save the mission while docked. Each flight keeps its launch number. Docking switches off the flight scripts. Disconnect the vehicle before you activate a stage, retry a launch or discard the flight. After release, use the number keys to start the scripts you need.
 
 ## Plan a maneuver
 
@@ -214,14 +223,16 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Alt-click a flight marker | Select that target or clear the same target. |
 | Y | Select the next target or clear the last target. |
 | V | Switch the speed display, velocity ring and prograde and retrograde holds between orbital and target-relative velocity. |
-| O | Point at the target. Press again to release the hold. |
+| O | Point at the target or align the selected ports. Press again to release the hold. |
 | Caps Lock | Switch manual rotation and RCS translation between full strength and 10% (**FINE**). |
 | F2 | Switch between the port camera and the external flight view. |
-| C | Arm or disarm the docking port. After capture, release the other vehicle. |
+| F4 or F5 | Select the next source or target port. |
+| F6 | Switch control between the selected port and the pod. |
+| C | Arm or disarm the selected pair of ports. Release the selected connection after capture. |
 | Enter while docked | Take up to 100 kg of liquid fuel. |
 | Backspace while docked | Take up to 10 kg of monopropellant. |
 | R or the RCS button | Arm or disarm the reaction control system (RCS). |
-| H or N | Move forward or backward along the vehicle axis. |
+| H or N | Move forward or backward along the control axis. |
 | J or L | Move left or right. |
 | I or K | Move down or up. |
 | U | Extend or retract the legs and wheels on the main vehicle. |
@@ -248,7 +259,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 
 Each flight starts with full manual control. The **FINE** setting stays with the vehicle when you switch flights or load a saved mission. Throttle, rover controls, SAS and script commands keep their usual strength.
 
-**T** controls automatic stabilization. **R** controls the jets. The two switches are independent. The same rules apply to a docked pair.
+**T** controls automatic stabilization. **R** controls the jets. The two switches are independent. The same rules apply to a docked assembly.
 
 | SAS | RCS | When you release the steering keys in space |
 | --- | --- | --- |
@@ -520,7 +531,7 @@ In the assembly bay, press **S** or click **Save**. Type a name and press **Ente
 
 Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** and **Page Down** to select a design. Check the model, part count, mass and script count. Press **Enter** to load it or **Esc** to keep the current design. Press **U** after a load to restore the previous design.
 
-The **Stock** rows include **Rocket**, **Rover**, **Surveyor** and **Tandem** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
+The **Stock** rows include **Rocket**, **Rover**, **Station**, **Surveyor** and **Tandem** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
 
 The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 

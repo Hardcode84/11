@@ -1,0 +1,363 @@
+fn parkTandem(craft: mut StoredFlight, face: PortFace) -> unit {
+    clearGuidance(mut craft.w, mut craft.auto);
+    craft.w.throttle = 0f32;
+    craft.w.hold = 0i32;
+    var b: mut Body = atMut!(Body)(mut craft.w.bodies, 0usize);
+    b.pose = axes(
+        wedge(mul(face.normalAxis, -1f64), vec(0f64, 1f64, 0f64)),
+        mul(face.normalAxis, -1f64),
+        vec(0f64, 1f64, 0f64)
+    );
+    b.spin = zero();
+    b.vel = face.state.vel;
+    b.track.mode = localMotion;
+    drop b;
+    var port: PortFace = portFace(read craft.w);
+    var delta: Vec = add(
+        sub(face.state.pos, port.state.pos),
+        mul(face.normalAxis, 0.10f64)
+    );
+    var body: mut Body = atMut!(Body)(mut craft.w.bodies, 0usize);
+    body.pos = add(body.pos, delta);
+}
+fn buildStation(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    launchPair(read jobs, mut game, mut view, read h, shipName("Tandem"));
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    game.ed.selected = 1i32;
+    game.ed.count = 4i32;
+    var name: ScriptName = scriptName("stock.radial-port");
+    var index: i32 = findPart(read game.catalog, read name);
+    expect(index >= 0i32, "Register the radial docking port");
+    quickAdd(mut game, index);
+    expect(
+        game.launch.ok && game.w.n == 7i32 && game.w.ports.source == 3i32,
+        "Build a four-port station with radial symmetry"
+    );
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    var stationBody: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var part: read Part = atRead!(Part)(read game.w.parts, 3usize);
+    var hull: RoundShape = partShape(read part, read stationBody, zero());
+    var a: PortFace = faceAt(read game.w, 3i32);
+    expect(
+        mag(sub(hull.tip, a.state.pos)) < 1e-8f64 && inner(hull.axis, a.normalAxis) > 0.999999f64,
+        "Use the port face as the end of the contact cylinder"
+    );
+    drop part;
+    drop stationBody;
+    var b: PortFace = faceAt(read game.w, 4i32);
+    expect(
+        absolute(inner(a.normalAxis, b.normalAxis)) < 1e-8f64,
+        "Adjacent ports face perpendicular directions"
+    );
+    parkTandem(editFlight(mut game.mission.others, 0usize), a);
+    parkTandem(editFlight(mut game.mission.others, 1usize), b);
+    dispatch(read jobs, mut game, press(actTarget));
+}
+fn checkStation(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    buildStation(read jobs, mut game, mut view);
+    checkPortPick(read jobs, mut game, mut view);
+    handleKey(read jobs, mut game, mut view, read h, keyF2);
+    var shot: FlightCamera = flightCamera(read game, read view, h.area);
+    expect(
+        shot.fromPort && game.w.ports.reference == 3i32,
+        "Use the selected radial port for the camera and controls"
+    );
+    checkPortSight(
+        read shot,
+        portFace(read game.w),
+        portFace(read storedFlight(read game.mission.others, 0usize).w)
+    );
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(portOccupied(read game.w), "Capture a Tandem on the first radial port");
+    moveCameras(mut view, read game, mut h);
+    clickAt(read jobs, mut game, mut view, 76f32, 98f32);
+    dispatch(read jobs, mut game, press(actTarget));
+    expect(
+        game.w.ports.source == 4i32 && !portOccupied(read game.w) && joined(read game.w),
+        "Keep the joint when the pilot selects another port"
+    );
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        portOccupied(read game.w) && mateAt(read game.w, 3i32).flight == 1u64 && mateAt(
+            read game.w,
+            4i32
+        ).flight == 2u64,
+        "Join two Tandems to the station"
+    );
+    checkStationDrive(read jobs, mut game);
+    var lists: DrawLists = newDrawLists();
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    checkPortLoss(read jobs, mut game);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    expect(
+        game.w.ports.source == 4i32 && game.w.ports.reference == 4i32 && joined(read game.w),
+        "Restore the radial control frame and both links"
+    );
+    var before: JointMomentum = stationMomentum(read game);
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        conservedPair(before, stationMomentum(read game)),
+        "Conserve assembly momentum on release"
+    );
+    expect(
+        joined(read game.w) && !portOccupied(read game.w) && !joined(
+            read storedFlight(read game.mission.others, 1usize).w
+        ),
+        "Release only the selected vehicle"
+    );
+    requireSuccess(simulate(read jobs, mut game, 8i32));
+    expect(
+        mateAt(read game.w, 3i32).flight == 1u64,
+        "Retain the first link after separation"
+    );
+}
+fn checkPortPick(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    view.yaw = pi * 0.5f32;
+    view.pitch = -0.36f32;
+    var shot: FlightCamera = flightCamera(read game, read view, h.area);
+    var sitePoint: Vec = faceAt(read game.w, 5i32).state.pos;
+    var xy: Vec = project(read shot.lens, sub(sitePoint, shot.focus));
+    dispatch(read jobs, mut game, press(actDock));
+    clickAt(read jobs, mut game, mut view, xy.x as f32, xy.y as f32);
+    expect(
+        game.w.ports.source == 5i32 && !game.w.ports.armed,
+        "A click on a different symmetric port cancels capture"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyF6);
+    expect(game.w.ports.reference == 5i32, "Use the selected face as the reference");
+    handleKey(read jobs, mut game, mut view, read h, keyO);
+    attitudeCommand(mut game.w);
+    var peer: PortFace = portFace(read storedFlight(read game.mission.others, 0usize).w);
+    expect(
+        inner(game.w.target, peer.normalAxis) < -0.999999f64,
+        "Align SAS with the opposite face normal"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyO);
+    handleKey(read jobs, mut game, mut view, read h, keyF6);
+    expect(game.w.ports.reference == 0i32, "Return control to the pod");
+    handleKey(read jobs, mut game, mut view, read h, keyF4);
+    handleKey(read jobs, mut game, mut view, read h, keyF4);
+    dispatch(read jobs, mut game, press(actNextFlight));
+    var slot: usize = targetSlot(read game.mission.others, 3u64);
+    selectTarget(mut game, slot);
+    expect(game.w.tracking.port == 3i32, "Select the first available port on the station");
+    shot = flightCamera(read game, read view, h.area);
+    xy = project(read shot.lens, sub(sitePoint, shot.focus));
+    clickAt(read jobs, mut game, mut view, xy.x as f32, xy.y as f32);
+    expect(game.w.tracking.port == 5i32, "Select a station port from the chaser");
+    handleKey(read jobs, mut game, mut view, read h, keyF2);
+    clickAt(read jobs, mut game, mut view, 212f32, 97f32);
+    expect(
+        game.w.tracking.port == 6i32 && usingPort(read game, read view),
+        "Cycle the target from inside the camera"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyF5);
+    expect(game.w.tracking.port == 3i32, "Wrap the destination port list");
+    handleKey(read jobs, mut game, mut view, read h, keyOpenBracket);
+    expect(
+        game.w.ports.source == 3i32,
+        "Keep the station source independent of the chaser target"
+    );
+}
+fn stationMomentum(game: read Game) -> JointMomentum {
+    var total: AssemblyMass = emptyAssembly();
+    var pose: DockPose = dockPose(read game.w);
+    addMember(mut total, read game.w, read pose);
+    var i: usize = 0usize;
+    while i < 2usize {
+        var craft: read StoredFlight = storedFlight(read game.mission.others, i);
+        pose = dockPose(read craft.w);
+        addMember(mut total, read craft.w, read pose);
+        i = i + 1usize;
+    }
+    return total.moment;
+}
+fn checkStationDrive(jobs: read Executor, game: mut Game) -> unit {
+    var before: JointMomentum = stationMomentum(read game);
+    var arc: Conic = conic(mu(), instant(0u64), before.barycenter);
+    var ballistic: State = universalSample(read arc, arc.speed / arc.radius);
+    var pose: Axes = instrumentPose(read game.w);
+    dispatch(read jobs, mut game, press(actRcs));
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.y = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    var dv: Vec = local(
+        read pose,
+        sub(stationMomentum(read game).barycenter.vel, ballistic.vel)
+    );
+    report("Station forward delta-v", dv.y as f32, 6i32);
+    report("Station transverse delta-v", norm(dv.x, dv.z) as f32, 6i32);
+    expect(
+        dv.y > 0.04f64 && norm(dv.x, dv.z) < 0.002f64,
+        "Translate along the radial port with jets from both Tandems"
+    );
+    pilot.translation = zero();
+    pilot.stick.y = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 15i32));
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    expect(
+        inner(game.w.command, controlBasis(read game.w).y) > 0.99f64,
+        "Roll around the selected port"
+    );
+    dispatch(read jobs, mut game, press(actRcs));
+    game.w.throttle = 0.1f32;
+    requireSuccess(simulate(read jobs, mut game, 15i32));
+    game.w.throttle = 0f32;
+    var i: usize = 0usize;
+    while i < 2usize {
+        var peer: read StoredFlight = storedFlight(read game.mission.others, i);
+        var gap: PortGap = faceGap(
+            faceAt(read game.w, 3i32 + i as i32),
+            portFace(read peer.w)
+        );
+        expect(
+            near(gap.axial, 0.10f64, 0.002f64) && gap.lateral < 0.002f64 && gap.rotationRate < 0.002f64,
+            "Keep both joints during asymmetric thrust"
+        );
+        i = i + 1usize;
+    }
+    dispatch(read jobs, mut game, press(actTarget));
+    expect(
+        game.w.tracking.id == 0u64 && portOccupied(read game.w),
+        "Keep both connections after clearing the target"
+    );
+    var old: f32 = fuelLeft(read game.w);
+    before = stationMomentum(read game);
+    dispatch(read jobs, mut game, press(actFuelTransfer));
+    expect(
+        fuelLeft(read game.w) > old && conservedPair(before, stationMomentum(read game)),
+        "Pump from the selected connection and conserve all three momenta"
+    );
+}
+fn checkPortLoss(jobs: read Executor, game: mut Game) -> unit {
+    atMut!(Part)(mut game.w.parts, 4usize).fail = true;
+    release(mut game.w, false);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.ports.reference == 0i32 && game.w.ports.source != 4i32 && mateAt(
+            read game.w,
+            4i32
+        ).flight == 0u64,
+        "Return to pod control when the reference breaks"
+    );
+    expect(
+        joined(read game.w) && joined(
+            read storedFlight(read game.mission.others, 0usize).w
+        ) && !joined(read storedFlight(read game.mission.others, 1usize).w),
+        "Break only the joint on the detached port"
+    );
+}
+fn checkParallelLocks(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    var name: ScriptName = scriptName("stock.radial-port");
+    var index: i32 = findPart(read game.catalog, read name);
+    game.ed.count = 1i32;
+    game.ed.selected = 1i32;
+    quickAdd(mut game, index);
+    game.ed.selected = 2i32;
+    quickAdd(mut game, index);
+    expect(game.launch.ok && game.w.n == 6i32, "Build a vehicle with two parallel ports");
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    var peer: PortFace = portFace(read storedFlight(read game.mission.others, 0usize).w);
+    var base: Axes = identity();
+    atMut!(Body)(mut game.w.bodies, 0usize).pose = axes(
+        mul(base.x, -1f64),
+        base.y,
+        mul(base.z, -1f64)
+    );
+    var gap: Vec = sub(peer.state.pos, portFace(read game.w).state.pos);
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    b.pos = add(b.pos, add(gap, mul(peer.normalAxis, 0.10f64)));
+    drop b;
+    dispatch(read jobs, mut game, press(actTarget));
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(portOccupied(read game.w), "Lock the first two faces");
+    dispatch(read jobs, mut game, press(actSourcePort));
+    dispatch(read jobs, mut game, press(actTargetPort));
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        portOccupied(read game.w) && mateAt(read game.w, 4i32).part == 4i32 && mateAt(
+            read game.w,
+            5i32
+        ).part == 5i32,
+        "Lock a second aligned port on the same pair"
+    );
+    var before: State = motionOf(read game.w);
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        joined(read game.w) && !portOccupied(read game.w) && mag(
+            sub(before.vel, motionOf(read game.w).vel)
+        ) < 1e-10f64,
+        "Apply no release impulse while another path connects the vehicles"
+    );
+    dispatch(read jobs, mut game, press(actSourcePort));
+    dispatch(read jobs, mut game, press(actDock));
+    expect(!joined(read game.w), "Release the last link");
+}
+fn checkStationLaunch(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    expect(
+        selectStockDesign(read jobs, mut game, mut view, read h, shipName("Station")) && game.launch.ok,
+        "Load the stock Station"
+    );
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 18000i32));
+    var orbit: Orbit = elements(atRead!(Body)(read game.w.bodies, 0usize));
+    report("Station periapsis", orbit.peri, 1i32);
+    expect(
+        orbit.peri > airTop && !game.w.crashed,
+        "Carry the station to orbit with the stock ascent controller"
+    );
+    var nose: i32 = game.w.ports.source;
+    var i: i32 = 0i32;
+    while i < 4i32 {
+        handleKey(read jobs, mut game, mut view, read h, keyF4);
+        expect(
+            atRead!(Part)(read game.w.parts, game.w.ports.source as usize).features == radialPort(),
+            "Retain each radial port after staging"
+        );
+        i = i + 1i32;
+    }
+    handleKey(read jobs, mut game, mut view, read h, keyF2);
+    expect(
+        usingPort(read game, read view) && game.w.tracking.id == 0u64,
+        "Inspect a free station port without a target"
+    );
+    var lists: DrawLists = newDrawLists();
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    handleKey(read jobs, mut game, mut view, read h, keyF4);
+    expect(
+        game.w.ports.source == nose && game.w.ports.reference == nose,
+        "Return to the nose port while using the camera"
+    );
+}

@@ -10,51 +10,327 @@ fn peerLane(lanes: *TrafficLane, n: usize, id: u64) -> usize {
     }
     return lo;
 }
-fn secureLane(lane: *TrafficLane, partner: u64) -> unit {
-    var w: *World = lane -> w;
-    clearGuidance(mut w[0usize], mut lane -> auto[0usize]);
-    w -> hold = 0i32;
-    w -> rcs.translation = zero();
-    w -> tracking.id = partner;
-    w -> tracking.relative = false;
-    w -> dock = portLocked;
-    invalidateDockPath(mut w[0usize]);
-    announce(mut w[0usize], evDocked);
-}
-fn tryCoupling(a: *TrafficLane, b: *TrafficLane) -> unit {
-    if b -> w -> dock == portLocked || (
-        b -> w -> dock == portArmed && b -> w -> tracking.id != a -> id
-    ) {
-        return;
+fn gatherLanes(
+    lanes: *TrafficLane,
+    w: *World,
+    auto: *Autopilot,
+    id: u64,
+    store: *FlightStore
+) -> usize {
+    var n: usize = 0usize;
+    if id != 0u64 {
+        n = insertLane(lanes, n, w, auto, id);
     }
-    if canCapture(read a -> w[0usize], read b -> w[0usize]) {
-        lockPair(mut a -> w[0usize], mut b -> w[0usize]);
-        secureLane(a, b -> id);
-        secureLane(b, a -> id);
+    var i: usize = 0usize;
+    while i < store -> count {
+        n = insertLane(
+            lanes,
+            n,
+            &store -> items[i].w,
+            &store -> items[i].auto,
+            store -> items[i].info.id
+        );
+        i = i + 1usize;
     }
+    return n;
 }
-fn updateCouplings(lanes: *TrafficLane, n: usize) -> unit {
+fn rootOf(lanes: *TrafficLane, i: usize) -> usize {
+    while lanes[i].root != i {
+        lanes[i].root = lanes[lanes[i].root].root;
+        i = lanes[i].root;
+    }
+    return i;
+}
+fn connectLanes(lanes: *TrafficLane, n: usize) -> unit {
     var i: usize = 0usize;
     while i < n {
-        var a: *World = lanes[i].w;
-        if a -> dock == portLocked && lanes[i].id < a -> tracking.id {
-            var j: usize = peerLane(lanes, n, a -> tracking.id);
-            moveJoined(
-                mut a[0usize],
-                mut lanes[j].w[0usize],
-                read lanes[i].prior,
-                read lanes[j].prior
-            );
-        }
+        lanes[i].root = i;
+        lanes[i].next = n;
         i = i + 1usize;
     }
     i = 0usize;
     while i < n {
         var w: *World = lanes[i].w;
-        if w -> dock == portArmed {
-            var j: usize = peerLane(lanes, n, w -> tracking.id);
-            tryCoupling(&lanes[i], &lanes[j]);
+        var k: usize = 0usize;
+        while k < w -> n as usize {
+            var id: u64 = w -> parts.base[k].mate.flight;
+            if id > lanes[i].id {
+                var a: usize = rootOf(lanes, i);
+                var b: usize = rootOf(lanes, peerLane(lanes, n, id));
+                if a < b {
+                    lanes[b].root = a;
+                } else {
+                    lanes[a].root = b;
+                }
+            }
+            k = k + 1usize;
         }
         i = i + 1usize;
     }
+    i = n;
+    while i > 0usize {
+        i = i - 1usize;
+        var root: usize = rootOf(lanes, i);
+        if i != root {
+            lanes[i].next = lanes[root].next;
+            lanes[root].next = i;
+        }
+    }
+}
+fn assemblyTotals(lanes: *TrafficLane, n: usize, root: usize, advancing: bool) -> AssemblyMass {
+    var total: AssemblyMass = emptyAssembly();
+    var i: usize = root;
+    while i < n {
+        if !advancing {
+            lanes[i].prior = dockPose(read lanes[i].w[0usize]);
+        }
+        addMember(mut total, read lanes[i].w[0usize], read lanes[i].prior);
+        i = lanes[i].next;
+    }
+    return total;
+}
+fn projectAssembly(
+    lanes: *TrafficLane,
+    n: usize,
+    root: usize,
+    total: read AssemblyMass,
+    dt: f64
+) -> unit {
+    var motion: RigidMotion = assemblyMotion(
+        read total,
+        lanes[root].id,
+        lanes[root].prior.omega,
+        dt
+    );
+    var i: usize = root;
+    while i < n {
+        projectMember(
+            mut lanes[i].w[0usize],
+            read lanes[i].prior,
+            read total,
+            read motion
+        );
+        i = lanes[i].next;
+    }
+    if lanes[root].next == n {
+        lanes[root].w -> group = soloGroup();
+    }
+}
+fn rebuildAssemblies(lanes: *TrafficLane, n: usize) -> unit {
+    connectLanes(lanes, n);
+    var i: usize = 0usize;
+    while i < n {
+        if lanes[i].root == i {
+            if lanes[i].next < n {
+                var total: AssemblyMass = assemblyTotals(lanes, n, i, false);
+                projectAssembly(lanes, n, i, read total, 0f64);
+            } else {
+                lanes[i].w -> group = soloGroup();
+                if lanes[i].w -> rcs.blocks == 0i32 {
+                    lanes[i].w -> rcs.enabled = false;
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+}
+fn refreshAssemblies(game: mut Game) -> unit {
+    if game.mission.others.count == 0usize {
+        return;
+    }
+    var lanes: *TrafficLane = game.mission.others.traffic.ptr as *TrafficLane;
+    var n: usize = gatherLanes(
+        lanes,
+        &game.w,
+        &game.auto,
+        game.mission.current.id,
+        &game.mission.others
+    );
+    rebuildAssemblies(lanes, n);
+}
+fn prepareAssemblies(lanes: *TrafficLane, n: usize, id: u64) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        lanes[i].next = n;
+        lanes[i].root = i;
+        i = i + 1usize;
+    }
+    while i > 0usize {
+        i = i - 1usize;
+        var group: u64 = lanes[i].w -> group.id;
+        if group != 0u64 {
+            lanes[i].prior = dockPose(read lanes[i].w[0usize]);
+            if group != lanes[i].id {
+                var root: usize = peerLane(lanes, n, group);
+                lanes[i].root = root;
+                lanes[i].next = lanes[root].next;
+                lanes[root].next = i;
+            }
+        }
+    }
+    var active: usize = peerLane(lanes, n, id);
+    while i < n {
+        if lanes[i].root == i && lanes[i].next < n {
+            var pilot: usize = i;
+            if lanes[active].root == i {
+                pilot = active;
+            }
+            actuateAssembly(lanes, n, i, pilot);
+        }
+        i = i + 1usize;
+    }
+}
+fn linkPort(a: *TrafficLane, index: i32, b: *TrafficLane, peer: i32) -> unit {
+    var w: *World = a -> w;
+    w -> parts.base[index as usize].mate = make PortRef {
+        flight: b -> id,
+        part: peer
+    };
+    if w -> ports.source == index {
+        w -> ports.armed = false;
+    }
+    if w -> tracking.id == b -> id {
+        w -> tracking.relative = false;
+    }
+    clearGuidance(mut w[0usize], mut a -> auto[0usize]);
+    w -> hold = 0i32;
+    w -> rcs.translation = zero();
+    invalidateDockPath(mut w[0usize]);
+    announce(mut w[0usize], evDocked);
+}
+fn tryCoupling(lanes: *TrafficLane, n: usize, i: usize) -> unit {
+    var a: *World = lanes[i].w;
+    var j: usize = peerLane(lanes, n, a -> tracking.id);
+    var b: *World = lanes[j].w;
+    var src: i32 = a -> ports.source;
+    var dst: i32 = a -> tracking.port;
+    if !livePort(read b[0usize], dst) || busyPort(
+        read b[0usize],
+        dst,
+        lanes[i].id,
+        src
+    ) {
+        return;
+    }
+    if canCapture(read a[0usize], read b[0usize]) {
+        linkPort(&lanes[i], src, &lanes[j], dst);
+        linkPort(&lanes[j], dst, &lanes[i], src);
+        connectLanes(lanes, n);
+        var root: usize = lanes[i].root;
+        var total: AssemblyMass = assemblyTotals(lanes, n, root, false);
+        projectAssembly(lanes, n, root, read total, 0f64);
+    }
+}
+fn pruneJoints(lanes: *TrafficLane, n: usize, i: usize) -> bool {
+    var a: *World = lanes[i].w;
+    var lost: bool = false;
+    var k: usize = 0usize;
+    while k < a -> n as usize {
+        var mate: PortRef = a -> parts.base[k].mate;
+        if mate.flight != 0u64 && (
+            a -> parts.base[k].body != 0i32 || !dockOrbit(read a[0usize])
+        ) {
+            var b: *World = lanes[peerLane(lanes, n, mate.flight)].w;
+            a -> parts.base[k].mate = noPort();
+            b -> parts.base[mate.part as usize].mate = noPort();
+            releasePort(mut a[0usize], k as i32, evPortLost);
+            releasePort(mut b[0usize], mate.part, evPortLost);
+            lost = true;
+        }
+        k = k + 1usize;
+    }
+    return lost;
+}
+fn updateCouplings(lanes: *TrafficLane, n: usize) -> unit {
+    var i: usize = 0usize;
+    var lost: bool = false;
+    while i < n {
+        if joined(read lanes[i].w[0usize]) && pruneJoints(lanes, n, i) {
+            lost = true;
+        }
+        i = i + 1usize;
+    }
+    if lost {
+        connectLanes(lanes, n);
+    }
+    i = 0usize;
+    while i < n {
+        if lanes[i].root == i && lanes[i].next < n {
+            var total: AssemblyMass = assemblyTotals(lanes, n, i, true);
+            projectAssembly(lanes, n, i, read total, 1f64 / tickRate as f64);
+        } else if lost && lanes[i].root == i {
+            lanes[i].w -> group = soloGroup();
+            if lanes[i].w -> rcs.blocks == 0i32 {
+                lanes[i].w -> rcs.enabled = false;
+            }
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        if lanes[i].w -> ports.armed {
+            tryCoupling(lanes, n, i);
+        }
+        i = i + 1usize;
+    }
+}
+fn releaseConnection(game: mut Game, mate: PortRef) -> unit {
+    var lanes: *TrafficLane = game.mission.others.traffic.ptr as *TrafficLane;
+    var n: usize = gatherLanes(
+        lanes,
+        &game.w,
+        &game.auto,
+        game.mission.current.id,
+        &game.mission.others
+    );
+    var i: usize = peerLane(lanes, n, game.mission.current.id);
+    var j: usize = peerLane(lanes, n, mate.flight);
+    var w: *World = lanes[i].w;
+    var peer: *World = lanes[j].w;
+    var src: i32 = w -> ports.source;
+    w -> parts.base[src as usize].mate = noPort();
+    peer -> parts.base[mate.part as usize].mate = noPort();
+    connectLanes(lanes, n);
+    var first: usize = lanes[i].root;
+    var second: usize = lanes[j].root;
+    releasePort(mut w[0usize], src, evUndocked);
+    releasePort(mut peer[0usize], mate.part, evUndocked);
+    if first == second {
+        return;
+    }
+    var a: AssemblyMass = assemblyTotals(lanes, n, first, false);
+    var b: AssemblyMass = assemblyTotals(lanes, n, second, false);
+    separatePorts(
+        mut a,
+        mut b,
+        portFace(read w[0usize]),
+        faceAt(read peer[0usize], mate.part)
+    );
+    projectAssembly(lanes, n, first, read a, 0f64);
+    projectAssembly(lanes, n, second, read b, 0f64);
+}
+fn pumpAssembly(game: mut Game, kind: i32, kg: f64) -> Label {
+    var lanes: *TrafficLane = game.mission.others.traffic.ptr as *TrafficLane;
+    var n: usize = gatherLanes(
+        lanes,
+        &game.w,
+        &game.auto,
+        game.mission.current.id,
+        &game.mission.others
+    );
+    connectLanes(lanes, n);
+    var root: usize = peerLane(lanes, n, game.w.group.id);
+    var prior: AssemblyMass = assemblyTotals(lanes, n, root, false);
+    var index: usize = mateSlot(read game);
+    var message: Label = pumpFrom(
+        mut game.w,
+        editFlight(mut game.mission.others, index),
+        read game.catalog,
+        kind,
+        kg
+    );
+    var total: AssemblyMass = assemblyTotals(lanes, n, root, false);
+    total.moment = prior.moment;
+    projectAssembly(lanes, n, root, read total, 0f64);
+    return message;
 }

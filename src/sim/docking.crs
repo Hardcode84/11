@@ -19,7 +19,10 @@ record PortGap {
     rotationRate: f64;
 }
 fn portFace(w: read World) -> PortFace {
-    var p: read Part = atRead!(Part)(read w.parts, w.port as usize);
+    return faceAt(read w, w.ports.source);
+}
+fn faceAt(w: read World, index: i32) -> PortFace {
+    var p: read Part = atRead!(Part)(read w.parts, index as usize);
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     var axis: Vec = partUp(read p);
     var arm: Vec = add(sub(partCenter(read p), b.center), mul(axis, p.half));
@@ -35,7 +38,7 @@ fn portFace(w: read World) -> PortFace {
     };
 }
 fn portGap(a: read World, b: read World) -> PortGap {
-    return faceGap(portFace(read a), portFace(read b));
+    return faceGap(portFace(read a), faceAt(read b, a.tracking.port));
 }
 fn faceGap(first: PortFace, second: PortFace) -> PortGap {
     var delta: State = relativeState(first.state, second.state);
@@ -53,7 +56,7 @@ fn faceGap(first: PortFace, second: PortFace) -> PortGap {
     };
 }
 fn dockOrbit(w: read World) -> bool {
-    return w.port >= 0i32 && !w.crashed && w.phase == flying && mag(
+    return w.ports.source >= 0i32 && !w.crashed && w.phase == flying && mag(
         atRead!(Body)(read w.bodies, 0usize).pos
     ) > (radius + airTop) as f64;
 }
@@ -68,9 +71,9 @@ fn captureSafe(gap: read PortGap) -> bool {
     return gap.angle <= portAngleLimit && gap.lateral <= portOffsetLimit && mag(gap.delta.vel) <= portSpeedLimit && gap.rotationRate <= portSpinLimit;
 }
 fn portUnderPower(a: read World, b: read World) -> bool {
-    return a.throttle > 0f32 || b.throttle > 0f32 || boostersBurning(read a) || boostersBurning(
-        read b
-    );
+    return a.group.powered || b.group.powered || a.throttle > 0f32 || b.throttle > 0f32 || boostersBurning(
+        read a
+    ) || boostersBurning(read b);
 }
 fn canCapture(a: read World, b: read World) -> bool {
     if !dockOrbit(read a) || !dockOrbit(read b) || portUnderPower(read a, read b) {
@@ -82,49 +85,46 @@ fn canCapture(a: read World, b: read World) -> bool {
     ) < -portRetreatLimit {
         return false;
     }
-    var other: PortGap = portGap(read b, read a);
+    var other: PortGap = faceGap(faceAt(read b, a.tracking.port), portFace(read a));
     return other.axial >= portMinGap && other.lateral <= portOffsetLimit;
 }
 fn invalidateDockPath(w: mut World) -> unit {
     w.watch.through = 0u64;
     atMut!(Body)(mut w.bodies, 0usize).track.mode = localMotion;
 }
-fn releasePort(w: mut World, kind: u32) -> unit {
-    w.dock = portIdle;
-    if w.rcs.blocks == 0i32 {
-        w.rcs.enabled = false;
-    }
-    w.tracking.relative = true;
-    if w.hold == 1i32 || w.hold == -1i32 {
-        w.hold = 0i32;
+fn releasePort(w: mut World, index: i32, kind: u32) -> unit {
+    if w.ports.source == index {
+        w.ports.armed = false;
+        w.tracking.relative = w.tracking.id != 0u64;
+        if w.hold == 1i32 || w.hold == -1i32 {
+            w.hold = 0i32;
+        }
     }
     invalidateDockPath(mut w);
     announce(mut w, kind);
 }
-fn separatePorts(a: mut World, b: mut World) -> unit {
-    var x: PortFace = portFace(read a);
-    var y: PortFace = portFace(read b);
+fn releaseResponse(total: read AssemblyMass, at: Vec, axis: Vec) -> f64 {
+    var inv: Axes = inverse(read total.tensor);
+    var lever: Vec = wedge(sub(at, total.moment.barycenter.pos), axis);
+    return 1f64 / total.mass + inner(lever, global(read inv, lever));
+}
+fn pushAssembly(total: mut AssemblyMass, at: Vec, kick: Vec) -> unit {
+    var arm: Vec = sub(at, total.moment.barycenter.pos);
+    total.moment.angular = add(total.moment.angular, wedge(arm, kick));
+    total.moment.barycenter.vel = add(
+        total.moment.barycenter.vel,
+        mul(kick, 1f64 / total.mass)
+    );
+}
+fn separatePorts(a: mut AssemblyMass, b: mut AssemblyMass, x: PortFace, y: PortFace) -> unit {
     var coupling: Vec = mul(add(x.state.pos, y.state.pos), 0.5f64);
-    var first: mut Body = atMut!(Body)(mut a.bodies, 0usize);
-    var second: mut Body = atMut!(Body)(mut b.bodies, 0usize);
-    var kick: Vec = mul(
-        normal(sub(x.normalAxis, y.normalAxis)),
-        0.2f64 / (1f64 / first.mass + 1f64 / second.mass)
+    var axis: Vec = normal(sub(x.normalAxis, y.normalAxis));
+    var response: f64 = releaseResponse(read a, coupling, axis) + releaseResponse(
+        read b,
+        coupling,
+        axis
     );
-    var siteA: Vec = add(
-        first.center,
-        local(read first.pose, sub(coupling, first.pos))
-    );
-    var siteB: Vec = add(
-        second.center,
-        local(read second.pose, sub(coupling, second.pos))
-    );
-    var ja: Vec = local(read first.pose, mul(kick, -1f64));
-    impulse(mut first, siteA, ja);
-    var jb: Vec = local(read second.pose, kick);
-    impulse(mut second, siteB, jb);
-    drop first;
-    drop second;
-    releasePort(mut a, evUndocked);
-    releasePort(mut b, evUndocked);
+    var kick: Vec = mul(axis, 0.2f64 / response);
+    pushAssembly(mut a, coupling, mul(kick, -1f64));
+    pushAssembly(mut b, coupling, kick);
 }

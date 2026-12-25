@@ -2,31 +2,39 @@ const actDock: u32 = 79u32;
 const actFuelTransfer: u32 = 80u32;
 const actMonoTransfer: u32 = 81u32;
 fn lockedAction(action: u32) -> bool {
-    return action == actRelative || action == actStage || action == actRevert || action == actRetry || action == actGuidance || action == actTarget || action == actPoint;
+    return action == actStage || action == actRevert || action == actRetry || action == actGuidance;
 }
 fn hasRcs(game: read Game) -> bool {
-    return game.w.rcs.blocks > 0i32 || (
-        game.w.dock == portLocked && storedFlight(
-            read game.mission.others,
-            game.w.tracking.slot
-        ).w.rcs.blocks > 0i32
-    );
+    return game.w.rcs.blocks > 0i32 || game.w.group.blocks > 0i32;
+}
+fn shareJets(craft: mut StoredFlight, group: u64, enabled: bool) -> unit {
+    if craft.w.group.id == group {
+        craft.w.rcs.enabled = enabled;
+        craft.w.rcs.translation = zero();
+    }
 }
 fn switchJets(game: mut Game) -> unit {
     game.w.rcs.enabled = !game.w.rcs.enabled;
     game.w.rcs.translation = zero();
-    if game.w.dock == portLocked {
-        var peer: mut StoredFlight = editFlight(
-            mut game.mission.others,
-            game.w.tracking.slot
-        );
-        peer.w.rcs.enabled = game.w.rcs.enabled;
-        peer.w.rcs.translation = zero();
+    if joined(read game.w) {
+        var i: usize = 0usize;
+        while i < flightCount(read game.mission.others) {
+            shareJets(
+                editFlight(mut game.mission.others, i),
+                game.w.group.id,
+                game.w.rcs.enabled
+            );
+            i = i + 1usize;
+        }
     }
 }
 fn dockCommand(game: mut Game, action: u32) -> bool {
-    if game.w.dock == portLocked && lockedAction(action) {
+    if joined(read game.w) && lockedAction(action) {
         game.notice = caption("UNDOCK FIRST");
+        return true;
+    }
+    if action == actSourcePort || action == actTargetPort || action == actReference {
+        portSelection(mut game, action);
         return true;
     }
     if action == actDock {
@@ -34,41 +42,56 @@ fn dockCommand(game: mut Game, action: u32) -> bool {
         return true;
     }
     if action == actFuelTransfer || action == actMonoTransfer {
-        if game.w.dock == portLocked {
+        if portOccupied(read game.w) {
             transferFuel(mut game, action);
         }
         return true;
     }
     return false;
 }
-fn unlockStored(w: mut World, craft: mut StoredFlight) -> unit {
-    separatePorts(mut w, mut craft.w);
+fn mateSlot(game: read Game) -> usize {
+    return targetSlot(
+        read game.mission.others,
+        mateAt(read game.w, game.w.ports.source).flight
+    );
 }
 fn togglePort(game: mut Game) -> unit {
-    if game.w.dock == portArmed {
-        game.w.dock = portIdle;
+    if game.w.ports.armed {
+        game.w.ports.armed = false;
         return;
     }
-    if game.w.port < 0i32 || game.w.tracking.id == 0u64 {
-        game.notice = caption("FIT A PORT AND SELECT A TARGET");
-        return;
-    }
-    var slot: usize = game.w.tracking.slot;
-    if game.w.dock == portLocked {
-        unlockStored(mut game.w, editFlight(mut game.mission.others, slot));
+    if portOccupied(read game.w) {
+        var mate: PortRef = mateAt(read game.w, game.w.ports.source);
+        releaseConnection(mut game, mate);
         refreshTargets(mut game);
         return;
     }
-    var other: read StoredFlight = storedFlight(read game.mission.others, slot);
+    if game.w.ports.source < 0i32 || game.w.tracking.id == 0u64 || game.w.tracking.port < 0i32 {
+        game.notice = caption("FIT A PORT AND SELECT A TARGET");
+        return;
+    }
+    var other: read StoredFlight = storedFlight(
+        read game.mission.others,
+        game.w.tracking.slot
+    );
     if !dockOrbit(read game.w) || !dockOrbit(read other.w) {
         game.notice = caption("BOTH FLIGHTS NEED A PORT AND VACUUM");
         return;
     }
-    if other.w.dock != portIdle && other.w.tracking.id != game.mission.current.id {
+    if sameAssembly(read game.w, read other.w) && !canCapture(read game.w, read other.w) {
+        game.notice = caption("CONNECTED / PORTS NOT ALIGNED");
+        return;
+    }
+    if busyPort(
+        read other.w,
+        game.w.tracking.port,
+        game.mission.current.id,
+        game.w.ports.source
+    ) {
         game.notice = caption("TARGET PORT BUSY");
         return;
     }
-    game.w.dock = portArmed;
+    game.w.ports.armed = true;
 }
 fn tankMargin(p: read Part, book: read Catalog, kind: i32, receiving: bool) -> f64 {
     if p.body != 0i32 || (p.features & kind) == 0i32 {
@@ -127,14 +150,8 @@ fn transferFuel(game: mut Game, action: u32) -> unit {
         kind = storesMono;
         kg = 10f64;
     }
-    var slot: usize = game.w.tracking.slot;
-    game.notice = pumpFrom(
-        mut game.w,
-        editFlight(mut game.mission.others, slot),
-        read game.catalog,
-        kind,
-        kg
-    );
+    var result: Label = pumpAssembly(mut game, kind, kg);
+    game.notice = result;
     refreshTargets(mut game);
 }
 fn pumpFrom(
@@ -153,21 +170,7 @@ fn pumpFrom(
         return caption("NO TANK SPACE");
     }
     kg = lesser64(kg, lesser64(stock, room));
-    var totals: JointMomentum = jointMomentum(
-        atRead!(Body)(read w.bodies, 0usize),
-        atRead!(Body)(read other.w.bodies, 0usize)
-    );
     pumpTanks(mut w, read book, kind, true, kg);
     pumpTanks(mut other.w, read book, kind, false, kg);
-    var arm: Vec = sub(
-        atRead!(Body)(read other.w.bodies, 0usize).pos,
-        atRead!(Body)(read w.bodies, 0usize).pos
-    );
-    rigidPair(
-        atMut!(Body)(mut w.bodies, 0usize),
-        atMut!(Body)(mut other.w.bodies, 0usize),
-        arm,
-        totals
-    );
     return caption("");
 }

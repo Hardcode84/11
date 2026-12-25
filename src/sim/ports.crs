@@ -1,0 +1,135 @@
+fn radialPort() -> i32 {
+    return dockingPort | sideMount;
+}
+record DockingSelection {
+    source: i32;
+    reference: i32;
+    armed: bool;
+}
+record PortRef {
+    flight: u64;
+    part: i32;
+}
+fn noPort() -> PortRef {
+    return make PortRef {
+        flight: 0u64,
+        part: -1i32
+    };
+}
+record DockGroup {
+    id: u64;
+    motion: State;
+    mass: f64;
+    blocks: i32;
+    mono: f64;
+    powered: bool;
+}
+fn soloGroup() -> DockGroup {
+    return make DockGroup {
+        id: 0u64,
+        motion: motionState(zero(), zero()),
+        mass: 0f64,
+        blocks: 0i32,
+        mono: 0f64,
+        powered: false
+    };
+}
+fn joined(w: read World) -> bool {
+    return w.group.id != 0u64;
+}
+fn sameAssembly(a: read World, b: read World) -> bool {
+    return joined(read a) && a.group.id == b.group.id;
+}
+fn isPort(k: i32) -> bool {
+    return (k & dockingPort) != 0i32;
+}
+fn livePort(w: read World, index: i32) -> bool {
+    if index < 0i32 || index >= w.n {
+        return false;
+    }
+    var p: read Part = atRead!(Part)(read w.parts, index as usize);
+    return p.body == 0i32 && isPort(p.features);
+}
+fn checkSelection(w: mut World) -> unit {
+    if !livePort(read w, w.ports.source) {
+        w.ports.armed = false;
+        w.ports.source = -1i32;
+    }
+    if w.ports.reference != 0i32 && !livePort(read w, w.ports.reference) {
+        w.ports.reference = 0i32;
+        w.hold = 0i32;
+    }
+}
+fn mateAt(w: read World, index: i32) -> PortRef {
+    if index < 0i32 {
+        return noPort();
+    }
+    return atRead!(Part)(read w.parts, index as usize).mate;
+}
+fn portOccupied(w: read World) -> bool {
+    return mateAt(read w, w.ports.source).flight != 0u64;
+}
+fn portStatus(w: read World) -> u32 {
+    if w.ports.armed {
+        return portArmed;
+    }
+    if portOccupied(read w) {
+        return portLocked;
+    }
+    return portIdle;
+}
+fn nextPort(w: read World, after: i32, available: bool) -> i32 {
+    var i: i32 = after;
+    var left: i32 = w.n;
+    while left > 0i32 {
+        i = (i + 1i32) % w.n;
+        if livePort(read w, i) && (!available || mateAt(read w, i).flight == 0u64) {
+            return i;
+        }
+        left = left - 1i32;
+    }
+    return -1i32;
+}
+fn portMount(frame: read Axes, p: read Part) -> Axes {
+    if p.features != radialPort() {
+        return frame;
+    }
+    var axis: Vec = global(read frame, p.radialDir);
+    return axes(wedge(axis, frame.y), axis, frame.y);
+}
+fn partFrame(w: read World, index: i32) -> Axes {
+    var p: read Part = atRead!(Part)(read w.parts, index as usize);
+    var pose: Axes = orient(
+        read atRead!(Body)(read w.bodies, 0usize).pose,
+        deltaRotation(p.flex.turn, 1f64)
+    );
+    return portMount(read pose, read p);
+}
+fn controlBasis(w: read World) -> Axes {
+    var part: read Part = atRead!(Part)(read w.parts, w.ports.reference as usize);
+    var base: Axes = identity();
+    var bent: Axes = orient(read base, deltaRotation(part.flex.turn, 1f64));
+    return portMount(read bent, read part);
+}
+fn jetSupply(w: read World) -> f64 {
+    if joined(read w) {
+        return w.group.mono;
+    }
+    return w.rcs.propellant;
+}
+fn translationRequest(w: read World) -> Vec {
+    var request: Vec = jetInput(read w.rcs);
+    if w.ports.reference == 0i32 || inner(w.rcs.translation, w.rcs.translation) == 0f64 {
+        return request;
+    }
+    var basis: Axes = controlBasis(read w);
+    return global(read basis, request);
+}
+fn armedFor(w: read World, index: i32, id: u64, src: i32) -> bool {
+    return w.ports.armed && w.ports.source == index && w.tracking.id == id && w.tracking.port == src;
+}
+fn busyPort(w: read World, index: i32, id: u64, src: i32) -> bool {
+    return mateAt(read w, index).flight != 0u64 || (
+        w.ports.armed && w.ports.source == index && !armedFor(read w, index, id, src)
+    );
+}

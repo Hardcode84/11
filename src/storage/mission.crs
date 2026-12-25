@@ -163,13 +163,16 @@ fn validTargets(store: read FlightStore) -> bool {
     var i: usize = 0usize;
     while i < flightCount(read store) {
         var craft: read StoredFlight = storedFlight(read store, i);
+        if !validPorts(read store, read craft) {
+            return false;
+        }
         var id: u64 = craft.w.tracking.id;
         if id != 0u64 {
             var slot: usize = targetSlot(read store, id);
             if id == craft.info.id || slot == flightCount(read store) {
                 return false;
             }
-            if !validLink(read craft, storedFlight(read store, slot)) {
+            if !validSelection(read craft, storedFlight(read store, slot)) {
                 return false;
             }
         }
@@ -206,6 +209,7 @@ fn installMission(
         game.tickFraction = head.fraction;
         game.screen = pauseMenu(head.scene);
     }
+    refreshAssemblies(mut game);
     refreshTargets(mut game);
 }
 fn loadMission(jobs: read Executor, game: mut Game, path: read Bytes) -> Result!(bool, Label) {
@@ -252,20 +256,63 @@ fn loadMission(jobs: read Executor, game: mut Game, path: read Bytes) -> Result!
     installMission(read jobs, mut game, move mission, head, read draft);
     return ok!(bool, Label)(true);
 }
-fn validLink(craft: read StoredFlight, other: read StoredFlight) -> bool {
-    if craft.w.dock == portIdle {
-        return true;
+fn validSelection(craft: read StoredFlight, other: read StoredFlight) -> bool {
+    var port: i32 = craft.w.tracking.port;
+    if port == -1i32 {
+        return !craft.w.ports.armed;
     }
-    if !dockOrbit(read craft.w) || !dockOrbit(read other.w) {
+    if !livePort(read other.w, port) {
         return false;
     }
-    if craft.w.dock == portArmed {
-        return other.w.dock != portLocked;
-    }
-    if craft.w.pilot || other.w.dock != portLocked || other.w.tracking.id != craft.info.id {
+    return !craft.w.ports.armed || (
+        dockOrbit(read craft.w) && dockOrbit(read other.w) && !portOccupied(read craft.w) && mateAt(
+            read other.w,
+            port
+        ).flight == 0u64
+    );
+}
+fn validPorts(store: read FlightStore, craft: read StoredFlight) -> bool {
+    var w: read World = read craft.w;
+    if w.ports.source == -1i32 {
+        if nextPort(read w, -1i32, false) >= 0i32 {
+            return false;
+        }
+    } else if !livePort(read w, w.ports.source) {
         return false;
     }
-    var gap: PortGap = portGap(read craft.w, read other.w);
+    if w.ports.reference != 0i32 && !livePort(read w, w.ports.reference) {
+        return false;
+    }
+    if w.tracking.id == 0u64 && (w.tracking.port != -1i32 || w.ports.armed) {
+        return false;
+    }
+    var i: i32 = 0i32;
+    while i < w.n {
+        var mate: PortRef = mateAt(read w, i);
+        if mate.flight != 0u64 && !validJoint(read store, read craft, i, mate) {
+            return false;
+        }
+        i = i + 1i32;
+    }
+    return true;
+}
+fn validJoint(store: read FlightStore, craft: read StoredFlight, index: i32, mate: PortRef) -> bool {
+    var slot: usize = targetSlot(read store, mate.flight);
+    if slot == flightCount(read store) || mate.flight == craft.info.id {
+        return false;
+    }
+    var other: read StoredFlight = storedFlight(read store, slot);
+    if !dockOrbit(read craft.w) || craft.w.pilot || !livePort(read other.w, mate.part) {
+        return false;
+    }
+    var back: PortRef = mateAt(read other.w, mate.part);
+    if back.flight != craft.info.id || back.part != index {
+        return false;
+    }
+    var gap: PortGap = faceGap(
+        faceAt(read craft.w, index),
+        faceAt(read other.w, mate.part)
+    );
     var a: read Body = atRead!(Body)(read craft.w.bodies, 0usize);
     var b: read Body = atRead!(Body)(read other.w.bodies, 0usize);
     var spin: Vec = sub(global(read a.pose, a.spin), global(read b.pose, b.spin));

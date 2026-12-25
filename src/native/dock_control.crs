@@ -1,0 +1,83 @@
+fn assemblyDrive(
+    lanes: *TrafficLane,
+    n: usize,
+    root: usize,
+    active: usize,
+    inv: mut Axes
+) -> TurnAuthority {
+    var pilot: *World = lanes[active].w;
+    var request: bool = jetRequest(read pilot[0usize]);
+    var ref: Axes = pilot -> bodies.base[0usize].pose;
+    var cg: Vec = pilot -> group.motion.pos;
+    var tensor: Axes = axes(zero(), zero(), zero());
+    var sources: TorqueSources = make TorqueSources {
+        matrix: tensor,
+        bias: zero(),
+        slew: 0f64
+    };
+    var layout: JetLayout = emptyLayout();
+    var useJets: bool = false;
+    var i: usize = root;
+    while i < n {
+        var w: *World = lanes[i].w;
+        var b: read Body = atRead!(Body)(read w -> bodies, 0usize);
+        var offset: Vec = sub(cg, b.pos);
+        var pose: Axes = relative(read ref, read b.pose);
+        addTensor(mut tensor, rotatedTensor(read pose, read b.inertia));
+        parallelAxis(mut tensor, local(read ref, offset), b.mass);
+        lanes[i].frame = jointFrame(read w[0usize], pose, offset, request);
+        mergeSources(mut sources, read w[0usize], read lanes[i].frame);
+        collectJets(read w[0usize], read lanes[i].frame, mut layout);
+        useJets = useJets || lanes[i].frame.jets;
+        i = lanes[i].next;
+    }
+    inv = inverse(read tensor);
+    var jets: JetMix = idleMix();
+    if useJets {
+        jets = translationMix(read layout, translationRequest(read pilot[0usize]));
+        i = root;
+        while i < n {
+            collectTurns(
+                read lanes[i].w[0usize],
+                read lanes[i].frame,
+                read jets,
+                mut layout
+            );
+            i = lanes[i].next;
+        }
+        finishMix(read layout, mut jets, mut sources.matrix);
+    }
+    return turnDrive(read sources, jets);
+}
+fn actuateAssembly(lanes: *TrafficLane, n: usize, root: usize, active: usize) -> unit {
+    var pilot: *World = lanes[active].w;
+    attitudeCommand(mut pilot[0usize]);
+    var inv: Axes = identity();
+    var drive: TurnAuthority = assemblyDrive(lanes, n, root, active, mut inv);
+    var solution: Vec = allocateTorque(read pilot[0usize], read inv, read drive);
+    var peak: f64 = 1f64;
+    var i: usize = root;
+    while i < n {
+        peak = greater64(
+            peak,
+            commandJets(
+                mut lanes[i].w[0usize],
+                read lanes[i].frame,
+                read drive.jets,
+                solution
+            )
+        );
+        i = lanes[i].next;
+    }
+    i = root;
+    while i < n {
+        applyAllocation(
+            mut lanes[i].w[0usize],
+            read lanes[i].frame,
+            solution,
+            peak,
+            1f64 / tickRate as f64
+        );
+        i = lanes[i].next;
+    }
+}

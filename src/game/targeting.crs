@@ -15,25 +15,37 @@ fn motionOf(w: read World) -> State {
 record TargetSample {
     track: Tracking;
     lost: bool;
-    enableJets: bool;
 }
 fn samplePeer(w: read World, peer: read World, slot: usize) -> TargetSample {
     var track: Tracking = w.tracking;
     track.slot = slot;
     track.delta = relativeState(motionOf(read w), motionOf(read peer));
-    var locked: bool = w.dock == portLocked;
-    if locked {
-        var mass: f64 = atRead!(Body)(read peer.bodies, 0usize).mass;
-        track.peerFraction = mass / (mass + atRead!(Body)(read w.bodies, 0usize).mass);
-        track.relative = false;
+    var lost: bool = !livePort(read peer, track.port);
+    if lost {
+        track.port = preferredPort(read peer);
+    }
+    if track.port >= 0i32 {
+        track.approach = mul(faceAt(read peer, track.port).normalAxis, -1f64);
     }
     return make TargetSample {
         track: track,
-        lost: w.dock == portArmed && (
-            !dockOrbit(read w) || !dockOrbit(read peer) || peer.dock == portLocked
-        ),
-        enableJets: locked && peer.rcs.enabled
+        lost: w.ports.armed && (
+            lost || !dockOrbit(read w) || !dockOrbit(read peer) || mateAt(
+                read peer,
+                track.port
+            ).flight != 0u64
+        )
     };
+}
+fn preferredPort(w: read World) -> i32 {
+    if w.ports.source < 0i32 {
+        return -1i32;
+    }
+    var index: i32 = nextPort(read w, -1i32, true);
+    if index < 0i32 {
+        return w.ports.source;
+    }
+    return index;
 }
 fn targetSample(w: read World, mission: read MissionState, current: read World) -> TargetSample {
     var track: Tracking = w.tracking;
@@ -52,11 +64,8 @@ fn targetSample(w: read World, mission: read MissionState, current: read World) 
 }
 fn applySample(w: mut World, next: TargetSample) -> unit {
     w.tracking = next.track;
-    if next.enableJets {
-        w.rcs.enabled = true;
-    }
     if next.lost {
-        w.dock = portIdle;
+        w.ports.armed = false;
         announce(mut w, evPortLost);
     }
 }
@@ -100,10 +109,6 @@ fn forgetFlight(store: mut FlightStore, id: u64) -> unit {
     }
 }
 fn selectTarget(game: mut Game, index: usize) -> unit {
-    if game.w.dock == portLocked {
-        game.notice = caption("UNDOCK FIRST");
-        return;
-    }
     var previous: u64 = game.w.tracking.id;
     clearTarget(mut game.w);
     if index < flightCount(read game.mission.others) {
@@ -112,10 +117,13 @@ fn selectTarget(game: mut Game, index: usize) -> unit {
             game.w.tracking = make Tracking {
                 id: craft.info.id,
                 slot: index,
-                relative: true,
-                peerFraction: 0f64,
+                relative: !sameAssembly(read game.w, read craft.w),
+                port: preferredPort(read craft.w),
+                approach: zero(),
                 delta: relativeState(motionOf(read game.w), motionOf(read craft.w))
             };
+            drop craft;
+            refreshTargets(mut game);
         }
     }
 }
