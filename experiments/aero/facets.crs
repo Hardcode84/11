@@ -1,0 +1,308 @@
+record AirFace {
+    low: AirVec;
+    mid: AirVec;
+    high: AirVec;
+    push: AirVec;
+    part: usize;
+}
+fn faceUnpitch(a: AirVec, t: AirTurn) -> AirVec {
+    return av(a.x * t.c + a.y * t.s, a.y * t.c - a.x * t.s, a.z);
+}
+fn faceOrder(a: mut AirVec, b: mut AirVec) -> unit {
+    if a.z > b.z || (a.z == b.z && a.x > b.x) {
+        var tmp: AirVec = a;
+        a = b;
+        b = tmp;
+    }
+}
+fn airFace(a: AirVec, b: AirVec, c: AirVec, t: AirTurn, part: usize) -> AirFace {
+    faceOrder(mut a, mut b);
+    faceOrder(mut b, mut c);
+    faceOrder(mut a, mut b);
+    var n: AirVec = avCross(avSub(b, a), avSub(c, a));
+    var push: AirVec = avZero();
+    if n.y != 0f32 {
+        push = faceUnpitch(avMul(n, -2f32 * n.y / avDot(n, n)), t);
+    } else {
+        c.z = a.z;
+    }
+    return make AirFace {
+        low: a,
+        mid: b,
+        high: c,
+        push: push,
+        part: part
+    };
+}
+record FaceRange {
+    bounds: AirBounds;
+    first: usize;
+    end: usize;
+}
+record FaceSet {
+    faces: *AirFace;
+    ranges: *FaceRange;
+    count: usize;
+}
+opaque;
+record FaceDraw {
+    work: *AirWork;
+    source: *FaceSet;
+}
+opaque;
+fn faceEdge(a: AirVec, b: AirVec, z: f32) -> AirVec {
+    if z == b.z {
+        return b;
+    }
+    var t: f32 = (z - a.z) / (b.z - a.z);
+    return av(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, z);
+}
+fn faceLine(
+    g: read AirGrid,
+    bin: AirBin,
+    pixels: *AirPixel,
+    id: usize,
+    a: AirVec,
+    b: AirVec
+) -> unit {
+    if a.x > b.x {
+        var tmp: AirVec = a;
+        a = b;
+        b = tmp;
+    }
+    var k: usize = airColumn(read g, a.x);
+    if k < bin.first {
+        k = bin.first;
+    }
+    var end: usize = airMin(bin.last, airColumn(read g, b.x));
+    if k >= end {
+        return;
+    }
+    var slope: f32 = (b.y - a.y) / (b.x - a.x);
+    while k < end {
+        var x: f32 = g.extent.lo + (k as f32 + 0.5f32) * g.du;
+        var depth: f32 = a.y + (x - a.x) * slope;
+        if depth > pixels[k].depth {
+            pixels[k] = make AirPixel {
+                id: id as u32,
+                depth: depth
+            };
+        }
+        k = k + 1usize;
+    }
+}
+fn faceRows(work: read AirWork, bin: AirBin, f: read AirFace, id: usize) -> unit {
+    var g: read AirGrid = read work.raster;
+    var row: usize = bin.low;
+    var last: usize = airMin(
+        bin.high,
+        ((f.high.z - g.extent.bottom) / g.dz + 1f32) as usize
+    );
+    var start: usize = ((f.low.z - g.extent.bottom) / g.dz) as usize;
+    if start > row {
+        row = start;
+    }
+    while row < last {
+        var z: f32 = g.extent.bottom + (row as f32 + 0.5f32) * g.dz;
+        if z > f.low.z && z <= f.high.z {
+            var a: AirVec = faceEdge(f.low, f.high, z);
+            var b: AirVec = uninit;
+            if z <= f.mid.z {
+                b = faceEdge(f.low, f.mid, z);
+            } else {
+                b = faceEdge(f.mid, f.high, z);
+            }
+            faceLine(read g, bin, &work.pixels[row * g.width], id, a, b);
+        }
+        row = row + 1usize;
+    }
+}
+fn faceLoad(work: read AirWork, bin: AirBin, faces: *AirFace, row: usize) -> unit {
+    var g: read AirGrid = read work.raster;
+    var z: f32 = g.extent.bottom + (row as f32 + 0.5f32) * g.dz;
+    var pixels: *AirPixel = &work.pixels[row * g.width];
+    var k: usize = bin.first;
+    while k < bin.last {
+        var id: u32 = pixels[k].id;
+        var end: usize = k + 1usize;
+        if id != ~0u32 {
+            while end < bin.last && pixels[end].id == id {
+                end = end + 1usize;
+            }
+            var f: read AirFace = read faces[id as usize];
+            var load: mut PressureLoad = mut work.cells[bin.base + f.part].load;
+            var u: f32 = g.extent.lo + (k + end) as f32 * 0.5f32 * g.du;
+            var d: f32 = 0.5f32 * (pixels[k].depth + pixels[end - 1usize].depth);
+            var area: f32 = (end - k) as f32 * g.du * g.dz;
+            var force: AirVec = avMul(f.push, area);
+            load.area = load.area + area;
+            load.force = avAdd(load.force, force);
+            load.moment = avAdd(
+                load.moment,
+                avCross(faceUnpitch(av(u, d, z), g.pitch), force)
+            );
+        }
+        k = end;
+    }
+}
+fn faceTile(data: *u8, index: usize) -> unit {
+    var draw: read FaceDraw = read(data as *FaceDraw)[0usize];
+    var work: read AirWork = read draw.work[0usize];
+    var s: read FaceSet = read draw.source[0usize];
+    var g: read AirGrid = read work.raster;
+    var x: usize = index % g.across * g.dx;
+    var y: usize = index / g.across;
+    var bin: AirBin = make AirBin {
+        first: x,
+        last: airMin(x + g.dx, g.width),
+        low: airFirstRow(read g, y),
+        high: airFirstRow(read g, y + 1usize),
+        base: index * work.parts,
+        count: work.parts
+    };
+    work.bins[index] = bin;
+    var i: usize = 0usize;
+    while i < work.parts {
+        work.cells[bin.base + i] = make AirCell {
+            part: i,
+            load: pressureZero()
+        };
+        i = i + 1usize;
+    }
+    i = bin.low;
+    while i < bin.high {
+        airClearRow(bin, &work.pixels[i * g.width + bin.first]);
+        i = i + 1usize;
+    }
+    var bottom: f32 = g.extent.bottom + (bin.low as f32 + 0.5f32) * g.dz;
+    var top: f32 = g.extent.bottom + ((bin.high - 1usize) as f32 + 0.5f32) * g.dz;
+    i = 0usize;
+    while i < s.count {
+        var b: AirBounds = s.ranges[i].bounds;
+        if b.bottom < top && b.top >= bottom && airColumn(read g, b.hi) > bin.first && airColumn(
+            read g,
+            b.lo
+        ) < bin.last {
+            var j: usize = s.ranges[i].first;
+            while j < s.ranges[i].end {
+                var f: read AirFace = read s.faces[j];
+                if f.low.z < top && f.high.z >= bottom {
+                    faceRows(read work, bin, read f, j);
+                }
+                j = j + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    i = bin.low;
+    while i < bin.high {
+        faceLoad(read work, bin, s.faces, i);
+        i = i + 1usize;
+    }
+}
+fn faceRaster(
+    jobs: read Executor,
+    store: mut AirScratch,
+    g: AirGrid,
+    parallel: bool,
+    p: read FaceSet
+) -> SectionStats {
+    expect(
+        p.ranges[p.count - 1usize].end <= (~0u32) as usize,
+        "Fit face indices in the depth buffer"
+    );
+    var count: usize = g.across * g.down;
+    var n: usize = airCount(read store);
+    ensureTable!(AirBin)(mut store.bins, count);
+    ensureTable!(AirCell)(mut store.cells, n * count);
+    ensureTable!(AirPixel)(mut store.pixels, g.width * g.rows);
+    var work: AirWork = make AirWork {
+        raster: g,
+        bins: store.bins.base,
+        shapes: null(*AirCylinder),
+        starts: null(*AirStart),
+        cells: store.cells.base,
+        chords: null(*AirChord),
+        edges: null(*f32),
+        edgeCount: 0usize,
+        pixels: store.pixels.base,
+        spans: false,
+        parallel: parallel,
+        parts: n,
+        entries: n * count,
+        loads: store.loads.base
+    };
+    var batch: FaceDraw = make FaceDraw {
+        work: &work,
+        source: &p
+    };
+    var draw: SinglePass = make SinglePass {
+        data: &batch as *u8,
+        run: faceTile
+    };
+    var ready: u64 = clockUs();
+    airDrawPass(read jobs, mut work, mut store, airFan, draw);
+    return make SectionStats {
+        ready: ready,
+        tiles: count,
+        groups: p.ranges[p.count - 1usize].end,
+        pixels: g.width * g.rows
+    };
+}
+fn faceCrossing(jobs: read Executor) -> unit {
+    var t: AirTurn = airDegrees(0f32);
+    var a: AirVec = av(-1f32, -1f32, -1f32);
+    var b: AirVec = av(1f32, 1f32, -1f32);
+    var c: AirVec = av(1f32, 1f32, 1f32);
+    var d: AirVec = av(-1f32, -1f32, 1f32);
+    var e: AirVec = av(-1f32, 1f32, -1f32);
+    var f: AirVec = av(1f32, -1f32, -1f32);
+    var h: AirVec = av(1f32, -1f32, 1f32);
+    var j: AirVec = av(-1f32, 1f32, 1f32);
+    var faces: [AirFace; 7] = {
+        airFace(a, b, c, t, 0usize),
+        airFace(d, c, a, t, 0usize),
+        airFace(e, f, h, t, 1usize),
+        airFace(j, h, e, t, 1usize),
+        airFace(a, f, h, t, 2usize),
+        airFace(d, h, a, t, 2usize),
+        airFace(c, c, j, t, 2usize)
+    };
+    var bounds: AirBounds = make AirBounds {
+        lo: -1f32,
+        hi: 1f32,
+        bottom: -1f32,
+        top: 1f32
+    };
+    var range: FaceRange = make FaceRange {
+        bounds: bounds,
+        first: 0usize,
+        end: countof(faces)
+    };
+    var set: FaceSet = make FaceSet {
+        ranges: &range,
+        count: 1usize,
+        faces: &faces[0usize]
+    };
+    var result: AirScratch = airScratch(3usize);
+    var g: AirGrid = airPartition(bounds, t, 128usize, 128usize, 37usize, 5usize, 128usize);
+    faceRaster(read jobs, mut result, g, true, read set);
+    var x: PressureLoad = result.loads.base[0usize];
+    var y: PressureLoad = result.loads.base[1usize];
+    expect(
+        x.area == 2f32 && y.area == 2f32 && result.loads.base[2usize].area == 0f32,
+        "Resolve crossing sheets and hide the back surface"
+    );
+    expect(
+        airLength(avSub(x.force, av(2f32, -2f32, 0f32))) == 0f32 && airLength(
+            avSub(y.force, av(-2f32, -2f32, 0f32))
+        ) == 0f32,
+        "Recover either winding and the correct part normal"
+    );
+    expect(
+        airLength(avSub(x.moment, av(0f32, 0f32, -2f32))) == 0f32 && airLength(
+            avSub(y.moment, av(0f32, 0f32, 2f32))
+        ) == 0f32,
+        "Integrate the depth of each exposed half"
+    );
+}

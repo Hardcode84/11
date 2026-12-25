@@ -1,5 +1,8 @@
 # Parallel geometry for direct pressure
 
+See the [mesh test](aerodynamic-facets.md) for arbitrary part shapes
+and the single-precision results.
+
 Use one task per range of 128 parts for uniform strips.
 Calculate the cylinder section for each row in the raster task.
 Use [tile culling](#tile-culling) to skip empty areas.
@@ -55,7 +58,8 @@ its depth only if the interval contains a pixel center. The
 [reduction](../experiments/aero/reduction.crs) waits for each pair
 of children and adds loads in a fixed order.
 
-The separate pass reserves 32 bytes per group and row. Both methods
+The separate pass reserves 16 bytes per group and row in single
+precision. The original test used 32 bytes. Both methods
 reserve one chord and one load entry per part and tile. The original
 strips reserve these entries only for parts that can intersect the
 tile. Without culling, the two projection methods check each group

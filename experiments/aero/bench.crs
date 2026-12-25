@@ -1,3 +1,4 @@
+const airReference: u32 = 7u32;
 const airFitted: u32 = 0u32;
 const airDense: u32 = 1u32;
 const airSquares: u32 = 2u32;
@@ -84,7 +85,8 @@ fn airTotal(store: read AirScratch) -> AirLoad {
     var total: AirLoad = airZero();
     var i: usize = 0usize;
     while i < airCount(read store) {
-        airInclude(mut total, atRead!(AirLoad)(read store.loads, i));
+        var item: AirLoad = readPressure(read store, i);
+        airInclude(mut total, read item);
         i = i + 1usize;
     }
     return total;
@@ -102,8 +104,8 @@ fn airDiff(a: read AirScratch, b: read AirScratch) -> AirDifference {
     };
     var i: usize = 0usize;
     while i < airCount(read a) {
-        var x: AirLoad = tableValue!(AirLoad)(read a.loads, i);
-        var y: AirLoad = tableValue!(AirLoad)(read b.loads, i);
+        var x: AirLoad = readPressure(read a, i);
+        var y: AirLoad = readPressure(read b, i);
         diff.area = diff.area + absolute(x.area - y.area);
         diff.force = diff.force + mag(sub(x.force, y.force));
         diff.moment = diff.moment + mag(sub(x.moment, y.moment));
@@ -111,10 +113,40 @@ fn airDiff(a: read AirScratch, b: read AirScratch) -> AirDifference {
     }
     return diff;
 }
-fn airClose(a: read AirScratch, b: read AirScratch, epsilon: f64) -> unit {
+fn avSame(a: AirVec, b: AirVec) -> bool {
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+fn airExact(a: read AirScratch, b: read AirScratch) -> unit {
+    var i: usize = 0usize;
+    while i < airCount(read a) {
+        var x: PressureLoad = tableValue!(PressureLoad)(read a.loads, i);
+        var y: PressureLoad = tableValue!(PressureLoad)(read b.loads, i);
+        expect(
+            x.area == y.area && avSame(x.force, y.force) && avSame(x.moment, y.moment),
+            "Reproduce each area, force and moment exactly"
+        );
+        i = i + 1usize;
+    }
+}
+fn airClose(a: read AirScratch, b: read AirScratch) -> unit {
     var diff: AirDifference = airDiff(read a, read b);
+    var epsilon: f64 = 1e-7f64;
+    var size: AirDifference = make AirDifference {
+        area: 0f64,
+        force: 0f64,
+        moment: 0f64
+    };
+    var i: usize = 0usize;
+    while i < airCount(read a) {
+        var load: AirLoad = readPressure(read a, i);
+        size.area = size.area + load.area;
+        size.force = size.force + mag(load.force);
+        size.moment = size.moment + mag(load.moment);
+        i = i + 1usize;
+    }
+    var rel: f64 = 64f64 * 1.1920928955078125e-7f64;
     expect(
-        diff.area + diff.force + diff.moment <= epsilon,
+        diff.area <= epsilon + size.area * rel && diff.force <= epsilon + size.force * rel && diff.moment <= epsilon + size.moment * rel,
         "Keep the load on each part across tile boundaries"
     );
 }
@@ -123,17 +155,17 @@ fn airCheck(jobs: read Executor, w: read World, view: AirView, spans: bool) -> u
     var b: AirScratch = airScratch(w.n as usize);
     airRun(read jobs, read w, mut a, view, airMode(16usize, airSquares, spans, false));
     airRun(read jobs, read w, mut b, view, airMode(16usize, airSquares, spans, true));
-    airClose(read a, read b, 0f64);
+    airExact(read a, read b);
     airRun(read jobs, read w, mut b, view, airMode(16usize, airDense, spans, false));
-    airClose(read a, read b, 1e-7f64);
+    airClose(read a, read b);
     airRun(read jobs, read w, mut b, view, airMode(16usize, airBands, spans, true));
-    airClose(read a, read b, 1e-7f64);
+    airClose(read a, read b);
     airRun(read jobs, read w, mut a, view, airMode(16usize, airBands, spans, false));
-    airClose(read a, read b, 0f64);
+    airExact(read a, read b);
     if spans {
         airRun(read jobs, read w, mut b, view, airPolicy(true));
         airRun(read jobs, read w, mut a, view, airPolicy(false));
-        airClose(read a, read b, 0f64);
+        airExact(read a, read b);
     }
 }
 fn airShadow(jobs: read Executor, w: read World) -> unit {
@@ -143,24 +175,24 @@ fn airShadow(jobs: read Executor, w: read World) -> unit {
     var host: usize = boosterPart.parent as usize;
     var core: read Part = atRead!(Part)(read w.parts, host);
     var mode: AirMode = airMode(16usize, airSquares, true, true);
-    airRun(read jobs, read w, mut store, airView(90f64, 0f64), mode);
+    airRun(read jobs, read w, mut store, airView(90f32, 0f32), mode);
     var r: f64 = boosterPart.width;
     var h: f64 = 2f64 * boosterPart.half;
-    var behind: AirLoad = tableValue!(AirLoad)(read store.loads, host);
-    var front: AirLoad = tableValue!(AirLoad)(read store.loads, last);
+    var behind: AirLoad = readPressure(read store, host);
+    var front: AirLoad = readPressure(read store, last);
     var full: f64 = 16f64 * core.half / 3f64;
     var blocked: f64 = 4f64 * h * r * (1f64 - sq(r) / 3f64);
     expect(
-        absolute(front.force.x + 8f64 * r * h / 3f64) < 1e-8f64 && absolute(
+        absolute(front.force.x + 8f64 * r * h / 3f64) < 2e-6f64 * full && absolute(
             behind.force.x + full - blocked
-        ) < 1e-8f64,
+        ) < 2e-6f64 * full,
         "Integrate the exposed edges of the tank behind the booster"
     );
-    airRun(read jobs, read w, mut store, airView(90f64, 180f64), mode);
+    airRun(read jobs, read w, mut store, airView(90f32, 180f32), mode);
     expect(
-        tableValue!(AirLoad)(read store.loads, last).area == 0f64 && absolute(
-            tableValue!(AirLoad)(read store.loads, host).force.x + full
-        ) < 1e-8f64,
+        readPressure(read store, last).area == 0f64 && absolute(
+            readPressure(read store, host).force.x + full
+        ) < 2e-6f64 * full,
         "Hide the booster when the tank is upwind"
     );
 }
@@ -176,15 +208,15 @@ fn airAnalytic(jobs: read Executor, w: read World) -> unit {
     }
     k = 0usize;
     while k <= 6usize {
-        var view: AirView = airView(k as f64 * 15f64, 0f64);
+        var view: AirView = airView(k as f32 * 15f32, 0f32);
         airRun(
             read jobs,
             read w,
             mut store,
             view,
-            airMode(512usize, airFitted, true, false)
+            airMode(512usize, airReference, true, false)
         );
-        var t: Rotation = view.pitch;
+        var t: Rotation = bodyRotation(view.pitch);
         var result: AirLoad = airTotal(read store);
         var exact: Vec = vec(
             -8f64 / 3f64 * lengthM * sq(t.s),
@@ -204,7 +236,7 @@ fn airAnalytic(jobs: read Executor, w: read World) -> unit {
                 f.y = exact.y;
             }
             var r: Vec = sub(p.pos, atRead!(Body)(read w.bodies, 0usize).center);
-            var actual: AirLoad = tableValue!(AirLoad)(read store.loads, i);
+            var actual: AirLoad = readPressure(read store, i);
             expect(
                 mag(sub(actual.force, f)) < 0.0003f64 && mag(
                     sub(actual.moment, wedge(r, f))
@@ -246,13 +278,13 @@ fn airCompareSweep(jobs: read Executor, w: read World, mode: AirMode, reference:
     };
     var i: usize = 0usize;
     while i <= 90usize {
-        var view: AirView = airView(i as f64, (i % 7usize) as f64 * 27f64);
+        var view: AirView = airView(i as f32, (i % 7usize) as f32 * 27f32);
         airRun(
             read jobs,
             read w,
             mut base,
             view,
-            airMode(reference, airFitted, true, false)
+            airMode(reference, airReference, true, false)
         );
         airRun(read jobs, read w, mut test, view, mode);
         airMeasure(mut e, read base, read test);
@@ -271,13 +303,13 @@ fn airCompareSweep(jobs: read Executor, w: read World, mode: AirMode, reference:
 }
 fn airTime(jobs: read Executor, w: read World, mode: AirMode, view: AirView, reps: usize) -> unit {
     var store: AirScratch = airScratch(w.n as usize);
-    var times: Table!(f64) = sizedTable!(f64)(reps);
+    var times: Table!(f32) = sizedTable!(f32)(reps);
     var count: usize = airRun(read jobs, read w, mut store, view, mode);
     var i: usize = 0usize;
     while i < reps {
         var before: u64 = clockUs();
         airRun(read jobs, read w, mut store, view, mode);
-        putValue!(f64)(mut times, i, (clockUs() - before) as f64);
+        putValue!(f32)(mut times, i, (clockUs() - before) as f32);
         i = i + 1usize;
     }
     if mode.parallel && count > 1usize {
@@ -296,7 +328,7 @@ fn airTrial(jobs: read Executor, w: read World, name: Label, mode: AirMode) -> u
     airPrint(name);
     report("Size", mode.samples as f32, 0i32);
     airSweep(read jobs, read w, mode);
-    var view: AirView = airView(70f64, 15f64);
+    var view: AirView = airView(70f32, 15f32);
     airTime(read jobs, read w, mode, view, 101usize);
     if mode.layout == airSquares || mode.layout == airBands || mode.layout == airCyclic {
         mode.parallel = true;
@@ -306,12 +338,12 @@ fn airTrial(jobs: read Executor, w: read World, name: Label, mode: AirMode) -> u
 fn airScale(jobs: read Executor, n: i32) -> unit {
     var game: Game = airCraft(read jobs, n - 2i32, 0i32, true);
     report("Parts", game.w.n as f32, 0i32);
-    airCheck(read jobs, read game.w, airView(1f64, 0f64), true);
-    airCheck(read jobs, read game.w, airView(70f64, 0f64), true);
+    airCheck(read jobs, read game.w, airView(1f32, 0f32), true);
+    airCheck(read jobs, read game.w, airView(70f32, 0f32), true);
     airPrint(caption("70 degrees"));
-    airLayouts(read jobs, read game.w, airView(70f64, 0f64));
+    airLayouts(read jobs, read game.w, airView(70f32, 0f32));
     airPrint(caption("1 degree"));
-    airLayouts(read jobs, read game.w, airView(1f64, 0f64));
+    airLayouts(read jobs, read game.w, airView(1f32, 0f32));
 }
 fn airLayouts(jobs: read Executor, w: read World, view: AirView) -> unit {
     var n: usize = airResolution;
@@ -341,7 +373,7 @@ fn airOffsets(jobs: read Executor, staggered: bool) -> unit {
         trap;
     }
     expect(game.w.n == 2i32 * mountSlots + 2i32, "Fit one booster to each tank");
-    var view: AirView = airView(70f64, 11f64);
+    var view: AirView = airView(70f32, 11f32);
     airCheck(read jobs, read game.w, view, true);
     airLayouts(read jobs, read game.w, view);
 }
@@ -373,7 +405,7 @@ fn airWide(jobs: read Executor, n: i32) -> Game {
 }
 fn airAcross(jobs: read Executor, game: read Game) -> unit {
     var n: i32 = game.w.n;
-    var view: AirView = airView(0f64, 90f64);
+    var view: AirView = airView(0f32, 90f32);
     report("Transverse parts", n as f32, 0i32);
     var store: AirScratch = airScratch(n as usize);
     airRun(read jobs, read game.w, mut store, view, airPolicy(true));
@@ -410,7 +442,7 @@ fn airAcross(jobs: read Executor, game: read Game) -> unit {
         var force: Vec = vec(0f64, -2f64 * area, 0f64);
         exactMoment = add(exactMoment, wedge(vec(p.z, p.y, -p.x), force));
         expect(
-            absolute(tableValue!(AirLoad)(read store.loads, i).area - area) < 0.003f64,
+            absolute(readPressure(read store, i).area - area) < 0.003f64,
             "Resolve each tank face"
         );
         i = i + 1usize;
@@ -429,6 +461,7 @@ fn airAcross(jobs: read Executor, game: read Game) -> unit {
     airLayouts(read jobs, read game.w, view);
 }
 fn tests(jobs: read Executor) -> i32 {
+    facetTests(read jobs);
     sectionTests(read jobs);
     adaptiveTests(read jobs);
     tileTests(read jobs);
@@ -443,7 +476,7 @@ fn tests(jobs: read Executor) -> i32 {
     airPrint(caption("One booster"));
     var i: usize = 0usize;
     while i <= 9usize {
-        var view: AirView = airView(i as f64 * 10f64, i as f64 * 17f64);
+        var view: AirView = airView(i as f32 * 10f32, i as f32 * 17f32);
         airCheck(read jobs, read game.w, view, false);
         airCheck(read jobs, read game.w, view, true);
         i = i + 1usize;
@@ -498,10 +531,10 @@ fn tests(jobs: read Executor) -> i32 {
     );
     airTrial(read jobs, read game.w, caption("Cyclic"), airPolicy(false));
     var cluster: Game = airCraft(read jobs, 3i32, 6i32, false);
-    airCheck(read jobs, read cluster.w, airView(0f64, 15f64), true);
-    airCheck(read jobs, read cluster.w, airView(64f64, 33f64), true);
+    airCheck(read jobs, read cluster.w, airView(0f32, 15f32), true);
+    airCheck(read jobs, read cluster.w, airView(64f32, 33f32), true);
     airPrint(caption("Six boosters"));
-    airLayouts(read jobs, read cluster.w, airView(68f64, 18f64));
+    airLayouts(read jobs, read cluster.w, airView(68f32, 18f32));
     airPrint(caption("Square errors"));
     airSweep(read jobs, read cluster.w, airMode(16usize, airSquares, true, false));
     airPrint(caption("Cyclic errors"));
@@ -520,7 +553,7 @@ fn tests(jobs: read Executor) -> i32 {
     var small: Game = airCraft(read jobs, 1i32, 0i32, false);
 
     airPrint(caption("Three parts"));
-    airLayouts(read jobs, read small.w, airView(1f64, 0f64));
+    airLayouts(read jobs, read small.w, airView(1f32, 0f32));
     airPrint(caption("Separate groups"));
     airFleetTrial(
         read jobs,

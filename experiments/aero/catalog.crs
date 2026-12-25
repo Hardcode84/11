@@ -1,0 +1,266 @@
+record SurfaceSource {
+    mesh: usize;
+    part: usize;
+    first: usize;
+    vertex: usize;
+    end: usize;
+}
+record SurfaceStore {
+    drafts: Drafts;
+    lists: DrawLists;
+    sources: Table!(SurfaceSource);
+    points: Table!(AirVec);
+    faces: Table!(AirFace);
+    ranges: Table!(FaceRange);
+    starts: Table!(usize);
+}
+fn surfaceBake(data: *u8, i: usize) -> unit {
+    bakeMesh(data, i + openCanopyMesh);
+}
+fn surfaceMeshes(jobs: read Executor, book: read Catalog) -> Result!(Drafts, Failure) {
+    var count: usize = partMeshStart + catalogCount(read book) as usize;
+    let value(buffers) = array(count as u32, sizeof(MeshBuilder)) else error(e) {
+        return err!(Drafts, Failure)(move e);
+    }
+    var ptr: *MeshBuilder = buffers.ptr as *MeshBuilder;
+    var drafts: Drafts = make Drafts {
+        buffers: move buffers,
+        count: count
+    };
+    var batch: BakeBatch = make BakeBatch {
+        book: &book,
+        drafts: ptr
+    };
+    var status: usize = runBatch(
+        read jobs,
+        count - openCanopyMesh,
+        &batch as *u8,
+        surfaceBake
+    );
+    if status != TASK_OK {
+        return err!(Drafts, Failure)(failure("Surface tasks", status as i32));
+    }
+    var i: usize = openCanopyMesh;
+    while i < count {
+        if ptr[i].storage.failed {
+            return err!(Drafts, Failure)(failure("Surface mesh allocation", i as i32));
+        }
+        i = i + 1usize;
+    }
+    return ok!(Drafts, Failure)(move drafts);
+}
+fn surfaceCatalog(jobs: read Executor, book: read Catalog) -> SurfaceStore {
+    let value(drafts) = surfaceMeshes(read jobs, read book) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    return make SurfaceStore {
+        drafts: move drafts,
+        lists: newDrawLists(),
+        starts: emptyTable!(usize)(),
+        sources: emptyTable!(SurfaceSource)(),
+        points: emptyTable!(AirVec)(),
+        faces: emptyTable!(AirFace)(),
+        ranges: emptyTable!(FaceRange)()
+    };
+}
+fn surfaceOwner(w: read World, mesh: usize, current: mut usize) -> usize {
+    if mesh == movingBell || mesh == openCanopyMesh {
+        expect(current > 0usize, "Attach the auxiliary mesh to a part");
+        return current - 1usize;
+    }
+    var owner: usize = current;
+    expect(owner < w.n as usize, "Find the owner of the placement");
+    if mesh >= partMeshStart {
+        expect(
+            mesh == partMeshStart + w.parts.base[owner].definition as usize,
+            "Match each placement to its part definition"
+        );
+        current = current + 1usize;
+    } else {
+        expect(
+            mesh == pistonMesh || mesh == shoeMesh || mesh == tireMesh,
+            "Identify the landing gear geometry"
+        );
+    }
+    return owner;
+}
+fn surfaceInstances(s: mut SurfaceStore, w: read World) -> usize {
+    expect(w.nb == 1i32 && w.n > 0i32, "Use one assembled vehicle for the projection");
+    var g: mut Canvas = mut s.lists.storage.layers[0usize];
+    var m: Camera = camera(0f32, 0f32, 1f32, 0f32, 0f32, 0f32);
+    m.view = w.bodies.base[0usize].pose;
+    g.instances = 0usize;
+    vessel(mut g, mut m, read w, 0i32, zero(), noSelection(), -1i32);
+    expect(!g.storage.failed, "Allocate the surface placements");
+    var ptr: *MeshBuilder = s.drafts.buffers.ptr as *MeshBuilder;
+    ensureTable!(SurfaceSource)(mut s.sources, g.instances);
+    var first: usize = 0usize;
+    var current: usize = 0usize;
+    var i: usize = 0usize;
+    var vertices: usize = 0usize;
+    while i < g.instances {
+        var item: read Placement = read g.storage.placements[i];
+        var owner: usize = surfaceOwner(read w, item.mesh, mut current);
+        var mesh: *MeshStorage = &ptr[item.mesh].storage;
+        var end: usize = first + mesh -> count / 3usize;
+        s.sources.base[i] = make SurfaceSource {
+            mesh: item.mesh,
+            part: owner,
+            first: first,
+            end: end,
+            vertex: vertices
+        };
+        vertices = vertices + mesh -> unique;
+        first = end;
+        i = i + 1usize;
+    }
+    expect(current == w.n as usize && first > 0usize, "Project the complete assembly");
+    ensureTable!(AirVec)(mut s.points, vertices);
+    ensureTable!(AirFace)(mut s.faces, first);
+    return g.instances;
+}
+fn surfacePoint(v: read MeshVertex, t: read Transform, view: AirView) -> AirVec {
+    var x: f32 = v.x * t.lens[3usize] + v.fixedX;
+    var y: f32 = v.y;
+    var z: f32 = v.z * t.lens[3usize] + v.fixedZ;
+    var px: f32 = t.right[3usize] + x * t.right[0usize] + y * t.up[0usize] + z * t.forward[0usize];
+    var py: f32 = t.up[3usize] + x * t.right[1usize] + y * t.up[1usize] + z * t.forward[1usize];
+    var pz: f32 = t.forward[3usize] + x * t.right[2usize] + y * t.up[2usize] + z * t.forward[
+        2usize
+    ];
+    var u: f32 = px * view.roll.c + pz * view.roll.s;
+    return av(
+        u * view.pitch.c - py * view.pitch.s,
+        u * view.pitch.s + py * view.pitch.c,
+        pz * view.roll.c - px * view.roll.s
+    );
+}
+record SurfacePass {
+    placements: *Placement;
+    meshes: *MeshBuilder;
+    sources: *SurfaceSource;
+    starts: *usize;
+    points: *AirVec;
+    faces: *AirFace;
+    ranges: *FaceRange;
+    view: AirView;
+    count: usize;
+}
+opaque;
+const surfaceChunk: usize = 256usize;
+fn surfaceChunkEnd(p: read SurfacePass, start: usize) -> usize {
+    var limit: usize = p.sources[start].first + surfaceChunk;
+    var i: usize = start + 1usize;
+    while i < p.count && p.sources[i].end <= limit {
+        i = i + 1usize;
+    }
+    return i;
+}
+fn surfaceTransform(p: read SurfacePass, i: usize) -> unit {
+    var s: read SurfaceSource = read p.sources[i];
+    var mesh: read MeshStorage = read p.meshes[s.mesh].storage;
+    var v: *AirVec = &p.points[s.vertex];
+    var k: usize = 0usize;
+    var b: AirBounds = airEmptyExtent();
+    while k < mesh.unique {
+        var a: AirVec = surfacePoint(
+            read mesh.vertices[k],
+            read p.placements[i].transform,
+            p.view
+        );
+        v[k] = a;
+        b.lo = min(b.lo, a.x);
+        b.hi = max(b.hi, a.x);
+        b.bottom = min(b.bottom, a.z);
+        b.top = max(b.top, a.z);
+        k = k + 1usize;
+    }
+    p.ranges[i] = make FaceRange {
+        bounds: b,
+        first: s.first,
+        end: s.end
+    };
+    k = s.first;
+    while k < s.end {
+        var j: usize = (k - s.first) * 3usize;
+        p.faces[k] = airFace(
+            v[mesh.indices[j] as usize],
+            v[mesh.indices[j + 1usize] as usize],
+            v[mesh.indices[j + 2usize] as usize],
+            p.view.pitch,
+            s.part
+        );
+        k = k + 1usize;
+    }
+}
+fn surfaceProject(data: *u8, index: usize) -> unit {
+    var p: read SurfacePass = read(data as *SurfacePass)[0usize];
+    var i: usize = p.starts[index];
+    var end: usize = p.starts[index + 1usize];
+    while i < end {
+        surfaceTransform(read p, i);
+        i = i + 1usize;
+    }
+}
+fn surfaceRun(
+    jobs: read Executor,
+    w: read World,
+    s: mut SurfaceStore,
+    store: mut AirScratch,
+    view: AirView,
+    side: usize,
+    parallel: bool
+) -> SectionStats {
+    var count: usize = surfaceInstances(mut s, read w);
+    ensureTable!(FaceRange)(mut s.ranges, count);
+    ensureTable!(usize)(mut s.starts, count + 1usize);
+    var p: SurfacePass = make SurfacePass {
+        placements: s.lists.storage.layers[0usize].storage.placements,
+        meshes: s.drafts.buffers.ptr as *MeshBuilder,
+        sources: s.sources.base,
+        points: s.points.base,
+        faces: s.faces.base,
+        ranges: s.ranges.base,
+        view: view,
+        count: count,
+        starts: s.starts.base
+    };
+    var chunks: usize = 0usize;
+    var i: usize = 0usize;
+    while i < count {
+        p.starts[chunks] = i;
+        i = surfaceChunkEnd(read p, i);
+        chunks = chunks + 1usize;
+    }
+    p.starts[chunks] = count;
+    if parallel {
+        expect(
+            runBatch(read jobs, chunks, &p as *u8, surfaceProject) == TASK_OK,
+            "Complete the mesh projection tasks"
+        );
+    } else {
+        i = 0usize;
+        while i < chunks {
+            surfaceProject(&p as *u8, i);
+            i = i + 1usize;
+        }
+    }
+    var extent: AirBounds = airEmptyExtent();
+    i = 0usize;
+    while i < count {
+        airExpand(mut extent, p.ranges[i].bounds);
+        i = i + 1usize;
+    }
+    var g: AirGrid = airGrid(
+        extent,
+        view.pitch,
+        airMode(side, airBudget, false, parallel)
+    );
+    var set: FaceSet = make FaceSet {
+        faces: p.faces,
+        ranges: p.ranges,
+        count: p.count
+    };
+    return faceRaster(read jobs, mut store, g, parallel, read set);
+}

@@ -1,5 +1,5 @@
 record AirStart {
-    bottom: f64;
+    bottom: f32;
     part: usize;
 }
 record AirBin {
@@ -11,12 +11,12 @@ record AirBin {
     count: usize;
 }
 record AirPixel {
-    depth: f64;
-    id: usize;
+    depth: f32;
+    id: u32;
 }
 record AirCell {
     part: usize;
-    load: AirLoad;
+    load: PressureLoad;
 }
 record AirScratch {
     shapes: Table!(AirCylinder);
@@ -25,9 +25,9 @@ record AirScratch {
     cells: Table!(AirCell);
     chords: Table!(AirChord);
     pixels: Table!(AirPixel);
-    edges: Table!(f64);
-    loads: Table!(AirLoad);
-    sums: Table!(AirLoad);
+    edges: Table!(f32);
+    loads: Table!(PressureLoad);
+    sums: Table!(PressureLoad);
 }
 fn airScratch(n: usize) -> AirScratch {
     return make AirScratch {
@@ -37,16 +37,16 @@ fn airScratch(n: usize) -> AirScratch {
         cells: emptyTable!(AirCell)(),
         chords: emptyTable!(AirChord)(),
         pixels: emptyTable!(AirPixel)(),
-        edges: emptyTable!(f64)(),
-        loads: sizedTable!(AirLoad)(n),
-        sums: emptyTable!(AirLoad)()
+        edges: emptyTable!(f32)(),
+        loads: sizedTable!(PressureLoad)(n),
+        sums: emptyTable!(PressureLoad)()
     };
 }
 record AirGrid {
     extent: AirBounds;
-    pitch: Rotation;
-    du: f64;
-    dz: f64;
+    pitch: AirTurn;
+    du: f32;
+    dz: f32;
     width: usize;
     rows: usize;
     across: usize;
@@ -61,29 +61,29 @@ record AirWork {
     starts: *AirStart;
     cells: *AirCell;
     chords: *AirChord;
-    edges: *f64;
+    edges: *f32;
     edgeCount: usize;
     pixels: *AirPixel;
     spans: bool;
     parallel: bool;
     parts: usize;
     entries: usize;
-    loads: *AirLoad;
+    loads: *PressureLoad;
 }
 opaque;
 fn airEmptyExtent() -> AirBounds {
     return make AirBounds {
-        lo: 1e90f64,
-        hi: -1e90f64,
-        bottom: 1e90f64,
-        top: -1e90f64
+        lo: 1e30f32,
+        hi: -1e30f32,
+        bottom: 1e30f32,
+        top: -1e30f32
     };
 }
 fn airExpand(extent: mut AirBounds, b: AirBounds) -> unit {
-    extent.lo = lesser64(extent.lo, b.lo);
-    extent.hi = greater64(extent.hi, b.hi);
-    extent.bottom = lesser64(extent.bottom, b.bottom);
-    extent.top = greater64(extent.top, b.top);
+    extent.lo = min(extent.lo, b.lo);
+    extent.hi = max(extent.hi, b.hi);
+    extent.bottom = min(extent.bottom, b.bottom);
+    extent.top = max(extent.top, b.top);
 }
 fn airPart(parts: *Part, i: usize, origin: Vec, view: AirView) -> AirCylinder {
     var p: read Part = read parts[i];
@@ -106,33 +106,36 @@ fn projectAir(w: read World, view: AirView, store: mut AirScratch) -> AirBounds 
     }
     return extent;
 }
-fn airCeil(x: f64) -> usize {
+fn airCeil(x: f32) -> usize {
     var i: usize = x as usize;
-    if i as f64 < x {
+    if i as f32 < x {
         return i + 1usize;
     }
     return i;
 }
-fn airGrid(extent: AirBounds, pitch: Rotation, mode: AirMode) -> AirGrid {
-    var u: f64 = extent.hi - extent.lo;
-    var z: f64 = extent.top - extent.bottom;
+fn airGrid(extent: AirBounds, pitch: AirTurn, mode: AirMode) -> AirGrid {
+    var u: f32 = extent.hi - extent.lo;
+    var z: f32 = extent.top - extent.bottom;
     var n: usize = mode.samples;
     var width: usize = n;
     var rows: usize = n;
+    if mode.layout == airReference {
+        return airRowTiles(extent, pitch, width, rows, width * 16usize);
+    }
     if mode.layout == airBudget {
-        var aspect: f64 = sqrt64(u / z);
-        width = airCeil(n as f64 * aspect);
-        rows = airCeil(n as f64 / aspect);
+        var aspect: f32 = sqrt(u / z);
+        width = airCeil(n as f32 * aspect);
+        rows = airCeil(n as f32 / aspect);
     } else if mode.layout == airDense || mode.layout == airSquares || mode.layout == airBands {
         if u > z {
-            width = airCeil(u * n as f64 / z);
+            width = airCeil(u * n as f32 / z);
         } else {
-            rows = airCeil(z * n as f64 / u);
+            rows = airCeil(z * n as f32 / u);
         }
     }
     return airTiles(extent, pitch, mode, width, rows);
 }
-fn airTiles(extent: AirBounds, pitch: Rotation, mode: AirMode, width: usize, rows: usize) -> AirGrid {
+fn airTiles(extent: AirBounds, pitch: AirTurn, mode: AirMode, width: usize, rows: usize) -> AirGrid {
     var n: usize = mode.samples;
     var dx: usize = width;
     var dy: usize = rows;
@@ -148,7 +151,7 @@ fn airTiles(extent: AirBounds, pitch: Rotation, mode: AirMode, width: usize, row
 }
 fn airRowTiles(
     extent: AirBounds,
-    pitch: Rotation,
+    pitch: AirTurn,
     width: usize,
     rows: usize,
     budget: usize
@@ -159,7 +162,7 @@ fn airRowTiles(
 }
 fn airPartition(
     extent: AirBounds,
-    pitch: Rotation,
+    pitch: AirTurn,
     width: usize,
     rows: usize,
     dx: usize,
@@ -169,8 +172,8 @@ fn airPartition(
     return make AirGrid {
         extent: extent,
         pitch: pitch,
-        du: (extent.hi - extent.lo) / width as f64,
-        dz: (extent.top - extent.bottom) / rows as f64,
+        du: (extent.hi - extent.lo) / width as f32,
+        dz: (extent.top - extent.bottom) / rows as f32,
         width: width,
         rows: rows,
         dx: dx,
@@ -195,14 +198,14 @@ fn airWallRange(
     first: *usize,
     last: *usize
 ) -> unit {
-    var dz0: f64 = g.extent.bottom + airFirstRow(read g, y) as f64 * g.dz - p.center.z;
-    var dz1: f64 = g.extent.bottom + airFirstRow(read g, y + 1usize) as f64 * g.dz - p.center.z;
-    var far: f64 = greater64(absolute(dz0), absolute(dz1));
-    var near: f64 = greater64(0f64, greater64(dz0, -dz1));
-    var lo: f64 = sqrt64(greater64(0f64, sq(p.radius) - sq(far)));
-    var hi: f64 = sqrt64(greater64(0f64, sq(p.radius) - sq(near)));
-    var a: f64 = (p.center.x + lo) * g.pitch.c - (p.center.y + p.half) * g.pitch.s;
-    var b: f64 = (p.center.x + hi) * g.pitch.c - (p.center.y - p.half) * g.pitch.s;
+    var dz0: f32 = g.extent.bottom + airFirstRow(read g, y) as f32 * g.dz - p.center.z;
+    var dz1: f32 = g.extent.bottom + airFirstRow(read g, y + 1usize) as f32 * g.dz - p.center.z;
+    var far: f32 = max(ab(dz0), ab(dz1));
+    var near: f32 = max(0f32, max(dz0, -dz1));
+    var lo: f32 = sqrt(max(0f32, airSq(p.radius) - airSq(far)));
+    var hi: f32 = sqrt(max(0f32, airSq(p.radius) - airSq(near)));
+    var a: f32 = (p.center.x + lo) * g.pitch.c - (p.center.y + p.half) * g.pitch.s;
+    var b: f32 = (p.center.x + hi) * g.pitch.c - (p.center.y - p.half) * g.pitch.s;
     *first = ((a - g.extent.lo) / g.du) as usize / g.dx;
     *last = airMin(g.across, ((b - g.extent.lo) / g.du) as usize / g.dx + 1usize);
 }
@@ -274,7 +277,7 @@ fn airBinShapes(store: mut AirScratch, raster: read AirGrid, n: usize) -> usize 
     airAssign(read raster, store.shapes.base, n, bins, store.cells.base);
     return total;
 }
-fn airSamples(work: read AirWork, bin: AirBin, z: f64) -> usize {
+fn airSamples(work: read AirWork, bin: AirBin, z: f32) -> usize {
     var i: usize = bin.base;
     var end: usize = i;
     while i < bin.base + bin.count {
@@ -287,18 +290,18 @@ fn airSamples(work: read AirWork, bin: AirBin, z: f64) -> usize {
     }
     return end;
 }
-fn airColumn(raster: read AirGrid, u: f64) -> usize {
+fn airColumn(raster: read AirGrid, u: f32) -> usize {
     if u <= raster.extent.lo {
         return 0usize;
     }
-    return ((u - raster.extent.lo) / raster.du + 0.5f64) as usize;
+    return ((u - raster.extent.lo) / raster.du + 0.5f32) as usize;
 }
 fn airClearRow(bin: AirBin, pixels: *AirPixel) -> unit {
     var i: usize = bin.first;
     while i < bin.last {
         pixels[i - bin.first] = make AirPixel {
-            id: ~0usize,
-            depth: -1e90f64
+            id: ~0u32,
+            depth: -1e30f32
         };
         i = i + 1usize;
     }
@@ -313,18 +316,18 @@ fn airPlot(
     until: usize
 ) -> unit {
     while k < until {
-        var u: f64 = g.extent.lo + (k as f64 + 0.5f64) * g.du;
-        var d: f64 = airDepth(read c, g.pitch, u);
+        var u: f32 = g.extent.lo + (k as f32 + 0.5f32) * g.du;
+        var d: f32 = airDepth(read c, g.pitch, u);
         if d > pixels[k - bin.first].depth {
             pixels[k - bin.first] = make AirPixel {
                 depth: d,
-                id: i
+                id: i as u32
             };
         }
         k = k + 1usize;
     }
 }
-fn airPixels(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit {
+fn airPixels(work: read AirWork, bin: AirBin, z: f32, pixels: *AirPixel) -> unit {
     var end: usize = airSamples(read work, bin, z);
     var g: AirGrid = work.raster;
     airClearRow(bin, pixels);
@@ -343,19 +346,19 @@ fn airPixels(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit
     }
     airPixelLoads(read work, bin, z, pixels);
 }
-fn airPixelLoads(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit {
+fn airPixelLoads(work: read AirWork, bin: AirBin, z: f32, pixels: *AirPixel) -> unit {
     var g: read AirGrid = read work.raster;
     var i: usize = bin.first;
     while i < bin.last {
-        var id: usize = pixels[i - bin.first].id;
+        var id: u32 = pixels[i - bin.first].id;
         var next: usize = i + 1usize;
-        if id != ~0usize {
-            var c: read AirChord = read work.chords[id];
+        if id != ~0u32 {
+            var c: read AirChord = read work.chords[id as usize];
             while next < bin.last && pixels[next - bin.first].id == id {
                 next = next + 1usize;
             }
             var split: usize = airColumn(read g, c.shoulder);
-            if split > i && g.extent.lo + (split as f64 - 0.5f64) * g.du >= c.shoulder {
+            if split > i && g.extent.lo + (split as f32 - 0.5f32) * g.du >= c.shoulder {
                 split = split - 1usize;
             }
             if split > i && split < next {
@@ -365,9 +368,9 @@ fn airPixelLoads(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> 
                 mut work.cells[c.slot].load,
                 read c,
                 g.pitch,
-                g.extent.lo + (i + next) as f64 * 0.5f64 * g.du,
+                g.extent.lo + (i + next) as f32 * 0.5f32 * g.du,
                 z,
-                (next - i) as f64 * g.du * g.dz
+                (next - i) as f32 * g.du * g.dz
             );
         }
         i = next;
@@ -388,11 +391,11 @@ fn airByStart(a: *u8, b: *u8) -> i32 {
     var right: *AirChord = b as *AirChord;
     return airCompare(&left -> start as *u8, &right -> start as *u8);
 }
-fn airIntervals(work: read AirWork, bin: AirBin, z: f64, dz: f64) -> unit {
+fn airIntervals(work: read AirWork, bin: AirBin, z: f32, dz: f32) -> unit {
     var end: usize = airSamples(read work, bin, z);
     var g: AirGrid = work.raster;
-    var u: f64 = g.extent.lo + bin.first as f64 * g.du;
-    var limit: f64 = g.extent.lo + bin.last as f64 * g.du;
+    var u: f32 = g.extent.lo + bin.first as f32 * g.du;
+    var limit: f32 = g.extent.lo + bin.last as f32 * g.du;
     var first: usize = bin.base;
     var next: usize = first;
     airOrder(&work.chords[first], end - first);
@@ -400,11 +403,11 @@ fn airIntervals(work: read AirWork, bin: AirBin, z: f64, dz: f64) -> unit {
         while next < end && work.chords[next].start <= u {
             next = next + 1usize;
         }
-        var right: f64 = limit;
+        var right: f32 = limit;
         if next < end {
-            right = lesser64(right, work.chords[next].start);
+            right = min(right, work.chords[next].start);
         }
-        var nearest: f64 = -1e90f64;
+        var nearest: f32 = -1e30f32;
         var id: usize = end;
         var i: usize = first;
         while i < next {
@@ -414,9 +417,9 @@ fn airIntervals(work: read AirWork, bin: AirBin, z: f64, dz: f64) -> unit {
                 work.chords[i] = work.chords[first];
                 first = first + 1usize;
             } else {
-                right = lesser64(right, c.end);
+                right = min(right, c.end);
                 if c.shoulder > u {
-                    right = lesser64(right, c.shoulder);
+                    right = min(right, c.shoulder);
                 }
             }
             i = i + 1usize;
@@ -424,7 +427,7 @@ fn airIntervals(work: read AirWork, bin: AirBin, z: f64, dz: f64) -> unit {
         i = first;
         while i < next {
             var c: read AirChord = read work.chords[i];
-            var depth: f64 = airDepth(read c, g.pitch, (u + right) * 0.5f64);
+            var depth: f32 = airDepth(read c, g.pitch, (u + right) * 0.5f32);
             if depth > nearest {
                 nearest = depth;
                 id = i;
@@ -437,7 +440,7 @@ fn airIntervals(work: read AirWork, bin: AirBin, z: f64, dz: f64) -> unit {
                 mut work.cells[c.slot].load,
                 read c,
                 g.pitch,
-                (u + right) * 0.5f64,
+                (u + right) * 0.5f32,
                 z,
                 dz * (right - u)
             );
@@ -446,8 +449,8 @@ fn airIntervals(work: read AirWork, bin: AirBin, z: f64, dz: f64) -> unit {
     }
 }
 fn airCompare(a: *u8, b: *u8) -> i32 {
-    var left: *f64 = a as *f64;
-    var right: *f64 = b as *f64;
+    var left: *f32 = a as *f32;
+    var right: *f32 = b as *f32;
     if *left < *right {
         return -1i32;
     }
@@ -456,21 +459,21 @@ fn airCompare(a: *u8, b: *u8) -> i32 {
     }
     return 0i32;
 }
-fn airPair(work: read AirWork, b: AirBin, z: f64, next: f64) -> unit {
-    var mid: f64 = (z + next) * 0.5f64;
-    var half: f64 = (next - z) * 0.5f64;
-    var offset: f64 = half * 0.5773502691896258f64;
+fn airPair(work: read AirWork, b: AirBin, z: f32, next: f32) -> unit {
+    var mid: f32 = (z + next) * 0.5f32;
+    var half: f32 = (next - z) * 0.5f32;
+    var offset: f32 = half * 0.5773502691896258f32;
     airIntervals(read work, b, mid - offset, half);
     airIntervals(read work, b, mid + offset, half);
 }
 fn airStrip(work: read AirWork, b: AirBin) -> unit {
     var g: AirGrid = work.raster;
-    var edge: *f64 = work.edges;
+    var edge: *f32 = work.edges;
     var i: usize = 0usize;
-    var z: f64 = g.extent.bottom + b.low as f64 * g.dz;
+    var z: f32 = g.extent.bottom + b.low as f32 * g.dz;
     var row: usize = b.low;
     while row < b.high {
-        var next: f64 = g.extent.bottom + (row + 1usize) as f64 * g.dz;
+        var next: f32 = g.extent.bottom + (row + 1usize) as f32 * g.dz;
         while i < work.edgeCount && edge[i] <= z {
             i = i + 1usize;
         }
@@ -494,7 +497,7 @@ fn airTile(work: read AirWork, i: usize, pixels: usize) -> unit {
     }
     var j: usize = b.low;
     while j < b.high {
-        var z: f64 = work.raster.extent.bottom + (j as f64 + 0.5f64) * work.raster.dz;
+        var z: f32 = work.raster.extent.bottom + (j as f32 + 0.5f32) * work.raster.dz;
         airPixels(read work, b, z, &work.pixels[pixels * work.raster.dx]);
         j = j + 1usize;
     }
@@ -532,6 +535,7 @@ fn airWorkspace(store: mut AirScratch, raster: AirGrid, n: usize, mode: AirMode)
             ensureTable!(AirPixel)(mut store.pixels, raster.dx * lanes);
         }
     }
+    expect(size <= (~0u32) as usize, "Fit chord indices in the depth buffer");
     ensureTable!(AirChord)(mut store.chords, size);
     return make AirWork {
         raster: raster,
@@ -553,11 +557,11 @@ fn airWorkspace(store: mut AirScratch, raster: AirGrid, n: usize, mode: AirMode)
 fn airReduce(batch: read AirWork) -> unit {
     airAccumulate(read batch, batch.loads, 0usize, batch.entries);
 }
-fn airAccumulate(batch: read AirWork, out: *AirLoad, i: usize, end: usize) -> unit {
-    clear(out as *u8, batch.parts * sizeof(AirLoad));
+fn airAccumulate(batch: read AirWork, out: *PressureLoad, i: usize, end: usize) -> unit {
+    clear(out as *u8, batch.parts * sizeof(PressureLoad));
     while i < end {
         var cell: read AirCell = read batch.cells[i];
-        airInclude(mut out[cell.part], read cell.load);
+        pressureInclude(mut out[cell.part], read cell.load);
         i = i + 1usize;
     }
 }
@@ -573,7 +577,9 @@ fn airRun(
         airGroup(read jobs, &batch, 1usize, mode.parallel);
         return airStripes;
     }
-    if !mode.spans && (mode.layout == airBudget || mode.layout == airFittedRows) {
+    if mode.layout == airReference || (
+        !mode.spans && (mode.layout == airBudget || mode.layout == airFittedRows)
+    ) {
         airTreePass(read jobs, mut batch, mut store, airFan);
     } else {
         airDispatch(read jobs, mut batch);
@@ -604,8 +610,8 @@ fn airPrint(e: Label) -> unit {
     puts(e.text);
 }
 fn airEdges(store: mut AirScratch, n: usize) -> usize {
-    ensureTable!(f64)(mut store.edges, 2usize * n);
-    var edge: *f64 = store.edges.base;
+    ensureTable!(f32)(mut store.edges, 2usize * n);
+    var edge: *f32 = store.edges.base;
     var i: usize = 0usize;
     while i < n {
         edge[2usize * i] = store.shapes.base[i].bounds.bottom;
@@ -614,8 +620,8 @@ fn airEdges(store: mut AirScratch, n: usize) -> usize {
     }
     return airUnique(edge, 2usize * n);
 }
-fn airUnique(edge: *f64, count: usize) -> usize {
-    sortRows(edge as *u8, count, sizeof(f64), airCompare);
+fn airUnique(edge: *f32, count: usize) -> usize {
+    sortRows(edge as *u8, count, sizeof(f32), airCompare);
     var used: usize = 1usize;
     var i: usize = 1usize;
     while i < count {
@@ -627,8 +633,8 @@ fn airUnique(edge: *f64, count: usize) -> usize {
     }
     return used;
 }
-fn airTiming(times: mut Table!(f64)) -> unit {
-    sortRows(times.base as *u8, times.capacity, sizeof(f64), airCompare);
+fn airTiming(times: mut Table!(f32)) -> unit {
+    sortRows(times.base as *u8, times.capacity, sizeof(f32), airCompare);
     report("p50 us", times.base[times.capacity / 2usize] as f32, 0i32);
     report("p95 us", times.base[times.capacity * 95usize / 100usize] as f32, 0i32);
 }
@@ -649,13 +655,13 @@ fn airFleetTrial(
     var c: AirScratch = airScratch(third.n as usize);
     var d: AirScratch = airScratch(fourth.n as usize);
     var views: [AirView; 4] = {
-        airView(1f64, 0f64),
-        airView(70f64, 15f64),
-        airView(68f64, 18f64),
-        airView(0f64, 90f64)
+        airView(1f32, 0f32),
+        airView(70f32, 15f32),
+        airView(68f32, 18f32),
+        airView(0f32, 90f32)
     };
     var mode: AirMode = airPolicy(true);
-    var times: Table!(f64) = sizedTable!(f64)(101usize);
+    var times: Table!(f32) = sizedTable!(f32)(101usize);
     var i: usize = 0usize;
     while i <= times.capacity {
         var before: u64 = clockUs();
@@ -675,7 +681,7 @@ fn airFleetTrial(
             }
         }
         if i > 0usize {
-            times.base[i - 1usize] = (clockUs() - before) as f64;
+            times.base[i - 1usize] = (clockUs() - before) as f32;
         }
         i = i + 1usize;
     }
@@ -688,7 +694,7 @@ fn airFleetTrial(
 fn airMatch(jobs: read Executor, w: read World, store: read AirScratch, view: AirView) -> unit {
     var expected: AirScratch = airScratch(w.n as usize);
     airRun(read jobs, read w, mut expected, view, airPolicy(false));
-    airClose(read expected, read store, 0f64);
+    airExact(read expected, read store);
 }
 fn airEntryCount(batch: read AirWork) -> usize {
     return batch.entries;

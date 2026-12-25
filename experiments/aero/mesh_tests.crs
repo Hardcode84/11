@@ -1,0 +1,155 @@
+fn faceTrial(jobs: read Executor, w: read World, s: mut SurfaceStore, view: AirView) -> unit {
+    var n: usize = w.n as usize;
+    var serial: AirScratch = airScratch(n);
+    var result: AirScratch = airScratch(n);
+    var info: SectionStats = surfaceRun(
+        read jobs,
+        read w,
+        mut s,
+        mut serial,
+        view,
+        512usize,
+        false
+    );
+    var exposed: usize = 0usize;
+    var part: usize = 0usize;
+    while part < n {
+        if tableValue!(PressureLoad)(read serial.loads, part).area > 0f32 {
+            exposed = exposed + 1usize;
+        }
+        part = part + 1usize;
+    }
+    report("Exposed parts", exposed as f32, 0i32);
+    report("Parts", n as f32, 0i32);
+    report("Triangles", info.groups as f32, 0i32);
+    report("Tiles", info.tiles as f32, 0i32);
+    var reps: usize = 51usize;
+    var times: Table!(f32) = sizedTable!(f32)(reps);
+    var prep: Table!(f32) = sizedTable!(f32)(reps);
+    var i: usize = 0usize;
+    while i <= reps {
+        var before: u64 = clockUs();
+        var pass: SectionStats = surfaceRun(
+            read jobs,
+            read w,
+            mut s,
+            mut result,
+            view,
+            512usize,
+            true
+        );
+        var end: u64 = clockUs();
+        if i > 0usize {
+            putValue!(f32)(mut prep, i - 1usize, (pass.ready - before) as f32);
+            putValue!(f32)(mut times, i - 1usize, (end - before) as f32);
+        }
+        airExact(read serial, read result);
+        i = i + 1usize;
+    }
+    airPrint(caption("Mesh preparation"));
+    airTiming(mut prep);
+    airPrint(caption("Mesh complete"));
+    airTiming(mut times);
+}
+fn faceSweep(jobs: read Executor, w: mut World, s: mut SurfaceStore) -> unit {
+    var n: usize = w.n as usize;
+    var base: AirScratch = airScratch(n);
+    var result: AirScratch = airScratch(n);
+    var check: AirScratch = airScratch(n);
+    var errMax: AirError = flowErrors();
+    var missed: usize = 0usize;
+    var counts: RasterChanges = rasterCounts();
+    var visible: Table!(bool) = sizedTable!(bool)(n);
+    var i: usize = 0usize;
+    while i <= 36usize {
+        var view: AirView = airView(i as f32 * 5f32, (i % 7usize) as f32 * 27f32);
+        surfaceRun(read jobs, read w, mut s, mut base, view, 2048usize, true);
+        surfaceRun(read jobs, read w, mut s, mut result, view, 512usize, true);
+        surfaceRun(read jobs, read w, mut s, mut check, view, 512usize, false);
+        airExact(read check, read result);
+        airMeasure(mut errMax, read base, read result);
+        missed = missed + pixelMissing(read base, read result);
+        var j: usize = 0usize;
+        while j < n {
+            var load: PressureLoad = tableValue!(PressureLoad)(read result.loads, j);
+            if load.area > 0f32 {
+                putValue!(bool)(mut visible, j, true);
+            }
+            expect(
+                avDot(load.force, av(view.pitch.s, view.pitch.c, 0f32)) <= 0.00001f32,
+                "Keep pressure opposite to the airspeed"
+            );
+            j = j + 1usize;
+        }
+        j = 0usize;
+        while j < 5usize {
+            var airspeed: f32 = 450f32 + j as f32 * 200f32;
+            var a: u32 = pixelFailures(mut w, read base, view, airspeed);
+            var b: u32 = pixelFailures(mut w, read result, view, airspeed);
+            rasterCount(mut counts, a, b);
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        expect(
+            tableValue!(bool)(read visible, i),
+            "Expose each part in at least one view"
+        );
+        i = i + 1usize;
+    }
+    expect(
+        missed == 0usize && errMax.parts < 0.01f64 && errMax.area < 0.01f64,
+        "Resolve all visible parts and keep the aggregate part errors below one percent"
+    );
+    flowReport(errMax);
+    report("Max part area L1 %", (errMax.area * 100f64) as f32, 4i32);
+    report("Missing", missed as f32, 0i32);
+    rasterReport(caption("Mesh pressure over 185 states"), counts);
+}
+fn faceTravel(jobs: read Executor, name: ScriptName) -> unit {
+    var game: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.parachute"), 1i32, 1i32, 6i32, 2i32);
+    flowMount(mut game, name, 2i32, 1i32, 0i32, 0i32);
+    var s: SurfaceStore = surfaceCatalog(read jobs, read game.catalog);
+    var w: mut World = mut game.w;
+    var result: AirScratch = airScratch(w.n as usize);
+    flowState(mut w, vec(0f64, -14f64, 0f64), zero());
+    var view: AirView = airView(90f32, 90f32);
+    surfaceRun(read jobs, read w, mut s, mut result, view, 512usize, true);
+    var small: f32 = tableValue!(PressureLoad)(read result.loads, 5usize).area;
+    atMut!(Part)(mut w.parts, 5usize).gear = gearDown;
+    moveLeg(atMut!(Part)(mut w.parts, 5usize), legTravelTicks);
+    surfaceRun(read jobs, read w, mut s, mut result, view, 512usize, true);
+    var large: f32 = tableValue!(PressureLoad)(read result.loads, 5usize).area;
+    report("Packed gear", small, 5i32);
+    report("Extended gear", large, 5i32);
+    expect(large > small, "Apply deployed gear pressure to its parent part");
+    openChute(atMut!(Part)(mut w.parts, 4usize), mut w.history, 0f64, 4usize);
+    surfaceRun(
+        read jobs,
+        read w,
+        mut s,
+        mut result,
+        airView(0f32, 0f32),
+        512usize,
+        true
+    );
+    expect(
+        tableValue!(PressureLoad)(read result.loads, 4usize).area > 1f32,
+        "Assign the canopy to the parachute"
+    );
+}
+fn facetTests(jobs: read Executor) -> unit {
+    faceCrossing(read jobs);
+    var game: Game = flowMixed(read jobs);
+    var s: SurfaceStore = surfaceCatalog(read jobs, read game.catalog);
+    faceTrial(read jobs, read game.w, mut s, airView(40f32, 135f32));
+    faceSweep(read jobs, mut game.w, mut s);
+    faceTravel(read jobs, scriptName("stock.leg"));
+    faceTravel(read jobs, scriptName("stock.wheel"));
+    var stackGame: Game = benchmarkStack(read jobs, 1000i32, tank);
+    var other: SurfaceStore = surfaceCatalog(read jobs, read stackGame.catalog);
+    faceTrial(read jobs, read stackGame.w, mut other, airView(70f32, 15f32));
+}

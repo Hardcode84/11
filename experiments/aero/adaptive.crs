@@ -1,11 +1,15 @@
 record AdaptiveNode {
+    columns: usize;
+    lines: usize;
+    x: usize;
+    y: usize;
     region: AirBounds;
     start: usize;
     count: usize;
     children: usize;
     depth: usize;
     horizontal: bool;
-    priority: f64;
+    priority: f32;
 }
 record AdaptiveStore {
     nodes: Table!(AdaptiveNode);
@@ -15,8 +19,8 @@ record AdaptiveStore {
     entries: usize;
     leaves: usize;
     deepest: usize;
-    pitch: Rotation;
-    scale: f64;
+    pitch: AirTurn;
+    scale: f32;
     width: usize;
     rows: usize;
     fan: usize;
@@ -31,8 +35,8 @@ fn adaptiveStore() -> AdaptiveStore {
         entries: 0usize,
         leaves: 0usize,
         deepest: 0usize,
-        pitch: rotation(0f64),
-        scale: 0f64,
+        pitch: airTurn(0f32),
+        scale: 0f32,
         width: 0usize,
         rows: 0usize,
         fan: 0usize
@@ -40,18 +44,22 @@ fn adaptiveStore() -> AdaptiveStore {
 }
 fn adaptiveNode(region: AirBounds, depth: usize, start: usize) -> AdaptiveNode {
     return make AdaptiveNode {
+        columns: 1usize,
+        lines: 1usize,
+        x: 0usize,
+        y: 0usize,
         region: region,
         start: start,
         count: 0usize,
         children: 0usize,
         depth: depth,
         horizontal: false,
-        priority: 0f64
+        priority: 0f32
     };
 }
 fn adaptiveBox(region: AirBounds, both: bool, horizontal: bool, index: usize) -> AirBounds {
     if both || horizontal {
-        var mid: f64 = (region.lo + region.hi) * 0.5f64;
+        var mid: f32 = (region.lo + region.hi) * 0.5f32;
         if index % 2usize == 0usize {
             region.hi = mid;
         } else {
@@ -59,7 +67,7 @@ fn adaptiveBox(region: AirBounds, both: bool, horizontal: bool, index: usize) ->
         }
     }
     if both || !horizontal {
-        var mid: f64 = (region.bottom + region.top) * 0.5f64;
+        var mid: f32 = (region.bottom + region.top) * 0.5f32;
         if index == 0usize || (both && index == 1usize) {
             region.top = mid;
         } else {
@@ -69,70 +77,81 @@ fn adaptiveBox(region: AirBounds, both: bool, horizontal: bool, index: usize) ->
     return region;
 }
 record AdaptiveWeight {
-    x: f64;
-    z: f64;
+    x: f32;
+    z: f32;
 }
 fn adaptiveScore(
     p: read AirCylinder,
-    t: Rotation,
+    t: AirTurn,
     region: AirBounds,
-    scale: f64,
+    scale: f32,
     weight: mut AdaptiveWeight
 ) -> bool {
-    var a: f64 = greater64(region.bottom, p.bounds.bottom) - p.center.z;
-    var b: f64 = lesser64(region.top, p.bounds.top) - p.center.z;
+    var a: f32 = max(region.bottom, p.bounds.bottom) - p.center.z;
+    var b: f32 = min(region.top, p.bounds.top) - p.center.z;
     if a >= b || region.hi <= p.bounds.lo || region.lo >= p.bounds.hi {
         return false;
     }
-    var near: f64 = greater64(0f64, greater64(a, -b));
-    var far: f64 = greater64(absolute(a), absolute(b));
-    var narrow: f64 = sqrt64(greater64(0f64, sq(p.radius) - sq(far)));
-    var widest: f64 = sqrt64(greater64(0f64, sq(p.radius) - sq(near)));
-    var edge: f64 = (p.center.x + narrow) * t.c - (p.center.y + p.half) * t.s;
-    var lo: f64 = edge;
-    var factor: f64 = t.s * widest / p.radius;
+    var near: f32 = max(0f32, max(a, -b));
+    var far: f32 = max(ab(a), ab(b));
+    var narrow: f32 = sqrt(max(0f32, airSq(p.radius) - airSq(far)));
+    var widest: f32 = sqrt(max(0f32, airSq(p.radius) - airSq(near)));
+    var edge: f32 = (p.center.x + narrow) * t.c - (p.center.y + p.half) * t.s;
+    var lo: f32 = edge;
+    var factor: f32 = t.s * widest / p.radius;
     if p.cap {
         lo = (p.center.x - widest) * t.c - (p.center.y + p.half) * t.s;
-        factor = greater64(factor, t.c);
+        factor = max(factor, t.c);
     }
-    var hi: f64 = (p.center.x + widest) * t.c - (p.center.y - p.half) * t.s;
-    var span: f64 = lesser64(hi, region.hi) - greater64(lo, region.lo);
-    if span <= 0f64 {
+    var hi: f32 = (p.center.x + widest) * t.c - (p.center.y - p.half) * t.s;
+    var span: f32 = min(hi, region.hi) - max(lo, region.lo);
+    if span <= 0f32 {
         return false;
     }
-    var rimTravel: f64 = (widest - narrow) * t.c;
-    var strength: f64 = factor * (1f64 + mag(p.center) * scale);
+    var rimTravel: f32 = (widest - narrow) * t.c;
+    var strength: f32 = factor * (1f32 + airLength(p.center) * scale);
     if lo + rimTravel >= region.lo || hi - rimTravel <= region.hi || (
         p.cap && edge <= region.hi && edge + rimTravel >= region.lo
     ) {
         weight.x = weight.x + strength * (b - a);
     }
-    weight.z = weight.z + strength * (
-        lesser64(rimTravel, span) + span * (b - a) / p.radius
-    );
+    weight.z = weight.z + strength * (min(rimTravel, span) + span * (b - a) / p.radius);
     return true;
 }
 fn adaptiveRank(plan: read AdaptiveStore, node: mut AdaptiveNode, cost: AdaptiveWeight) -> unit {
     var region: AirBounds = node.region;
-    var x: f64 = cost.x * (region.hi - region.lo) / plan.width as f64;
-    var z: f64 = cost.z * (region.top - region.bottom) / plan.rows as f64;
+    var x: f32 = cost.x * (region.hi - region.lo) / plan.width as f32;
+    var z: f32 = cost.z * (region.top - region.bottom) / plan.rows as f32;
     node.horizontal = x >= z;
-    var benefit: f64 = greater64(x, z);
+    var benefit: f32 = max(x, z);
     if plan.fan == 4usize {
         benefit = x + z;
     }
-    node.priority = benefit / (plan.width + node.count) as f64;
+    node.priority = benefit / (plan.width + node.count) as f32;
 }
 fn adaptiveChild(
     plan: mut AdaptiveStore,
     shapes: *AirCylinder,
     parent: AdaptiveNode,
-    region: AirBounds
+    region: AirBounds,
+    child: usize
 ) -> unit {
     var node: AdaptiveNode = adaptiveNode(region, parent.depth + 1usize, plan.entries);
+    node.columns = parent.columns;
+    node.lines = parent.lines;
+    node.x = parent.x;
+    node.y = parent.y;
+    if plan.fan == 4usize || parent.horizontal {
+        node.columns = node.columns * 2usize;
+        node.x = node.x * 2usize + child % 2usize;
+    }
+    if plan.fan == 4usize || !parent.horizontal {
+        node.lines = node.lines * 2usize;
+        node.y = node.y * 2usize + child / (plan.fan / 2usize);
+    }
     var cost: AdaptiveWeight = make AdaptiveWeight {
-        x: 0f64,
-        z: 0f64
+        x: 0f32,
+        z: 0f32
     };
     var i: usize = parent.start;
     while i < parent.start + parent.count {
@@ -167,7 +186,7 @@ fn adaptiveSplit(plan: mut AdaptiveStore, shapes: *AirCylinder, id: usize) -> un
             parent.horizontal,
             j
         );
-        adaptiveChild(mut plan, shapes, parent, region);
+        adaptiveChild(mut plan, shapes, parent, region, j);
         j = j + 1usize;
     }
     if plan.deepest <= parent.depth {
@@ -176,7 +195,7 @@ fn adaptiveSplit(plan: mut AdaptiveStore, shapes: *AirCylinder, id: usize) -> un
 }
 fn adaptiveBest(plan: read AdaptiveStore) -> usize {
     var best: usize = 0usize;
-    var score: f64 = -1f64;
+    var score: f32 = -1f32;
     var i: usize = 0usize;
     while i < plan.used {
         var node: read AdaptiveNode = read plan.nodes.base[i];
@@ -190,12 +209,12 @@ fn adaptiveBest(plan: read AdaptiveStore) -> usize {
 }
 fn adaptiveSize(plan: mut AdaptiveStore, raster: AirGrid, leaves: usize) -> unit {
     var pixels: usize = raster.width * raster.rows / leaves;
-    var ratio: f64 = raster.width as f64 / raster.rows as f64;
-    if ratio >= 1f64 {
-        plan.rows = greater64(1f64, sqrt64(pixels as f64 / ratio) + 0.5f64) as usize;
+    var ratio: f32 = raster.width as f32 / raster.rows as f32;
+    if ratio >= 1f32 {
+        plan.rows = max(1f32, sqrt(pixels as f32 / ratio) + 0.5f32) as usize;
         plan.width = pixels / plan.rows;
     } else {
-        plan.width = greater64(1f64, sqrt64(pixels as f64 * ratio) + 0.5f64) as usize;
+        plan.width = max(1f32, sqrt(pixels as f32 * ratio) + 0.5f32) as usize;
         plan.rows = pixels / plan.width;
     }
 }
@@ -216,7 +235,7 @@ fn adaptiveBuild(
         i = i + 1usize;
     }
     plan.pitch = raster.pitch;
-    plan.scale = 1f64 / norm(
+    plan.scale = 1f32 / airNorm(
         raster.extent.hi - raster.extent.lo,
         raster.extent.top - raster.extent.bottom
     );
@@ -230,8 +249,8 @@ fn adaptiveBuild(
     adaptiveSize(mut plan, raster, 1usize + splits * (fan - 1usize));
     if fan == 2usize {
         var cost: AdaptiveWeight = make AdaptiveWeight {
-            x: 0f64,
-            z: 0f64
+            x: 0f32,
+            z: 0f32
         };
         i = 0usize;
         while i < n {
@@ -265,26 +284,28 @@ fn adaptiveRaster(batch: read AdaptiveBatch, index: usize) -> unit {
     var plan: read AdaptiveStore = read batch.plan[0usize];
     var node: AdaptiveNode = plan.nodes.base[index];
     var work: AirWork = batch.work;
+    var width: usize = plan.width * node.columns;
+    var rows: usize = plan.rows * node.lines;
     work.raster = airPartition(
-        node.region,
+        plan.nodes.base[0usize].region,
         plan.pitch,
-        plan.width,
-        plan.rows,
-        plan.width,
+        width,
+        rows,
+        width,
         1usize,
-        plan.rows
+        rows
     );
     var bin: AirBin = make AirBin {
-        first: 0usize,
-        last: plan.width,
-        low: 0usize,
-        high: plan.rows,
+        first: node.x * plan.width,
+        last: (node.x + 1usize) * plan.width,
+        low: node.y * plan.rows,
+        high: (node.y + 1usize) * plan.rows,
         base: node.start,
         count: node.count
     };
-    var i: usize = 0usize;
-    while i < plan.rows {
-        var z: f64 = node.region.bottom + (i as f64 + 0.5f64) * work.raster.dz;
+    var i: usize = bin.low;
+    while i < bin.high {
+        var z: f32 = work.raster.extent.bottom + (i as f32 + 0.5f32) * work.raster.dz;
         airPixels(read work, bin, z, &work.pixels[index * plan.width]);
         i = i + 1usize;
     }
@@ -297,7 +318,7 @@ fn adaptiveCompute(batch: read AdaptiveBatch, index: usize) -> unit {
     while i < node.start + node.count {
         cells[i] = make AirCell {
             part: plan.ids.base[i],
-            load: airZero()
+            load: pressureZero()
         };
         i = i + 1usize;
     }
@@ -307,7 +328,7 @@ fn adaptiveCompute(batch: read AdaptiveBatch, index: usize) -> unit {
         var first: usize = plan.nodes.base[node.children].start;
         var last: AdaptiveNode = plan.nodes.base[node.children + plan.fan - 1usize];
         while first < last.start + last.count {
-            airInclude(
+            pressureInclude(
                 mut cells[plan.links.base[first]].load,
                 read cells[first].load
             );
@@ -418,6 +439,7 @@ fn adaptiveRun(
     var raster: AirGrid = airGrid(extent, view.pitch, mode);
     adaptiveBuild(mut plan, raster, store.shapes.base, w.n as usize, fan);
     ensureTable!(AirCell)(mut store.cells, plan.entries);
+    expect(plan.entries <= (~0u32) as usize, "Fit chord indices in the depth buffer");
     ensureTable!(AirChord)(mut store.chords, plan.entries);
     ensureTable!(AirPixel)(mut store.pixels, plan.used * plan.width);
     var batch: AdaptiveBatch = make AdaptiveBatch {
@@ -429,7 +451,7 @@ fn adaptiveRun(
             starts: null(*AirStart),
             cells: store.cells.base,
             chords: store.chords.base,
-            edges: null(*f64),
+            edges: null(*f32),
             edgeCount: 0usize,
             pixels: store.pixels.base,
             spans: false,
@@ -491,5 +513,5 @@ fn adaptiveBoundary(jobs: read Executor, w: read World, view: AirView, fan: usiz
     var work: AirWork = airWorkspace(mut single, raster, w.n as usize, mode);
     airDispatch(read jobs, mut work);
     airReduce(read work);
-    airClose(read single, read tiled, 1e-7f64);
+    airClose(read single, read tiled);
 }
