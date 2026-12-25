@@ -109,3 +109,6 @@ The depth test selected an internal cap at three samples at 1°,
 four at 70°, none at 90° and one at 179°. The largest depth change
 was 15.26 µm. At 179°, one sample changed owner at equal depth.
 Check that each changed sample previously selected a removed cap.
+
+See the [shared projection test](aerodynamic-instances.md) for the
+cost of one projection per group of matching parts.

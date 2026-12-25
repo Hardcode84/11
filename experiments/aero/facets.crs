@@ -40,6 +40,7 @@ record FaceRange {
     end: usize;
 }
 record FaceSet {
+    instances: *InstanceView;
     faces: *AirFace;
     ranges: *FaceRange;
     count: usize;
@@ -91,7 +92,7 @@ fn faceLine(
         k = k + 1usize;
     }
 }
-fn faceRows(work: read AirWork, bin: AirBin, f: read AirFace, id: usize) -> unit {
+fn faceRows(work: read AirWork, bin: AirBin, f: read AirFace, id: usize, run: *FaceRun) -> unit {
     var g: read AirGrid = read work.raster;
     var row: usize = bin.low;
     var last: usize = airMin(
@@ -112,12 +113,24 @@ fn faceRows(work: read AirWork, bin: AirBin, f: read AirFace, id: usize) -> unit
             } else {
                 b = faceEdge(f.mid, f.high, z);
             }
-            faceLine(read g, bin, &work.pixels[row * g.width], id, a, b);
+            if run == null(*FaceRun) {
+                faceLine(read g, bin, &work.pixels[row * g.width], id, a, b);
+            } else {
+                instanceLines(
+                    read g,
+                    bin,
+                    &work.pixels[row * g.width],
+                    read run[0usize],
+                    id,
+                    a,
+                    b
+                );
+            }
         }
         row = row + 1usize;
     }
 }
-fn faceLoad(work: read AirWork, bin: AirBin, faces: *AirFace, row: usize) -> unit {
+fn faceLoad(work: read AirWork, bin: AirBin, s: read FaceSet, row: usize) -> unit {
     var g: read AirGrid = read work.raster;
     var z: f32 = g.extent.bottom + (row as f32 + 0.5f32) * g.dz;
     var pixels: *AirPixel = &work.pixels[row * g.width];
@@ -129,12 +142,12 @@ fn faceLoad(work: read AirWork, bin: AirBin, faces: *AirFace, row: usize) -> uni
             while end < bin.last && pixels[end].id == id {
                 end = end + 1usize;
             }
-            var f: read AirFace = read faces[id as usize];
-            var load: mut PressureLoad = mut work.cells[bin.base + f.part].load;
+            var hit: FaceHit = faceHit(read s, id as usize);
+            var load: mut PressureLoad = mut work.cells[bin.base + hit.part].load;
             var u: f32 = g.extent.lo + (k + end) as f32 * 0.5f32 * g.du;
             var d: f32 = 0.5f32 * (pixels[k].depth + pixels[end - 1usize].depth);
             var area: f32 = (end - k) as f32 * g.du * g.dz;
-            var force: AirVec = avMul(f.push, area);
+            var force: AirVec = avMul(hit.push, area);
             load.area = load.area + area;
             load.force = avAdd(load.force, force);
             load.moment = avAdd(
@@ -178,25 +191,30 @@ fn faceTile(data: *u8, index: usize) -> unit {
     var top: f32 = g.extent.bottom + ((bin.high - 1usize) as f32 + 0.5f32) * g.dz;
     i = 0usize;
     while i < s.count {
+        var until: usize = i + 1usize;
         var b: AirBounds = s.ranges[i].bounds;
         if b.bottom < top && b.top >= bottom && airColumn(read g, b.hi) > bin.first && airColumn(
             read g,
             b.lo
         ) < bin.last {
-            var j: usize = s.ranges[i].first;
-            while j < s.ranges[i].end {
-                var f: read AirFace = read s.faces[j];
-                if f.low.z < top && f.high.z >= bottom {
-                    faceRows(read work, bin, read f, j);
+            if s.instances != null(*InstanceView) {
+                until = instanceRows(read work, bin, read s, i, bottom, top);
+            } else {
+                var j: usize = s.ranges[i].first;
+                while j < s.ranges[i].end {
+                    var f: read AirFace = read s.faces[j];
+                    if f.low.z < top && f.high.z >= bottom {
+                        faceRows(read work, bin, read f, j, null(*FaceRun));
+                    }
+                    j = j + 1usize;
                 }
-                j = j + 1usize;
             }
         }
-        i = i + 1usize;
+        i = until;
     }
     i = bin.low;
     while i < bin.high {
-        faceLoad(read work, bin, s.faces, i);
+        faceLoad(read work, bin, read s, i);
         i = i + 1usize;
     }
 }
@@ -280,6 +298,7 @@ fn faceCrossing(jobs: read Executor) -> unit {
         end: countof(faces)
     };
     var set: FaceSet = make FaceSet {
+        instances: null(*InstanceView),
         ranges: &range,
         count: 1usize,
         faces: &faces[0usize]

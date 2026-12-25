@@ -1,0 +1,255 @@
+record InstanceCheck {
+    base: AirScratch;
+    serial: AirScratch;
+    shared: AirScratch;
+    separate: AirScratch;
+    original: SurfaceStore;
+    model: SurfaceStore;
+    plan: InstancePlan;
+    errors: AirError;
+    counts: RasterChanges;
+    missed: usize;
+    extra: usize;
+    owners: usize;
+    coverage: usize;
+    peak: f32;
+}
+fn instanceCheck(jobs: read Executor, game: read Game) -> InstanceCheck {
+    var n: usize = game.w.n as usize;
+    return make InstanceCheck {
+        base: airScratch(n),
+        serial: airScratch(n),
+        shared: airScratch(n),
+        separate: airScratch(n),
+        original: surfaceCatalog(read jobs, read game.catalog, 0usize, true),
+        model: surfaceCatalog(read jobs, read game.catalog, 0usize, true),
+        plan: instancePlan(),
+        errors: flowErrors(),
+        counts: rasterCounts(),
+        missed: 0usize,
+        extra: 0usize,
+        owners: 0usize,
+        coverage: 0usize,
+        peak: 0f32
+    };
+}
+fn instancePixels(c: mut InstanceCheck, n: usize) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        var a: AirPixel = tableValue!(AirPixel)(read c.base.pixels, i);
+        var b: AirPixel = tableValue!(AirPixel)(read c.shared.pixels, i);
+        var solo: AirPixel = tableValue!(AirPixel)(read c.separate.pixels, i);
+        var serial: AirPixel = tableValue!(AirPixel)(read c.serial.pixels, i);
+        expect(
+            b.id == solo.id && b.depth == solo.depth && b.id == serial.id && b.depth == serial.depth,
+            "Keep depth and triangle order when sharing projected shapes"
+        );
+        if a.id != b.id {
+            if a.id == ~0u32 || b.id == ~0u32 {
+                c.coverage = c.coverage + 1usize;
+            } else if tableValue!(AirFace)(read c.original.faces, a.id as usize).part != tableValue!(
+                AirFace
+            )(read c.original.faces, b.id as usize).part {
+                c.owners = c.owners + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+}
+fn instanceCompare(jobs: read Executor, w: mut World, c: mut InstanceCheck, view: AirView) -> unit {
+    var base: SectionStats = surfaceRun(
+        read jobs,
+        read w,
+        mut c.original,
+        mut c.base,
+        view,
+        512usize,
+        true
+    );
+    var alone: SectionStats = instanceRun(
+        read jobs,
+        read w,
+        mut c.model,
+        mut c.plan,
+        mut c.separate,
+        view,
+        512usize,
+        false,
+        false
+    );
+    var serial: SectionStats = instanceRun(
+        read jobs,
+        read w,
+        mut c.model,
+        mut c.plan,
+        mut c.serial,
+        view,
+        512usize,
+        false,
+        true
+    );
+    var shared: SectionStats = instanceRun(
+        read jobs,
+        read w,
+        mut c.model,
+        mut c.plan,
+        mut c.shared,
+        view,
+        512usize,
+        true,
+        true
+    );
+    expect(
+        base.pixels == shared.pixels && base.groups == shared.groups && alone.pixels == shared.pixels && serial.pixels == shared.pixels,
+        "Use matching images for the projection checks"
+    );
+    var i: usize = 0usize;
+    while i < shared.groups {
+        expect(
+            instancePart(read c.plan, read c.model, i) == tableValue!(AirFace)(
+                read c.original.faces,
+                i
+            ).part,
+            "Map each logical face to its original part"
+        );
+        i = i + 1usize;
+    }
+    instancePixels(mut c, base.pixels);
+    airExact(read c.separate, read c.shared);
+    airExact(read c.serial, read c.shared);
+    airMeasure(mut c.errors, read c.base, read c.shared);
+    c.missed = c.missed + pixelMissing(read c.base, read c.shared);
+    c.extra = c.extra + pixelMissing(read c.shared, read c.base);
+    var first: f32 = pixelLimit(mut w, read c.base, view);
+    var limit: f32 = pixelLimit(mut w, read c.shared, view);
+    c.peak = max(c.peak, ab(limit / first - 1f32));
+}
+fn instanceReport(c: read InstanceCheck) -> unit {
+    if c.plan.count > 0usize {
+        report("Projected models", c.plan.count as f32, 0i32);
+    } else {
+        airPrint(caption("No repeated models"));
+    }
+    flowReport(c.errors);
+    report("Area %", c.errors.area as f32 * 100f32, 5i32);
+    report("Peak limit %", c.peak * 100f32, 5i32);
+    report("Coverage changes", c.coverage as f32, 0i32);
+    report("Owner changes", c.owners as f32, 0i32);
+    report("Missing", c.missed as f32, 0i32);
+    report("Extra", c.extra as f32, 0i32);
+    expect(
+        c.missed == 0usize && c.extra == 0usize,
+        "Keep the same exposed parts with shared geometry"
+    );
+    expect(
+        c.errors.parts as f32 < 0.01f32 && c.errors.area as f32 < 0.01f32 && c.peak < 0.01f32,
+        "Keep part load, area and pressure errors below one percent"
+    );
+    expect(c.counts.mounts == 0usize, "Keep the same failed mounts with shared geometry");
+}
+fn instanceSweep(jobs: read Executor, game: mut Game, repeats: bool) -> unit {
+    var c: InstanceCheck = instanceCheck(read jobs, read game);
+    var i: usize = 0usize;
+    while i <= 36usize {
+        var view: AirView = airView(i as f32 * 5f32, (i % 7usize) as f32 * 27f32);
+        instanceCompare(read jobs, mut game.w, mut c, view);
+        if !repeats {
+            airExact(read c.base, read c.shared);
+        }
+        var j: usize = 0usize;
+        while j < 5usize {
+            var airspeed: f32 = 450f32 + j as f32 * 200f32;
+            var old: u32 = pixelFailures(mut game.w, read c.base, view, airspeed);
+            var proposed: u32 = pixelFailures(mut game.w, read c.shared, view, airspeed);
+            rasterCount(mut c.counts, old, proposed);
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    if repeats {
+        expect(c.plan.count > 0usize, "Reuse the side tank projections in the mount sweep");
+    } else {
+        expect(c.plan.count == 0usize, "Use direct projection when all placements differ");
+    }
+    instanceReport(read c);
+    rasterReport(caption("Instanced pressure over 185 states"), c.counts);
+}
+fn instanceModel(c: read InstanceCheck, part: usize) -> usize {
+    var i: usize = tableValue!(usize)(read c.model.owners, part);
+    return tableValue!(InstanceCopy)(read c.plan.copies, i).model;
+}
+fn instanceChanges(jobs: read Executor) -> unit {
+    var game: Game = airWide(read jobs, 34i32);
+    var c: InstanceCheck = instanceCheck(read jobs, read game);
+    var view: AirView = airView(67f32, 41f32);
+    instanceCompare(read jobs, mut game.w, mut c, view);
+    expect(
+        instanceModel(read c, 3usize) == instanceModel(read c, 4usize),
+        "Share transverse tanks on different image rows"
+    );
+    var saved: Part = tableValue!(Part)(read game.w.parts, 4usize);
+    atMut!(Part)(mut game.w.parts, 4usize).flex.turn = bodyVector(av(0f32, 0f32, 0.12f32));
+    instanceCompare(read jobs, mut game.w, mut c, view);
+    expect(
+        instanceModel(read c, 3usize) != instanceModel(read c, 4usize) && instanceModel(
+            read c,
+            3usize
+        ) == instanceModel(read c, 5usize),
+        "Isolate a rotated tank between matching neighbors"
+    );
+    atMut!(Part)(mut game.w.parts, 4usize).flex = saved.flex;
+    atMut!(Part)(mut game.w.parts, 4usize).meshScale = 0.75f32;
+    instanceCompare(read jobs, mut game.w, mut c, view);
+    expect(
+        instanceModel(read c, 3usize) != instanceModel(read c, 4usize),
+        "Keep radial scales separate"
+    );
+    atMut!(Part)(mut game.w.parts, 4usize).meshScale = saved.meshScale;
+    instanceCompare(read jobs, mut game.w, mut c, view);
+    expect(
+        instanceModel(read c, 3usize) == instanceModel(read c, 4usize),
+        "Share the restored transform again"
+    );
+    instanceReport(read c);
+}
+fn instanceTiming(jobs: read Executor, game: read Game, pitch: f32, roll: f32) -> unit {
+    var direct: SurfaceStore = surfaceCatalog(read jobs, read game.catalog, 0usize, true);
+    var reused: SurfaceStore = surfaceCatalog(read jobs, read game.catalog, 0usize, true);
+    var view: AirView = airView(pitch, roll);
+    report("Pitch", pitch, 0i32);
+    airPrint(caption("Direct projection"));
+    faceTrial(read jobs, read game.w, mut direct, view, false);
+    airPrint(caption("Shared projection"));
+    faceTrial(read jobs, read game.w, mut reused, view, true);
+}
+fn instanceTests(jobs: read Executor) -> unit {
+    airPrint(caption("Shared mesh checks"));
+    instanceChanges(read jobs);
+    var mixed: Game = flowMixed(read jobs);
+    instanceSweep(read jobs, mut mixed, false);
+    var sideTanks: Game = airWide(read jobs, 12i32);
+    flowMount(mut sideTanks, scriptName("stock.fin"), 1i32, 2i32, 3i32, 0i32);
+    instanceSweep(read jobs, mut sideTanks, true);
+    var tall: Game = benchmarkStack(read jobs, 1000i32, tank);
+    var c: InstanceCheck = instanceCheck(read jobs, read tall);
+    var pitches: [f32; 4] = {
+        70f32,
+        1f32,
+        90f32,
+        179f32
+    };
+    var i: usize = 0usize;
+    while i < countof(pitches) {
+        instanceCompare(read jobs, mut tall.w, mut c, airView(pitches[i], 15f32));
+        i = i + 1usize;
+    }
+
+    instanceReport(read c);
+    expect(
+        c.plan.count > 0usize && c.plan.count < 100usize,
+        "Reuse the repeated spacer geometry"
+    );
+    instanceTiming(read jobs, read mixed, 40f32, 135f32);
+    instanceTiming(read jobs, read tall, 70f32, 15f32);
+    instanceTiming(read jobs, read tall, 1f32, 15f32);
+}
