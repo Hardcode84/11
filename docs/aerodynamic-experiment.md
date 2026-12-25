@@ -12,7 +12,8 @@ See [wall friction](#separate-exposure-for-wall-friction) for flush joints,
 [free flight](#free-flight) for damping and time step error, and
 [abrupt changes](#abrupt-changes-in-flight) for staging, fin reversal
 and parachute deployment. See [repeated fin commands](#repeated-fin-commands)
-for steering and rapid rotation.
+for steering and rapid rotation. See [wall samples during steering](#wall-samples-during-steering)
+for the current sampling rule and the checks at fixed vehicle states.
 
 ## Test conditions
 
@@ -426,10 +427,11 @@ wake length and pressure coefficients fixed for the comparison.
    load and the visibility calculation at each sample.
 3. For other patches, check the wake factor just inside the corners.
    If the range is less than 0.15, check the four Gauss points. Also
-   check the middle of the original wall patch and two points halfway
-   to its angular limits. These points can detect a narrow shadow
-   between the Gauss points. If the range stays below 0.15, keep the
-   four Gauss loads.
+   check the center of the original wall patch and the four points
+   between adjacent Gauss points. The [original steering tests](#repeated-fin-commands)
+   used only the center and two points halfway to the angular limits.
+   These points can detect a narrow shadow between the Gauss points.
+   If the range stays below 0.15, keep the four Gauss loads.
 4. Calculate the change in wake factor along each of two opposite
    edges, in the same direction. If the product exceeds 0.15², use
    two parallel integration lines in that direction. On each line,
@@ -1156,6 +1158,10 @@ predictions that use the command history.
 
 ## Repeated fin commands
 
+The results in this section use the original three checks inside
+each wall patch in addition to the Gauss points. For results with five
+checks, see [wall samples during steering](#wall-samples-during-steering).
+
 Run the [steering tests](../experiments/aero/steering.crs) with
 `make bench-aero`. Use the same rigid body and still air as in the
 [free flight test](#free-flight). Start at 450 m/s along the vehicle
@@ -1415,3 +1421,231 @@ between the sample points on cells with a possible obstruction.
 Compare torque at identical body states on tick 48 first. Then repeat
 the 12 flights with one load calculation per tick. Include other
 positions of the side tank to test the effect of grid alignment.
+
+## Wall samples during steering
+
+### Check of partial exposure
+
+Use the four Gauss points for the loads. On a wall patch with a
+possible obstruction, check the pressure exposure at the corners
+and the Gauss points as before. If the range is still below 0.15,
+check five more points on the initial patch. Use the center and
+the midpoints between adjacent Gauss points. These nine interior
+positions form a three by three grid. The five extra values control
+subdivision only.
+
+[The wall test](../experiments/aero/resolution.crs) repeats Alternate
+on the nine-part vehicle at 32 steps per tick. At the 32 midpoints
+of tick 48, calculate the torque of the lower tank about the vehicle
+center of mass. Use the same state and fin command for a second
+calculation with 65,536 surface samples per face. Check that the
+largest difference is below 1500 N·m and the largest change between
+consecutive patch calculations is below 2000 N·m.
+
+| Interior checks in addition to the Gauss points | Largest change, N·m | Largest difference, N·m |
+|---|---:|---:|
+| Center and two points along the circumference | 5745 | 5543 |
+| Center and four points halfway to the edges | 1610 | 1045 |
+| Center and four midpoints between Gauss points | 1235 | 656 |
+
+In a separate replay, keep all 32 body states from the original test
+fixed. Compare the new rule with the 512 × 96 grid from the
+[lower tank test](#torque-on-the-lower-tank). The largest difference
+decreased from 5472 to 390 N·m. The change between samples 24 and 25
+was 1108 N·m with the new rule and 1121 N·m with the fine grid.
+
+The halfway points failed the mixed vehicle test for convergence.
+With a reference at 240 Hz, the maximum position error increased
+from 1.487 mm at 60 Hz to 1.560 mm at 120 Hz. With the midpoints
+between Gauss points, it decreased from 1.471 to 0.215 mm. With a
+960 Hz reference, it decreased from 1.633 to 0.560 mm. Use the
+midpoints between Gauss points in the CPU experiment.
+
+### Effect of the tank position
+
+Run the four [commands](#repeated-fin-commands) again. Use the
+previous exposed area and one load calculation per tick. Move the
+side tank around the upper tank by one and two assembly slots.
+Keep the fins in place. This changes the mass distribution, the
+motion and the position of the shadow relative to the grid.
+
+The table gives peak angular impulse error in percent. Each entry
+gives the original result followed by the result with five checks.
+Use 64 reference steps per tick for this comparison. The regular
+benchmark uses 32 for the two additional tank positions. The largest
+difference between 32 and 64 steps with five checks was 0.01941%
+for these positions and 0.05195% for the original position.
+
+| Side tank angle | Alternate | Hold | Sine | Ramp |
+|---|---:|---:|---:|---:|
+| 0° | 0.14577 / 0.14289 | 0.24649 / 0.25130 | 0.36566 / 0.31583 | 0.39293 / 0.39186 |
+| 15° | 0.30006 / 0.30380 | 0.29479 / 0.24161 | 0.29664 / 0.29686 | 0.36607 / 0.37333 |
+| 30° | 0.18578 / 0.15452 | 0.26833 / 0.27127 | 0.20761 / 0.20702 | 0.28731 / 0.23924 |
+
+None of these 12 flights met the 0.1% target. The eight-part and
+12-part controls still met it with maximum errors of 0.04159% and
+0.02088%, respectively.
+
+For a separate cost comparison, run five pairs of tests on CPUs
+16 to 23. Reverse the order of the two rules on each run. Measure
+120 ticks per command after one neutral tick. For each statistic,
+take the median of the five runs. The table gives the largest value
+over the four commands. All times are in microseconds.
+
+| Parts and tank angle | Original median | New median | Original 95th percentile | New 95th percentile |
+|---|---:|---:|---:|---:|
+| 8 | 144 | 146 | 175 | 178 |
+| 12 | 435 | 444 | 510 | 513 |
+| 9 at 0° | 246 | 248 | 305 | 309 |
+| 9 at 15° | 258 | 260 | 347 | 351 |
+| 9 at 30° | 263 | 267 | 345 | 350 |
+
+### Error from the time of the load calculation
+
+At each reference step, the solver has the torque at the start of
+the step. Take the torque in world axes at the middle of the tick.
+Multiply by the tick duration and compare with the change in angular
+momentum over the tick. Repeat with the mean of the values at one
+quarter and three quarters of the tick. For four samples, use the
+odd eighths. Use the same normalization as for peak impulse error.
+
+This test removes the error from predicting the midpoint and from
+following a different trajectory. Each row uses the same surface
+grid and the same reference motion for all three calculations.
+The table gives errors in percent for the original tank position
+with 64 reference steps per tick.
+
+| Input | One sample | Two samples | Four samples |
+|---|---:|---:|---:|
+| Alternate | 0.16830 | 0.04846 | 0.03111 |
+| Hold | 0.23918 | 0.11490 | 0.08359 |
+| Sine | 0.31675 | 0.15088 | 0.07268 |
+| Ramp | 0.40645 | 0.33248 | 0.27670 |
+
+Even with the reference midpoint, one load calculation missed
+the target for all four inputs. The largest error with one sample
+was 0.02366% on the eight-part control and 0.02200% on the 12-part
+control.
+
+### Comparison at identical body states
+
+For a separate test, use the nine-part vehicle with the original
+tank position. Advance the body with Refresh at 32 steps per tick
+and the five checks. At the same body states, calculate the torque
+in world axes with each test grid. Use the same fin commands. Only
+the standard grid supplies the loads for the next step.
+
+Use 16 equally spaced samples per tick at the odd multiples of
+1/32 of the tick duration. Average the torque on a grid with eight
+times as many cells along each axis on every surface. Use the
+largest magnitude of this average over the flight as the scale
+for all errors below.
+
+First compare the torque at the **same tick midpoint** on each grid.
+Use 16 times the original number of cells along both axes for the
+comparison value. The table gives the largest vector difference as
+a percentage of the scale. The standard grid has 32 × 6 wall cells
+and 8 × 4 fin cells. The first three rows keep the standard fin grid.
+
+| Initial grid | Alternate | Hold | Sine | Ramp |
+|---|---:|---:|---:|---:|
+| Standard | 0.45184 | 0.54249 | 0.67182 | 0.57068 |
+| 32 × 12 on round parts | 0.39722 | 0.36138 | 0.29155 | 0.30237 |
+| 64 × 6 on round parts | 0.30878 | 0.28497 | 0.18864 | 0.25577 |
+| Twice the count on each axis | 0.15308 | 0.18266 | 0.18248 | 0.11366 |
+| Four times the count on each axis | 0.05682 | 0.06367 | 0.05222 | 0.04712 |
+| Eight times the count on each axis | 0.02459 | 0.01977 | 0.01645 | 0.02803 |
+
+The lower tank gave the largest part torque difference at the worst
+midpoint of each flight. On Sine at tick 53 the difference for that
+tank was 5943 N·m. On Hold at tick 60, wall cell (14, 3) had full
+exposure at all nine interior points and all four corners. A point
+on the upper edge at the right Gauss coordinate had a pressure
+exposure factor below 0.2. Dividing this cell into 8 × 8 cells
+changed its torque by 2399 N·m.
+
+Next compare the **mean torque over a tick** with the 16 samples
+on the grid with eight times the count on each axis. Use the
+midpoints of equal time intervals for each test. The errors below
+include both time and surface sampling.
+
+| Grid | Samples per tick | Alternate | Hold | Sine | Ramp |
+|---|---:|---:|---:|---:|---:|
+| Standard | 1 | 0.45862 | 0.54763 | 0.67770 | 0.57589 |
+| Standard | 16 | 0.45172 | 0.61780 | 0.48480 | 0.45836 |
+| Four times per axis | 16 | 0.04247 | 0.04526 | 0.02642 | 0.02476 |
+| Eight times per axis | 1 | 0.02943 | 0.08746 | 0.05710 | 0.13625 |
+| Eight times per axis | 2 | 0.01273 | 0.07199 | 0.03249 | 0.03150 |
+| Eight times per axis | 8 | 0.00144 | 0.00244 | 0.00575 | 0.00412 |
+
+On the standard grid, 16 samples missed the 0.1% target on all
+four flights. With the fine grid, the ramp still missed the target
+at one sample. These differences measure numerical error for the
+specified force law. The fine grid also has sampling error.
+
+### Local subdivision
+
+Use the same midpoint states to test two changes separately.
+
+- On a wall cell that would pass the exposure check, also check
+  the two ends of each of the three interior rows and columns.
+- For a wall cell that requires an exposure check and has a fin
+  in its list of possible obstructions, divide the cell along both
+  axes. Apply the usual integration rule to each new cell. Also
+  test an increase in the number of cells on the fins themselves.
+
+Use the same midpoint comparison with 16 times the original cell
+count on each axis. Each entry gives the maximum error in percent.
+
+| Rule | Alternate | Hold | Sine | Ramp |
+|---|---:|---:|---:|---:|
+| Additional edge checks | 0.45186 | 0.46360 | 0.61499 | 0.42888 |
+| 2 × 2 wall cells | 0.15920 | 0.16210 | 0.19199 | 0.14367 |
+| 4 × 4 wall cells | 0.17668 | 0.15684 | 0.10769 | 0.16097 |
+| 4 × 4 wall cells and 16 × 8 fin grid | 0.06358 | 0.10032 | 0.06578 | 0.08180 |
+| 4 × 4 wall cells and 32 × 16 fin grid | 0.06273 | 0.09954 | 0.06501 | 0.06174 |
+
+The difference between the last two results on Hold is smaller than
+the difference between the two finest reference grids. Use the
+16 × 8 fin grid for a separate flight and cost check.
+
+Use one load calculation per tick with the previous exposed area.
+Compare with Refresh on the same local subdivision at 32 steps per
+tick. For both control vehicles use 16 reference steps. Measure one
+run on CPUs 16 to 23. Include the command, prediction and integration
+in each time. The table gives the results for the original side tank
+position.
+
+| Input | Peak impulse error, % | Median, µs | 95th percentile, µs |
+|---|---:|---:|---:|
+| Alternate | 0.06366 | 413 | 685 |
+| Hold | 0.08909 | 428 | 597 |
+| Sine | 0.08004 | 427 | 692 |
+| Ramp | 0.15627 | 421 | 685 |
+
+The ramp also gave an attitude error of 0.115° and an absolute
+phase error of 171 µs. The median time was 317 to 365 µs on the
+eight-part control and 714 to 743 µs on the 12-part control.
+
+Repeat the test with the two additional side tank positions.
+
+| Angle | Alternate, % | Hold, % | Sine, % | Ramp, % | Range of median times, µs |
+|---|---:|---:|---:|---:|---:|
+| 15° | 0.07038 | 0.27033 | 0.16597 | 0.29093 | 448 to 480 |
+| 30° | 0.10607 | 0.09679 | 0.17212 | 0.15860 | 464 to 498 |
+
+### Decision
+
+Keep the five interior checks in the CPU experiment. They remove
+the jump on tick 48 at a small cost. Keep the standard cell counts.
+The extra subdivision missed the impulse target on seven of the
+12 flights with a side tank. It also exceeded the median time target
+on the mixed control vehicle. Keep flight physics unchanged.
+
+For the next test, find where the projected edges of an obstruction
+cross a wall cell. Use the crossings to divide the integration lines.
+Check both entry and exit when both ends of a line are clear. Measure
+the error on the same body states before another flight comparison.
+Use Sine at tick 53 and Hold at tick 60 as checks for missed shadows.
+Use the ramp to test whether two samples of the affected loads per
+tick are necessary.

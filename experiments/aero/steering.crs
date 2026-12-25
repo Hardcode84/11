@@ -124,6 +124,10 @@ fn finPredict(
     h.olderDt = h.previousDt;
     h.previousDt = dt;
 }
+fn finAngles(store: mut FlowStore, first: usize, angle: f64) -> unit {
+    putValue!(f64)(mut store.angles, first, angle);
+    putValue!(f64)(mut store.angles, first + 2usize, -angle);
+}
 fn finTick(
     jobs: read Executor,
     w: mut World,
@@ -135,9 +139,8 @@ fn finTick(
     rule: i32,
     steps: usize
 ) -> usize {
-    putValue!(f64)(mut store.angles, first, angle);
-    putValue!(f64)(mut store.angles, first + 2usize, -angle);
-    if rule == freeCorrect || rule == freeExtrapolate || rule == freeRecheck || rule == freeRefresh {
+    finAngles(mut store, first, angle);
+    if rule == freeCorrect || rule == freeExtrapolate || rule == freeRecheck {
         var mode: i32 = rule;
         if rule == freeCorrect && angle == h.previous {
             mode = freeExtrapolate;
@@ -205,6 +208,12 @@ fn finTrace(
         previousDt: dt,
         olderDt: dt
     };
+    var errors: FinErrors = make FinErrors {
+        scale: 0f64,
+        one: 0f64,
+        two: 0f64,
+        four: 0f64
+    };
     var ticks: usize = 0usize;
     var minArea: f64 = flowMiss;
     var maxArea: f64 = 0f64;
@@ -214,19 +223,24 @@ fn finTrace(
     var i: usize = 0usize;
     while i < finTicks {
         var angle: f64 = finCommand(period, i);
-        var before: u64 = clockUs();
-        ticks = ticks + finTick(
-            read jobs,
-            mut w,
-            mut store,
-            mut motion,
-            first,
-            angle,
-            mut h,
-            rule,
-            steps
-        );
-        putValue!(f64)(mut durations, i, (clockUs() - before) as f64);
+        if rule == freeRefresh {
+            finAngles(mut store, first, angle);
+            finReferenceTick(read jobs, mut w, mut store, mut motion, steps, mut errors);
+        } else {
+            var before: u64 = clockUs();
+            ticks = ticks + finTick(
+                read jobs,
+                mut w,
+                mut store,
+                mut motion,
+                first,
+                angle,
+                mut h,
+                rule,
+                steps
+            );
+            putValue!(f64)(mut durations, i, (clockUs() - before) as f64);
+        }
         var b: read Body = atRead!(Body)(read w.bodies, 0usize);
         var next: Vec = jumpMomentum(read b);
         var delta: Vec = sub(next, momentum);
@@ -260,6 +274,7 @@ fn finTrace(
         );
     }
     if rule == freeRefresh {
+        finReportErrors(read errors);
         report("Min exposed fin area m2", minArea as f32, 5i32);
         report("Max exposed fin area m2", maxArea as f32, 5i32);
         report("Max rate rad/s", maxRate as f32, 5i32);
@@ -426,8 +441,49 @@ fn finTests(jobs: read Executor, mixed: mut World) -> unit {
     atMut!(Part)(mut mixed.parts, 7usize).vibration.turn = zero();
     atMut!(Part)(mut mixed.parts, 7usize).vibration.shift = zero();
     finCases(read jobs, mut mixed, 8usize, 16usize);
-    var shield: Game = airCraft(read jobs, 2i32, 0i32, false);
-    flowMount(mut shield, scriptName("stock.tank"), 1i32, 1i32, 0i32, 0i32);
-    flowMount(mut shield, scriptName("stock.fin"), 2i32, 4i32, 0i32, topLevel);
+    var shield: Game = finShield(read jobs, 0i32);
+    finWall(read jobs, mut shield.w);
     finCases(read jobs, mut shield.w, 5usize, 64usize);
+    finShift(read jobs, 1i32);
+    finShift(read jobs, 2i32);
+}
+fn finShield(jobs: read Executor, slot: i32) -> Game {
+    var shield: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut shield, scriptName("stock.tank"), 1i32, 1i32, slot, 0i32);
+    flowMount(mut shield, scriptName("stock.fin"), 2i32, 4i32, 0i32, topLevel);
+    return move shield;
+}
+fn finShift(jobs: read Executor, slot: i32) -> unit {
+    var game: Game = finShield(read jobs, slot);
+    report("Tank slot", slot as f32, 0i32);
+    var periods: [usize; 4] = {
+        finFlip,
+        finHold,
+        finWave,
+        finRamp
+    };
+    var i: usize = 0usize;
+    while i < 4usize {
+        var period: usize = periods[i];
+        report("Command period", period as f32, 0i32);
+        var ref: Table!(FinSample) = finTrace(
+            read jobs,
+            mut game.w,
+            5usize,
+            period,
+            freeRefresh,
+            32usize
+        );
+        finLabel(finCached);
+        var test: Table!(FinSample) = finTrace(
+            read jobs,
+            mut game.w,
+            5usize,
+            period,
+            finCached,
+            1usize
+        );
+        finCompare(read ref, read test, period, finCached);
+        i = i + 1usize;
+    }
 }

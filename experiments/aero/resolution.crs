@@ -1,0 +1,120 @@
+record FinQuadrature {
+    one: Vec;
+    two: Vec;
+    four: Vec;
+}
+record FinErrors {
+    scale: f64;
+    one: f64;
+    two: f64;
+    four: f64;
+}
+fn finReferenceTick(
+    jobs: read Executor,
+    w: mut World,
+    store: mut FlowStore,
+    motion: mut Table!(FreeBody),
+    steps: usize,
+    errors: mut FinErrors
+) -> unit {
+    var dt: f64 = 1f64 / (tickRate as f64 * steps as f64);
+    var before: Vec = jumpMomentum(atRead!(Body)(read w.bodies, 0usize));
+    var samples: FinQuadrature = make FinQuadrature {
+        one: zero(),
+        two: zero(),
+        four: zero()
+    };
+    var k: usize = 0usize;
+    while k < steps {
+        freeLoad(read jobs, mut w, mut store, mut motion);
+        var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+        if k % (steps / 8usize) == 0usize {
+            var torque: Vec = global(read b.pose, b.torque);
+            if k == steps / 2usize {
+                samples.one = torque;
+            } else if k % (steps / 4usize) != 0usize {
+                samples.four = add(samples.four, torque);
+            } else if k != 0usize {
+                samples.two = add(samples.two, torque);
+            }
+        }
+        freePrepare(
+            mut b,
+            atMut!(FreeBody)(mut motion, 0usize),
+            dt * 0.5f64,
+            freeRefresh
+        );
+        freeIntegrate(read jobs, mut w, mut store, dt, freeRefresh, mut motion);
+        k = k + 1usize;
+    }
+    var after: Vec = jumpMomentum(atRead!(Body)(read w.bodies, 0usize));
+    var mean: Vec = mul(sub(after, before), tickRate as f64);
+    errors.scale = greater64(errors.scale, mag(mean));
+    errors.one = greater64(errors.one, mag(sub(mean, samples.one)));
+    errors.two = greater64(errors.two, mag(sub(mean, mul(samples.two, 0.5f64))));
+    errors.four = greater64(
+        errors.four,
+        mag(sub(mean, mul(samples.four, 0.25f64)))
+    );
+}
+fn finReportErrors(errors: read FinErrors) -> unit {
+    expect(errors.scale > 0f64, "Resolve reference torque during steering");
+    report("One midpoint error pct", (100f64 * errors.one / errors.scale) as f32, 6i32);
+    report("Two midpoint error pct", (100f64 * errors.two / errors.scale) as f32, 6i32);
+    report("Four midpoint error pct", (100f64 * errors.four / errors.scale) as f32, 6i32);
+}
+fn tankTorque(w: read World, store: read FlowStore) -> Vec {
+    var arm: Vec = sub(
+        atRead!(Part)(read w.parts, 2usize).pos,
+        atRead!(Body)(read w.bodies, 0usize).center
+    );
+    var load: AirLoad = flowValue(read store, 2usize);
+    return add(load.moment, wedge(arm, load.force));
+}
+fn finWall(jobs: read Executor, w: mut World) -> unit {
+    var store: FlowStore = flowPatches(w.n as usize);
+    var dense: FlowStore = flowStore(w.n as usize, 128usize);
+    var motion: Table!(FreeBody) = sizedTable!(FreeBody)(1usize);
+    flowState(mut w, vec(0f64, 450f64, 0f64), zero());
+    jumpTick(read jobs, mut w, mut store, mut motion, freeCorrect, 1usize);
+    var dt: f64 = 1f64 / (tickRate as f64 * 32f64);
+    var i: usize = 0usize;
+    while i < 47usize {
+        var angle: f64 = finCommand(finFlip, i);
+        finAngles(mut store, 5usize, angle);
+        jumpTick(read jobs, mut w, mut store, mut motion, freeRefresh, 32usize);
+        i = i + 1usize;
+    }
+    var angle: f64 = finCommand(finFlip, i);
+    finAngles(mut store, 5usize, angle);
+    finAngles(mut dense, 5usize, angle);
+    var k: usize = 0usize;
+    var last: Vec = zero();
+    var peak: f64 = 0f64;
+    var gap: f64 = 0f64;
+    while k < 32usize {
+        freeLoad(read jobs, mut w, mut store, mut motion);
+        freePrepare(
+            atMut!(Body)(mut w.bodies, 0usize),
+            atMut!(FreeBody)(mut motion, 0usize),
+            dt * 0.5f64,
+            freeRefresh
+        );
+        flowRun(read jobs, read w, mut dense, flowModel(), true);
+        var ref: Vec = tankTorque(read w, read dense);
+        freeIntegrate(read jobs, mut w, mut store, dt, freeRefresh, mut motion);
+        var v: Vec = tankTorque(read w, read store);
+        if k > 0usize {
+            peak = greater64(peak, mag(sub(v, last)));
+        }
+        gap = greater64(gap, mag(sub(v, ref)));
+        last = v;
+        k = k + 1usize;
+    }
+    report("Wall torque change Nm", peak as f32, 2i32);
+    report("Wall torque error Nm", gap as f32, 2i32);
+    expect(
+        peak < 2000f64 && gap < 1500f64,
+        "Resolve partial exposure of the lower tank during the reversal"
+    );
+}
