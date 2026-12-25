@@ -66,11 +66,11 @@ In the bay, the game reloads an assigned file when you leave the editor after a 
 
 ## Test a custom program
 
-1. Copy `controllers/ascent.crs` to `controllers/test.crs`.
-2. In the copy, set `target_periapsis` to `82000f32`.
+1. Copy [`controllers/ascent.crs`](../controllers/ascent.crs) to `controllers/test.crs`.
+2. In the copy, increase the initial value of `target_periapsis` by 2,000 metres. Keep the `f32` suffix.
 3. In the bay, press **L**, select the stock **Rocket** and press **Enter**. Press **G**. Click `test.crs`. Press **Enter** to confirm.
 4. Press **Enter** to go to the pad. Press **Space** for the first stage.
-5. Press **M** to see the orbit. Check the periapsis at cutoff.
+5. Press **M** to see the orbit. At engine cutoff, check that **PE M** exceeds the new target.
 
 The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. Each launch has its own instances. They keep their variables, callback schedule and status when you change vehicles or visit the bay. During flight, enabled scripts also run on the other vehicles. Each script controls only its own vehicle. **R** on the pause screen starts a new instance of each loaded revision. Press **F7** during flight to load edits. Manual mode skips initialization.
 
@@ -341,20 +341,11 @@ The adapter compiles separately with the pinned Crust API. Keep the typed dispat
 
 Run `make test` in the source tree with the supplied ascent program. The test runs eight copies of the event order program. Each copy must process both empty fuel sources in order. All eight copies must request the same stage and throttle. The vehicle must advance by one stage. Run `make smoke` with a display. For the JIT tests, run `make -C crust check-script`. For the proofs and emitter checks, run `make -C crust check-script-proof` with Lean.
 
-With a 600 km radius for Lyra, the preset rocket releases the boosters at step 3,523. It separates the core and starts the upper engine at full throttle at step 5,736. The engine stops at step 14,049. The [ascent test](../tests/game/controllers.crs) checks the periapsis of 80,007.9 m and the apoapsis of 93,548.2 m to within 1 m.
+The [ascent test](../tests/game/controllers.crs) checks the steps for booster release, core separation and engine cutoff. The upper engine must start at full throttle on the step that releases the core. After cutoff, compare both apsides with the [reference orbit](../tests/game/smoke.crs) to within 1 m.
 
-### Measurements on the 180 km planet
+### Controller measurements before the change in planet size
 
-The following comparison used the preset vehicle with integral booster mounts and full initial throttle. The script and native reference produced identical throttle values, attitude commands and body counts for each of 7,500 steps.
-
-| Course | Booster release | Core separation | Cutoff | Periapsis at step 7,500 | Apoapsis at step 7,500 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 0° | 3,523 | 6,166 | 7,039 | 24,509.0 m | 44,815.4 m |
-| 30° | 3,523 | 6,165 | 7,039 | 24,502.1 m | 44,821.1 m |
-
-At step 6,166 on the 0° course, the script set the new engine throttle to 0.81939. With separate side decouplers and a rigid tank, the value was 0.81936.
-
-With the flexible long tank and movable engine bells, the throttle at step 6,161 was 0.8231914. The engine stopped at step 7,030. At step 7,500, the periapsis was 24,500.8 m and the apoapsis was 44,843.5 m.
+The comparison used the preset vehicle with integral booster mounts and full initial throttle. On the 0° and 30° courses, the script and the native reference gave the same throttle, attitude commands and body count at each step.
 
 Before the change to the Crust task pool, a test on Linux x86-64 used 101 preset flights after two warm-up flights. Each flight supplied eleven consecutive batches of 600 ticks with exhaust simulation. Compilation and initialization were outside the timed interval.
 
@@ -364,8 +355,6 @@ Before the change to the Crust task pool, a test on Linux x86-64 used 101 preset
 | Crust script | 1.704 ms | 2.224 ms |
 
 The median increase of 0.130 ms was below the 1 ms target. A separate set of 101 compilations took 56 µs at the median and 64 µs at the 95th percentile. A Valgrind allocation trace recorded no heap allocations during the 7,500-step replay.
-
-Changing only `target_periapsis` to `26000f32` moved the 0° cutoff to step 7,156. The same executable reached a periapsis of 26,002.6 m.
 
 ### JIT integration notes
 

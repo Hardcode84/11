@@ -27,13 +27,13 @@ Use `--lagrange point dx dy dz vx vy vz` to fly one vessel in the [planet and mo
 ./build/forecast --lagrange 1 0 0 0 500 90 0 86400
 ```
 
-The first two flights start 1,200 m from L1 and L4. Compare their positions after one day. The third flight starts at L4 with a velocity of 3 m/s out of the orbital plane. The last flight reaches the moon after approximately 3,418.895 s.
+The first two flights start 1,200 m from L1 and L4. Compare their positions after one day. The third flight starts at L4 with a velocity of 3 m/s out of the orbital plane. The last flight ends at the first `MoonSurface` event.
 
-The client gives the position relative to the center of mass of the pair and the velocity in the rotating axes. A surface crossing or an exit at 18,000 km from the center ends the forecast. Use `--stop` before `--lagrange` to stop at an earlier alarm. The last line gives the counts of accepted steps, rejected steps and force evaluations.
+The client gives the position relative to the center of mass of the pair and the velocity in the rotating axes. A surface crossing or an exit from the local system ends the forecast. Use `--stop` before `--lagrange` to stop at an earlier alarm. The last line gives the counts of accepted steps, rejected steps and force evaluations.
 
 ## Add moons to the forecast
 
-Use `--moon distance phase inclination mu surface inner outer` once for each additional moon. Moon 1 is the original moon at 12,000 km. Add the other moons in order of increasing distance.
+Use `--moon distance phase inclination mu surface inner outer` once for each additional moon. The [forecast client](../tools/coast.crs) adds moon 1 from the [ephemeris](../src/forecast/ephemeris.crs). Add the other moons in order of increasing distance.
 
 | Input | Unit | Meaning |
 | --- | --- | --- |
@@ -50,13 +50,13 @@ Keep the three radii in increasing order. The client rejects orbits if the gravi
 ./build/forecast --moon 24e6 0 .2 6e10 200000 630000 1620000 --reference 2 --lagrange 1 0 0 0 0 0 0 --script examples/forecast/station.crs 20000
 ```
 
-The first flight reaches moon 2 at 6,064.195 s. The second flight starts at the nominal L1 of moon 1. The outer moon causes a drift of 2 km in 4,553.378 s. The last flight uses the rotating axes of moon 2 for the start, the drift event and the script command.
+The first flight reaches moon 2. The second flight starts at the nominal L1 of moon 1. The outer moon causes the vessel to cross the drift limit. The last flight uses the rotating axes of moon 2 for the start, the drift event and the script command.
 
 Use `--reference N` to select the moon for `--lagrange`. The default is 1. Combine the masses of all bodies inside orbit N to calculate the nominal point. The x axis points from their center of mass to moon N. The origin is the center of mass of this group and moon N. Other moons can cause drift even at zero initial offset.
 
 ## Fly between planets
 
-Use `--transfer cutoff` with a cutoff time in seconds after ignition. The [transfer experiment](flight-design.md#solar-system-experiment) uses one star and three planets. Each planet has the same moon catalog with a different orientation. The vessel starts 200 km above planet 1. The forecast checks all three systems and the star.
+Use `--transfer cutoff` with a cutoff time in seconds after ignition. The [transfer experiment](flight-design.md#solar-system-experiment) uses one star and three planets. Each planet has the same moon catalog with a different orientation. The vessel starts in the [departure orbit](../src/forecast/study.crs) about planet 1. The forecast checks all three systems and the star.
 
 ```sh
 ./build/forecast --transfer 83.983333333333 2600000
@@ -66,20 +66,20 @@ Use `--transfer cutoff` with a cutoff time in seconds after ignition. The [trans
 
 The first flight hits planet 2. One more tick of thrust at 60 Hz gives a flyby. The last flight hits moon 2 of planet 2. Each line gives time since ignition and the relative state in nonrotating axes. Use the system center for cutoff, entry and exit. Use the body center for surface contact. During stellar cruise the origin is the star.
 
-`BodyEntry` and `BodyExit` mark the inner gravity boundary of a planet (`body=0`) or a moon. A coast inside this boundary uses a direct Kepler solution through the first exit, contact or command. With cutoff at 84 s, check that `evaluations` stays at 72 until `BodyExit` at 776.874 s.
+`BodyEntry` and `BodyExit` mark the inner gravity boundary of a planet (`body=0`) or a moon. A coast inside this boundary uses a direct Kepler solution through the first exit, contact or command. Compare `evaluations` at cutoff and at the first `BodyExit`. The count must stay constant during the Kepler coast.
 
 Run `make bench-forecast` to repeat the [fleet experiment](flight-design.md#fleet-experiment). It compares independent forecasts with the extra cost of encounter searches. Run `make bench-planning` for the [1, 7, 30 and 90 day forecasts](flight-design.md#maneuver-planning-over-days-and-months).
 
 ## Define a world and a flight plan
 
-Use `--star` to supply a custom world. Add each planet with its own moons. Then give the initial state, the maneuvers and the observation times. Use SI units and radians. All times are absolute seconds from the world epoch.
+Use `--star` to supply a custom world. Add each planet with its own moons. Then give the initial state, the maneuvers and the observation times. Use SI units and radians. All times are absolute seconds from the world epoch. The following examples supply their own body data. You can run them independently of the game settings.
 
 ```sh
 ./build/forecast --star 3.06e16 1000000 \
-  --planet 3.6e9 0 0 0 3e12 600000 1560000 3480000 60000000 \
+  --planet 3.6e9 0 0 0 1e12 250000 1000000 2500000 50000000 \
   --planet 5.4e9 .5096 .1 1.4 2e12 410000 1000000 2000000 60000000 \
   --moon 12e6 0 .2 6e10 200000 630000 1620000 \
-  --ship 0 1 6000 800000 0 0 0 1936.4916731037085 0 \
+  --ship 0 1 6000 640000 0 0 0 1250 0 \
   --burn 100 200 300 0 0 3000 --impulse 200 0 0 1 \
   --burn 200 300 0 0 -300 3000 0 150 300 3000000000
 ```
@@ -115,10 +115,10 @@ Put `--fleet meters` after the world data. Give one `--ship` for each vessel. Pu
 
 ```sh
 ./build/forecast --star 3.06e16 1000000 \
-  --planet 3.6e9 0 0 0 3e12 600000 1560000 3480000 60000000 \
+  --planet 3.6e9 0 0 0 1e12 250000 1000000 2500000 50000000 \
   --fleet 10 \
-  --ship 0 1 1000 1559980 0 0 10 0 0 --burn 1 3 0 0 10 3000 \
-  --ship 0 1 1000 1560020 0 0 -10 0 0 2 5
+  --ship 0 1 1000 999980 0 0 10 0 0 --burn 1 3 0 0 10 3000 \
+  --ship 0 1 1000 1000020 0 0 -10 0 0 2 5
 ```
 
 The two ships start 40 m apart on opposite sides of the planet's inner boundary. The first ship starts its burn at 1 s. The ships come within 10 m at approximately 1.5 s. Each ship changes gravity domain during the encounter. Separation increases to 10 m at approximately 2.5 s. The burn ends at 3 s.
@@ -134,7 +134,7 @@ Use the standalone client to measure the distance from the selected Lagrange poi
 ./build/forecast --lagrange 1 1200 0 0 0 0 0 --script examples/forecast/station.crs 86400
 ```
 
-Select either `--drift meters` for one notification or `--script path` for a controller. Put an optional `--alarm time` after that option. For the two commands above, the first `DriftLimit` event occurs at approximately 7,699.9733 s. The script applies a velocity change at that time. The vessel returns inside 1,000 m before the next notification.
+Select either `--drift meters` for one notification or `--script path` for a controller. Put an optional `--alarm time` after that option. Check that both commands give the same time for the first `DriftLimit` event. The script applies a velocity change at that time. The vessel returns inside 1,000 m before the next notification.
 
 The standalone client compiles one Crust script at startup. Register one handler with `onDrift(limit, reset, handler)` at global scope. Give the handler the type `fn(*DriftEvent) -> unit`. Set both distances in meters. Use a positive limit and a smaller positive reset distance to get repeated notifications. Use zero for the reset distance to get only one notification.
 

@@ -6,7 +6,7 @@ Each flight uses the preset vehicle and 18,000 ticks. The first test uses one sc
 
 The test checks the number of bodies, the tick count, the mount condition, both apsides and the state of each observer. It discards one flight and measures five more flights for each case. The clock starts after ignition and stops before the orbit checks. For complete flights, the test reports the minimum, median and maximum times.
 
-All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. The measurements below used 7,500 ticks on the 180 km version of Lyra. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
+All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. The measurements below used 7,500 ticks before the change in planet size. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
 
 ## Task storage during powered flight
 
@@ -295,7 +295,7 @@ Keep the standard scheduler for now. A fixed limit of two notifications increase
 
 ## Released stages
 
-Use the [two-stage flight](../tests/game/stage_clock.crs) with a circular orbit at a radius of 210 km. For a one-day measurement, request 5,184,000 ticks after separation. Count calls to `advanceBatch` until the requested time elapses. Repeat with a maximum of 599 ticks per call.
+Use the [two-stage flight](../tests/game/stage_clock.crs) with the separation orbit from `checkStageCoast`. For a one-day measurement, request 5,184,000 ticks after separation. Count calls to `advanceBatch` until the requested time elapses. Repeat with a maximum of 599 ticks per call.
 
 | Build | One request | Requests of up to 599 ticks | Difference in lower stage position |
 | --- | --- | --- | --- |
@@ -310,4 +310,4 @@ For the preset ascent with one script and one worker, the median time for 7,500 
 
 The [encounter tasks](../src/native/encounters.crs) read the same set of orbits. For two bodies, search the pair on the calling worker. For three or more bodies, give each task a different first body. Check only second bodies with a higher number. Each task writes to a separate result. Wait for all tasks before the flight clock can change the orbits. Read the results in body order. Keep the earliest entry and the earliest time for a new search.
 
-In a single-worker test, place two separated stages 20 m apart on one circular orbit of radius 210 km. Measure one forecast update and the first flight step. Force a new search on each of four calls. With acceleration bounds alone, the median time was 56 ms. With the additional bound on the rate of change of distance, the median time was 3 µs. The minimum distance was 20 m in both tests. These times apply to this formation only.
+In a single-worker test, place two separated stages 20 m apart on the same circular orbit above the atmosphere. Measure one forecast update and the first flight step. Force a new search on each of four calls. With acceleration bounds alone, the median time was 56 ms. With the additional bound on the rate of change of distance, the median time was 3 µs. The minimum distance was 20 m in both tests. These times apply to this formation only.

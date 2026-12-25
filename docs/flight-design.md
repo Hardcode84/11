@@ -77,19 +77,15 @@ Open a maneuver preview for the reference mission below. Request encounters at 1
 
 ### Reference mission
 
-Set the gravitational parameter to 10¹² m³/s². Set the hazard radius to 500,000 m and the outer limit of exact motion to 2,000,000 m. Use nonrotating axes. Both vessels have an orbital radius of 1,000,000 m. Set an alarm at a center separation of 10 m. End the first full flight trial at the alarm, before contact.
+Use the [reference mission](../src/forecast/mission.crs) for the initial states, gravity and radial limits. Use nonrotating axes. Start the vessels at opposite ends of a diameter. Give them the same velocity perpendicular to the diameter. Set an alarm at a centre separation of 10 m. End the first full flight trial at the alarm, before contact.
 
-| Vessel | Initial position (m) | Initial velocity (m/s) |
-| --- | --- | --- |
-| A | (1,000,000, 0, 0) | (0, 1,000, 0) |
-| B | (−1,000,000, 0, 0) | (0, 1,000, 0) |
-
-The two vessels move in opposite directions around the body. The angular speed is 0.001 rad/s. Use this independent solution in the tests only.
+The vessels follow the same circular orbit in opposite directions. For an independent check, let R be the orbital radius, μ the gravitational parameter and D the alarm distance. Use the first two crossings of D.
 
 ```text
-separation(t) = 2,000,000 |cos(0.001 t)| m
-entry         = 1,000 acos(10 / 2,000,000) s
-exit          = 1,000 π s − entry
+angular speed n = sqrt(μ / R³)
+separation(t)   = 2 R |cos(n t)|
+entry           = acos(D / (2 R)) / n
+exit            = π / n − entry
 ```
 
 At 1,570 s the separation is 1,592.65 m. At 1,571 s it is 407.35 m. A search that checks only these endpoints misses the entire 10 ms encounter. The forecast must find entry at approximately 1,570.791326795 s. Exit at approximately 1,570.801326795 s assumes uninterrupted motion.
@@ -146,11 +142,11 @@ In the transition, use the inverse radius profile in sections 1 and 2 of `potent
 
 Keep the five equilibrium points of the trial pair outside the corrections. Show the effective potential, the points and the ship's motion in the rotating frame. Test departure near L1 and both oscillations near L4 and L5. A station near L1 can require fuel to hold position. Offer Lagrange points only for pairs whose actual field supports those solutions.
 
-**Cost of this choice.** The study used a separation of 12,000 km and a planet to moon mass ratio of 50 to 1. The inner and outer radii from the centers were 1,560 and 3,480 km for the planet and 630 and 1,620 km for the moon. All eight tested departures qualified for parking. One Newtonian impact became a pass with 3,696 m of clearance. The change comes from the force law. Decide whether this difference is acceptable before selecting world data. Test inclined paths separately from the planar results.
+**Cost of this choice.** The study used the [planet and moon model](../src/forecast/ephemeris.crs). All eight tested departures qualified for parking. One Newtonian impact became a pass with 3,696 m of clearance. The change comes from the force law. Decide whether this difference is acceptable before selecting world data. Test inclined paths separately from the planar results.
 
 ### Adaptive coast test
 
-Use the [Lagrange point commands](forecast.md#coast-near-a-lagrange-point). The planet and moon follow prescribed circles with a separation of 12,000 km. Their gravitational parameters are 3 × 10¹² and 6 × 10¹⁰ m³/s². Their surface radii are 600 and 200 km. Use the larger lunar correction in the trial above. Use moving spheres for the two surfaces. Set the outer boundary at 18,000 km from the center of mass.
+Use the [Lagrange point commands](forecast.md#coast-near-a-lagrange-point). The [ephemeris](../src/forecast/ephemeris.crs) takes the planet properties from the [body definition](../src/forecast/core/bodies.crs). It also defines the study moon. The two bodies follow prescribed circles. Check contact against both moving surfaces. Measure the outer limit of the system from the centre of mass.
 
 Use `prepareLagrange` to specify a displacement from an equilibrium or `prepareCoast` to supply a state relative to the center of mass. For a single moon, an explicit zero displacement with zero rotating velocity selects the constant solution if the point is outside both gravity corrections. Near L1, a small error in the starting state can grow until the vessel leaves the region. The test with a 10 µm displacement checks that the solver integrates small departures.
 
@@ -172,7 +168,7 @@ Include the complete outer correction radius of each body in the bounds on the g
 
 Use nonrotating axes for integration. Evaluate the body paths at each stage time. Add the bound on the acceleration of each moving center to the bound on the acceleration of the vessel. Apply this rule to surface contact and to drift from the moving reference point. For a selected moon, calculate L1 through L5 for the isolated pair of that moon and its interior group. Use these positions as references. Integrate the actual motion with all moons present.
 
-The [tests](../tests/forecast/moons.crs) add a second moon at 24,000 km. Start at the nominal L1 of the first moon. With outer phases of 0, 90 and 180 degrees in the same plane, the 2 km crossings occur at 4,553.377711, 9,387.495077 and 8,392.799422 s. For an inclination of 0.2 rad, check a transfer to the second moon and a polar orbit about it. Independent integrations with RK45 and DOP853 give first contact at 6,064.194578 s. Also check the script impulse in the inclined rotating axes.
+The [moon tests](../tests/forecast/moons.crs) add a second moon outside the first orbit. Start at the nominal L1 of the first moon. Compare the times to the drift limit for three initial phases of the outer moon. Incline the outer orbit. Check a transfer to the second moon and a polar orbit about it. Compare the time of first contact with the reference value from independent RK45 and DOP853 integrations. Check the script impulse in the inclined rotating axes.
 
 #### Drift from an equilibrium
 
@@ -250,25 +246,25 @@ Use prescribed circular paths for this test. Store the bodies, their parent fram
 
 | Distance from the center of a pair | Motion during coast |
 | --- | --- |
-| Through 18,000 km | Use a direct conic inside each inner sphere. Integrate other local motion, including flight near L1 through L5. |
-| 18,000 to 60,000 km | Integrate the gradient of the full transition potential. Include the derivative of the radial weight and the stellar tide correction. |
+| From the centre to the start of the stellar transition | Use a direct conic inside each inner sphere. Integrate other local motion, including flight near L1 through L5. |
+| From the start of the transition to the region boundary | Integrate the gradient of the full transition potential. Include the derivative of the radial weight and the stellar tide correction. |
 | Outside all regions | Follow a stellar conic. Search for entry into every region that the ship can reach. |
 
 Use the same field for prediction, thrust and warp. For the nominal flight, the stellar conic covers 90.56% of the time from ignition to destination exit. This percentage measures flight time. Measure CPU time separately.
 
-**Cost of the trial gravity.** Start from the same home exit state. With point gravity from all seven bodies, the closest distance to the destination center through day 41.256 is 147,482 km. With the trial gravity, the ship enters the 60,000 km region on day 27.271. The trial also removes the isolated stellar L4 and L5 points. Reject this law if the game requires Newtonian transfer windows or those stellar points. Compare with numerical integration of the same trial field to measure solver error.
+**Cost of the trial gravity.** Start from the same home exit state. With point gravity from all seven bodies, the closest distance to the destination center through day 41.256 is 147,482 km. With the trial gravity, the ship enters the destination region on day 27.271. The trial also removes the isolated stellar L4 and L5 points. Reject this law if the game requires Newtonian transfer windows or those stellar points. Compare with numerical integration of the same trial field to measure solver error.
 
 #### Continuous flight from ignition
 
-Use [the transfer command](forecast.md#fly-between-planets). The study uses one star with a gravitational parameter of 3.06 × 10¹⁶ m³/s² and a radius of 1,000 km. The three systems follow circular paths with radii of 3.6, 5.4 and 8.1 million km. Their initial angles are 0, 0.5096 and −2 rad. The local axes have fixed angles of 0, 1.4 and −1.7 rad about the z axis. Each system uses the same moon catalog. With additional moons, start the stellar transition at 1.5 times the outer orbit radius and end it at 5 times that radius.
+Use [the transfer command](forecast.md#fly-between-planets). The [study configuration](../src/forecast/study.crs) defines the star, the planetary orbits and the orientation of each system. Each system uses the same moon catalogue. The outermost orbit sets the scale of the stellar transition.
 
-Call `studyMap`, `studyStart` and `studyBurn` to set the example data. Use the single-vessel forecast API above. The 6,000 kg vessel starts in a circular orbit at a radius of 800 km and an angle of −1.9 rad. Apply 52 kN in the tangential direction with an exhaust speed of 3,000 m/s. End the last powered step at cutoff. At each region crossing, keep position and velocity continuous in stellar axes.
+Call `studyMap`, `studyStart` and `studyBurn` to set the example data. Use the single-vessel forecast API above. Start in a circular orbit about the first planet. Apply tangential thrust. End the last powered step at cutoff. At each region crossing, keep position and velocity continuous in stellar axes.
 
 During stellar cruise, use a Kepler arc with a universal anomaly. Search for entry into each moving region and for contact with the star. During each interval, the vessel travels less than half its initial distance from the star. Keep each checked interval until the client reaches its end. An earlier deadline only changes the sample time. Return partial progress after 64 intervals. An entry starts local integration at the crossing time. An exit starts a new stellar arc. Surface contact ends the flight.
 
 The [end-to-end tests](../tests/forecast/transfer.crs) use the five cutoffs below. Compare departure, entry and the last crossing with the orbital study. For the reference, use a 1 s maximum step and the fine tolerances during thrust. Use a step limit of 0.005 study time units during the destination encounter. Require agreement within 1 ms and a final relative position difference below 1 m. Repeat the request one clock unit before entry and at entry. Require identical event times and final positions.
 
-With a second moon at 24,000 km and inclination 0.2 rad, cut thrust at 84.9 s. An independent numerical integration through stellar cruise gives entry at 2,488,389.555624 s and contact with moon 2 at 2,638,847.498555 s. The test also checks the system and moon numbers.
+Repeat the transfer with an inclined second moon. Compare the times of entry and surface contact with the independent numerical integration in the transfer test. Check the system and moon numbers.
 
 #### First measurement in Crust
 
@@ -282,7 +278,7 @@ Run `make test-forecast`. The [five coast cases](../tests/forecast/solar.crs) st
 | +1 | 2,255,409.677327 | 2,152.285 km clearance |
 | +2 | 2,251,835.748088 | 4,532.490 km clearance |
 
-For each case, use the binary64 initial values as exact inputs. Solve Kepler’s equation for the change in eccentric anomaly on each path. Find the inward root at 60,000 km and round the time up to a clock unit. Calculations with 45 and 85 decimal digits gave the same five reference times after rounding. Check the duration within 10 ns and the separation within 1 mm. In the initial experiment, a single request for 2,450,000 s used 114 to 118 trajectory samples per case.
+For each case, use the binary64 initial values as exact inputs. Solve Kepler’s equation for the change in eccentric anomaly on each path. Find the inward crossing of the destination region boundary and round the time up to a clock unit. Calculations with 45 and 85 decimal digits gave the same five reference times after rounding. Check the duration within 10 ns and the separation within 1 mm. In the initial experiment, a single request for 2,450,000 s used 114 to 118 trajectory samples per case.
 
 **Stop condition for event order.** The duration check alone is insufficient. In the +2 case, set an alarm at clock unit 6,755,507,244,262,696 after home exit. The reference entry is at unit 6,755,507,244,262,693 after rounding. With the command line client at revision `bbe7bd1`, use the +2 states, `--stop` and `--alarm 2251835.748087565`. Request 2,450,000 s. The alarm comes first. Insert a request at 2251835.748087564 s. Entry comes first.
 
@@ -402,7 +398,7 @@ Run `make bench-planning`. Use one day of 86,400 s. Extend each forecast to days
 
 The destination flyby ends before day 30. The remaining 60 days require stellar boundary checks. They require no numerical integration. These times apply to an unchanged plan. An edit invalidates the path after the changed command.
 
-**One selected target.** Start two craft in the same plane and direction at radii of 1,000,000 and 1,000,005 m. Use μ = 3 × 10¹² m³/s². Set the initial phase difference for conjunction on day 60. Require entry and exit at 10 m. The [test](../tests/forecast/horizon.crs) checks both times against circular motion within 1 ms. It also checks an alarm at entry.
+**One selected target.** Start two craft in circular orbits in the same plane and direction. Make the second radius 5 m larger than the first. Set the initial phase difference for conjunction on day 60. Require entry and exit at 10 m. The [test](../tests/forecast/horizon.crs) checks both times against circular motion within 1 ms. It also checks an alarm at entry.
 
 The search at revision `cda9b38` used 354,268 state samples. The initial request interval changed the time of entry by 11 clock units. The revised search used 254 samples and 41 µs through day 90. It used two samples through day 30. Both request sequences gave the same entry and exit times.
 
@@ -427,7 +423,7 @@ For a maneuver preview, calculate the active flight and the requested target enc
 
 1. Start at home exit. Check all moving regions, the star, alarms and commands. Exclude a region only if radial bounds or bounds on the swept path prove clearance. Check for a tangent and for two crossings between clear endpoints. Keep the home region eligible for reentry. Ignore the outward crossing already processed. Change the order of the body records and the number of workers. Require the same first event.
 2. At entry, propagate a point mass through the encounter. Search the full interval of each accepted integration step. End the affected path at the first atmosphere or surface limit. For the study, use spherical surfaces without atmospheres. At outward exit, start a new stellar conic from the actual state. Test an unbound exit and a near-parabolic path. Use the single-vessel cursor for unbound motion. The two-ellipse preview requires bound states.
-3. Start in the 200 km home orbit with 6,000 kg. Set the initial angle to −1.9 radians in the rotating axes of the home pair. Apply 52 kN of prograde tangential thrust with an exhaust speed of 3,000 m/s. Repeat the five cutoffs. Require the five results above. Compare each final crossing with a finer numerical control for the same field. Use trial limits of 1 m and 1 ms. Repeat with an inclined trajectory and a correction during cruise. Check that changing the correction preserves the path before the command.
+3. Use the [departure orbit and burn](../src/forecast/study.crs) for the home planet. Repeat the five cutoffs. Require the five results above. Compare each final crossing with a finer numerical control for the same field. Use trial limits of 1 m and 1 ms. Repeat with an inclined trajectory and a correction during cruise. Check that changing the correction preserves the path before the command.
 4. After the single flight passes, run independent vessel forecasts in Crust tasks. Search for close approaches over the common intervals of completed paths. Report entry and exit without applying impulses. Compare one worker with the default pool. Measure force evaluations, trajectory samples, CPU time and peak storage for 512 vessels. Use different orbit shapes. The shared shape in the study permits a special search.
 
 ### Flight between stars
@@ -595,25 +591,21 @@ Connect the game to the public simulation operations after the standalone trials
 
 The [map adapter](../src/game/trajectory.crs) reads the active body once for each map frame. The origin is the center of Lyra. Use nonrotating axes, metres and seconds. The map reads the orbit and the current flight tick. It gives the time to the next boundary from the instant of the snapshot. The drawing tasks read the same forecast until the end of the frame.
 
-The map and the command line client use the [same conic solution](../src/forecast/core/conic.crs) and [radial crossing test](../src/forecast/core/radial.crs). Use the current velocity even during thrust. Assume immediate cutoff. Start the line only above 198,000 m from the center. Stop at the first contact with that sphere. Include a tangent contact. Put **AIR** at the contact point. Round the event time up to a forecast clock unit.
+The map and the command line client use the [same conic solution](../src/forecast/core/conic.crs) and [radial crossing test](../src/forecast/core/radial.crs). Use the current velocity even during thrust. Assume immediate cutoff. Start the line only above the atmosphere. Stop at the first contact with the sphere of radius [`atmosphereRadius()`](../src/sim/planet.crs). Include a tangent contact. Put **AIR** at the contact point. Round the event time up to a forecast clock unit.
 
 Show one revolution for a closed orbit. Limit the line to 128 times the current distance from the center. This limit keeps an escape path finite at all zoom settings. If a crossing is beyond the range of the forecast clock, stop the line at the clock limit. The map uses 720 equal intervals of universal anomaly for the line. The crossing calculation is independent of this count. Use the same solution for each released stage. Draw a dashed line and a small amber dot at the first contact with the atmosphere. Keep the stage marker in air. Remove it when the stage reaches the ground.
 
-Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Both worker settings gave these results.
+Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Check both worker settings.
 
-| Check | Result |
+| Check | Pass condition |
 | --- | --- |
-| Flight with time acceleration for 1,800 s | The position difference from a new forecast was less than 0.001 µm. |
-| Attitude hold for 216,000 single steps | The position and velocity of the center were equal to the control values at each step. The spin decreased. |
-| Forecast from the start of attitude hold | The position difference from a new forecast after 3,600 s was 0.002 µm. |
-| Retrograde burn | The path changed during thrust. The last line segment ended at the entry marker in both camera positions. Flight crossed the air boundary on the predicted step. |
-| Retry | The script started on the pad with the clock at zero. The old path was absent. |
+| Coast with time acceleration | After 1,800 s, the position error is less than 0.1 mm and the velocity error is less than 1 µm/s. |
+| Attitude hold for 216,000 single steps | The centre position and velocity match the control at each step. The spin falls below 1% of the control value. |
+| Forecast from the start of attitude hold | After 3,600 s, the same position and velocity limits apply. |
+| Retrograde burn | The path changes during thrust. The last line segment ends at the entry marker in both camera positions. Flight crosses the air boundary on the predicted step. |
+| Retry | The script starts on the pad with the clock at zero. The old path is absent. |
 
-For a separate entry check, use a position of (210000, 0, 0) m and a velocity of (0, 1082.853373532829, 0) m/s. Set the gravitational parameter to 259200000000 m³/s². The map test and the command below give 319.942395631 s. The command uses the air boundary as the surface of an isolated central body.
-
-```sh
-./build/forecast --star 259200000000 198000 --ship 0 0 1000 210000 0 0 0 1082.853373532829 0 400
-```
+To compare the map with the command line client, use the first position and velocity in [`checkLyraBoundaries`](../tests/game/trajectory.crs). In the [standalone forecast](forecast.md#define-a-world-and-a-flight-plan), use `--star` with the gravitational parameter of the planet and the radius at the top of the atmosphere. Use `--ship` in frame 0 at time zero. Set the deadline after the expected entry. Compare the time of surface contact with the map entry time to within 1 ns.
 
 ### Persistent coasts and the flight clock
 
@@ -631,11 +623,11 @@ Give the [flight update](../src/app/flight.crs) one display interval. Check the 
 
 Run the [physical warp tests](../tests/game/physical_warp.crs). Alternate 7 ms and 18 ms frames for one second at 2×. Compare the motion and fuel with 120 individual ticks. Use a deadline at the start of the next update. Check that the first tick completes and that the multiplier is red. Give the next update sufficient time. Check the normal color and the tick count.
 
-Run the [clock tests](../tests/game/clock.crs) from the preset at tick 115,500. Advance 466,560,000 ticks in one request. Repeat with 486 updates of 16 ms at 1,000,000×. Require equal position, velocity, attitude, spin and time after 90 days. Compare with the Kepler solution before phase reduction. Require position agreement within 0.1 mm. Test a long escape, tangent contact and one day of free precession.
+Run the [clock tests](../tests/game/clock.crs) after the preset vehicle reaches a stable orbit. Advance 466,560,000 ticks in one request. Repeat with 486 updates of 16 ms at 1,000,000×. Require equal position, velocity, attitude, spin and time after 90 days. Compare with the Kepler solution before phase reduction. Require position agreement within 0.1 mm. Test a long escape, tangent contact and one day of free precession.
 
 In the control build at `d8e356f`, the 90-day request took 1,027,395 batches. Requests of up to 599 ticks took 1,027,905 batches. The final positions differed by 1.016 mm. With the retained orbit, the first case took one batch. The second took 778,899 batches and gave the same final position.
 
-Run the [stage tests](../tests/game/stage_clock.crs) with the axial stack of the preset vehicle. Set the distance from the centre of Lyra to 690 km after lift-off. Set the apoapsis to 690.34 km. Use the stage command to separate the two sections at periapsis. After the two sections move apart, compare one 90-day request with 16 ms updates at maximum speed. Stop both runs on the same tick. Require equal position, velocity, attitude and spin for both sections. Check that the two sections collide at the same time in both runs. Repeat with a short burn of the upper stage. The burn prevents the collision. Compare the lower stage with its original orbit.
+Run the [stage tests](../tests/game/stage_clock.crs) with the axial stack of the preset vehicle. After lift-off, use the slightly eccentric orbit in `checkStageCoast`. Use the stage command to separate the two sections at periapsis. After the two sections move apart, compare one 90-day request with 16 ms updates at maximum speed. Stop both runs on the same tick. Require equal position, velocity, attitude and spin for both sections. Check that the two sections collide at the same time in both runs. Repeat with a short burn of the upper stage. The burn prevents the collision. Compare the lower stage with its original orbit.
 
 For the entry test, set the periapsis at the top of the atmosphere before separation. The impulse puts the lower stage on a path into air. Check the last dashed line segment and the amber dot against the predicted point. Require the update to end on the predicted step. Keep the selected rate. At 2×, compare the next 50 ms with six individual steps for both bodies. Repeat that step with the upper engine on. Change only the lower stage to a circular orbit. Require equal upper stage motion in both cases.
 
@@ -645,7 +637,7 @@ For a scheduled burn, request callbacks at steps 200,000, 400,000 and 600,000. A
 
 The [flight forecast](../src/sim/encounters.crs) uses the retained orbits of the active vehicle and all released stages. Include a body under pure torque. Exclude a body during thrust or flight in air. These conditions already require individual physics steps. Start a new search after separation or a change to the set of orbits.
 
-Use a sphere about the center of mass of each body. Include the most distant point of each part for all attitudes. For each pair, add the two radii and 1 m. Use 25 m if this sum is smaller. Reject the pair if the gap between the two orbital radius intervals exceeds this distance. Three separate circular paths at radii of 680, 690 and 700 km permit one 90-day step.
+Use a sphere about the center of mass of each body. Include the most distant point of each part for all attitudes. For each pair, add the two radii and 1 m. Use 25 m if this sum is smaller. Reject the pair if the gap between the two orbital radius intervals exceeds this distance. The [three circular orbits](../tests/game/encounters.crs) in `checkStagePairs` stay outside this distance for the full 90 days. Advance them in one step.
 
 For the map, search the next two hours or to the first entry into air, whichever comes first. For two different launches, check the full interval that the scheduler can advance before the next event. Use a common time origin for the search. Keep the original orbit times in each flight. The [interval search](../src/forecast/core/sweep.crs) is common to the fleet forecast and the flight clock. Use bounds on relative acceleration and the change in distance to exclude intervals. Divide the other intervals until the distance changes in one direction. Find each crossing to one forecast clock unit. Stop the search for that pair at the first exit. Report an error if the clock cannot resolve a grazing contact.
 
@@ -653,7 +645,7 @@ Use the same bounds to find the minimum distance in the interval. Use a distance
 
 Keep times relative to the flight tick at the start of the search. Stop orbital warp at the last tick before entry. Use individual steps through the tick that contains the exit. Keep each orbit and the selected multiplier. If a pair has no predicted exit, check it again after one hour. Repeat the search at the earliest applicable time for all pairs. The clock checks the entire interval even if both crossings occur in one tick. The forecast uses the paths before contact. The flight step checks the parts for contact.
 
-Run the [encounter tests](../tests/game/encounters.crs). Point the axial stack normal to the orbital plane and separate the stages. Use a circular orbit with a radius of 690 km. Check that the map shows the pass. The predicted minimum distance is 0.1670574 m at tick 62,069.676. At 1,000,000×, stop at tick 60,743. Use individual steps until the parts touch. Check the impact time and impulse against the same flight at 1×. Check the same forecast times with alternate 7 ms and 18 ms frames at 2×. Apply thrust and check that the old warning clears.
+Run the [encounter tests](../tests/game/encounters.crs). Point the axial stack normal to the orbital plane and separate the stages. Use the circular orbit in `checkStageReturn`. Check that the map shows the pass. Compare the predicted time and distance with the reference values in the test. At 1,000,000×, stop on the last tick before entry. Use individual steps until the parts touch. Check the impact time and impulse against the same flight at 1×. Check the same forecast times with alternate 7 ms and 18 ms frames at 2×. Apply thrust and check that the old warning clears.
 
 For two released stages on opposite circular paths of radius R, the distance at time t is 2R times the absolute cosine of the orbital angle from the initial positions. Start at opposite ends of a diameter. Compare the entry, minimum and exit times with this solution. Then set the relative speed to 6 km/s. Check both crossings between two consecutive ticks.
 

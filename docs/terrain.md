@@ -23,15 +23,15 @@ Use **1**, **2** and **3** to inspect the coast and the mountain range. Use the 
 
 ## Surface model
 
-Lyra has a reference radius of 600 km. The [generator](../src/terrain/geology.crs) uses seed 7619. It projects six square grids onto the sphere. Each grid has 257 samples on each side. All faces that meet at an edge use the same sample on that edge.
+The [body definition](../src/forecast/core/bodies.crs) sets the reference radius. The [generator](../src/terrain/geology.crs) uses the seed from the [surface model](../src/terrain/surface.crs). It projects six square grids onto the sphere. Each grid has 257 samples on each side. All faces that meet at an edge use the same sample on that edge.
 
 The generator uses the distance to the two nearest plate centres to locate mountain belts. It changes the shape of the belts with noise in three dimensions. Rain flows to the lowest adjacent sample in a lower elevation band. The generator cuts channels along the flow. Each band is 1 m high. Water that reaches a local minimum stays there.
 
-The [surface function](../src/terrain/surface.crs) adds ridges and small rocks to this grid. It levels the area within 80 m of the launch site. The viewer uses the depth below sea level to select the ocean colour. A vehicle can rest on the ocean. The solver treats the ocean as a solid surface without buoyancy.
+The [surface function](../src/terrain/surface.crs) adds ridges and small rocks to this grid. It levels the launch area out to `launchPlateauRadius`. The viewer uses the depth below sea level to select the ocean colour. A vehicle can rest on the ocean. The solver treats the ocean as a solid surface without buoyancy.
 
 ## Detail and contact
 
-Each [tile](../src/render/tiles.crs) contains 8 by 8 cells. A diagonal divides each cell into two triangles. Each division of a tile produces four smaller tiles. The smallest cells at the centre of a face have a width of approximately 14 cm.
+Each [tile](../src/render/tiles.crs) contains 8 by 8 cells. A diagonal divides each cell into two triangles. Each division of a tile produces four smaller tiles. At the centre of a face, the approximate width of a cell at the finest level is `2 × radius / (grid × 2^groundLevel)`. The surface model sets `grid` and `groundLevel`.
 
 The viewer selects tiles from the position and height of the camera. It moves each new vertex from the midpoint of a parent edge or diagonal to the calculated surface. At a boundary with a larger tile, the intermediate vertices stay on the edge of that tile.
 
@@ -39,7 +39,7 @@ In the flight view, the distance from the camera to the vehicle sets a lower lim
 
 For each tile, measure the lateral distance from the focus on the cube. Count the part of this distance that exceeds the height above ground twice. Use the same distance rule for tile division and vertex movement. Divide a tile when the adjusted distance is less than three tile widths. Across one tile, the adjusted distance can increase by up to two widths. Thus, the parent vertices must stay at their surface positions up to five widths. Move the intermediate vertices to the parent edges between five and six widths.
 
-The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of Lyra. It finds the cell at level 20, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
+The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of Lyra. It finds the cell at `groundLevel`, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
 
 ## Terrain buffer
 
@@ -53,7 +53,7 @@ Both frame slots use the same device buffer. Before a transfer, wait for the pre
 
 The [height check](../src/sim/terrain_bounds.crs) includes the radius of the vehicle about its centre of mass and the distance it can move during the step. It checks each cube face in range. It uses the maximum bed height and a bound on the added relief. If the entire area is below sea level, the solver uses the reference sphere. Inside the level launch area it uses the plane of the pad.
 
-For other sites, the [sweep](../src/sim/terrain_sweep.crs) checks each rigid part and each extended foot. It includes translation and rotation. It checks the triangles at level 20, independent of the camera position. For a rigid part, use its 18 face normals at the start of the step to find the possible times of contact with each cell. Skip a cell if these time intervals have no common point before the first known strike.
+For other sites, the [sweep](../src/sim/terrain_sweep.crs) checks each rigid part and each extended foot. It includes translation and rotation. It checks the triangles at `groundLevel`, independent of the camera position. For a rigid part, use its 18 face normals at the start of the step to find the possible times of contact with each cell. Skip a cell if these time intervals have no common point before the first known strike.
 
 The [triangle tests](../src/sim/facets.crs) use face normals and the cross products of edges. For a fraction `u` of the remaining interval, the gap along a separating axis has a lower bound of `(1 − u) g₀ + u g₁ − C u (1 − u)`. Use the same axis in the frame of the part to measure both end gaps `g₀` and `g₁`. The value of `C` includes translation, rotation and the distance to the farthest triangle vertex. Advance to the first zero of the bound. At each trial time, transform the triangle into the initial frame of the part and check the gap again.
 
@@ -99,7 +99,7 @@ The [regeneration checks](../experiments/terrain/checks.crs) compare every sampl
 
 ## Measurements
 
-The following measurements used the 180 km version of Lyra.
+These measurements precede the change in planet size. The impact ticks in the tables apply to those flights. To repeat a comparison, use the same terrain and initial vehicle state in both builds.
 
 The test route includes 24 descent steps and eight large changes of site. The test repeats each frame once. Timing includes the radial query, tile selection, generation, visibility checks and preparation of changed vertices. It excludes GPU transfer, display and the wait for the next refresh.
 
