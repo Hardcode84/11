@@ -123,6 +123,8 @@ The white crosshair shows the axis of your port. The green brackets show the cen
 | **DRIFT M/S** and **PORT M/S** | Reduce sideways motion. Keep the total relative speed at or below 0.25 m/s. |
 | **SPIN DEG/S** and **ROLL DEG/S** | Reduce the relative rotation rate to less than 2.86°/s. The roll rate is the signed component about your port axis. The ports can lock at any roll angle. |
 
+For small corrections, press **Caps Lock**. Check for **FINE** next to the RCS controls. Each manual rotation or translation command has 10% of its usual strength. Press **Caps Lock** again for full control.
+
 Keep both dots near the center. At large errors, the dot stops at the outer edge. Use the numbers to monitor the correction. Check the message below the crosshair. The target must also face your port.
 
 Press **F2** to return to the external view. The camera switch keeps the port armed. Capture returns you to the external view automatically.
@@ -209,6 +211,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Y | Select the next target or clear the last target. |
 | V | Switch the speed display, velocity ring and prograde and retrograde holds between orbital and target-relative velocity. |
 | O | Point at the target. Press again to release the hold. |
+| Caps Lock | Switch manual rotation and RCS translation between full strength and 10% (**FINE**). |
 | F2 | Switch between the port camera and the external flight view. |
 | C | Arm or disarm the docking port. After capture, release the other vehicle. |
 | Enter while docked | Take up to 100 kg of liquid fuel. |
@@ -238,6 +241,8 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 3. Select 1× with **/**. Press **R**. Check for **RCS ON** and 320 kg of monopropellant.
 4. Hold **H** briefly. The jets move the vehicle toward its nose. Release **H** to stop the thrust. Use **N** to decrease the added speed.
 5. Use **J/L** and **I/K** for transverse motion. The directions stay fixed to the vehicle when you rotate the camera.
+
+Each flight starts with full manual control. The **FINE** setting stays with the vehicle when you switch flights or load a saved mission. Throttle, rover controls, SAS and script commands keep their usual strength.
 
 The jets also help the reaction wheels turn the vehicle. Manual steering, SAS and flight scripts use the same jets. The liquid engine throttle has no effect on RCS. Press **R** again to conserve monopropellant. The wheels continue to work when **MONO KG** reaches zero.
 

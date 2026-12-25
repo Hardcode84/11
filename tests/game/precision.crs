@@ -1,0 +1,83 @@
+fn checkFineControls(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    var h: InputState = newInput();
+    var view: ViewState = startViews();
+    expect(!game.w.fineControl, "Start with full manual authority");
+    handleKey(read jobs, mut game, mut view, read h, keyCapsLock);
+    expect(game.w.fineControl, "Toggle precision before arming the jets");
+    handleKey(read jobs, mut game, mut view, read h, keyR);
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.x = 1f64;
+    var before: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var dv: Vec = sub(
+        atRead!(Body)(read game.w.bodies, 0usize).vel,
+        unpoweredVelocity(read before)
+    );
+    report("Fine RCS impulse", (before.mass * dv.x) as f32, 6i32);
+    expect(
+        near(before.mass * dv.x, 4f64, 0.001f64),
+        "Deliver one tenth of the normal 40 N s lateral pulse"
+    );
+    pilot.translation = vec(-1f64, 1f64, 1f64);
+    pilot.stick = vec(-1f64, 1f64, -1f64);
+    pilot.throttle = 1f32;
+    applyPilotInput(mut game, pilot, 100000u64);
+    attitudeCommand(mut game.w);
+    expect(
+        near(mag(game.w.rcs.translation), 0.1f64, 1e-10f64) && mag(
+            sub(game.w.command, mul(pilot.stick, 0.1f64))
+        ) < 1e-10f64,
+        "Limit diagonal translation and scale each rotation axis"
+    );
+    expect(
+        near(game.w.throttle as f64, 0.065f64, 1e-6f64),
+        "Keep the normal throttle rate"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    handleKey(read jobs, mut game, mut view, read h, keyCapsLock);
+    applyPilotInput(mut game, pilot, 16667u64);
+    attitudeCommand(mut game.w);
+    expect(
+        mag(sub(game.w.command, pilot.stick)) < 1e-10f64 && near(
+            mag(game.w.rcs.translation),
+            1f64,
+            1e-10f64
+        ),
+        "Restore normal input from the map"
+    );
+}
+fn rollResponse(jobs: read Executor, fine: bool, automatic: bool) -> f64 {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    if fine {
+        dispatch(read jobs, mut game, press(actFineControl));
+    }
+    dispatch(read jobs, mut game, press(actRcs));
+    var pilot: PilotInput = idlePilot();
+    if automatic {
+        dispatch(read jobs, mut game, press(actSas));
+        atMut!(Body)(mut game.w.bodies, 0usize).spin.y = -0.1f64;
+    } else {
+        pilot.stick.y = 1f64;
+    }
+    var initial: f64 = atRead!(Body)(read game.w.bodies, 0usize).spin.y;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var change: f64 = atRead!(Body)(read game.w.bodies, 0usize).spin.y - initial;
+    return change;
+}
+fn checkFineRotation(jobs: read Executor) -> unit {
+    var manual: f64 = rollResponse(read jobs, false, false);
+    var fine: f64 = rollResponse(read jobs, true, false);
+    var sas: f64 = rollResponse(read jobs, false, true);
+    report("Manual roll ratio", (fine / manual) as f32, 6i32);
+    expect(
+        manual > 0f64 && near(fine / manual, 0.1f64, 0.0001f64),
+        "Scale manual roll through the attitude actuators"
+    );
+    expect(
+        sas > 0f64 && near(rollResponse(read jobs, true, true), sas, 1e-10f64),
+        "Keep full SAS damping"
+    );
+}

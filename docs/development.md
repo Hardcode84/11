@@ -100,6 +100,8 @@ Bit 10 indicates that the pilot armed RCS. Bit 11 indicates a [flight target](..
 
 Bit 12 indicates a docking state. When this bit is set, a 32-bit unsigned integer follows the target data. The value 1 means armed. The value 2 means locked. Both vehicles must have a port and be above the atmosphere. For a lock, the loader checks the two target IDs, the port geometry, the angular velocities and the velocity at the same point on both bodies.
 
+Bit 13 indicates fine control. Keep the stick input at full scale for the wheels. Apply the 0.1 factor to manual attitude commands and to manual RCS translation after the limit on vector magnitude.
+
 The [planner](../src/game/maneuvers.crs) uses a coast to the node time to calculate the three local axes. It converts the requested velocity change to a fixed direction in the planet frame. The map, the pointer and script queries use the same path segments. The game calculates these paths again after a load.
 
 The [burn prediction](../src/game/burn_prediction.crs) uses a point mass. It assumes correct alignment, a common throttle and no staging. For each engine, divide the mass of its connected fuel by its full mass flow. This gives the time to an empty supply at full power. Keep the sum of the equivalent full power times across nodes. At each empty supply, remove the thrust and flow of that engine.
