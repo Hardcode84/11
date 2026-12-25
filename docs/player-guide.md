@@ -248,7 +248,18 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 
 Each flight starts with full manual control. The **FINE** setting stays with the vehicle when you switch flights or load a saved mission. Throttle, rover controls, SAS and script commands keep their usual strength.
 
-The jets also help the reaction wheels turn the vehicle. Manual steering, SAS and flight scripts use the same jets. The liquid engine throttle has no effect on RCS. Press **R** again to conserve monopropellant. The wheels continue to work when **MONO KG** reaches zero.
+**T** controls automatic stabilization. **R** controls the jets. The two switches are independent. The same rules apply to a docked pair.
+
+| SAS | RCS | When you release the steering keys in space |
+| --- | --- | --- |
+| Off | Off | The vehicle continues to rotate freely. |
+| Off | On | The vehicle continues to rotate freely. The jets remain ready for manual turns and translation. |
+| On | Off | The reaction wheels and available engine gimbals stop the rotation and hold the attitude. |
+| On | On | The jets also help stop the rotation and hold the attitude. |
+
+Hold **F** to reverse the SAS setting temporarily. Release **F** to restore it. To stop a turn with SAS off, apply the opposite steering command.
+
+Manual steering, SAS and flight scripts can use the jets when RCS is on. The liquid engine throttle has no effect on RCS. Press **R** again to conserve monopropellant. The wheels continue to work when **MONO KG** reaches zero.
 
 To build your own vehicle, add **MONO TANK** to the stack. Select **4×** symmetry and attach **RCS BLOCK** to the side of a cylinder. Each block has two pairs of nozzles. One pair acts along the vehicle axis. The other pair acts along a tangent to the cylinder. A single block cannot push directly toward its mount. Install blocks near the center of mass to reduce the fuel necessary to hold attitude during translation.
 
