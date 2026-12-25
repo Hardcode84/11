@@ -62,7 +62,7 @@ record VesselStep {
     left: f64;
     seconds: f64;
     entry: bool;
-    struck: bool;
+    impactPeer: i32;
     motionScale: f64;
 }
 record TickPlan {
@@ -97,7 +97,7 @@ fn vesselStep(b: read Body, now: u64, dt: f64) -> VesselStep {
         offset: 0f64,
         left: dt,
         seconds: dt,
-        struck: false,
+        impactPeer: -1i32,
         motionScale: 1f64,
         entry: false
     };
@@ -263,6 +263,29 @@ fn surfaceMotion(b: read Body, stop: f64, t: f64) -> f64 {
     }
     return (stop + supportSkin / speedBound) / t;
 }
+fn groundStop(w: read World, id: i32, span: mut VesselStep, stop: f64, reach: mut f64) -> unit {
+    var b: read Body = atRead!(Body)(read w.bodies, id as usize);
+    var scale: f64 = surfaceMotion(read b, stop, span.seconds);
+    if scale < 1f64 && span.active && span.offset == 0f64 && stop > 0f64 && w.nb > 1i32 {
+        if reach == 0f64 {
+            reach = surfaceReach(read w, span.left);
+        }
+        var index: SupportIndex = supportView(read w);
+        if surfaceNeighbor(
+            read index,
+            1usize,
+            0usize,
+            w.n as usize,
+            id,
+            b.pos,
+            b.hullRadius + motionRange(read b, span.seconds) + reach
+        ) {
+            span.seconds = stop;
+            return;
+        }
+    }
+    span.motionScale = scale;
+}
 fn prepareLoads(
     land: read Atlas,
     maps: mut GroundMaps,
@@ -279,6 +302,7 @@ fn prepareLoads(
     }
     var id: i32 = first;
     var broken: bool = false;
+    var reach: f64 = 0f64;
     while id < w.nb {
         var span: mut VesselStep = bufferMut!(VesselStep)(mut plan.spans, id as usize);
         if needsLoads(read span) {
@@ -297,11 +321,7 @@ fn prepareLoads(
                 if precise {
                     span.seconds = stop;
                 } else if stop < span.seconds {
-                    span.motionScale = surfaceMotion(
-                        atRead!(Body)(read w.bodies, id as usize),
-                        stop,
-                        span.seconds
-                    );
+                    groundStop(read w, id, mut span, stop, mut reach);
                 }
             }
         }
@@ -330,11 +350,27 @@ fn discardLoads(plan: mut TickPlan, n: i32, split: bool) -> unit {
 fn retainLoads(plan: mut TickPlan, first: i32, n: i32) -> unit {
     var id: usize = first as usize;
     while id < n as usize {
+        var member: VesselStep = bufferValue!(VesselStep)(read plan.spans, id);
+        if member.impactPeer >= 0i32 && member.motionScale < 1f64 {
+            var peer: mut VesselStep = bufferMut!(VesselStep)(
+                mut plan.spans,
+                member.impactPeer as usize
+            );
+            peer.motionScale = lesser64(peer.motionScale, member.motionScale);
+        }
+        if member.coupled {
+            var root: mut VesselStep = bufferMut!(VesselStep)(mut plan.spans, member.group);
+            root.seconds = lesser64(root.seconds, member.seconds);
+        }
+        id = id + 1usize;
+    }
+    id = first as usize;
+    while id < n as usize {
         var span: VesselStep = bufferValue!(VesselStep)(read plan.spans, id);
         if span.motion == localMotion && span.prepared == 0f64 && span.left > 0f64 {
             var t: f64 = span.seconds;
             if span.coupled {
-                t = groupDuration(read plan, span.group, n as usize, t);
+                t = bufferValue!(VesselStep)(read plan.spans, span.group).seconds;
             }
             bufferMut!(VesselStep)(mut plan.spans, id).seconds = t;
             bufferMut!(VesselStep)(mut plan.spans, id).prepared = t;
@@ -342,31 +378,7 @@ fn retainLoads(plan: mut TickPlan, first: i32, n: i32) -> unit {
         id = id + 1usize;
     }
 }
-fn groupDuration(plan: read TickPlan, group: usize, n: usize, t: f64) -> f64 {
-    var i: usize = 0usize;
-    while i < n {
-        if bufferValue!(VesselStep)(read plan.spans, i).coupled && bufferValue!(VesselStep)(
-            read plan.spans,
-            i
-        ).group == group {
-            t = lesser64(t, bufferValue!(VesselStep)(read plan.spans, i).seconds);
-        }
-
-        i = i + 1usize;
-    }
-    return t;
-}
 fn splitFailed(w: mut World, plan: mut TickPlan) -> unit {
-    var index: usize = 1usize;
-    while index < w.n as usize {
-        if atRead!(Part)(read w.parts, index).fail {
-            appendEvent(mut w.history, w.elapsed, evBroken, index as i32);
-        }
-        index = index + 1usize;
-    }
-    releaseFailed(mut w, mut plan);
-}
-fn releaseFailed(w: mut World, plan: mut TickPlan) -> unit {
     discardLoads(mut plan, w.nb, true);
     var index: usize = 1usize;
     var next: usize = w.nb as usize;
@@ -374,6 +386,7 @@ fn releaseFailed(w: mut World, plan: mut TickPlan) -> unit {
         var p: read Part = atRead!(Part)(read w.parts, index);
         if p.fail {
             var span: VesselStep = bufferValue!(VesselStep)(read plan.spans, p.body as usize);
+            timedEvent(mut w.history, plan.start + span.offset, evBroken, index as i32);
             span.entry = false;
             span.seconds = span.left;
             bufferPut!(VesselStep)(mut plan.spans, p.body as usize, span);
@@ -472,8 +485,8 @@ fn advanceInterval(
     }
     var eventTime: f64 = plan.start + hit.time;
     if hit.hit {
-        resumeAtStrike(read w, mut plan, hit.first, hit.time);
-        resumeAtStrike(read w, mut plan, hit.second, hit.time);
+        resumeAtStrike(read w, mut plan, hit.first, hit.second, hit.time);
+        resumeAtStrike(read w, mut plan, hit.second, hit.first, hit.time);
         if hit.time == 0f64 {
             discardLoads(mut plan, w.nb, false);
             if resolveStrike(read land, mut maps, mut w, hit, eventTime) {

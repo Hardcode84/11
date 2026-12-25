@@ -39,7 +39,7 @@ fn debrisInterval(w: read World, plan: read TickPlan, first: i32) -> bool {
     return true;
 }
 fn fullDebrisStep(b: read Body, frame: usize, span: read VesselStep, dt: f64) -> bool {
-    return b.localFrame == frame && !span.struck && (
+    return b.localFrame == frame && span.impactPeer < 0i32 && (
         b.grounded || (span.motion == localMotion && span.seconds == dt && !b.orbitJetStep)
     );
 }
@@ -255,26 +255,50 @@ fn stopGroup(w: read World, plan: mut TickPlan, part: usize, t: f64) -> unit {
         span.seconds = 0f64;
     }
 }
-fn syncSupportedMotion(w: read World, plan: mut TickPlan, limit: f64) -> unit {
-    plan.cursor = limit;
+fn contactRoots(w: read World, plan: read TickPlan) -> *usize {
+    var roots: *usize = workViews(read w).ids.base;
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        roots[i] = i;
+        if plan.spans.base[i].coupled {
+            roots[i] = plan.spans.base[i].group;
+        }
+        i = i + 1usize;
+    }
+    return roots;
+}
+fn contactRoot(roots: *usize, i: usize) -> usize {
+    while roots[i] != i {
+        roots[i] = roots[roots[i]];
+        i = roots[i];
+    }
+    return i;
+}
+fn joinContacts(roots: *usize, a: usize, b: usize) -> unit {
+    a = contactRoot(roots, a);
+    b = contactRoot(roots, b);
+    if a < b {
+        roots[b] = a;
+    } else {
+        roots[a] = b;
+    }
+}
+fn syncSupportedMotion(w: read World, plan: mut TickPlan) -> unit {
     var i: usize = 0usize;
     while i < w.nb as usize {
         var span: mut VesselStep = mut plan.spans.base[i];
-        if span.coupled && plan.spans.base[span.group].seconds == limit {
-            span.seconds = limit;
+        if span.coupled {
+            span.seconds = plan.spans.base[span.group].seconds;
             span.prepared = 0f64;
+            plan.cursor = lesser64(plan.cursor, span.seconds);
         }
         i = i + 1usize;
     }
 }
-fn debrisSelect(w: read World, plan: mut TickPlan, hits: *Strike, n: usize) -> usize {
-    if n > 1usize {
-        sortRows(hits as *u8, n, sizeof(Strike), debrisOrder);
-    }
+fn claimDebris(w: read World, roots: *usize, hits: *Strike, n: usize) -> usize {
     var claimed: *bool = workViews(read w).active.base;
     clear(claimed as *u8, w.nb as usize * sizeof(bool));
     var count: usize = 0usize;
-    var limit: f64 = plan.duration;
     var i: usize = 0usize;
     while i < n && hits[i].hit {
         var hit: Strike = hits[i];
@@ -283,51 +307,47 @@ fn debrisSelect(w: read World, plan: mut TickPlan, hits: *Strike, n: usize) -> u
         if !claimed[a] && !claimed[b] {
             claimed[a] = true;
             claimed[b] = true;
-            var t: f64 = hit.time;
-            if plan.spans.base[a].coupled || plan.spans.base[b].coupled {
-                limit = lesser64(limit, t);
-                t = limit;
-            }
-            if t == hit.time {
-                plan.spans.base[a].struck = true;
-                plan.spans.base[b].struck = true;
-                hits[count] = hit;
-                count = count + 1usize;
-            }
-            stopGroup(read w, mut plan, hit.first, t);
-            stopGroup(read w, mut plan, hit.second, t);
+            joinContacts(roots, a, b);
+            hits[count] = hit;
+            count = count + 1usize;
         }
         i = i + 1usize;
     }
-    if limit < plan.duration {
-        syncSupportedMotion(read w, mut plan, limit);
-    }
     return count;
 }
-fn recordDebrisBreak(history: mut FlightLog, time: f64, part: i32) -> unit {
-    var slot: u64 = history.total;
-    appendEvent(mut history, time, evBroken, part);
-    var first: u64 = oldestEntry(read history);
-    while slot > first {
-        var prev: usize = ((slot - 1u64) % logCapacity) as usize;
-        if history.entries[prev].time <= time {
-            break;
-        }
-        var current: usize = (slot % logCapacity) as usize;
-        var earlier: LogEntry = history.entries[current];
-        history.entries[current] = history.entries[prev];
-        history.entries[prev] = earlier;
-        slot = slot - 1u64;
+fn debrisSelect(w: read World, plan: mut TickPlan, hits: *Strike, n: usize) -> usize {
+    if n > 1usize {
+        sortRows(hits as *u8, n, sizeof(Strike), debrisOrder);
     }
-}
-fn logDebrisBreaks(w: mut World, owner: usize, time: f64) -> unit {
-    var range: MemberRange = w.bodies.base[owner].members;
-    while range.begin < range.end {
-        var index: usize = nextMember(read w.members, mut range);
-        if w.parts.base[index].fail {
-            recordDebrisBreak(mut w.history, time, index as i32);
-        }
+    var roots: *usize = contactRoots(read w, read plan);
+    var pairs: usize = claimDebris(read w, roots, hits, n);
+    var first: *usize = workViews(read w).start.base;
+    var i: usize = pairs;
+    while i > 0usize {
+        i = i - 1usize;
+        first[contactRoot(roots, w.parts.base[hits[i].first].body as usize)] = i;
     }
+    var count: usize = 0usize;
+    plan.cursor = plan.duration;
+    while i < pairs {
+        var hit: Strike = hits[i];
+        var a: usize = w.parts.base[hit.first].body as usize;
+        var b: usize = w.parts.base[hit.second].body as usize;
+        var root: usize = contactRoot(roots, a);
+        var t: f64 = hits[first[root]].time;
+        stopGroup(read w, mut plan, hit.first, t);
+        stopGroup(read w, mut plan, hit.second, t);
+        if t == hit.time {
+            plan.spans.base[a].impactPeer = b as i32;
+            plan.spans.base[b].impactPeer = a as i32;
+            first[root] = count;
+            hits[count] = hit;
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    syncSupportedMotion(read w, mut plan);
+    return count;
 }
 fn moveDebris(
     land: read Atlas,
@@ -382,28 +402,12 @@ fn moveDebris(
             hit,
             plan.start + hit.time
         );
-        if fractured || broken {
-            var a: usize = w.parts.base[hit.first].body as usize;
-            var b: usize = w.parts.base[hit.second].body as usize;
-            logDebrisBreaks(mut w, a, plan.start + hit.time);
-            logDebrisBreaks(mut w, b, plan.start + hit.time);
-            split = true;
-        }
+        split = split || fractured;
         i = i + 1usize;
     }
     var pending: bool = remainingSteps(mut plan, read w);
-    if broken {
-        i = 0usize;
-        while i < w.nb as usize {
-            var span: read VesselStep = read plan.spans.base[i];
-            if !span.struck {
-                logDebrisBreaks(mut w, i, plan.start + span.offset);
-            }
-            i = i + 1usize;
-        }
-    }
     if split {
-        releaseFailed(mut w, mut plan);
+        splitFailed(mut w, mut plan);
     }
     return ok!(bool, Label)(!pending);
 }

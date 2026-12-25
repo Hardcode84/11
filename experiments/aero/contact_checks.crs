@@ -1,0 +1,205 @@
+fn staggeredStacks(jobs: read Executor) -> unit {
+    airPrint(caption("Staggered impacts on independent stacks"));
+    var count: usize = 128usize;
+    var game: Game = fragmentSplit(read jobs, (3usize * count + 4usize) as i32, flightSide);
+    spreadCloud(mut game.w);
+    var half: f64 = atRead!(Part)(read game.w.parts, 2usize).half;
+    var i: usize = 0usize;
+    while i < count {
+        var x: f64 = (i % 16usize) as f64 * 4f64 - 54f64;
+        if x > -11f64 {
+            x = x + 7f64;
+        }
+        if x > 9f64 {
+            x = x + 5f64;
+        }
+        var z: f64 = (i / 16usize) as f64 * 4f64 - 30f64;
+        var j: usize = 0usize;
+        while j < 3usize {
+            var id: usize = 1usize + i * 3usize + j;
+            var b: mut Body = atMut!(Body)(mut game.w.bodies, id);
+            b.pos = vec(x, worldRadius() + half * (2f64 * j as f64 + 1f64), z);
+            if j == 2usize {
+                b.pos.y = b.pos.y + 0.06f64 + 0.05f64 * i as f64 / count as f64;
+                b.vel.y = -10f64;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    var h: usize = 0usize;
+    while h < 4usize {
+        var index: usize = 0usize;
+        if h != 0usize {
+            index = 3usize * count + h;
+        }
+        atMut!(Body)(mut game.w.bodies, index).pos = vec(
+            10f64 * h as f64,
+            worldRadius() + 35f64,
+            10f64
+        );
+        h = h + 1usize;
+    }
+    var plan: TickPlan = beginStep(read game.w, 1f64 / tickRate as f64);
+    var before: u64 = clockUs();
+    var finished: bool = stepPadDebris(read jobs, mut game, mut plan);
+    expect(
+        !finished && game.w.collision.count == count as u64 && checkDebrisBudget(read game.w).limited == 0usize,
+        "Solve all independent stack impacts in one pass"
+    );
+    var previous: f64 = 0f64;
+    i = 0usize;
+    while i < count {
+        var bottom: usize = i * 3usize + 1usize;
+        var t: f64 = bufferValue!(VesselStep)(read plan.spans, bottom).offset;
+        expect(
+            t > previous && t < plan.duration && t == bufferValue!(VesselStep)(
+                read plan.spans,
+                bottom + 1usize
+            ).offset && t == bufferValue!(VesselStep)(read plan.spans, bottom + 2usize).offset,
+            "Stop each stack and its projectile at their own impact time"
+        );
+        previous = t;
+        i = i + 1usize;
+    }
+    expect(
+        stepPadDebris(read jobs, mut game, mut plan) && game.w.collision.count == count as u64,
+        "Complete the tick in two passes"
+    );
+    report("Stack tick us", (clockUs() - before) as f32, 0i32);
+}
+fn impactLogGame(jobs: read Executor) -> Game {
+    var game: Game = mixedFragments(read jobs, 100i32, 2i32);
+    spreadCloud(mut game.w);
+    var half: f64 = atRead!(Part)(read game.w.parts, 2usize).half;
+    placeAbovePad(mut game.w, 2usize, half, 0f64);
+    placeAbovePad(mut game.w, 3usize, 3f64 * half, 0f64);
+    placeAbovePad(mut game.w, 4usize, 5f64 * half + 0.01f64, -10f64);
+    placeAbovePad(mut game.w, 5usize, half, 0f64);
+    atMut!(Body)(mut game.w.bodies, 5usize).pos.x = -23f64;
+    return move game;
+}
+fn strikeBase(w: mut World, half: f64) -> unit {
+    placeAbovePad(mut w, 7usize, half, 0f64);
+    var b: mut Body = atMut!(Body)(mut w.bodies, 7usize);
+    b.pos.x = -25.01f64;
+    b.vel.x = 12f64;
+}
+fn deferredTick(jobs: read Executor, game: mut Game, impacts: u64, entries: u64) -> unit {
+    var plan: TickPlan = beginStep(read game.w, 1f64 / tickRate as f64);
+    var finished: bool = stepPadDebris(read jobs, mut game, mut plan);
+    expect(
+        !finished && game.w.collision.count == impacts && game.w.history.total == entries,
+        "Defer the second impact on the stack"
+    );
+    while !finished {
+        finished = stepPadDebris(read jobs, mut game, mut plan);
+    }
+    expect(game.w.collision.count == impacts + 1u64, "Resolve the deferred impact once");
+}
+fn stageBreak(jobs: read Executor) -> unit {
+    var game: Game = impactLogGame(read jobs);
+    var half: f64 = atRead!(Part)(read game.w.parts, 2usize).half;
+    var motorPart: read Part = atRead!(Part)(read game.w.parts, 99usize);
+    var stage: mut Body = atMut!(Body)(mut game.w.bodies, 98usize);
+    stage.pos = vec(-23f64, worldRadius(), 0f64);
+    var gap: f64 = partTravel(read stage, read motorPart).y - worldRadius() - motorPart.half;
+    stage.pos.y = stage.pos.y + 2f64 * half - gap;
+    var target: Vec = partTravel(read stage, read motorPart);
+    drop stage;
+    var projectile: mut Body = atMut!(Body)(mut game.w.bodies, 97usize);
+    projectile.pos = add(target, vec(4f64, 0f64, 0f64));
+    projectile.vel.x = -800f64;
+    drop projectile;
+    strikeBase(mut game.w, half);
+    var first: u64 = game.w.history.total;
+    deferredTick(read jobs, mut game, 2u64, first);
+    var item: LogEntry = game.w.history.entries[(first % logCapacity) as usize];
+    expect(
+        game.w.history.total == first + 1u64 && item.kind == evBroken && item.subject == 99i32 && item.time == game.w.failureTime && item.time == game.w.collision.time && item.time < game.w.elapsed,
+        "Record a supported mount failure at the impact time"
+    );
+}
+fn podHit(jobs: read Executor, gap: f64) -> unit {
+    var game: Game = impactLogGame(read jobs);
+    var half: f64 = atRead!(Part)(read game.w.parts, 2usize).half;
+    strikeMotor(mut game.w, 97usize, 800f64);
+    var podHalf: f64 = atRead!(Part)(read game.w.parts, 0usize).half;
+    placeAbovePad(mut game.w, 8usize, half, 0f64);
+    atMut!(Body)(mut game.w.bodies, 8usize).pos.x = -23f64;
+    atMut!(Body)(mut game.w.bodies, 5usize).pos.y = worldRadius() + 3f64 * half;
+    placeAbovePad(mut game.w, 0usize, 4f64 * half + podHalf, 0f64);
+    placeAbovePad(mut game.w, 6usize, 5f64 * half + 2f64 * podHalf + gap, -30f64);
+    atMut!(Body)(mut game.w.bodies, 0usize).pos.x = -23f64;
+    atMut!(Body)(mut game.w.bodies, 6usize).pos.x = -23f64;
+    strikeBase(mut game.w, half);
+    var first: u64 = game.w.history.total;
+    deferredTick(read jobs, mut game, 3u64, first + 1u64);
+    expect(
+        game.w.history.total == first + 2u64 && game.w.collision.time == game.w.failureTime,
+        "Keep the strongest impact and both log entries"
+    );
+    var entryA: LogEntry = game.w.history.entries[(first % logCapacity) as usize];
+    var entryB: LogEntry = game.w.history.entries[((first + 1u64) % logCapacity) as usize];
+    expect(
+        entryA.time < entryB.time && entryB.time < game.w.elapsed,
+        "Sort the capsule collision and mount failure by impact time"
+    );
+    if gap > 0.08f64 {
+        var tmp: LogEntry = entryA;
+        entryA = entryB;
+        entryB = tmp;
+    }
+    expect(
+        entryA.kind == evCollision && entryA.subject == 0i32 && entryB.kind == evBroken && entryB.subject == 99i32 && entryB.time == game.w.failureTime,
+        "Log the capsule even when the debris impact is stronger"
+    );
+}
+fn separatingDiscs(jobs: read Executor, packed: bool) -> unit {
+    var game: Game = fragmentSplit(read jobs, 100i32, flightSide);
+    spreadCloud(mut game.w);
+    placeAbovePad(mut game.w, 0usize, 10100f64, 0f64);
+    var pitch: f64 = 0.15f64;
+    var height: f64 = 10002.4f64;
+    if packed {
+        pitch = 0.005f64;
+        height = 10000.6f64;
+    }
+    var j: usize = 4usize;
+    while j < 95usize {
+        placeAbovePad(
+            mut game.w,
+            j,
+            height + ((j - 4usize) / 4usize) as f64 * pitch,
+            0f64
+        );
+        atMut!(Body)(mut game.w.bodies, j).pos.x = (j % 2usize) as f64 * 2.25f64 - 1.125f64;
+        atMut!(Body)(mut game.w.bodies, j).pos.z = ((j / 2usize) % 2usize) as f64 * 2.25f64 - 1.125f64;
+        j = j + 1usize;
+    }
+    placeAbovePad(mut game.w, 2usize, 10000f64, 30f64);
+    placeAbovePad(mut game.w, 3usize, 9999.77f64, 14f64);
+    windTick(read jobs, mut game);
+    var stats: DebrisStats = checkDebrisBudget(read game.w);
+    var a: read Body = atRead!(Body)(read game.w.bodies, 2usize);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 3usize);
+    expect(
+        stats.dense && (stats.limited > 0usize) == packed,
+        "Limit travel only in the packed grid"
+    );
+    if packed {
+        expect(a.pos.y < worldRadius() + 10000.006f64, "Limit travel of the leading disc");
+    }
+    expect(
+        a.pos.y - b.pos.y > 0.23f64,
+        "Keep the discs moving apart under the same travel limit"
+    );
+}
+fn contactChecks(jobs: read Executor) -> unit {
+    staggeredStacks(read jobs);
+    stageBreak(read jobs);
+    podHit(read jobs, 0.058f64);
+    podHit(read jobs, 0.10f64);
+    separatingDiscs(read jobs, false);
+    separatingDiscs(read jobs, true);
+}

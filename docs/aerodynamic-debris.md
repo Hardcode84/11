@@ -108,27 +108,41 @@ orbital thrust, partial steps and motion after an impact.
 
 ## Ground contact
 
-Apply the support loads before the search. Use the same travel
-limit for the search and for the motion of a body that can hit
-the ground. A dense cloud can reduce this limit further.
+Apply the support loads before the search. If the first ground
+contact can change the motion of a nearby pair, advance to that
+contact. Use the velocity after the ground impulse to find the next
+impact. For an isolated body, limit travel to the surface plus the
+support clearance. After a collision, apply the smaller travel
+factor to both bodies for the remaining motion.
 
-For impacts on groups of bodies that support each other, find the
-earliest impact time. Stop each affected group and its projectiles
-at that time. Apply the first impulses and repeat the contact test
-for the remaining time. Exclude bodies that already received an
-impact. Independent debris can finish its motion in the same tick.
-For a body with no support links to other bodies, solve only the
-forces at its own points of contact.
+Connect the members of each support group. Connect each accepted
+pair of bodies. For each connected set, find the earliest impact.
+Advance all members of that set to this time. Apply the impulses
+at this time. Repeat the search for the remaining motion. Start
+each pair test at or after the times of both bodies. Exclude bodies
+that already received an impact.
+
+Keep the strongest impulse in the impact report. Record a collision
+of the primary body even if another impact has a larger impulse.
+For each broken mount, add the time of its body in the tick to the
+start time of the tick. Put these events in the flight log in time
+order.
 
 The [ground tests](../experiments/aero/ground_debris.crs) include a
 free crossing during an impact on a stack. Check that the members
 of the stack reach the same impact time. In a separate test, fire
 two discs from opposite sides at different members of one stack.
 Check that both projectiles transfer momentum. Drop two other discs
-at the same speed. Check that they collide when the ground limits
-the motion of the lower disc. Break a mount on a separate stage
-while a capsule falls onto the pad. Check that the flight log puts
-the earlier mount failure before the crash.
+at 40 m/s. Repeat with the upper disc at 30 m/s. Use both the
+standard and raster air loads. Check for an impulse and measure the
+clearance between the discs and above the pad.
+
+The [impact tests](../experiments/aero/contact_checks.crs) include
+two impacts on one stack and an independent impact on a motor.
+Change the release height to make the capsule collision occur
+before and after the motor impact. Check the order of the entries.
+In a separate test, break a mount on a supported motor. Compare
+the time in the log with the time of the failure.
 
 The terrain near the launch site is a mixture of local hills and
 the surrounding terrain. To bound the height, use the maximum
@@ -139,26 +153,29 @@ compares this limit with the surface triangles in 16 directions.
 
 ## Search in a dense cloud
 
-Use the full swept bounds in the local frame. Split each box at
+Use the swept bounds in the local frame. Split each box at
 the median part centre along the longest axis. For each part,
 search its own branch first. Visit at most 64 nodes and add at
-most four new pairs. Skip pairs already in the list. The two
-searches together permit at most 80 N visits. This count excludes
-the sort and tree construction. The storage requirement is linear
-in N. A minimum queue size of 1,024 permits the 100-part release
-to run at full speed. That test needed up to 642 pairs per tick.
+most four new pairs. Skip pairs already in the list. At each
+leaf, compare the projected extents along the three axes.
 
-A pair can be absent from the list only if the searches for both
-parts stop early. If all incomplete searches belong to one body,
-keep full motion. Otherwise, limit the motion of each body with
-an incomplete search. Keep a stricter ground limit if applicable.
-Use half the smallest overlap allowance as the maximum travel for
-translation and rotation together. Keep the full time interval for
-velocity and spin updates. If neither part completes
-its search, the limit on their combined travel is one overlap
-allowance before the first impact.
-This permits temporary penetration. A cloud that stays dense can
-keep the motion limit for many ticks.
+A pair can be absent from the list only if both searches stopped
+early. Use the remaining visits from the 64 N tree budget to find
+such pairs. Skip parts with complete searches, pairs already in
+the queue and parts with separate swept bounds. If the budget
+ends before the check is complete, limit motion in the affected
+set. The interval and tree searches together permit at most 80 N
+visits. This count excludes the sort and tree construction.
+Storage is linear in N. The queue holds at least 1,024 pairs.
+
+Connect bodies through queued pairs and support links. If a pair
+can be missing, limit motion in each affected set. Use one travel
+factor for the set. Limit translation and rotation together to half
+the smallest overlap allowance. Keep a stricter ground limit if
+applicable. Use the full time interval for velocity and spin updates.
+The combined travel of a missing pair before the first impact is
+at most one overlap allowance. A dense cloud can keep the motion
+limit for many ticks.
 
 The [contact tests](../experiments/aero/crowd.crs) check these cases.
 
@@ -167,6 +184,11 @@ The [contact tests](../experiments/aero/crowd.crs) check these cases.
 - All 1,600 parts on a grid with 10 m spacing keep full motion.
 - A spacer at 1,500 m/s hits a motor even if the search for the
   spacer stops early. All other parts complete their searches.
+- Repeat with a second projectile at 3,500 m/s and a separate
+  target. Both projectiles must hit their targets in the first tick.
+- Two discs move apart near a grid of 91 spacers. Repeat the test
+  with a closer, more compact grid. The distance between the discs
+  must increase in both tests.
 - Two parts approach the same target near a dense cloud. The earlier
   impact has the larger part indices and must take priority.
 
@@ -178,13 +200,13 @@ two impacts inside the tick and one tick of elapsed time.
 
 | Test | First tick, ms | Projections | Next 60 median, ms | 95th percentile, ms | Maximum, ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Standard rocket, nine bodies | 5.55 | 58 | 5.42 | 6.47 | 6.63 |
-| 100 separate parts | 0.95 | 104 | 2.20 | 3.13 | 3.64 |
-| 1,000 separate parts | 8.46 | 1,004 | 13.14 | 14.78 | 14.89 |
-| 1,000 parts, three still attached | 9.28 | 1,000 | 13.03 | 14.90 | 14.94 |
-| 1,000 overlapping parts | 10.66 | 1,000 | 12.89 | 13.15 | 13.22 |
+| Standard rocket, nine bodies | 5.65 | 58 | 0.41 | 5.78 | 6.17 |
+| 100 separate parts | 0.95 | 104 | 2.19 | 3.16 | 3.66 |
+| 1,000 separate parts | 8.55 | 1,004 | 13.09 | 14.91 | 15.23 |
+| 1,000 parts, three still attached | 9.18 | 1,000 | 13.05 | 14.91 | 14.94 |
+| 1,000 overlapping parts | 11.37 | 1,000 | 13.12 | 13.55 | 14.04 |
 
-With 1,000 separate parts, the first force calculation took 5.12 ms.
+With 1,000 separate parts, the first force calculation took 5.39 ms.
 The median was 4.73 ms. The first tick had 356 impacts. With three
 parts still attached, the previous search took 20.17 s for the
 first tick. It made 2,058 projections and found 365 impacts. The
@@ -192,14 +214,14 @@ new search found 355 impacts. The two searches use different tests
 for small relative motion and can give different impact counts.
 
 With 256 overlapping parts, the first tick decreased from 41.98 ms
-to 2.82 ms. The pair count decreased from 32,640 to 1,024. Both
+to 3.11 ms. The pair count decreased from 32,640 to 1,024. Both
 runs had 127 impacts. With 1,000 overlapping parts, the first tick
-used 4,000 pairs and limited motion on 839 bodies. The limit applied
-on all 60 subsequent ticks for a total of 58,396 body steps. All
+used 4,000 pairs and limited motion on 843 bodies. The limit applied
+on all 60 subsequent ticks for a total of 59,891 body steps. All
 other 60-tick tests in the table kept full motion.
 
 With one worker, the 95th percentile for the three 1,000-part
-tests was 98.07 ms, 97.99 ms and 74.89 ms in table order. With
+tests was 99.23 ms, 98.17 ms and 74.59 ms in table order. With
 eight workers, no delay accumulated in these runs. The tests
 exclude rendering.
 
@@ -216,10 +238,10 @@ Keep the other four parts in flight.
 
 | Test | Previous first tick, ms | First tick, ms | Impacts | Motion limits from the debris search |
 | --- | ---: | ---: | ---: | ---: |
-| Grid at 1 km | 255.52 | 5.30 | 0 | 0 |
-| Grid on pad | 21.90 | 11.19 | 0 | 0 |
-| 100 parts with capsule on pad | 202.37 | 1.50 | 22 | 0 |
-| 1,000 parts with capsule on pad | No measurement | 9.18 | 355 | 0 |
+| Grid at 1 km | 255.52 | 5.11 | 0 | 0 |
+| Grid on pad | 21.90 | 10.04 | 0 | 0 |
+| 100 parts with capsule on pad | 202.37 | 1.46 | 22 | 0 |
+| 1,000 parts with capsule on pad | No measurement | 9.07 | 355 | 0 |
 
 At 1 km, the previous height limit included the full
 height of the surrounding terrain. Support preparation took
@@ -235,7 +257,23 @@ velocities, forces, moments and support loads agreed exactly.
 
 With 100 parts, the previous solver made 24 searches in 196.04 ms
 and found 23 impacts. The new first sweep tested 115 pairs.
-With 1,000 parts, the next 60 ticks took 12.92 ms at the median,
-14.77 ms at the 95th percentile and 14.97 ms at the maximum.
+With 1,000 parts, the next 60 ticks took 12.89 ms at the median,
+14.84 ms at the 95th percentile and 15.18 ms at the maximum.
 The capsule went to sleep. All 60 ticks kept full motion. With
-one worker the 95th percentile was 97.33 ms.
+one worker the 95th percentile was 97.78 ms.
+
+## Independent stacks
+
+Put 128 stacks in 16 columns and 8 rows at 4 m intervals on the
+pad. Put two spacers on each site. Give a third spacer a downward
+speed of 10 m/s. For stack i from 0 to 127, set the initial gap
+to (0.06 + 0.05 i / 128) m. Measure one tick. Alternate the two
+versions five times on the same eight CPUs.
+
+| Impact times | Median tick, ms | Passes | Impacts on first pass | Total impacts |
+| --- | ---: | ---: | ---: | ---: |
+| One time for all groups | 75.92 | 129 | 1 | 128 |
+| One time per connected set | 13.20 | 2 | 128 | 128 |
+
+All stacks kept full motion in both tests. These measurements
+exclude rendering.
