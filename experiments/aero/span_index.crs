@@ -1,0 +1,183 @@
+record SpanCopy {
+    x: f32;
+    y: f32;
+    first: u32;
+}
+record SpanIndex {
+    bins: usize;
+    pad: i32;
+    scale: f32;
+    count: usize;
+}
+record SpanAudit {
+    total: usize;
+    kept: usize;
+    wraps: usize;
+}
+fn spanCounters() -> SpanAudit {
+    return make SpanAudit {
+        total: 0usize,
+        kept: 0usize,
+        wraps: 0usize
+    };
+}
+record FaceRun {
+    audit: *SpanAudit;
+    spans: *SpanCopy;
+    cuts: *usize;
+    group: SpanIndex;
+}
+opaque;
+const phaseStride: usize = 4usize;
+const phaseMinBins: usize = 32usize;
+const phaseMaxBins: usize = 1024usize;
+const phaseRoundoff: f32 = 0.0000019073486328125f32;
+fn phaseBucket(x: f32, g: read AirGrid, group: SpanIndex) -> usize {
+    var bucket: i32 = ((g.extent.lo - x) * group.scale + 0.5f32 * group.bins as f32) as i32;
+    return (bucket as usize) & (group.bins - 1usize);
+}
+fn phaseIndex(g: read AirGrid, count: usize, radius: f32, enabled: bool) -> SpanIndex {
+    var group: SpanIndex = make SpanIndex {
+        bins: 0usize,
+        pad: 0i32,
+        scale: 0f32,
+        count: count
+    };
+    if !enabled || count * phaseStride < phaseMinBins {
+        return group;
+    }
+    var bins: usize = phaseMinBins;
+    while bins < phaseMaxBins && bins * 2usize <= count * phaseStride {
+        bins = bins * 2usize;
+    }
+    var bound: f32 = (radius + ab(g.extent.lo) + g.du) / g.du;
+    if bound * phaseRoundoff >= 0.25f32 {
+        return group;
+    }
+    group.bins = bins;
+    group.scale = bins as f32 / g.du;
+    group.pad = 2i32 + (bound * bins as f32 * phaseRoundoff) as i32;
+    return group;
+}
+fn phaseSort(refs: read InstanceView, g: read AirGrid, first: usize, group: SpanIndex) -> unit {
+    var cuts: *usize = &refs.cuts[first * phaseStride];
+    var spans: *SpanCopy = &refs.spans[2usize * first];
+    if group.bins > 0usize {
+        clear(cuts as *u8, group.bins * sizeof(usize));
+        var j: usize = first;
+        while j < first + group.count {
+            var k: usize = phaseBucket(refs.copies[j].shift.x, read g, group);
+            cuts[k] = cuts[k] + 1usize;
+            j = j + 1usize;
+        }
+        j = 1usize;
+        while j < group.bins {
+            cuts[j] = cuts[j] + cuts[j - 1usize];
+            j = j + 1usize;
+        }
+    }
+    var i: usize = 0usize;
+    while i < group.count {
+        var shift: AirVec = refs.copies[first + i].shift;
+        var target: usize = i;
+        if group.bins > 0usize {
+            var k: usize = phaseBucket(shift.x, read g, group);
+            cuts[k] = cuts[k] - 1usize;
+            target = cuts[k];
+        }
+        spans[target] = make SpanCopy {
+            x: shift.x,
+            y: shift.y,
+            first: refs.sources[first + i].first as u32
+        };
+        if group.bins > 0usize {
+            spans[target + group.count] = spans[target];
+        }
+        i = i + 1usize;
+    }
+}
+fn phaseGroups(
+    plan: mut InstancePlan,
+    s: mut SurfaceStore,
+    g: read AirGrid,
+    count: usize,
+    enabled: bool
+) -> unit {
+    ensureTable!(SpanCopy)(mut plan.spans, count * 2usize);
+    ensureTable!(SpanIndex)(mut plan.groups, count);
+    ensureTable!(usize)(mut plan.scratch, count * phaseStride);
+    var refs: InstanceView = instanceView(read plan, read s);
+    var i: usize = 0usize;
+    while i < count {
+        var item: InstanceCopy = refs.copies[i];
+        var src: read SurfaceSource = read refs.sources[i];
+        var b: AirBounds = plan.bounds.base[item.model].bounds;
+        var x: f32 = ab(item.shift.x);
+        var end: usize = i + 1usize;
+        while end < count && refs.copies[end].model == item.model && refs.copies[end].shift.z == item.shift.z && refs.sources[
+            end
+        ].skip == src.skip && refs.sources[end].skipAt == src.skipAt {
+            x = max(x, ab(refs.copies[end].shift.x));
+            airExpand(mut s.ranges.base[i].bounds, s.ranges.base[end].bounds);
+            end = end + 1usize;
+        }
+        var group: SpanIndex = phaseIndex(
+            read g,
+            end - i,
+            x + max(ab(b.lo), ab(b.hi)),
+            enabled
+        );
+        refs.groups[i] = group;
+        phaseSort(read refs, read g, i, group);
+        i = end;
+    }
+}
+record SpanWindow {
+    first: usize;
+    end: usize;
+}
+fn phaseWindow(run: read FaceRun, a: f32, b: f32, du: f32) -> SpanWindow {
+    var i: usize = 0usize;
+    var stop: usize = run.group.count;
+    if run.group.bins > 0usize && b - a < du {
+        var start: i32 = (a * run.group.scale) as i32 - run.group.pad;
+        var last: i32 = (b * run.group.scale) as i32 + run.group.pad;
+        var bins: usize = run.group.bins;
+        if (last - start + 1i32) as usize < bins {
+            var lo: usize = (start as usize) & (bins - 1usize);
+            var hi: usize = ((last + 1i32) as usize) & (bins - 1usize);
+            i = run.cuts[lo];
+            stop = run.cuts[hi];
+            if hi < lo {
+                stop = stop + run.group.count;
+            }
+        }
+    }
+    return make SpanWindow {
+        first: i,
+        end: stop
+    };
+}
+
+fn phaseCheck(g: read AirGrid, run: read FaceRun, window: SpanWindow, a: f32, b: f32) -> unit {
+    var counts: mut SpanAudit = mut run.audit[0usize];
+    counts.total = counts.total + run.group.count;
+    counts.kept = counts.kept + (window.end - window.first);
+    if window.end > run.group.count {
+        counts.wraps = counts.wraps + 1usize;
+    }
+    var stop: usize = window.first + run.group.count;
+    expect(
+        window.first <= window.end && window.end <= stop,
+        "Visit each placement at most once"
+    );
+    var i: usize = window.end;
+    while i < stop {
+        var shift: f32 = run.spans[i].x;
+        expect(
+            airColumn(read g, a + shift) == airColumn(read g, b + shift),
+            "Only reject spans with no sample before the depth test"
+        );
+        i = i + 1usize;
+    }
+}

@@ -3,6 +3,7 @@ record InstanceCheck {
     serial: AirScratch;
     shared: AirScratch;
     separate: AirScratch;
+    ordered: AirScratch;
     original: SurfaceStore;
     model: SurfaceStore;
     plan: InstancePlan;
@@ -21,6 +22,7 @@ fn instanceCheck(jobs: read Executor, game: read Game) -> InstanceCheck {
         serial: airScratch(n),
         shared: airScratch(n),
         separate: airScratch(n),
+        ordered: airScratch(n),
         original: surfaceCatalog(read jobs, read game.catalog, 0usize, true),
         model: surfaceCatalog(read jobs, read game.catalog, 0usize, true),
         plan: instancePlan(),
@@ -39,6 +41,11 @@ fn instancePixels(c: mut InstanceCheck, n: usize) -> unit {
         var a: AirPixel = tableValue!(AirPixel)(read c.base.pixels, i);
         var b: AirPixel = tableValue!(AirPixel)(read c.shared.pixels, i);
         var solo: AirPixel = tableValue!(AirPixel)(read c.separate.pixels, i);
+        var ordered: AirPixel = tableValue!(AirPixel)(read c.ordered.pixels, i);
+        expect(
+            ordered.id == b.id && ordered.depth == b.depth,
+            "Keep every depth and logical face when skipping empty spans"
+        );
         var serial: AirPixel = tableValue!(AirPixel)(read c.serial.pixels, i);
         expect(
             b.id == solo.id && b.depth == solo.depth && b.id == serial.id && b.depth == serial.depth,
@@ -75,7 +82,18 @@ fn instanceCompare(jobs: read Executor, w: mut World, c: mut InstanceCheck, view
         view,
         512usize,
         false,
-        false
+        meshSeparate
+    );
+    var ordered: SectionStats = instanceRun(
+        read jobs,
+        read w,
+        mut c.model,
+        mut c.plan,
+        mut c.ordered,
+        view,
+        512usize,
+        false,
+        meshShared
     );
     var serial: SectionStats = instanceRun(
         read jobs,
@@ -86,7 +104,7 @@ fn instanceCompare(jobs: read Executor, w: mut World, c: mut InstanceCheck, view
         view,
         512usize,
         false,
-        true
+        meshIndexed
     );
     var shared: SectionStats = instanceRun(
         read jobs,
@@ -97,10 +115,10 @@ fn instanceCompare(jobs: read Executor, w: mut World, c: mut InstanceCheck, view
         view,
         512usize,
         true,
-        true
+        meshIndexed
     );
     expect(
-        base.pixels == shared.pixels && base.groups == shared.groups && alone.pixels == shared.pixels && serial.pixels == shared.pixels,
+        ordered.pixels == shared.pixels && base.pixels == shared.pixels && base.groups == shared.groups && alone.pixels == shared.pixels && serial.pixels == shared.pixels,
         "Use matching images for the projection checks"
     );
     var i: usize = 0usize;
@@ -117,6 +135,7 @@ fn instanceCompare(jobs: read Executor, w: mut World, c: mut InstanceCheck, view
     instancePixels(mut c, base.pixels);
     airExact(read c.separate, read c.shared);
     airExact(read c.serial, read c.shared);
+    airExact(read c.ordered, read c.shared);
     airMeasure(mut c.errors, read c.base, read c.shared);
     c.missed = c.missed + pixelMissing(read c.base, read c.shared);
     c.extra = c.extra + pixelMissing(read c.shared, read c.base);
@@ -218,9 +237,61 @@ fn instanceTiming(jobs: read Executor, game: read Game, pitch: f32, roll: f32) -
     var view: AirView = airView(pitch, roll);
     report("Pitch", pitch, 0i32);
     airPrint(caption("Direct projection"));
-    faceTrial(read jobs, read game.w, mut direct, view, false);
+    faceTrial(read jobs, read game.w, mut direct, view, meshDirect);
     airPrint(caption("Shared projection"));
-    faceTrial(read jobs, read game.w, mut reused, view, true);
+    faceTrial(read jobs, read game.w, mut reused, view, meshShared);
+    airPrint(caption("Indexed spans"));
+    faceTrial(read jobs, read game.w, mut reused, view, meshIndexed);
+}
+fn phaseCase(
+    jobs: read Executor,
+    w: read World,
+    c: mut InstanceCheck,
+    pitch: f32,
+    roll: f32,
+    side: usize
+) -> SpanAudit {
+    report("Span audit pitch", pitch, 5i32);
+    var view: AirView = airView(pitch, roll);
+    var a: SectionStats = instanceRun(
+        read jobs,
+        read w,
+        mut c.model,
+        mut c.plan,
+        mut c.ordered,
+        view,
+        side,
+        true,
+        meshShared
+    );
+    var b: SectionStats = instanceRun(
+        read jobs,
+        read w,
+        mut c.model,
+        mut c.plan,
+        mut c.shared,
+        view,
+        side,
+        false,
+        meshAudit
+    );
+    expect(a.pixels == b.pixels && c.plan.count > 0usize, "Audit the shared grid");
+    airExact(read c.ordered, read c.shared);
+    var i: usize = 0usize;
+    while i < a.pixels {
+        var expected: AirPixel = tableValue!(AirPixel)(read c.ordered.pixels, i);
+        var actual: AirPixel = tableValue!(AirPixel)(read c.shared.pixels, i);
+        expect(
+            expected.id == actual.id && expected.depth == actual.depth,
+            "Keep depth and owner at the sample boundary"
+        );
+        i = i + 1usize;
+    }
+    var audit: SpanAudit = c.plan.audit;
+    report("Translated spans", audit.total as f32, 0i32);
+    report("Candidate spans", audit.kept as f32, 0i32);
+    report("Windows across the bin boundary", audit.wraps as f32, 0i32);
+    return audit;
 }
 fn instanceTests(jobs: read Executor) -> unit {
     airPrint(caption("Shared mesh checks"));
@@ -249,6 +320,35 @@ fn instanceTests(jobs: read Executor) -> unit {
         c.plan.count > 0usize && c.plan.count < 100usize,
         "Reuse the repeated spacer geometry"
     );
+    var diagonalCounts: SpanAudit = phaseCase(
+        read jobs,
+        read tall.w,
+        mut c,
+        70f32,
+        15f32,
+        512usize
+    );
+    var axialCounts: SpanAudit = phaseCase(
+        read jobs,
+        read tall.w,
+        mut c,
+        1f32,
+        15f32,
+        512usize
+    );
+    expect(
+        axialCounts.kept * 2usize < axialCounts.total && diagonalCounts.kept * 2usize < diagonalCounts.total,
+        "Reject the majority of stack spans in both timing cases"
+    );
+    expect(
+        axialCounts.wraps > 0usize && diagonalCounts.wraps > 0usize,
+        "Read across the end of the phase table"
+    );
+    phaseCase(read jobs, read tall.w, mut c, 0f32, 0f32, 255usize);
+    phaseCase(read jobs, read tall.w, mut c, 0.0001f32, 90f32, 257usize);
+    phaseCase(read jobs, read tall.w, mut c, 179.9999f32, 45f32, 256usize);
+    phaseCase(read jobs, read tall.w, mut c, -1f32, 270f32, 511usize);
+    phaseCase(read jobs, read tall.w, mut c, 89.999f32, 0f32, 1024usize);
     instanceTiming(read jobs, read mixed, 40f32, 135f32);
     instanceTiming(read jobs, read tall, 70f32, 15f32);
     instanceTiming(read jobs, read tall, 1f32, 15f32);

@@ -114,3 +114,6 @@ The raster calculated both column limits for these spans.
 The remaining spans required 10.5 depth tests per image pixel
 on average. Preparation took only 416 µs of the 6,355 µs total.
 Both stack views exceeded the [1 ms target for a complete physics tick](vehicle-physics.md#timing-experiment-and-decision).
+
+See the [empty span test](aerodynamic-spans.md) for a method to skip
+copies that contain no sample.
