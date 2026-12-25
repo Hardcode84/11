@@ -6,6 +6,8 @@ The worker count limits the number of tasks that can run at the same time.
 The raster dimensions determine the number of tasks.
 See [adaptive sampling](aerodynamic-adaptive.md) for variable pixel
 spacing and reduction trees with different branch depths.
+See [parallel geometry](aerodynamic-projection.md) for independent
+projection tasks and shared cylinder sections.
 
 ## Partition and dependencies
 

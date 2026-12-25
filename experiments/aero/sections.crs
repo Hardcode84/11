@@ -1,0 +1,361 @@
+record AirEnd {
+    roof: f64;
+    upper: f64;
+    lower: f64;
+    until: usize;
+}
+record AirProfile {
+    left: f64;
+    wall: f64;
+    nx: f64;
+    nz: f64;
+}
+record AirRanges {
+    profiles: Table!(AirProfile);
+    starts: Table!(usize);
+    ends: Table!(AirEnd);
+    bounds: Table!(AirBounds);
+}
+fn airRanges() -> AirRanges {
+    return make AirRanges {
+        profiles: emptyTable!(AirProfile)(),
+        starts: emptyTable!(usize)(),
+        ends: emptyTable!(AirEnd)(),
+        bounds: emptyTable!(AirBounds)()
+    };
+}
+record AirProjection {
+    shapes: *AirCylinder;
+    ends: *AirEnd;
+    bounds: *AirBounds;
+    source: *Part;
+    origin: Vec;
+    view: AirView;
+    count: usize;
+    chunk: usize;
+}
+opaque;
+fn sameAirSection(a: read AirCylinder, b: read AirCylinder) -> bool {
+    return a.center.x == b.center.x && a.center.z == b.center.z && a.radius == b.radius && a.cap == b.cap;
+}
+fn projectSection(data: *u8, index: usize) -> unit {
+    var p: read AirProjection = read(data as *AirProjection)[0usize];
+    var start: usize = index * p.chunk;
+    var limit: usize = airMin(p.count, start + p.chunk);
+    var extent: AirBounds = airEmptyExtent();
+    var i: usize = start;
+    while i < limit {
+        var shape: AirCylinder = airPart(p.source, i, p.origin, p.view);
+        airExpand(mut extent, shape.bounds);
+        var roof: f64 = shape.center.y + shape.half;
+        p.ends[i] = make AirEnd {
+            roof: roof,
+            upper: roof * p.view.pitch.s,
+            lower: (shape.center.y - shape.half) * p.view.pitch.s,
+            until: i + 1usize
+        };
+        if i == start || !sameAirSection(read p.shapes[start], read shape) {
+            start = i;
+            p.shapes[i] = shape;
+        } else {
+            p.ends[start].until = i + 1usize;
+        }
+        i = i + 1usize;
+    }
+    p.bounds[index] = extent;
+}
+fn sectionProjection(
+    jobs: read Executor,
+    w: read World,
+    view: AirView,
+    store: mut AirScratch,
+    ranges: mut AirRanges,
+    chunk: usize,
+    parallel: bool
+) -> AirBounds {
+    var n: usize = w.n as usize;
+    var count: usize = (n + chunk - 1usize) / chunk;
+    ensureTable!(AirEnd)(mut ranges.ends, n);
+    ensureTable!(AirBounds)(mut ranges.bounds, count);
+    var p: AirProjection = make AirProjection {
+        shapes: store.shapes.base,
+        ends: ranges.ends.base,
+        bounds: ranges.bounds.base,
+        source: w.parts.base,
+        origin: w.bodies.base[0usize].center,
+        view: view,
+        count: n,
+        chunk: chunk
+    };
+    if parallel {
+        var status: usize = runBatch(read jobs, count, &p as *u8, projectSection);
+        if status != TASK_OK {
+            report("Projection failed", status as f32, 0i32);
+            trap;
+        }
+    } else {
+        var j: usize = 0usize;
+        while j < count {
+            projectSection(&p as *u8, j);
+            j = j + 1usize;
+        }
+    }
+    var extent: AirBounds = p.bounds[0usize];
+    var i: usize = 1usize;
+    while i < count {
+        airExpand(mut extent, p.bounds[i]);
+        i = i + 1usize;
+    }
+    return extent;
+}
+fn sectionProfile(p: read AirCylinder, t: Rotation, z: f64) -> AirProfile {
+    var dz: f64 = z - p.center.z;
+    var width: f64 = sqrt64(greater64(0f64, sq(p.radius) - sq(dz)));
+    var wall: f64 = p.center.x + width;
+    var left: f64 = wall;
+    if p.cap {
+        left = p.center.x - width;
+    }
+    return make AirProfile {
+        left: left * t.c,
+        wall: wall,
+        nx: width / p.radius,
+        nz: dz / p.radius
+    };
+}
+record ProfilePass {
+    shapes: *AirCylinder;
+    starts: *usize;
+    profiles: *AirProfile;
+    raster: AirGrid;
+    total: usize;
+}
+opaque;
+const profileChunk: usize = 1024usize;
+fn sectionRows(data: *u8, index: usize) -> unit {
+    var pass: read ProfilePass = read(data as *ProfilePass)[0usize];
+    var g: AirGrid = pass.raster;
+    var start: usize = index * profileChunk;
+    var until: usize = airMin(start + profileChunk, pass.total);
+    while start < until {
+        var group: usize = start / g.rows;
+        var p: read AirCylinder = read pass.shapes[pass.starts[group]];
+        var end: usize = airMin((group + 1usize) * g.rows, until);
+        while start < end {
+            var z: f64 = g.extent.bottom + ((start - group * g.rows) as f64 + 0.5f64) * g.dz;
+            if z > p.bounds.bottom && z < p.bounds.top {
+                pass.profiles[start] = sectionProfile(read p, g.pitch, z);
+            }
+            start = start + 1usize;
+        }
+    }
+}
+fn sectionProfiles(jobs: read Executor, work: read AirWork, ranges: mut AirRanges) -> unit {
+    ensureTable!(usize)(mut ranges.starts, work.parts);
+    var i: usize = 0usize;
+    var groups: usize = 0usize;
+    while i < work.parts {
+        ranges.starts.base[groups] = i;
+        groups = groups + 1usize;
+        i = ranges.ends.base[i].until;
+    }
+    var total: usize = groups * work.raster.rows;
+    ensureTable!(AirProfile)(mut ranges.profiles, total);
+    var pass: ProfilePass = make ProfilePass {
+        shapes: work.shapes,
+        starts: ranges.starts.base,
+        profiles: ranges.profiles.base,
+        raster: work.raster,
+        total: total
+    };
+    var status: usize = runBatch(
+        read jobs,
+        (total + profileChunk - 1usize) / profileChunk,
+        &pass as *u8,
+        sectionRows
+    );
+    if status != TASK_OK {
+        report("Row geometry failed", status as f32, 0i32);
+        trap;
+    }
+}
+record AirSections {
+    profiles: *AirProfile;
+    work: *AirWork;
+    ends: *AirEnd;
+}
+opaque;
+fn sectionPlot(
+    work: read AirWork,
+    bin: AirBin,
+    pixels: *AirPixel,
+    ends: *AirEnd,
+    profile: AirProfile,
+    i: usize,
+    limit: usize,
+    cursor: usize
+) -> usize {
+    var wall: f64 = profile.wall * work.raster.pitch.c;
+    while i < limit {
+        var edge: read AirEnd = read ends[i];
+        var lo: f64 = profile.left - edge.upper;
+        var hi: f64 = wall - edge.lower;
+        var first: usize = airColumn(read work.raster, lo);
+        if first < bin.first {
+            first = bin.first;
+        }
+        var last: usize = airMin(bin.last, airColumn(read work.raster, hi));
+        if first < last {
+            work.chords[cursor] = make AirChord {
+                roof: edge.roof,
+                start: lo,
+                shoulder: wall - edge.upper,
+                end: hi,
+                slot: bin.base + i,
+                wall: profile.wall,
+                nx: profile.nx,
+                nz: profile.nz
+            };
+            airPlot(
+                read work.raster,
+                bin,
+                pixels,
+                read work.chords[cursor],
+                cursor,
+                first,
+                last
+            );
+            cursor = cursor + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return cursor;
+}
+fn sectionSamples(
+    batch: read AirSections,
+    bin: AirBin,
+    row: usize,
+    z: f64,
+    pixels: *AirPixel
+) -> unit {
+    airClearRow(bin, pixels);
+    var work: read AirWork = read batch.work[0usize];
+    var i: usize = 0usize;
+    var cursor: usize = bin.base;
+    while i < work.parts {
+        var p: read AirCylinder = read work.shapes[i];
+        var limit: usize = batch.ends[i].until;
+        if z > p.bounds.bottom && z < p.bounds.top {
+            var profile: AirProfile = uninit;
+            if batch.profiles == null(*AirProfile) {
+                profile = sectionProfile(read p, work.raster.pitch, z);
+            } else {
+                profile = batch.profiles[row];
+            }
+            cursor = sectionPlot(
+                read work,
+                bin,
+                pixels,
+                batch.ends,
+                profile,
+                i,
+                limit,
+                cursor
+            );
+        }
+        row = row + work.raster.rows;
+        i = limit;
+    }
+    airPixelLoads(read work, bin, z, pixels);
+}
+fn sectionTile(data: *u8, index: usize) -> unit {
+    var batch: read AirSections = read(data as *AirSections)[0usize];
+    var work: read AirWork = read batch.work[0usize];
+    var g: AirGrid = work.raster;
+    var x: usize = index % g.across * g.dx;
+    var y: usize = index / g.across;
+    var bin: AirBin = make AirBin {
+        first: x,
+        last: airMin(x + g.dx, g.width),
+        low: airFirstRow(read g, y),
+        high: airFirstRow(read g, y + 1usize),
+        base: index * work.parts,
+        count: work.parts
+    };
+    work.bins[index] = bin;
+    var i: usize = 0usize;
+    while i < work.parts {
+        work.cells[bin.base + i] = make AirCell {
+            part: i,
+            load: airZero()
+        };
+        i = i + 1usize;
+    }
+    i = bin.low;
+    while i < bin.high {
+        var z: f64 = g.extent.bottom + (i as f64 + 0.5f64) * g.dz;
+        sectionSamples(read batch, bin, i, z, &work.pixels[index * g.dx]);
+        i = i + 1usize;
+    }
+}
+fn sectionPass(
+    jobs: read Executor,
+    w: read World,
+    store: mut AirScratch,
+    ranges: mut AirRanges,
+    view: AirView,
+    side: usize,
+    chunk: usize,
+    parallel: bool,
+    staged: bool
+) -> u64 {
+    var extent: AirBounds = sectionProjection(
+        read jobs,
+        read w,
+        view,
+        mut store,
+        mut ranges,
+        chunk,
+        parallel
+    );
+    var g: AirGrid = airGrid(extent, view.pitch, airMode(side, airBudget, false, true));
+    var count: usize = g.across * g.down;
+    var n: usize = w.n as usize;
+    ensureTable!(AirBin)(mut store.bins, count);
+    ensureTable!(AirChord)(mut store.chords, n * count);
+    ensureTable!(AirCell)(mut store.cells, n * count);
+    ensureTable!(AirPixel)(mut store.pixels, g.dx * count);
+    var work: AirWork = make AirWork {
+        raster: g,
+        bins: store.bins.base,
+        shapes: store.shapes.base,
+        starts: null(*AirStart),
+        cells: store.cells.base,
+        chords: store.chords.base,
+        edges: null(*f64),
+        edgeCount: 0usize,
+        pixels: store.pixels.base,
+        spans: false,
+        parallel: true,
+        parts: n,
+        entries: n * count,
+        loads: store.loads.base
+    };
+    var profiles: *AirProfile = null(*AirProfile);
+    if staged {
+        sectionProfiles(read jobs, read work, mut ranges);
+        profiles = ranges.profiles.base;
+    }
+    var batch: AirSections = make AirSections {
+        profiles: profiles,
+        work: &work,
+        ends: ranges.ends.base
+    };
+    var draw: SinglePass = make SinglePass {
+        data: &batch as *u8,
+        run: sectionTile
+    };
+    var ready: u64 = clockUs();
+    airDrawPass(read jobs, mut work, mut store, airFan, draw);
+    return ready;
+}

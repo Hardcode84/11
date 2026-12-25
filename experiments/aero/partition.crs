@@ -1,0 +1,168 @@
+fn sectionTrial(
+    jobs: read Executor,
+    w: read World,
+    base: read AirScratch,
+    view: AirView,
+    chunk: usize,
+    parallel: bool,
+    staged: bool
+) -> unit {
+    var n: usize = w.n as usize;
+    var store: AirScratch = airScratch(n);
+    var ranges: AirRanges = airRanges();
+    var reps: usize = 51usize;
+    var times: Table!(f64) = sizedTable!(f64)(reps);
+    var prep: Table!(f64) = sizedTable!(f64)(reps);
+    var i: usize = 0usize;
+    while i <= reps {
+        var t: u64 = clockUs();
+        var ready: u64 = 0u64;
+        if chunk == 0usize {
+            var batch: AirWork = airPrepare(
+                read w,
+                mut store,
+                view,
+                airMode(512usize, airBudget, false, true)
+            );
+            ready = clockUs();
+            airTreePass(read jobs, mut batch, mut store, airFan);
+        } else {
+            ready = sectionPass(
+                read jobs,
+                read w,
+                mut store,
+                mut ranges,
+                view,
+                512usize,
+                chunk,
+                parallel,
+                staged
+            );
+        }
+        var end: u64 = clockUs();
+        airClose(read base, read store, 0f64);
+        if i > 0usize {
+            putValue!(f64)(mut prep, i - 1usize, (ready - t) as f64);
+            putValue!(f64)(mut times, i - 1usize, (end - t) as f64);
+        }
+        i = i + 1usize;
+    }
+    report("Parts per range", chunk as f32, 0i32);
+    if chunk == 0usize {
+        airPrint(caption("Original strips"));
+    } else if staged {
+        airPrint(caption("Task projection and row geometry"));
+    } else if parallel {
+        airPrint(caption("Task projection"));
+    } else {
+        airPrint(caption("Inline projection"));
+    }
+    airPrint(caption("Prepare"));
+    airTiming(mut prep);
+    airPrint(caption("Complete"));
+    airTiming(mut times);
+}
+fn sectionCase(jobs: read Executor, w: mut World, view: AirView) -> unit {
+    var n: usize = w.n as usize;
+    var base: AirScratch = airScratch(n);
+    airRun(
+        read jobs,
+        read w,
+        mut base,
+        view,
+        airMode(512usize, airBudget, false, false)
+    );
+    sectionTrial(read jobs, read w, read base, view, 0usize, false, false);
+    sectionTrial(read jobs, read w, read base, view, 128usize, false, false);
+    var chunk: usize = 32usize;
+    while chunk <= 512usize {
+        sectionTrial(read jobs, read w, read base, view, chunk, true, false);
+        chunk = chunk * 2usize;
+    }
+    sectionTrial(read jobs, read w, read base, view, 128usize, true, true);
+    var ranges: AirRanges = airRanges();
+    var result: AirScratch = airScratch(n);
+    sectionPass(
+        read jobs,
+        read w,
+        mut result,
+        mut ranges,
+        view,
+        512usize,
+        128usize,
+        true,
+        true
+    );
+    var pressure: f64 = pixelLimit(mut w, read base, view);
+    expect(
+        pressure == pixelLimit(mut w, read result, view),
+        "Preserve the pressure at first mount failure"
+    );
+    report("Failure Pa", pressure as f32, 4i32);
+    if n <= 32usize {
+        var flags: u32 = pixelFailures(mut w, read base, view, 650f64);
+        expect(
+            flags == pixelFailures(mut w, read result, view, 650f64),
+            "Preserve the failed mounts at 650 m/s"
+        );
+        report("Failed mounts mask", flags as f32, 0i32);
+    }
+}
+fn sectionCheck(jobs: read Executor, w: read World, view: AirView, size: usize) -> unit {
+    var n: usize = w.n as usize;
+    var base: AirScratch = airScratch(n);
+    var result: AirScratch = airScratch(n);
+    var ranges: AirRanges = airRanges();
+    airRun(read jobs, read w, mut base, view, airMode(size, airBudget, false, false));
+    sectionPass(
+        read jobs,
+        read w,
+        mut result,
+        mut ranges,
+        view,
+        size,
+        128usize,
+        true,
+        false
+    );
+    airClose(read base, read result, 0f64);
+    sectionPass(
+        read jobs,
+        read w,
+        mut result,
+        mut ranges,
+        view,
+        size,
+        128usize,
+        true,
+        true
+    );
+    airClose(read base, read result, 0f64);
+}
+fn sectionTests(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 12i32, 1i32, false);
+    var stackGame: Game = benchmarkStack(read jobs, 1000i32, tank);
+    var wide: Game = airWide(read jobs, 34i32);
+    airPrint(caption("Projection at 40"));
+    sectionCase(read jobs, mut game.w, airView(40f64, 135f64));
+    airPrint(caption("Projection at 56"));
+    sectionCase(read jobs, mut game.w, airView(56f64, 0f64));
+    airPrint(caption("Projection at 70"));
+    sectionCase(read jobs, mut stackGame.w, airView(70f64, 15f64));
+    airPrint(caption("Projection at 1"));
+    sectionCase(read jobs, mut stackGame.w, airView(1f64, 15f64));
+    airPrint(caption("Projection diagonal"));
+    sectionCase(read jobs, mut wide.w, airView(0f64, 45f64));
+    sectionCheck(read jobs, read stackGame.w, airView(70f64, 15f64), 2048usize);
+    sectionCheck(read jobs, read wide.w, airView(0f64, 90f64), 64usize);
+    var i: usize = 0usize;
+    while i <= 90usize {
+        sectionCheck(
+            read jobs,
+            read game.w,
+            airView(i as f64, (i % 7usize) as f64 * 27f64),
+            512usize
+        );
+        i = i + 1usize;
+    }
+}

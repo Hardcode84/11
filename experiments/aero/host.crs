@@ -71,27 +71,37 @@ record AirWork {
     loads: *AirLoad;
 }
 opaque;
-fn projectAir(w: read World, view: AirView, store: mut AirScratch) -> AirBounds {
-    var origin: Vec = w.bodies.base[0usize].center;
-    var extent: AirBounds = make AirBounds {
+fn airEmptyExtent() -> AirBounds {
+    return make AirBounds {
         lo: 1e90f64,
         hi: -1e90f64,
         bottom: 1e90f64,
         top: -1e90f64
     };
+}
+fn airExpand(extent: mut AirBounds, b: AirBounds) -> unit {
+    extent.lo = lesser64(extent.lo, b.lo);
+    extent.hi = greater64(extent.hi, b.hi);
+    extent.bottom = lesser64(extent.bottom, b.bottom);
+    extent.top = greater64(extent.top, b.top);
+}
+fn airPart(parts: *Part, i: usize, origin: Vec, view: AirView) -> AirCylinder {
+    var p: read Part = read parts[i];
+    var b: AirCylinder = airCylinder(read p, origin, view);
+    if p.parent >= 0i32 && !p.sideLink {
+        var parent: read Part = read parts[p.parent as usize];
+        b.cap = parent.width < p.width || parent.pos.y < p.pos.y;
+    }
+    return b;
+}
+fn projectAir(w: read World, view: AirView, store: mut AirScratch) -> AirBounds {
+    var origin: Vec = w.bodies.base[0usize].center;
+    var extent: AirBounds = airEmptyExtent();
     var i: usize = 0usize;
     while i < w.n as usize {
-        var p: read Part = read w.parts.base[i];
-        var b: AirCylinder = airCylinder(read p, origin, view);
-        if p.parent >= 0i32 && !p.sideLink {
-            var parent: read Part = read w.parts.base[p.parent as usize];
-            b.cap = parent.width < p.width || parent.pos.y < p.pos.y;
-        }
+        var b: AirCylinder = airPart(w.parts.base, i, origin, view);
         store.shapes.base[i] = b;
-        extent.lo = lesser64(extent.lo, b.bounds.lo);
-        extent.hi = greater64(extent.hi, b.bounds.hi);
-        extent.bottom = lesser64(extent.bottom, b.bounds.bottom);
-        extent.top = greater64(extent.top, b.bounds.top);
+        airExpand(mut extent, b.bounds);
         i = i + 1usize;
     }
     return extent;
@@ -283,9 +293,7 @@ fn airColumn(raster: read AirGrid, u: f64) -> usize {
     }
     return ((u - raster.extent.lo) / raster.du + 0.5f64) as usize;
 }
-fn airPixels(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit {
-    var g: AirGrid = work.raster;
-    var end: usize = airSamples(read work, bin, z);
+fn airClearRow(bin: AirBin, pixels: *AirPixel) -> unit {
     var i: usize = bin.first;
     while i < bin.last {
         pixels[i - bin.first] = make AirPixel {
@@ -294,7 +302,33 @@ fn airPixels(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit
         };
         i = i + 1usize;
     }
-    i = bin.base;
+}
+fn airPlot(
+    g: read AirGrid,
+    bin: AirBin,
+    pixels: *AirPixel,
+    c: read AirChord,
+    i: usize,
+    k: usize,
+    until: usize
+) -> unit {
+    while k < until {
+        var u: f64 = g.extent.lo + (k as f64 + 0.5f64) * g.du;
+        var d: f64 = airDepth(read c, g.pitch, u);
+        if d > pixels[k - bin.first].depth {
+            pixels[k - bin.first] = make AirPixel {
+                depth: d,
+                id: i
+            };
+        }
+        k = k + 1usize;
+    }
+}
+fn airPixels(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit {
+    var end: usize = airSamples(read work, bin, z);
+    var g: AirGrid = work.raster;
+    airClearRow(bin, pixels);
+    var i: usize = bin.base;
     while i < end {
         var c: read AirChord = read work.chords[i];
         var k: usize = airColumn(read g, c.start);
@@ -302,16 +336,8 @@ fn airPixels(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit
             k = bin.first;
         }
         var until: usize = airMin(bin.last, airColumn(read g, c.end));
-        while k < until {
-            var u: f64 = g.extent.lo + (k as f64 + 0.5f64) * g.du;
-            var d: f64 = airDepth(read c, g.pitch, u);
-            if d > pixels[k - bin.first].depth {
-                pixels[k - bin.first] = make AirPixel {
-                    depth: d,
-                    id: i
-                };
-            }
-            k = k + 1usize;
+        if k < until {
+            airPlot(read g, bin, pixels, read c, i, k, until);
         }
         i = i + 1usize;
     }
@@ -474,7 +500,12 @@ fn airTile(work: read AirWork, i: usize, pixels: usize) -> unit {
     }
 }
 fn airTileTask(data: *u8, i: usize) -> unit {
-    airTile(read(data as *AirWork)[0usize], i, i);
+    var work: read AirWork = read(data as *AirWork)[0usize];
+    var lane: usize = 0usize;
+    if work.parallel {
+        lane = i;
+    }
+    airTile(read work, i, lane);
 }
 fn airPrepare(w: read World, store: mut AirScratch, view: AirView, mode: AirMode) -> AirWork {
     var extent: AirBounds = projectAir(read w, view, mut store);
