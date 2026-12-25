@@ -11,7 +11,8 @@ rule and [bounds on ray travel](#bounds-on-ray-travel) for the search.
 See [wall friction](#separate-exposure-for-wall-friction) for flush joints,
 [free flight](#free-flight) for damping and time step error, and
 [abrupt changes](#abrupt-changes-in-flight) for staging, fin reversal
-and parachute deployment.
+and parachute deployment. See [repeated fin commands](#repeated-fin-commands)
+for steering and rapid rotation.
 
 ## Test conditions
 
@@ -1150,6 +1151,267 @@ that tick. The subsequent ticks use one calculation each.
 
 The fin test holds the command for 30 ticks. If the command changes
 on every tick, resetting the history each time would require three
-load calculations per tick. Test repeated reversals and gradual
-changes against the same reference. Measure the error in angular
-impulse and the delay between the command and the response.
+load calculations per tick. The next test compares this method with
+predictions that use the command history.
+
+## Repeated fin commands
+
+Run the [steering tests](../experiments/aero/steering.crs) with
+`make bench-aero`. Use the same rigid body and still air as in the
+[free flight test](#free-flight). Start at 450 m/s along the vehicle
+axis with zero spin. Take one neutral step with Correct. Then give two
+opposite fins equal and opposite commands for 120 ticks at 60 Hz.
+The maximum deflection is 0.12 rad in each direction. Apply the command
+at the start of the tick. Hold it constant during all steps in that tick.
+This test assumes an immediate change of fin angle.
+
+Use the eight-part vehicle with four aft fins and the 12-part mixed
+vehicle with the radial port fixed in its displaced position. Test four
+inputs on each vehicle.
+
+| Input | Command |
+|---|---|
+| Alternate | Reverse the angle every tick |
+| Hold | Reverse the angle every six ticks |
+| Sine | Follow a 2 Hz sine wave |
+| Ramp | Move from one limit to the other in 15 equal increments. Hold for 15 ticks. Repeat in the other direction. |
+
+For a separate test, attach a tank on the side of the upper tank
+of the eight-part vehicle. Put the four fins at the top of the lower
+tank. Put one of the two controlled fins directly below the side tank.
+Test all four inputs on this nine-part vehicle.
+
+### Prediction
+
+Test these methods with one integration step per tick.
+
+- **Reset on change.** Use Correct at each command change. Otherwise,
+  extrapolate the last two accelerations.
+- **Extrapolate.** Use the last two accelerations, including when a
+  command changes.
+- **Recheck midpoint.** Extrapolate, calculate the loads and use the
+  resulting acceleration to correct the midpoint. Calculate the loads
+  again at the corrected midpoint.
+- **Full fin area.** Correct the extrapolation for the command change
+  with a load estimate at each controlled fin's centroid. Use the full
+  triangular area for this estimate.
+- **Previous exposed area.** Use the same correction with the area
+  from the previous load calculation. Sum the surface area times
+  the pressure exposure factor on each fin. Use the area before
+  projection so the estimate also works at zero incidence.
+
+For the last two methods, let `a1` and `a2` be the latest and preceding
+midpoint accelerations. Let `d0`, `d1` and `d2` be the current and two
+preceding step durations. Calculate the approximate acceleration
+contributions `c0`, `c1` and `c2` from the controlled fins for the three
+commands. Use the **same current body state** for all three estimates.
+Use the local velocity at the centroid and the panel force law, with
+the moment about the center of mass.
+
+```
+r = (d0 + d1) / (d1 + d2)
+predicted acceleration = a1 + r (a1 - a2) + (c0 - c1) - r (c1 - c2)
+```
+
+This removes the extrapolated effect of the old commands and adds the
+effect of the current command. Apply the correction to world linear
+acceleration and body angular acceleration. Use the result only to
+predict the midpoint. Calculate all surface loads once at that midpoint
+with the current angles, geometry and exposure. Advance the vehicle
+with those loads.
+
+For two more tests, use the previous exposed area and
+choose the step count at the start of each tick. Multiply the initial
+angular speed by the tick duration and convert the result to degrees.
+Use one step plus one for each complete 0.5° of rotation. Repeat with
+0.125°. Limit both tests to eight steps per tick. The actual rotation
+per step can exceed the selected angle.
+Update the two command and acceleration samples after each step.
+For comparison, also use eight fixed steps on the nine-part vehicle.
+
+### Measurements
+
+Use Refresh at 16 steps per tick as the reference for the eight-part
+and 12-part vehicles. Use 64 steps per tick for the nine-part vehicle.
+Repeat each reference at half the step count. Compare the results at
+the same 120 tick boundaries.
+
+- Get the angular impulse vector from the change in angular momentum
+  about the center of mass in world axes. Divide the largest tick error
+  by the largest reference impulse magnitude.
+- Sum the impulse error vectors from the start through each tick. Divide
+  the largest magnitude of this running sum by the sum of all reference
+  impulse magnitudes. This measure detects errors that cancel later.
+- Project each impulse on the first controlled fin's span direction
+  at the start of the tick. Compare the amplitude and phase of this
+  signal with the reference at the command frequency. Convert phase
+  error to equivalent time. A positive value indicates a delay relative
+  to the reference. For alternating commands, only the sign and amplitude
+  are available at 60 Hz. Check that the sign agrees.
+- Add the absolute differences between aerodynamic work and the change
+  in kinetic energy on each tick. Divide by the total kinetic energy loss.
+
+### Accuracy at 60 Hz
+
+The table gives the largest errors over the eight runs on the eight-part
+and 12-part vehicles. The last column excludes alternating commands.
+
+| Method | Peak impulse, % | Running sum, % | Work, % | Absolute phase error, µs |
+|---|---:|---:|---:|---:|
+| Reset on change | 0.03949 | 0.00376 | 0.000050 | 11.71 |
+| Extrapolate | 1.28183 | 0.03730 | 0.013626 | 12.06 |
+| Recheck midpoint | 0.03975 | 0.00376 | 0.000032 | 11.96 |
+| Full fin area | 0.08365 | 0.00387 | 0.001062 | 13.17 |
+| Previous exposed area | 0.04159 | 0.00380 | 0.000064 | 12.99 |
+| 0.5° | 0.02703 | 0.00380 | 0.000064 | 10.02 |
+| 0.125° | 0.02703 | 0.00252 | 0.000064 | 2.55 |
+
+The two reference rates differed by at most 0.00244% of the peak
+impulse. Extrapolation alone gave the largest errors on alternating
+commands. On the 12-part vehicle, using the previous exposed area
+decreased the peak error from 0.71466% to 0.01487%. The amplitude error
+decreased from 0.87437% to 0.00950%. Both methods calculated all surface
+loads once per tick.
+
+### Rapid rotation
+
+On the nine-part vehicle, the reference angular speed reached 6.30 rad/s
+during the ramp test. The exposed area of the first fin varied from
+0.026 to 0.666 m². Even Reset on change gave a peak impulse error of
+0.386% with the ramp. Rechecking the midpoint gave 0.388%. More load
+calculations at one midpoint could not resolve the motion within the tick.
+
+| Input | Method | Steps in 2 s | Peak impulse error, % | Maximum attitude error, ° | Maximum spin error, rad/s |
+|---|---|---:|---:|---:|---:|
+| Alternate | Previous exposed area | 120 | 0.14577 | 0.02744 | 0.001650 |
+| Alternate | 0.5° | 341 | 0.22006 | 0.01259 | 0.000368 |
+| Alternate | 0.125° | 749 | 0.04924 | 0.00244 | 0.000072 |
+| Alternate | Eight fixed steps | 960 | 0.01636 | 0.00202 | 0.000062 |
+| Hold | Previous exposed area | 120 | 0.24649 | 0.06545 | 0.002381 |
+| Hold | 0.5° | 519 | 0.09112 | 0.01545 | 0.000371 |
+| Hold | 0.125° | 860 | 0.03960 | 0.00341 | 0.000116 |
+| Hold | Eight fixed steps | 960 | 0.04032 | 0.00125 | 0.000078 |
+| Sine | Previous exposed area | 120 | 0.36566 | 0.02715 | 0.001125 |
+| Sine | 0.5° | 567 | 0.07455 | 0.00462 | 0.000151 |
+| Sine | 0.125° | 890 | 0.04324 | 0.00421 | 0.000207 |
+| Sine | Eight fixed steps | 960 | 0.04299 | 0.00254 | 0.000148 |
+| Ramp | Previous exposed area | 120 | 0.39293 | 0.10938 | 0.005311 |
+| Ramp | 0.5° | 616 | 0.05347 | 0.02560 | 0.000900 |
+| Ramp | 0.125° | 881 | 0.05662 | 0.00268 | 0.000096 |
+| Ramp | Eight fixed steps | 960 | 0.05649 | 0.00174 | 0.000063 |
+
+The two reference rates differed by 0.01211% of peak impulse on the
+sine test and 0.05125% on the ramp test. The latter difference is
+large enough to prevent a ranking of the subdivision methods by
+peak impulse error on the ramp.
+
+In a separate run, increase the sine reference to 128 steps per tick
+and the ramp reference to 256. With the 0.5° rule,
+the peak errors were 0.07984% and 0.05763%, respectively. With eight
+fixed steps, the peak errors were 0.03768% and 0.06074%. The ramp
+references at 128 and 256 steps differed by 0.00609%.
+
+With the 0.125° rule and 128 reference steps, the peak errors for
+Alternate, Hold, Sine and Ramp were 0.05325%, 0.03483%, 0.03792% and
+0.06693%. These tests change the time step only. All references use
+the same surface grid as the test.
+
+### Torque on the lower tank
+
+The 0.5° rule met the 0.1% peak impulse target in the first ten tests.
+The two additional tests used Alternate and Hold on the nine-part
+vehicle. Alternate gave a peak error of 0.22006%. The difference between
+the references at 32 and 64 steps was 0.00586%.
+
+The largest error occurred on tick 48 of Alternate. At the start of
+that tick, the 32-step reference had an angular speed of 0.635 rad/s
+and an incidence of 29.74°. This speed gives two steps with the 0.5°
+rule and five with the 0.125° rule.
+
+In a separate test, use the same 32 midpoint states from this tick.
+At each midpoint, calculate the torque of the lower tank about the
+vehicle center of mass in body axes. Change only the number of initial
+surface cells on this tank. Keep the same cell subdivision rule. Use
+the original grid to advance the body in all cases. The first column
+gives the cell counts around the tank and along its length.
+
+| Grid | Largest change between consecutive samples, N·m | Largest difference from the finest grid, N·m |
+|---|---:|---:|
+| 32 × 6 | 5745 | 5472 |
+| 64 × 12 | 1208 | 421 |
+| 128 × 24 | 1207 | 102 |
+| 256 × 48 | 1195 | 46 |
+| 512 × 96 | 1174 | 0 |
+
+Between samples 24 and 25 the torque changed by 5745 N·m on the
+original grid and 1121 N·m on the finest grid. The change in surface
+resolution removed most of this jump at the same time step.
+A smaller time step alone still integrates the jump on the original grid.
+
+The two largest jumps came from the same wall cell. Its zero-based
+indices are 15 around the tank and 3 along its length. At sample 24,
+one of its four Gauss points had a pressure exposure factor of 0.21867.
+At samples 25 to 27, all four Gauss points, all four corners and the
+three points on the middle row gave 1. The
+[cell test](../experiments/aero/coverage.crs) accepted the full cell.
+A separate scan along the middle column still found partial exposure
+in the lower half. At sample 28, the center point gave 0.16317 and
+subdivision resumed. The force along the body x-axis went from 8043 N
+to 9653 N at the first change and from 9668 N to 8059 N at the second.
+
+### CPU time for steering
+
+Use eight workers on CPUs 8 to 15. Measure each of the 120 ticks
+after the neutral step. Include the command change, prediction, all
+surface calculations and body integration. Exclude assembly, storage
+allocation and the accuracy comparison. For each statistic take the
+median of three runs. Values are in microseconds.
+
+For Alternate on the 12-part vehicle, each reset uses three full
+load calculations. Recheck midpoint uses two. The next two methods
+that use the fin area need only one.
+
+| Method | Peak impulse error, % | Median | 95th percentile |
+|---|---:|---:|---:|
+| Reset on change | 0.01244 | 1135 | 1271 |
+| Extrapolate | 0.71466 | 382 | 430 |
+| Recheck midpoint | 0.01212 | 759 | 845 |
+| Full fin area | 0.06982 | 385 | 427 |
+| Previous exposed area | 0.01487 | 385 | 430 |
+| 0.5° | 0.01487 | 404 | 746 |
+| 0.125° | 0.01487 | 1143 | 2486 |
+
+With the previous exposed area and one step per tick, the medians for
+all four inputs were 129 to 134 µs on the eight-part vehicle and 383
+to 401 µs on the 12-part vehicle. The largest 95th percentiles were
+152 µs and 463 µs, respectively.
+
+For the nine-part vehicle, each entry gives the median and the 95th
+percentile in microseconds.
+
+| Input | Previous exposed area | 0.5° | 0.125° | Eight fixed steps |
+|---|---:|---:|---:|---:|
+| Alternate | 221 / 288 | 471 / 1427 | 1521 / 2104 | 1717 / 2240 |
+| Hold | 219 / 283 | 700 / 1685 | 1611 / 2059 | 1720 / 2305 |
+| Sine | 220 / 280 | 1079 / 1723 | 1679 / 2155 | 1725 / 2206 |
+| Ramp | 229 / 279 | 1234 / 1837 | 1745 / 2168 | 1773 / 2224 |
+
+### Decision
+
+Keep the correction from the previous exposed area in the CPU test.
+With one step it met the peak impulse and 500 µs median targets for
+the eight-part and 12-part vehicles. It missed the impulse target
+on all four inputs with the nine-part vehicle.
+
+Use the 0.125° rule as an accuracy check. In all 12 tests the peak
+impulse error stayed below 0.1%. The running sum and work errors
+stayed below 0.01%. The maximum attitude and spin errors stayed
+below 0.05° and 0.003 rad/s. The amplitude error stayed below 0.1%
+and the absolute phase error stayed below 100 µs where measurable.
+The median cost exceeded 500 µs on both asymmetric vehicles.
+
+Keep the flight model unchanged. Test a check for partial exposure
+between the sample points on cells with a possible obstruction.
+Compare torque at identical body states on tick 48 first. Then repeat
+the 12 flights with one load calculation per tick. Include other
+positions of the side tank to test the effect of grid alignment.

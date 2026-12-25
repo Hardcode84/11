@@ -1,0 +1,433 @@
+const finTicks: usize = 120usize;
+const finFlip: usize = 2usize;
+const finHold: usize = 12usize;
+const finWave: usize = 30usize;
+const finRamp: usize = 60usize;
+fn finCommand(period: usize, i: usize) -> f64 {
+    var j: usize = i % period;
+    if period == finWave {
+        return 0.12f64 * sin64(fullCircle * j as f64 / period as f64);
+    }
+    var angle: f64 = 0.12f64;
+    if period == finRamp {
+        var t: usize = j % (period / 2usize);
+        if t < 15usize {
+            angle = 0.12f64 * (2f64 * (t + 1usize) as f64 / 15f64 - 1f64);
+        }
+    }
+    if j >= period / 2usize {
+        return -angle;
+    }
+    return angle;
+}
+const finFull: i32 = 7i32;
+const finCached: i32 = 8i32;
+const finSplit: i32 = 9i32;
+const finTight: i32 = 10i32;
+record FinHistory {
+    previous: f64;
+    older: f64;
+    previousDt: f64;
+    olderDt: f64;
+}
+fn finEstimate(p: read Part, field: read ForceField, angle: f64, area: f64) -> AirLoad {
+    var foil: FlowSurface = flowSurface(read p, read field, angle);
+    var s: read RoundShape = read foil.shape;
+    var sitePoint: Vec = add(s.base, mul(add(s.u, s.v), 1f64 / 3f64));
+    var vel: Vec = flowSpeed(read foil, sitePoint, 0f64);
+    var airspeed: f64 = mag(vel);
+    var out: AirLoad = airZero();
+    if airspeed > 0f64 {
+        var law: FlowModel = flowModel();
+        var ray: Vec = mul(vel, 1f64 / airspeed);
+        var scale: f64 = 0.5f64 * field.rho * sq(airspeed) * area * flowMach(
+            airspeed,
+            law.sound
+        );
+        var force: Vec = mul(
+            panelForce(s.axis, ray, inner(ray, s.axis), law.skin),
+            scale
+        );
+        flowPush(mut out, field.center, sitePoint, force);
+    }
+    return out;
+}
+fn finDelta(a: Vec, b: Vec, c: Vec, ratio: f64) -> Vec {
+    return add(sub(a, b), mul(sub(c, b), ratio));
+}
+fn finOffset(
+    w: read World,
+    store: read FlowStore,
+    full: bool,
+    first: usize,
+    angle: f64,
+    h: read FinHistory,
+    ratio: f64,
+    next: mut FreeSlope
+) -> unit {
+    if angle == h.previous && h.previous == h.older {
+        return;
+    }
+    var field: ForceField = forceField(read w, 0i32);
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var j: usize = 0usize;
+    var sign: f64 = 1f64;
+    var force: Vec = zero();
+    var torque: Vec = zero();
+    while j < 2usize {
+        var index: usize = first + 2usize * j;
+        var p: read Part = atRead!(Part)(read w.parts, index);
+        var area: f64 = flowValue(read store, index).panelArea;
+        if full {
+            var foil: FlowSurface = flowSurface(read p, read field, angle);
+            area = 0.5f64 * mag(wedge(foil.shape.u, foil.shape.v));
+        }
+        var a: AirLoad = finEstimate(read p, read field, sign * angle, area);
+        var c: AirLoad = finEstimate(read p, read field, sign * h.previous, area);
+        var d: AirLoad = finEstimate(read p, read field, sign * h.older, area);
+        force = add(force, finDelta(a.force, c.force, d.force, ratio));
+        torque = add(torque, finDelta(a.moment, c.moment, d.moment, ratio));
+        j = j + 1usize;
+        sign = -sign;
+    }
+    next.linear = add(next.linear, mul(global(read b.pose, force), 1f64 / b.mass));
+    next.angular = add(next.angular, global(read b.inv, torque));
+}
+fn finPredict(
+    w: mut World,
+    store: read FlowStore,
+    full: bool,
+    first: usize,
+    angle: f64,
+    h: mut FinHistory,
+    dt: f64,
+    state: mut FreeBody
+) -> unit {
+    var ratio: f64 = (dt + h.previousDt) / (h.previousDt + h.olderDt);
+    var next: FreeSlope = make FreeSlope {
+        linear: add(
+            state.slope.linear,
+            mul(sub(state.slope.linear, state.previous.linear), ratio)
+        ),
+        angular: add(
+            state.slope.angular,
+            mul(sub(state.slope.angular, state.previous.angular), ratio)
+        )
+    };
+    finOffset(read w, read store, full, first, angle, read h, ratio, mut next);
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    state.start = freeSample(read b);
+    state.previous = state.slope;
+    freeRefine(mut b, state.start, next, 0.5f64 * dt);
+    h.older = h.previous;
+    h.previous = angle;
+    h.olderDt = h.previousDt;
+    h.previousDt = dt;
+}
+fn finTick(
+    jobs: read Executor,
+    w: mut World,
+    store: mut FlowStore,
+    motion: mut Table!(FreeBody),
+    first: usize,
+    angle: f64,
+    h: mut FinHistory,
+    rule: i32,
+    steps: usize
+) -> usize {
+    putValue!(f64)(mut store.angles, first, angle);
+    putValue!(f64)(mut store.angles, first + 2usize, -angle);
+    if rule == freeCorrect || rule == freeExtrapolate || rule == freeRecheck || rule == freeRefresh {
+        var mode: i32 = rule;
+        if rule == freeCorrect && angle == h.previous {
+            mode = freeExtrapolate;
+        }
+        h.previous = angle;
+        jumpTick(read jobs, mut w, mut store, mut motion, mode, steps);
+        return steps;
+    }
+    var count: usize = steps;
+    if rule == finSplit || rule == finTight {
+        var divisions: f64 = 720f64;
+        if rule == finTight {
+            divisions = 2880f64;
+        }
+        var turn: f64 = mag(atRead!(Body)(read w.bodies, 0usize).spin) / tickRate as f64;
+        count = 1usize + lesser64(7f64, turn * divisions / fullCircle) as usize;
+    }
+    var dt: f64 = 1f64 / (tickRate as f64 * count as f64);
+    var j: usize = 0usize;
+    while j < count {
+        finPredict(
+            mut w,
+            read store,
+            rule == finFull,
+            first,
+            angle,
+            mut h,
+            dt,
+            atMut!(FreeBody)(mut motion, 0usize)
+        );
+        freeIntegrate(read jobs, mut w, mut store, dt, freeAverage, mut motion);
+        j = j + 1usize;
+    }
+    return count;
+}
+record FinSample {
+    motion: FreeSample;
+    impulse: Vec;
+    axial: f64;
+}
+fn finTrace(
+    jobs: read Executor,
+    w: mut World,
+    first: usize,
+    period: usize,
+    rule: i32,
+    steps: usize
+) -> Table!(FinSample) {
+    var store: FlowStore = flowPatches(w.n as usize);
+    var motion: Table!(FreeBody) = sizedTable!(FreeBody)(1usize);
+    var samples: Table!(FinSample) = sizedTable!(FinSample)(finTicks);
+    var durations: Table!(f64) = sizedTable!(f64)(finTicks);
+    var axis: Vec = atRead!(Part)(read w.parts, first).radialDir;
+    flowState(mut w, vec(0f64, 450f64, 0f64), zero());
+    jumpTick(read jobs, mut w, mut store, mut motion, freeCorrect, 1usize);
+    var b0: Body = tableValue!(Body)(read w.bodies, 0usize);
+    var energy: f64 = freeEnergy(read b0);
+    var initial: f64 = energy;
+    var momentum: Vec = jumpMomentum(read b0);
+    var pose: Axes = b0.pose;
+    var dt: f64 = 1f64 / tickRate as f64;
+    var h: FinHistory = make FinHistory {
+        previous: 0f64,
+        older: 0f64,
+        previousDt: dt,
+        olderDt: dt
+    };
+    var ticks: usize = 0usize;
+    var minArea: f64 = flowMiss;
+    var maxArea: f64 = 0f64;
+    var maxRate: f64 = 0f64;
+    var work: f64 = atRead!(FreeBody)(read motion, 0usize).work;
+    var residual: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < finTicks {
+        var angle: f64 = finCommand(period, i);
+        var before: u64 = clockUs();
+        ticks = ticks + finTick(
+            read jobs,
+            mut w,
+            mut store,
+            mut motion,
+            first,
+            angle,
+            mut h,
+            rule,
+            steps
+        );
+        putValue!(f64)(mut durations, i, (clockUs() - before) as f64);
+        var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+        var next: Vec = jumpMomentum(read b);
+        var delta: Vec = sub(next, momentum);
+        var powerSum: f64 = atRead!(FreeBody)(read motion, 0usize).work;
+        var end: f64 = freeEnergy(read b);
+        residual = residual + absolute((end - energy) - (powerSum - work));
+        putValue!(FinSample)(
+            mut samples,
+            i,
+            make FinSample {
+                motion: freeSample(read b),
+                impulse: delta,
+                axial: inner(global(read pose, axis), delta)
+            }
+        );
+        momentum = next;
+        pose = b.pose;
+        var area: f64 = flowValue(read store, first).panelArea;
+        minArea = lesser64(minArea, area);
+        maxArea = greater64(maxArea, area);
+        maxRate = greater64(maxRate, mag(b.spin));
+        energy = end;
+        work = powerSum;
+        i = i + 1usize;
+    }
+    report("Work residual pct", (100f64 * residual / (initial - energy)) as f32, 6i32);
+    if rule == finTight {
+        expect(
+            residual < 0.0001f64 * (initial - energy),
+            "Keep absolute work errors below 0.01 percent of energy loss"
+        );
+    }
+    if rule == freeRefresh {
+        report("Min exposed fin area m2", minArea as f32, 5i32);
+        report("Max exposed fin area m2", maxArea as f32, 5i32);
+        report("Max rate rad/s", maxRate as f32, 5i32);
+    } else {
+        report("Steps", ticks as f32, 0i32);
+        airTiming(mut durations);
+    }
+    return move samples;
+}
+fn finCompare(
+    ref: read Table!(FinSample),
+    test: read Table!(FinSample),
+    period: usize,
+    rule: i32
+) -> f64 {
+    var scale: f64 = 0f64;
+    var total: f64 = 0f64;
+    var peak: f64 = 0f64;
+    var prefixError: f64 = 0f64;
+    var sum: Vec = zero();
+    var pose: f64 = 0f64;
+    var rate: f64 = 0f64;
+    var a: Vec = zero();
+    var b: Vec = zero();
+    var i: usize = 0usize;
+    while i < finTicks {
+        var p: FinSample = tableValue!(FinSample)(read ref, i);
+        var q: FinSample = tableValue!(FinSample)(read test, i);
+        var diff: Vec = sub(q.impulse, p.impulse);
+        scale = greater64(scale, mag(p.impulse));
+        total = total + mag(p.impulse);
+        peak = greater64(peak, mag(diff));
+        sum = add(sum, diff);
+        prefixError = greater64(prefixError, mag(sum));
+        pose = greater64(pose, freeRotation(p.motion.pose, q.motion.pose));
+        rate = greater64(rate, mag(sub(p.motion.spin, q.motion.spin)));
+        var r: Rotation = rotation(fullCircle * (i % period) as f64 / period as f64);
+        var basis: Vec = vec(r.c, r.s, 0f64);
+        a = add(a, mul(basis, p.axial));
+        b = add(b, mul(basis, q.axial));
+        i = i + 1usize;
+    }
+    expect(
+        scale > 0f64 && mag(a) > 0f64 && mag(b) > 0f64,
+        "Resolve steering impulse at the input frequency"
+    );
+    report("Peak impulse error pct", (100f64 * peak / scale) as f32, 6i32);
+    report("Cumulative error pct", (100f64 * prefixError / total) as f32, 6i32);
+    report("Max attitude deg", pose as f32, 6i32);
+    report("Max spin rad/s", rate as f32, 7i32);
+    report("Gain error pct", (100f64 * (mag(b) / mag(a) - 1f64)) as f32, 6i32);
+    if rule == finTight {
+        expect(
+            peak < 0.001f64 * scale && prefixError < 0.0001f64 * total,
+            "Limit peak and accumulated impulse error under repeated commands"
+        );
+        expect(
+            pose < 0.05f64 && rate < 0.003f64,
+            "Track reference attitude and spin under repeated commands"
+        );
+        expect(
+            absolute(mag(b) / mag(a) - 1f64) < 0.001f64,
+            "Keep the response amplitude error below 0.1 percent"
+        );
+    }
+    if period == finFlip {
+        expect(
+            inner(a, b) > 0f64,
+            "Keep the alternating impulse in phase at the tick boundaries"
+        );
+    } else {
+        var delayUs: f64 = 1e6f64 * atan2_64(wedge(a, b).z, inner(a, b)) * period as f64 / (
+            fullCircle * tickRate as f64
+        );
+        report("Delay us", delayUs as f32, 2i32);
+        if rule == finTight {
+            expect(absolute(delayUs) < 100f64, "Keep the phase error below 0.1 ms");
+        }
+    }
+    return peak / scale;
+}
+fn finLabel(rule: i32) -> unit {
+    if rule == freeCorrect {
+        airPrint(caption("Reset on change"));
+    } else if rule == freeExtrapolate {
+        airPrint(caption("Extrapolate"));
+    } else if rule == freeRecheck {
+        airPrint(caption("Recheck midpoint"));
+    } else if rule == finFull {
+        airPrint(caption("Full fin area"));
+    } else if rule == finCached {
+        airPrint(caption("Previous exposed area"));
+    } else if rule == finSplit {
+        airPrint(caption("Steps per half degree"));
+    } else {
+        airPrint(caption("Steps per eighth degree"));
+    }
+}
+fn finSeries(
+    jobs: read Executor,
+    w: mut World,
+    first: usize,
+    period: usize,
+    substeps: usize
+) -> unit {
+    report("Command period", period as f32, 0i32);
+    report("Reference steps", substeps as f32, 0i32);
+    var ref: Table!(FinSample) = finTrace(
+        read jobs,
+        mut w,
+        first,
+        period,
+        freeRefresh,
+        substeps
+    );
+    var check: Table!(FinSample) = finTrace(
+        read jobs,
+        mut w,
+        first,
+        period,
+        freeRefresh,
+        substeps / 2usize
+    );
+    var resolution: f64 = finCompare(read ref, read check, period, freeRefresh);
+    expect(
+        resolution < 0.001f64,
+        "Resolve peak impulse within 0.1 percent at half reference rate"
+    );
+    var i: i32 = freeCorrect;
+    while i <= finTight {
+        finLabel(i);
+        var test: Table!(FinSample) = finTrace(read jobs, mut w, first, period, i, 1usize);
+        var peak: f64 = finCompare(read ref, read test, period, i);
+        if i == finCached && substeps == 16usize {
+            expect(peak < 0.001f64, "Keep the steering impulse error below 0.1 percent");
+        }
+        i = i + 1i32;
+    }
+    if substeps > 16usize {
+        airPrint(caption("Eight fixed steps"));
+        var fixed: Table!(FinSample) = finTrace(
+            read jobs,
+            mut w,
+            first,
+            period,
+            finCached,
+            8usize
+        );
+        var limit: f64 = finCompare(read ref, read fixed, period, finCached);
+        expect(limit < 0.001f64, "Keep the impulse error below 0.1 percent at eight steps");
+    }
+}
+fn finCases(jobs: read Executor, w: mut World, first: usize, substeps: usize) -> unit {
+    report("Steering parts", w.n as f32, 0i32);
+    finSeries(read jobs, mut w, first, finFlip, substeps);
+    finSeries(read jobs, mut w, first, finHold, substeps);
+    finSeries(read jobs, mut w, first, finWave, substeps);
+    finSeries(read jobs, mut w, first, finRamp, substeps);
+}
+fn finTests(jobs: read Executor, mixed: mut World) -> unit {
+    var game: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.fin"), 2i32, 4i32, 0i32, 0i32);
+    finCases(read jobs, mut game.w, 4usize, 16usize);
+    atMut!(Part)(mut mixed.parts, 7usize).vibration.turn = zero();
+    atMut!(Part)(mut mixed.parts, 7usize).vibration.shift = zero();
+    finCases(read jobs, mut mixed, 8usize, 16usize);
+    var shield: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut shield, scriptName("stock.tank"), 1i32, 1i32, 0i32, 0i32);
+    flowMount(mut shield, scriptName("stock.fin"), 2i32, 4i32, 0i32, topLevel);
+    finCases(read jobs, mut shield.w, 5usize, 64usize);
+}
