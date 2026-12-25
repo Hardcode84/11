@@ -1,0 +1,169 @@
+fn pixelVector(v: Vec, a: Rotation) -> Vec {
+    return vec(v.x * a.c - v.z * a.s, v.y, v.z * a.c + v.x * a.s);
+}
+fn pixelFailures(w: mut World, store: read AirScratch, view: AirView, airspeed: f64) -> u32 {
+    flowState(mut w, mul(flowDirection(view), airspeed), zero());
+    var law: FlowModel = flightLaw();
+    var q: f64 = 0.5f64 * forceField(read w, 0i32).rho * sq(airspeed) * flowMach(
+        airspeed,
+        law.sound
+    ) * law.surfaceScale;
+    pixelApply(mut w, read store, view.roll, q);
+    return rasterMounts(mut w);
+}
+fn pixelApply(w: mut World, store: read AirScratch, rollAngle: Rotation, q: f64) -> unit {
+    var cg: Vec = atRead!(Body)(read w.bodies, 0usize).center;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var load: AirLoad = tableValue!(AirLoad)(read store.loads, i);
+        var part: mut Part = atMut!(Part)(mut w.parts, i);
+        part.fail = false;
+        part.force = mul(pixelVector(load.force, rollAngle), q);
+        var moment: Vec = mul(pixelVector(load.moment, rollAngle), q);
+        part.torque = sub(moment, wedge(sub(part.pos, cg), part.force));
+        i = i + 1usize;
+    }
+    totalForces(mut w, 0i32);
+}
+fn pixelLimit(w: mut World, store: read AirScratch, view: AirView) -> f64 {
+    flowState(mut w, flowDirection(view), zero());
+    var low: f64 = 0f64;
+    var high: f64 = 1f64;
+    pixelApply(mut w, read store, view.roll, high);
+    while !forceLoads(mut w, 0i32) {
+        low = high;
+        high = high * 2f64;
+        expect(finite(high), "Find a finite pressure that breaks a mount");
+        pixelApply(mut w, read store, view.roll, high);
+    }
+    while high - low > high * 1e-7f64 {
+        var mid: f64 = (high + low) * 0.5f64;
+        pixelApply(mut w, read store, view.roll, mid);
+        if forceLoads(mut w, 0i32) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    pixelApply(mut w, read store, view.roll, low);
+    expect(!forceLoads(mut w, 0i32), "Keep the vehicle intact below the pressure limit");
+    return high;
+}
+fn pixelDamage(jobs: read Executor, w: mut World, mode: AirMode) -> unit {
+    var n: usize = w.n as usize;
+    expect(n <= 32usize && w.nb == 1i32, "Use one bit per mount on a single body");
+    var base: AirScratch = airScratch(n);
+    var test: AirScratch = airScratch(n);
+    var diff: AirError = flowErrors();
+    var counts: RasterChanges = rasterCounts();
+    var broken: usize = 0usize;
+    var speeds: [f64; 5] = {
+        450f64,
+        650f64,
+        865f64,
+        1010f64,
+        1300f64
+    };
+    var i: usize = 0usize;
+    while i <= 90usize {
+        var view: AirView = airView(i as f64, (i % 7usize) as f64 * 27f64);
+        airRun(
+            read jobs,
+            read w,
+            mut base,
+            view,
+            airMode(1024usize, airFitted, true, false)
+        );
+        airRun(read jobs, read w, mut test, view, mode);
+        airMeasure(mut diff, read base, read test);
+        var j: usize = 0usize;
+        while j < countof(speeds) {
+            var a: u32 = pixelFailures(mut w, read base, view, speeds[j]);
+            var b: u32 = pixelFailures(mut w, read test, view, speeds[j]);
+            rasterCount(mut counts, a, b);
+            if a != 0u32 {
+                broken = broken + 1usize;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    flowReport(diff);
+    report("Reference breakups", broken as f32, 0i32);
+    expect(
+        broken > 0usize && broken < 455usize,
+        "Cross the strength limit in the direct pressure sweep"
+    );
+    rasterReport(caption("Direct pressure over 455 states"), counts);
+}
+fn pixelTrial(jobs: read Executor, w: mut World, view: AirView, mode: AirMode) -> unit {
+    var reference: AirScratch = airScratch(w.n as usize);
+    var result: AirScratch = airScratch(w.n as usize);
+    var extent: AirBounds = projectAir(read w, view, mut result);
+    var raster: AirGrid = airGrid(extent, view.pitch, mode);
+    report("Width", raster.width as f32, 0i32);
+    report("Rows", raster.rows as f32, 0i32);
+    var serial: AirMode = mode;
+    serial.parallel = false;
+    airRun(read jobs, read w, mut reference, view, serial);
+    airRun(read jobs, read w, mut result, view, mode);
+    airClose(read reference, read result, 0f64);
+    airRun(
+        read jobs,
+        read w,
+        mut reference,
+        view,
+        airMode(256usize, airFitted, true, false)
+    );
+    var e: AirError = flowErrors();
+    airMeasure(mut e, read reference, read result);
+    flowReport(e);
+    var missed: usize = 0usize;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        if tableValue!(AirLoad)(read reference.loads, i).area > 0f64 && tableValue!(AirLoad)(
+            read result.loads,
+            i
+        ).area == 0f64 {
+            missed = missed + 1usize;
+        }
+        i = i + 1usize;
+    }
+    report("Missing", missed as f32, 0i32);
+    var refLimit: f64 = pixelLimit(mut w, read reference, view);
+    var actualLimit: f64 = pixelLimit(mut w, read result, view);
+    report("Reference pressure Pa", refLimit as f32, 4i32);
+    report(
+        "Change in first failure pressure %",
+        ((actualLimit / refLimit - 1f64) * 100f64) as f32,
+        5i32
+    );
+    if mode.samples == 512usize {
+        airTime(read jobs, read w, serial, view, 51usize);
+    }
+    airTime(read jobs, read w, mode, view, 51usize);
+}
+fn pixelTests(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 12i32, 1i32, false);
+    var stackGame: Game = benchmarkStack(read jobs, 1000i32, tank);
+    var n: usize = 64usize;
+    while n <= 1024usize {
+        report("Pixel budget side", n as f32, 0i32);
+        var mode: AirMode = airMode(n, airBudget, false, true);
+        airPrint(caption("One booster at 70 degrees"));
+        pixelTrial(read jobs, mut game.w, airView(70f64, 15f64), mode);
+        pixelDamage(read jobs, mut game.w, mode);
+        airPrint(caption("Stack at one degree"));
+        pixelTrial(read jobs, mut stackGame.w, airView(1f64, 15f64), mode);
+        airPrint(caption("Stack at 70 degrees"));
+        pixelTrial(read jobs, mut stackGame.w, airView(70f64, 15f64), mode);
+        n = n * 2usize;
+    }
+    airPrint(caption("Fixed 512 by 512 at 70 degrees"));
+    pixelTrial(
+        read jobs,
+        mut stackGame.w,
+        airView(70f64, 15f64),
+        airMode(512usize, airFittedRows, false, true)
+    );
+}

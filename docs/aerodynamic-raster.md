@@ -1,5 +1,8 @@
 # CPU depth maps for aerodynamic loads
 
+For direct reduction without wake recovery, see the [high resolution
+raster test](aerodynamic-pixels.md).
+
 **Decision.** Keep the 32 × 32 map as an experiment. It preserved the
 loads on thin parts and met the stock ascent limits. It also broke
 a vehicle that stayed intact on two finer reference grids. The flexible

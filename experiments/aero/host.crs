@@ -107,27 +107,35 @@ fn airGrid(extent: AirBounds, pitch: Rotation, mode: AirMode) -> AirGrid {
     var n: usize = mode.samples;
     var width: usize = n;
     var rows: usize = n;
-    if mode.layout != airFitted && mode.layout != airCyclic {
+    if mode.layout == airBudget {
+        var aspect: f64 = sqrt64(u / z);
+        width = airCeil(n as f64 * aspect);
+        rows = airCeil(n as f64 / aspect);
+    } else if mode.layout == airDense || mode.layout == airSquares || mode.layout == airBands {
         if u > z {
             width = airCeil(u * n as f64 / z);
         } else {
             rows = airCeil(z * n as f64 / u);
         }
     }
+    return airTiles(extent, pitch, mode, width, rows);
+}
+fn airTiles(extent: AirBounds, pitch: Rotation, mode: AirMode, width: usize, rows: usize) -> AirGrid {
+    var n: usize = mode.samples;
     var dx: usize = width;
     var dy: usize = rows;
     if mode.layout == airSquares {
         dx = n;
         dy = n;
     }
-    if mode.layout == airBands {
-        dy = (rows + 7usize) / 8usize;
+    if mode.layout == airBands || mode.layout == airBudget || mode.layout == airFittedRows {
+        dy = (rows + airStripes - 1usize) / airStripes;
     }
     return make AirGrid {
         extent: extent,
         pitch: pitch,
-        du: u / width as f64,
-        dz: z / rows as f64,
+        du: (extent.hi - extent.lo) / width as f64,
+        dz: (extent.top - extent.bottom) / rows as f64,
         width: width,
         rows: rows,
         dx: dx,
@@ -227,7 +235,10 @@ fn airPixels(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit
     var end: usize = airSamples(read work, bin, z);
     var i: usize = bin.first;
     while i < bin.last {
-        pixels[i - bin.first].depth = -1e90f64;
+        pixels[i - bin.first] = make AirPixel {
+            id: ~0usize,
+            depth: -1e90f64
+        };
         i = i + 1usize;
     }
     i = bin.base;
@@ -251,21 +262,36 @@ fn airPixels(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit
         }
         i = i + 1usize;
     }
-    i = bin.first;
+    airPixelLoads(read work, bin, z, pixels);
+}
+fn airPixelLoads(work: read AirWork, bin: AirBin, z: f64, pixels: *AirPixel) -> unit {
+    var g: read AirGrid = read work.raster;
+    var i: usize = bin.first;
     while i < bin.last {
-        var hit: AirPixel = pixels[i - bin.first];
-        if hit.depth > -1e90f64 {
-            var c: read AirChord = read work.chords[hit.id];
+        var id: usize = pixels[i - bin.first].id;
+        var next: usize = i + 1usize;
+        if id != ~0usize {
+            var c: read AirChord = read work.chords[id];
+            while next < bin.last && pixels[next - bin.first].id == id {
+                next = next + 1usize;
+            }
+            var split: usize = airColumn(read g, c.shoulder);
+            if split > i && g.extent.lo + (split as f64 - 0.5f64) * g.du >= c.shoulder {
+                split = split - 1usize;
+            }
+            if split > i && split < next {
+                next = split;
+            }
             airPressure(
                 mut work.cells[c.slot].load,
                 read c,
                 g.pitch,
-                g.extent.lo + (i as f64 + 0.5f64) * g.du,
+                g.extent.lo + (i + next) as f64 * 0.5f64 * g.du,
                 z,
-                g.du * g.dz
+                (next - i) as f64 * g.du * g.dz
             );
         }
-        i = i + 1usize;
+        i = next;
     }
 }
 fn airOrder(data: *AirChord, n: usize) -> unit {
@@ -418,7 +444,7 @@ fn airPrepare(w: read World, store: mut AirScratch, view: AirView, mode: AirMode
     } else {
         size = airBinShapes(mut store, read raster, n);
         if mode.parallel {
-            lanes = airMin(raster.across * raster.down, 8usize);
+            lanes = airMin(raster.across * raster.down, airStripes);
         }
         if mode.spans {
             edgeCount = airEdges(mut store, n);

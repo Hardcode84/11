@@ -5,6 +5,8 @@ a model. The limits in this report are numerical test targets. See the
 [flight calibration](aerodynamic-calibration.md) for the new load and
 flexure checks. See the [depth map trial](aerodynamic-raster.md) for
 the effect of raster coverage on flight and damage.
+See [direct pressure from pixels](aerodynamic-pixels.md) for higher
+resolutions, worker counts and a test without wake recovery.
 
 Run `make bench-aero`. For a test with one worker, run
 `./build/aero-bench --single-worker --test`. The [test](../experiments/aero/bench.crs)
