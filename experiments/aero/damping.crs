@@ -1,0 +1,254 @@
+const freeCount: usize = 480usize;
+const freeStart: i32 = 0i32;
+const freePredict: i32 = 1i32;
+const freeAverage: i32 = 2i32;
+const freeRefresh: i32 = 3i32;
+record FreeSample {
+    pos: Vec;
+    vel: Vec;
+    pose: Axes;
+    spin: Vec;
+}
+record FreeSlope {
+    linear: Vec;
+    angular: Vec;
+}
+fn freeSample(b: read Body) -> FreeSample {
+    return make FreeSample {
+        pos: b.pos,
+        vel: b.vel,
+        pose: b.pose,
+        spin: b.spin
+    };
+}
+fn freeEnergy(b: read Body) -> f64 {
+    return 0.5f64 * (
+        b.mass * inner(b.vel, b.vel) + inner(b.spin, global(read b.inertia, b.spin))
+    );
+}
+fn freeIncidence(axis: Vec, vel: Vec) -> f64 {
+    return atan2_64(mag(wedge(axis, vel)), inner(axis, vel)) * 360f64 / fullCircle;
+}
+fn freeLoad(jobs: read Executor, w: mut World, store: mut FlowStore, slope: mut FreeSlope) -> unit {
+    flowRun(read jobs, read w, mut store, flowModel(), true);
+    flowApply(mut w, read store);
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    slope.linear = mul(global(read b.pose, b.force), 1f64 / b.mass);
+    slope.angular = angularAccel(read b);
+}
+fn freeMidpoint(b: mut Body, slope: FreeSlope, half: f64) -> unit {
+    b.pos = add(b.pos, mul(b.vel, half));
+    b.vel = add(b.vel, mul(slope.linear, half));
+    b.pose = orient(read b.pose, deltaRotation(b.spin, half));
+    b.spin = add(b.spin, mul(slope.angular, half));
+}
+fn freeStep(
+    jobs: read Executor,
+    w: mut World,
+    store: mut FlowStore,
+    dt: f64,
+    mode: i32,
+    slope: mut FreeSlope
+) -> f64 {
+    var start: FreeSample = freeSample(atRead!(Body)(read w.bodies, 0usize));
+    if mode == freeRefresh {
+        freeLoad(read jobs, mut w, mut store, mut slope);
+    }
+    if mode != freeStart {
+        freeMidpoint(atMut!(Body)(mut w.bodies, 0usize), slope, dt * 0.5f64);
+    }
+    freeLoad(read jobs, mut w, mut store, mut slope);
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    var power: f64 = inner(b.force, local(read b.pose, b.vel)) + inner(b.torque, b.spin);
+    if mode != freeStart {
+        b.force = local(read start.pose, global(read b.pose, b.force));
+        b.torque = local(read start.pose, global(read b.pose, b.torque));
+        b.pose = start.pose;
+        b.pos = start.pos;
+        b.vel = start.vel;
+        b.spin = start.spin;
+    }
+    var before: f64 = freeEnergy(read b);
+    advance(mut b, dt);
+    if mode == freeAverage || mode == freeRefresh {
+        b.pos = add(start.pos, mul(add(start.vel, b.vel), 0.5f64 * dt));
+    }
+    expect(
+        power < 0f64 && freeEnergy(read b) < before,
+        "Lose kinetic energy on each step in still air"
+    );
+    return dt * power;
+}
+fn freeTrace(
+    jobs: read Executor,
+    w: mut World,
+    vel: Vec,
+    spin: Vec,
+    steps: usize,
+    mode: i32
+) -> Table!(FreeSample) {
+    var store: FlowStore = flowPatches(w.n as usize);
+    var samples: Table!(FreeSample) = sizedTable!(FreeSample)(freeCount);
+    flowState(mut w, vel, spin);
+    var slope: FreeSlope = freeRest();
+    if mode == freeStart {
+        airPrint(caption("Load at start"));
+    } else if mode == freePredict {
+        airPrint(caption("Predict load"));
+    } else if mode == freeAverage {
+        airPrint(caption("Predict load and average velocity"));
+    } else {
+        airPrint(caption("Reference with two loads"));
+    }
+    report("Steps per second", (steps * tickRate as usize) as f32, 0i32);
+    var initial: f64 = freeEnergy(atRead!(Body)(read w.bodies, 0usize));
+    var work: f64 = 0f64;
+    var dt: f64 = 1f64 / (steps as f64 * tickRate as f64);
+    var peak: f64 = 0f64;
+    var late: f64 = 0f64;
+    var rate: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < freeCount {
+        var j: usize = 0usize;
+        while j < steps {
+            work = work + freeStep(read jobs, mut w, mut store, dt, mode, mut slope);
+            j = j + 1usize;
+        }
+        var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+        putValue!(FreeSample)(mut samples, i, freeSample(read b));
+        var tilt: f64 = freeIncidence(b.pose.y, b.vel);
+        peak = greater64(peak, tilt);
+        rate = greater64(rate, mag(b.spin));
+        if i >= freeCount / 2usize {
+            late = greater64(late, tilt);
+        }
+        i = i + 1usize;
+    }
+    var end: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var loss: f64 = initial - freeEnergy(read end);
+    report("Peak deg", peak as f32, 6i32);
+    report("Late deg", late as f32, 6i32);
+    report("Peak rate", rate as f32, 6i32);
+    report("End rate", mag(end.spin) as f32, 6i32);
+    report("Energy loss pct", (100f64 * loss / initial) as f32, 6i32);
+    report("Work residual pct", (100f64 * absolute(loss + work) / loss) as f32, 6i32);
+    if mode != freeStart {
+        expect(
+            absolute(loss + work) < 0.0001f64 * loss,
+            "Keep the midpoint work error below 0.01 percent of energy loss"
+        );
+    }
+    return move samples;
+}
+fn freeRest() -> FreeSlope {
+    return make FreeSlope {
+        linear: zero(),
+        angular: zero()
+    };
+}
+record FreeError {
+    degrees: f64;
+    spin: f64;
+    velocity: f64;
+    distance: f64;
+}
+fn freeRotation(p: Axes, q: Axes) -> f64 {
+    var dx: Vec = sub(p.x, q.x);
+    var dy: Vec = sub(p.y, q.y);
+    var dz: Vec = sub(p.z, q.z);
+    var s: f64 = (inner(dx, dx) + inner(dy, dy) + inner(dz, dz)) * 0.125f64;
+    return 720f64 * atan2_64(sqrt64(s), sqrt64(greater64(0f64, 1f64 - s))) / fullCircle;
+}
+fn freeDiff(a: read Table!(FreeSample), b: read Table!(FreeSample)) -> FreeError {
+    var errMax: FreeError = make FreeError {
+        degrees: 0f64,
+        spin: 0f64,
+        velocity: 0f64,
+        distance: 0f64
+    };
+    var i: usize = 0usize;
+    while i < freeCount {
+        var p: FreeSample = tableValue!(FreeSample)(read a, i);
+        var q: FreeSample = tableValue!(FreeSample)(read b, i);
+        errMax.degrees = greater64(errMax.degrees, freeRotation(p.pose, q.pose));
+        errMax.spin = greater64(errMax.spin, mag(sub(p.spin, q.spin)));
+        errMax.velocity = greater64(errMax.velocity, mag(sub(p.vel, q.vel)));
+        errMax.distance = greater64(errMax.distance, mag(sub(p.pos, q.pos)));
+        i = i + 1usize;
+    }
+    report("Max attitude difference deg", errMax.degrees as f32, 7i32);
+    report("Max spin difference rad/s", errMax.spin as f32, 8i32);
+    report("Max velocity difference m/s", errMax.velocity as f32, 7i32);
+    report("Max position difference m", errMax.distance as f32, 7i32);
+    return errMax;
+}
+fn freeCloser(a: FreeError, b: FreeError) -> bool {
+    return a.degrees < b.degrees && a.spin < b.spin && a.velocity < b.velocity;
+}
+fn freeRates(jobs: read Executor, w: mut World, vel: Vec, spin: Vec) -> Table!(FreeSample) {
+    var coarse: Table!(FreeSample) = freeTrace(
+        read jobs,
+        mut w,
+        vel,
+        spin,
+        1usize,
+        freeStart
+    );
+    var predicted: Table!(FreeSample) = freeTrace(
+        read jobs,
+        mut w,
+        vel,
+        spin,
+        1usize,
+        freePredict
+    );
+    var mid: Table!(FreeSample) = freeTrace(read jobs, mut w, vel, spin, 1usize, freeAverage);
+    var fine: Table!(FreeSample) = freeTrace(
+        read jobs,
+        mut w,
+        vel,
+        spin,
+        2usize,
+        freeAverage
+    );
+    var ref: Table!(FreeSample) = freeTrace(read jobs, mut w, vel, spin, 4usize, freeRefresh);
+    airPrint(caption("Start 60 vs reference"));
+    var a: FreeError = freeDiff(read coarse, read ref);
+    airPrint(caption("Prediction 60 vs reference"));
+    var endVelocity: FreeError = freeDiff(read predicted, read ref);
+    airPrint(caption("Average 60 vs reference"));
+    var b: FreeError = freeDiff(read mid, read ref);
+    airPrint(caption("Average 120 vs reference"));
+    var c: FreeError = freeDiff(read fine, read ref);
+    expect(
+        freeCloser(endVelocity, a) && freeCloser(b, a) && freeCloser(c, b) && c.distance < b.distance,
+        "Reduce the errors with prediction and a smaller step"
+    );
+    expect(
+        b.degrees < 0.05f64 && b.spin < 0.003f64 && b.velocity < 0.05f64,
+        "Track the reference attitude, angular rate and velocity at 60 Hz"
+    );
+    expect(
+        b.distance < endVelocity.distance && b.distance < 0.05f64,
+        "Keep the position within five centimetres with average velocity"
+    );
+    return move mid;
+}
+fn freeTime(jobs: read Executor, w: mut World, vel: Vec, spin: Vec) -> unit {
+    var store: FlowStore = flowPatches(w.n as usize);
+    var count: usize = 51usize;
+    var durations: Table!(f64) = sizedTable!(f64)(count);
+    var slope: FreeSlope = freeRest();
+    flowState(mut w, vel, spin);
+    var dt: f64 = 1f64 / tickRate as f64;
+    freeStep(read jobs, mut w, mut store, dt, freeAverage, mut slope);
+    var i: usize = 0usize;
+    while i < count {
+        var before: u64 = clockUs();
+        freeStep(read jobs, mut w, mut store, dt, freeAverage, mut slope);
+        putValue!(f64)(mut durations, i, (clockUs() - before) as f64);
+        i = i + 1usize;
+    }
+    report("Free flight parts", w.n as f32, 0i32);
+    airTiming(mut durations);
+}

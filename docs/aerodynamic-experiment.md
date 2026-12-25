@@ -8,8 +8,8 @@ vehicles](#one-rule-for-all-vehicles) for the pressure sweep. See the
 [local flow test](#local-flow-test) for rotation, lift and changes in shape.
 See [partial wake coverage](#partial-wake-coverage) for the integration
 rule and [bounds on ray travel](#bounds-on-ray-travel) for the search.
-See [wall friction](#separate-exposure-for-wall-friction) for the latest
-results.
+See [wall friction](#separate-exposure-for-wall-friction) for flush joints
+and [free flight](#free-flight) for damping and time step error.
 
 ## Test conditions
 
@@ -890,7 +890,139 @@ patch method can remove that leaf once per part and task group.
 Keep the separate wall exposure rule in the CPU experiment. It passed
 the joint and gap checks. The integration comparisons use the same
 geometry and load law in both calculations. They measure numerical
-error. To check flight stability, let the loads change the attitude
-over many steps. Compare the damping and angular motion at different
-time steps and with different divisions of the same wall. Keep the
-mass, center of mass and inertia the same in that comparison.
+error. The next test lets the loads change the attitude.
+
+## Free flight
+
+Use [the motion test](../experiments/aero/damping.crs) and
+[the vehicles](../experiments/aero/response.crs). Start 1 km above
+the surface in still air. Use a rigid vehicle with a constant mass.
+Calculate the air density again at each load evaluation. Apply only
+aerodynamic loads. Omit thrust, gravity, contact, control inputs and
+elastic motion. Use the flight functions `totalForces` and `advance`
+for force and moment sums, velocity and rotation.
+
+### Load time and position
+
+Run each case for eight seconds. Save position, velocity, attitude and
+body angular velocity at the end of each 1/60 s interval. Compare all
+480 samples. Use the largest angle of rotation between the two sets of
+body axes for the attitude error. Use the largest length of the vector
+difference for each of the other errors.
+
+1. For the control, calculate loads at the start of each step. Use
+   the final velocity for the change in position, as in flight.
+2. For the prediction, move the vehicle half a step at the initial
+   velocity and angular velocity. Estimate the velocity and angular
+   velocity at that time from the previous load calculation. Use
+   acceleration in world axes and angular acceleration in body axes.
+   Set both to zero at the start of each run.
+3. Calculate loads once at the predicted midpoint. Express the force
+   and moment in the initial body axes. Restore the initial state and
+   apply these loads for the full step.
+4. Repeat the prediction with one change. Use the average of the
+   initial and final velocities for the change in position. Test this
+   rule at 60 and 120 Hz.
+5. For the reference, use average velocity at 240 Hz. Calculate loads
+   twice per step. Use the first calculation to get the accelerations
+   at the start of the step. Use the second calculation at the midpoint
+   to advance the vehicle.
+
+Check that the power is negative at the load sample and that total
+kinetic energy decreases on every step. Include rotation in both
+calculations. Sum power times step duration and compare this work with
+the change in kinetic energy. Limit the absolute difference to 0.01%
+of the energy loss for the midpoint methods.
+
+### Damping and motion
+
+Use a capsule, two full long tanks and an engine. Start with a
+5° angle between the nose and the velocity and zero angular velocity.
+For the fin tests, attach four fins to the aft tank. For roll, start
+with the nose along the velocity and an angular velocity of 1 rad/s
+about the vehicle axis. For the mixed vehicle, keep the displacement
+and angle of the radial port fixed. Set the velocity to (12, 163, −8) m/s
+and the angular velocity to (−0.2, 0.1, 0.35) rad/s.
+
+The table gives maximum attitude errors in degrees relative to the
+240 Hz reference. The prediction columns use average velocity.
+
+| Vehicle and motion | Load at start, 60 Hz | Prediction, 60 Hz | Prediction, 120 Hz |
+|---|---:|---:|---:|
+| Bare, pitch at 225 m/s | 0.001705 | 0.000009 | 0.000003 |
+| Fins, pitch at 225 m/s | 0.31907 | 0.00144 | 0.00030 |
+| Fins, yaw at 225 m/s | 0.31907 | 0.00144 | 0.00030 |
+| Fins, roll at 225 m/s | 0.45633 | 0.00125 | 0.00036 |
+| Fins, pitch at 450 m/s | 0.88737 | 0.00738 | 0.00151 |
+| Fins, empty tanks, pitch at 450 m/s | 0.85349 | 0.01229 | 0.00262 |
+| 12 mixed | 0.56584 | 0.01380 | 0.00558 |
+
+At 60 Hz with prediction and average velocity, the angle to the
+velocity increased to 8.484° on the bare stack. With fins at 225 m/s,
+the maximum angle during the last four seconds was 4.175° in pitch
+and yaw. The roll rate decreased on every tick to 0.104 rad/s. On
+the mixed vehicle the angle reached 50.355°. Total kinetic energy
+decreased on every step in all runs. Energy loss alone cannot show
+that a vehicle returns to its initial direction.
+
+The empty tanks at 450 m/s gave the largest errors in angular velocity
+(0.001385 rad/s), velocity (0.02090 m/s) and position (8.89 mm) with
+prediction and average velocity at 60 Hz. The work error was 0.00341%
+of the energy loss. The control gave 0.28563%. These checks compare
+numerical methods with the same aerodynamic law.
+
+### Position error
+
+In the empty tank test, the control gave a maximum position error of
+6.318 m. Prediction alone reduced the error to 3.003 m. The final
+velocity gives too little travel during deceleration. With average
+velocity, the error decreased to 8.89 mm at 60 Hz and 2.51 mm at
+120 Hz. In a separate check, increase the reference rate to 480 Hz.
+The 60 Hz error was 8.62 mm. The difference between the two reference
+positions reached 0.924 mm.
+
+### Wall division
+
+Replace the two tanks with 96 sections of the same total length.
+Give each section 1/48 of the mass of one full tank. Calculate the
+mass, center of mass and inertia tensor again and check that all three
+agree with the original stack. Start at (0.4, 225, 0) m/s with an
+angular velocity of (0, 0, 0.1) rad/s. The lateral velocity changes
+sign along the vehicle. Use prediction and average velocity at 60 Hz.
+The angle to the velocity reached 36.146°. At all 480 samples, the
+two positions agreed within 1 µm and the attitudes within 0.000001°.
+The angular velocity difference was less than 1e-8 rad/s and the
+velocity difference was less than 1e-7 m/s.
+
+### Cost per step
+
+Use eight workers on CPUs 8 to 15. Start the transverse stack at
+(70, 160, −50) m/s with an angular velocity of (0.3, 0.2, 0.1) rad/s.
+Use one step to prepare each vehicle. Measure the next 51 steps at
+60 Hz with prediction and average velocity. Include the surface search,
+load calculation, summation, motion and energy checks. Exclude assembly
+and storage allocation. Take the median of each statistic from three runs.
+
+| Vehicle | Median, µs | 95th percentile, µs |
+|---|---:|---:|
+| 12 mixed | 428 | 484 |
+| 130 transverse | 5,894 | 6,119 |
+
+The mixed vehicle met the 500 µs median target. The transverse stack
+used 35% of a 16.67 ms tick for this calculation alone. In one run
+with a single worker, the medians were 2.490 ms and 41.549 ms.
+
+### Decision
+
+Keep midpoint prediction and average velocity in the CPU experiment.
+For all seven motion cases the maximum errors at 60 Hz were below
+0.05°, 0.003 rad/s, 0.05 m/s and 0.05 m. Using 120 Hz reduced each
+error. The reference uses the same surface geometry and load law.
+These results measure time integration error.
+
+A stage separation changes the mass, inertia and exposed surfaces.
+The acceleration of the old assembly can give an incorrect estimate
+for each new body. Before using prediction in flight, compare three
+choices on both bodies. Keep the previous estimate, set it to zero
+or calculate the load again at separation. Measure the error in
+angular impulse and velocity and the cost of the separation step.
