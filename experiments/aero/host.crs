@@ -27,6 +27,7 @@ record AirScratch {
     pixels: Table!(AirPixel);
     edges: Table!(f64);
     loads: Table!(AirLoad);
+    sums: Table!(AirLoad);
 }
 fn airScratch(n: usize) -> AirScratch {
     return make AirScratch {
@@ -37,7 +38,8 @@ fn airScratch(n: usize) -> AirScratch {
         chords: emptyTable!(AirChord)(),
         pixels: emptyTable!(AirPixel)(),
         edges: emptyTable!(f64)(),
-        loads: sizedTable!(AirLoad)(n)
+        loads: sizedTable!(AirLoad)(n),
+        sums: emptyTable!(AirLoad)()
     };
 }
 record AirGrid {
@@ -50,7 +52,7 @@ record AirGrid {
     across: usize;
     down: usize;
     dx: usize;
-    dy: usize;
+    paddedRows: usize;
 }
 record AirWork {
     raster: AirGrid;
@@ -63,7 +65,7 @@ record AirWork {
     edgeCount: usize;
     pixels: *AirPixel;
     spans: bool;
-    lanes: usize;
+    parallel: bool;
     parts: usize;
     entries: usize;
     loads: *AirLoad;
@@ -129,8 +131,31 @@ fn airTiles(extent: AirBounds, pitch: Rotation, mode: AirMode, width: usize, row
         dy = n;
     }
     if mode.layout == airBands || mode.layout == airBudget || mode.layout == airFittedRows {
-        dy = (rows + airStripes - 1usize) / airStripes;
+        return airRowTiles(extent, pitch, width, rows, airTilePixels);
     }
+    var down: usize = (rows + dy - 1usize) / dy;
+    return airPartition(extent, pitch, width, rows, dx, down, dy * down);
+}
+fn airRowTiles(
+    extent: AirBounds,
+    pitch: Rotation,
+    width: usize,
+    rows: usize,
+    budget: usize
+) -> AirGrid {
+    var dx: usize = airMin(budget, width);
+    var down: usize = (dx * rows + budget - 1usize) / budget;
+    return airPartition(extent, pitch, width, rows, dx, down, rows);
+}
+fn airPartition(
+    extent: AirBounds,
+    pitch: Rotation,
+    width: usize,
+    rows: usize,
+    dx: usize,
+    down: usize,
+    padded: usize
+) -> AirGrid {
     return make AirGrid {
         extent: extent,
         pitch: pitch,
@@ -139,16 +164,37 @@ fn airTiles(extent: AirBounds, pitch: Rotation, mode: AirMode, width: usize, row
         width: width,
         rows: rows,
         dx: dx,
-        dy: dy,
+        paddedRows: padded,
         across: (width + dx - 1usize) / dx,
-        down: (rows + dy - 1usize) / dy
+        down: down
     };
+}
+fn airFirstRow(g: read AirGrid, y: usize) -> usize {
+    return airMin((y * g.paddedRows + g.down - 1usize) / g.down, g.rows);
 }
 fn airMin(a: usize, b: usize) -> usize {
     if a < b {
         return a;
     }
     return b;
+}
+fn airWallRange(
+    g: read AirGrid,
+    p: read AirCylinder,
+    y: usize,
+    first: *usize,
+    last: *usize
+) -> unit {
+    var dz0: f64 = g.extent.bottom + airFirstRow(read g, y) as f64 * g.dz - p.center.z;
+    var dz1: f64 = g.extent.bottom + airFirstRow(read g, y + 1usize) as f64 * g.dz - p.center.z;
+    var far: f64 = greater64(absolute(dz0), absolute(dz1));
+    var near: f64 = greater64(0f64, greater64(dz0, -dz1));
+    var lo: f64 = sqrt64(greater64(0f64, sq(p.radius) - sq(far)));
+    var hi: f64 = sqrt64(greater64(0f64, sq(p.radius) - sq(near)));
+    var a: f64 = (p.center.x + lo) * g.pitch.c - (p.center.y + p.half) * g.pitch.s;
+    var b: f64 = (p.center.x + hi) * g.pitch.c - (p.center.y - p.half) * g.pitch.s;
+    *first = ((a - g.extent.lo) / g.du) as usize / g.dx;
+    *last = airMin(g.across, ((b - g.extent.lo) / g.du) as usize / g.dx + 1usize);
 }
 fn airAssign(
     raster: read AirGrid,
@@ -161,19 +207,23 @@ fn airAssign(
     while i < n {
         var a: AirBounds = shapes[i].bounds;
         var left: usize = ((a.lo - raster.extent.lo) / raster.du) as usize / raster.dx;
-        var bottom: usize = ((a.bottom - raster.extent.bottom) / raster.dz) as usize / raster.dy;
+        var bottom: usize = ((a.bottom - raster.extent.bottom) / raster.dz) as usize * raster.down / raster.paddedRows;
         var right: usize = airMin(
             ((a.hi - raster.extent.lo) / raster.du) as usize / raster.dx + 1usize,
             raster.across
         );
         var top: usize = airMin(
-            ((a.top - raster.extent.bottom) / raster.dz) as usize / raster.dy + 1usize,
+            ((a.top - raster.extent.bottom) / raster.dz) as usize * raster.down / raster.paddedRows + 1usize,
             raster.down
         );
         var y: usize = bottom;
         while y < top {
             var x: usize = left;
-            while x < right {
+            var until: usize = right;
+            if raster.across > 1usize && !shapes[i].cap {
+                airWallRange(read raster, read shapes[i], y, &x, &until);
+            }
+            while x < until {
                 var b: *AirBin = &bins[y * raster.across + x];
                 if cells != null(*AirCell) {
                     cells[b -> base + b -> count].part = i;
@@ -196,13 +246,13 @@ fn airBinShapes(store: mut AirScratch, raster: read AirGrid, n: usize) -> usize 
     var i: usize = 0usize;
     while i < count {
         var x: usize = i % raster.across * raster.dx;
-        var y: usize = i / raster.across * raster.dy;
+        var y: usize = i / raster.across;
         var size: usize = bins[i].count;
         bins[i] = make AirBin {
             first: x,
             last: airMin(x + raster.dx, raster.width),
-            low: y,
-            high: airMin(y + raster.dy, raster.rows),
+            low: airFirstRow(read raster, y),
+            high: airFirstRow(read raster, y + 1usize),
             base: total,
             count: 0usize
         };
@@ -404,35 +454,31 @@ fn airStrip(work: read AirWork, b: AirBin) -> unit {
         z = next;
     }
 }
-fn airLane(data: *u8, lane: usize) -> unit {
-    var work: *AirWork = data as *AirWork;
-    var i: usize = lane;
-    while i < work -> raster.across * work -> raster.down {
-        var b: AirBin = work -> bins[i];
-        if b.count > 0usize {
-            if work -> spans {
-                airStrip(read * work, b);
-            } else {
-                var j: usize = b.low;
-                while j < b.high {
-                    var z: f64 = work -> raster.extent.bottom + (j as f64 + 0.5f64) * work -> raster.dz;
-                    airPixels(
-                        read * work,
-                        b,
-                        z,
-                        &work -> pixels[lane * work -> raster.dx]
-                    );
-                    j = j + 1usize;
-                }
-            }
-        }
-        i = i + work -> lanes;
+fn airTile(work: read AirWork, i: usize, pixels: usize) -> unit {
+    var b: AirBin = work.bins[i];
+    if b.count == 0usize {
+        return;
     }
+    if work.spans {
+        airStrip(read work, b);
+        return;
+    }
+    var j: usize = b.low;
+    while j < b.high {
+        var z: f64 = work.raster.extent.bottom + (j as f64 + 0.5f64) * work.raster.dz;
+        airPixels(read work, b, z, &work.pixels[pixels * work.raster.dx]);
+        j = j + 1usize;
+    }
+}
+fn airTileTask(data: *u8, i: usize) -> unit {
+    airTile(read(data as *AirWork)[0usize], i, i);
 }
 fn airPrepare(w: read World, store: mut AirScratch, view: AirView, mode: AirMode) -> AirWork {
     var extent: AirBounds = projectAir(read w, view, mut store);
     var raster: AirGrid = airGrid(extent, view.pitch, mode);
-    var n: usize = w.n as usize;
+    return airWorkspace(mut store, raster, w.n as usize, mode);
+}
+fn airWorkspace(store: mut AirScratch, raster: AirGrid, n: usize, mode: AirMode) -> AirWork {
     var size: usize = 0usize;
     var lanes: usize = 1usize;
     var edgeCount: usize = 0usize;
@@ -444,7 +490,7 @@ fn airPrepare(w: read World, store: mut AirScratch, view: AirView, mode: AirMode
     } else {
         size = airBinShapes(mut store, read raster, n);
         if mode.parallel {
-            lanes = airMin(raster.across * raster.down, airStripes);
+            lanes = raster.across * raster.down;
         }
         if mode.spans {
             edgeCount = airEdges(mut store, n);
@@ -464,18 +510,20 @@ fn airPrepare(w: read World, store: mut AirScratch, view: AirView, mode: AirMode
         edgeCount: edgeCount,
         pixels: store.pixels.base,
         spans: mode.spans,
-        lanes: lanes,
+        parallel: mode.parallel,
         parts: n,
         entries: size,
         loads: store.loads.base
     };
 }
 fn airReduce(batch: read AirWork) -> unit {
-    clear(batch.loads as *u8, batch.parts * sizeof(AirLoad));
-    var i: usize = 0usize;
-    while i < batch.entries {
+    airAccumulate(read batch, batch.loads, 0usize, batch.entries);
+}
+fn airAccumulate(batch: read AirWork, out: *AirLoad, i: usize, end: usize) -> unit {
+    clear(out as *u8, batch.parts * sizeof(AirLoad));
+    while i < end {
         var cell: read AirCell = read batch.cells[i];
-        airInclude(mut batch.loads[cell.part], read cell.load);
+        airInclude(mut out[cell.part], read cell.load);
         i = i + 1usize;
     }
 }
@@ -491,16 +539,32 @@ fn airRun(
         airGroup(read jobs, &batch, 1usize, mode.parallel);
         return airStripes;
     }
-    if batch.lanes == 1usize {
-        airLane(&batch as *u8, 0usize);
+    if !mode.spans && (mode.layout == airBudget || mode.layout == airFittedRows) {
+        airTreePass(read jobs, mut batch, mut store, airFan);
+    } else {
+        airDispatch(read jobs, mut batch);
+        airReduce(read batch);
+    }
+    return batch.raster.across * batch.raster.down;
+}
+fn airDispatch(jobs: read Executor, batch: mut AirWork) -> unit {
+    if !batch.parallel {
+        var i: usize = 0usize;
+        while i < batch.raster.across * batch.raster.down {
+            airTile(read batch, i, 0usize);
+            i = i + 1usize;
+        }
     } else {
         expect(
-            runBatch(read jobs, batch.lanes, &batch as *u8, airLane) == TASK_OK,
+            runBatch(
+                read jobs,
+                batch.raster.across * batch.raster.down,
+                &batch as *u8,
+                airTileTask
+            ) == TASK_OK,
             "Complete air tasks"
         );
     }
-    airReduce(read batch);
-    return batch.raster.across * batch.raster.down;
 }
 fn airPrint(e: Label) -> unit {
     puts(e.text);
@@ -591,4 +655,15 @@ fn airMatch(jobs: read Executor, w: read World, store: read AirScratch, view: Ai
     var expected: AirScratch = airScratch(w.n as usize);
     airRun(read jobs, read w, mut expected, view, airPolicy(false));
     airClose(read expected, read store, 0f64);
+}
+fn airEntryCount(batch: read AirWork) -> usize {
+    return batch.entries;
+}
+
+fn airEmptyTile(data: *u8, index: usize) -> unit {}
+fn airEmptyPass(jobs: read Executor, count: usize) -> unit {
+    expect(
+        runBatch(read jobs, count, null(*u8), airEmptyTile) == TASK_OK,
+        "Complete the empty tile tasks"
+    );
 }

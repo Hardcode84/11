@@ -1,0 +1,172 @@
+fn tileTrial(
+    jobs: read Executor,
+    w: read World,
+    view: AirView,
+    base: read AirScratch,
+    side: usize,
+    budget: usize,
+    fan: usize,
+    mode: AirMode
+) -> unit {
+    var reps: usize = 51usize;
+    var store: AirScratch = airScratch(w.n as usize);
+    var prep: Table!(f64) = sizedTable!(f64)(reps);
+    var draw: Table!(f64) = sizedTable!(f64)(reps);
+    var reduce: Table!(f64) = sizedTable!(f64)(reps);
+    var times: Table!(f64) = sizedTable!(f64)(reps);
+
+    var i: usize = 0usize;
+    while i <= reps {
+        var before: u64 = clockUs();
+        var extent: AirBounds = projectAir(read w, view, mut store);
+        var g: AirGrid = airGrid(extent, view.pitch, mode);
+        if side > 0usize {
+            g = airTiles(
+                extent,
+                view.pitch,
+                airMode(side, airSquares, false, true),
+                g.width,
+                g.rows
+            );
+        } else {
+            g = airRowTiles(extent, view.pitch, g.width, g.rows, budget);
+        }
+        var batch: AirWork = airWorkspace(mut store, g, w.n as usize, mode);
+        var ready: u64 = clockUs();
+        var drawn: u64 = ready;
+        if fan == 0usize {
+            airDispatch(read jobs, mut batch);
+            drawn = clockUs();
+            airReduce(read batch);
+        } else {
+            airTreePass(read jobs, mut batch, mut store, fan);
+            drawn = clockUs();
+        }
+        var end: u64 = clockUs();
+        if i == 0usize {
+            report("Side", side as f32, 0i32);
+            report("Budget", budget as f32, 0i32);
+            report("Tiles", (g.across * g.down) as f32, 0i32);
+            report("Entries", airEntryCount(read batch) as f32, 0i32);
+            report("Fan", fan as f32, 0i32);
+        } else {
+            putValue!(f64)(mut prep, i - 1usize, (ready - before) as f64);
+            putValue!(f64)(mut draw, i - 1usize, (drawn - ready) as f64);
+            putValue!(f64)(mut reduce, i - 1usize, (end - drawn) as f64);
+            putValue!(f64)(mut times, i - 1usize, (end - before) as f64);
+        }
+        i = i + 1usize;
+        if budget == airTilePixels && fan == airFan {
+            airClose(read base, read store, 0f64);
+        } else {
+            airClose(read base, read store, 1e-7f64);
+        }
+    }
+    airPrint(caption("Prepare"));
+    airTiming(mut prep);
+    if fan == 0usize {
+        airPrint(caption("Raster and wait"));
+    } else {
+        airPrint(caption("Raster and reduction tree"));
+    }
+    airTiming(mut draw);
+    if fan == 0usize {
+        airPrint(caption("Reduce"));
+        airTiming(mut reduce);
+    }
+    airPrint(caption("Pass"));
+    airTiming(mut times);
+}
+fn tileScale(jobs: read Executor, w: read World, pitch: f64, n: usize) -> unit {
+    report("Image budget side", n as f32, 0i32);
+    var base: AirScratch = airScratch(w.n as usize);
+    var view: AirView = airView(pitch, 15f64);
+    var mode: AirMode = airMode(n, airBudget, false, true);
+    airRun(
+        read jobs,
+        read w,
+        mut base,
+        view,
+        airMode(mode.samples, mode.layout, false, false)
+    );
+    var sides: [usize; 8] = {
+        8usize,
+        16usize,
+        32usize,
+        64usize,
+        96usize,
+        128usize,
+        192usize,
+        256usize
+    };
+    var i: usize = 0usize;
+    while n == 512usize && i < countof(sides) {
+        tileTrial(read jobs, read w, view, read base, sides[i], 0usize, 0usize, mode);
+        i = i + 1usize;
+    }
+    var budgets: [usize; 5] = {
+        4096usize,
+        8192usize,
+        airTilePixels,
+        18432usize,
+        36864usize
+    };
+    i = 0usize;
+    while i < countof(budgets) {
+        if n == 512usize {
+            tileTrial(
+                read jobs,
+                read w,
+                view,
+                read base,
+                0usize,
+                budgets[i],
+                0usize,
+                mode
+            );
+        }
+        tileTrial(read jobs, read w, view, read base, 0usize, budgets[i], airFan, mode);
+        i = i + 1usize;
+    }
+    if n != 512usize {
+        return;
+    }
+    tileTrial(read jobs, read w, view, read base, 0usize, airTilePixels, 4usize, mode);
+    tileTrial(read jobs, read w, view, read base, 0usize, airTilePixels, 8usize, mode);
+}
+fn tileCase(jobs: read Executor, w: read World, pitch: f64) -> unit {
+    tileScale(read jobs, read w, pitch, 256usize);
+    tileScale(read jobs, read w, pitch, 512usize);
+    tileScale(read jobs, read w, pitch, 1024usize);
+}
+fn tileScheduling(jobs: read Executor) -> unit {
+    var n: usize = 8usize;
+    var times: Table!(f64) = sizedTable!(f64)(51usize);
+    while n <= 4096usize {
+        report("Empty tasks", n as f32, 0i32);
+        airEmptyPass(read jobs, n);
+        var i: usize = 0usize;
+        while i < 51usize {
+            var start: u64 = clockUs();
+            airEmptyPass(read jobs, n);
+            putValue!(f64)(mut times, i, (clockUs() - start) as f64);
+            i = i + 1usize;
+        }
+        airTiming(mut times);
+        n = n * 2usize;
+    }
+}
+fn tileTests(jobs: read Executor) -> unit {
+    tileScheduling(read jobs);
+    var game: Game = airCraft(read jobs, 12i32, 1i32, false);
+    var stackGame: Game = benchmarkStack(read jobs, 1000i32, tank);
+    var cluster: Game = airCraft(read jobs, 3i32, 6i32, false);
+    airPrint(caption("Single booster"));
+    tileCase(read jobs, read game.w, 70f64);
+    airPrint(caption("Six boosters"));
+    tileCase(read jobs, read cluster.w, 10f64);
+    airPrint(caption("Across"));
+    tileCase(read jobs, read stackGame.w, 70f64);
+    airPrint(caption("Axial"));
+    tileCase(read jobs, read stackGame.w, 1f64);
+}

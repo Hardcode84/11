@@ -62,9 +62,9 @@ Use separate measurements or reference data to validate a flight model.
   Across the rows, split at each cylinder edge and use two Gauss points
   per interval.
 - **Tasks.** Use one projection grid. Divide the grid into square tiles
-  or into bands of full rows. The last tile can be smaller. Assign the
-  tiles to at most eight tasks. Each tile has separate storage. Add the
-  loads for each part in tile order.
+  or into bands of full rows. The last tile can be smaller. The initial
+  tests assigned tiles to at most eight tasks. The [tile size test](aerodynamic-tiles.md)
+  uses one task per tile and compares reduction orders.
 
 The test checks the area, force and moment of a stack against a continuous
 cylinder. It checks the force on a tank behind a booster. It then reverses

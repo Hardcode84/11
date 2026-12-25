@@ -1,0 +1,156 @@
+record AirTree {
+    work: *AirWork;
+    sums: *AirLoad;
+    fan: usize;
+}
+opaque;
+resource AirJob {
+    tree: *AirTree;
+    first: usize;
+    end: usize;
+    stride: usize;
+}
+opaque send drop dropAirJob;
+fn dropAirJob(node: mut AirJob) -> unit {}
+fn airPartial(tree: read AirTree, first: usize) -> *AirLoad {
+    if first == 0usize {
+        return tree.work -> loads;
+    }
+    return &tree.sums[(first / tree.fan - 1usize) * tree.work -> parts];
+}
+fn airMerge(node: mut AirJob, ctx: read Context) -> Step {
+    var tree: read AirTree = read node.tree[0usize];
+    var batch: read AirWork = read tree.work[0usize];
+    if node.stride == 0usize {
+        airTile(read batch, node.first, node.first);
+        return done();
+    }
+    airCombine(read tree, node.first, node.end, node.stride);
+    return done();
+}
+fn airCombine(tree: read AirTree, first: usize, end: usize, stride: usize) -> unit {
+    var batch: read AirWork = read tree.work[0usize];
+    var out: *AirLoad = airPartial(read tree, first);
+    if stride == 1usize {
+        var last: AirBin = batch.bins[end - 1usize];
+        airAccumulate(
+            read batch,
+            out,
+            batch.bins[first].base,
+            last.base + last.count
+        );
+    } else {
+        var j: usize = first + stride;
+        while j < end {
+            var child: *AirLoad = airPartial(read tree, j);
+            var part: usize = 0usize;
+            while part < batch.parts {
+                airInclude(mut out[part], read child[part]);
+                part = part + 1usize;
+            }
+            j = j + stride;
+        }
+    }
+}
+fn airBranch(
+    ctx: read Context,
+    tree: read AirTree,
+    first: usize,
+    end: usize,
+    stride: usize
+) -> Result!(Event, usize) {
+    var deps: Dependencies = deps_new();
+    while stride > 1usize && end - first <= stride {
+        stride = stride / tree.fan;
+    }
+    if stride > 0usize {
+        var i: usize = first;
+        while i < end {
+            var next: usize = airMin(i + stride, end);
+            let value(child) = airBranch(read ctx, read tree, i, next, stride / tree.fan) else error(
+                code
+            ) {
+                return err!(Event, usize)(code);
+            }
+            var status: usize = deps_add(mut deps, move child);
+            if status != TASK_OK {
+                return err!(Event, usize)(status);
+            }
+            i = next;
+        }
+    }
+    var node: AirJob = make AirJob {
+        tree: &tree,
+        first: first,
+        end: end,
+        stride: stride
+    };
+    let value(handle) = spawn!(AirJob)(read ctx, move node, airMerge, move deps) else error(
+        rejected
+    ) {
+        return err!(Event, usize)(rejected.error);
+    }
+    return ok!(Event, usize)(task_event!(AirJob)(read handle));
+}
+fn airTreePass(jobs: read Executor, batch: mut AirWork, store: mut AirScratch, fan: usize) -> unit {
+    var count: usize = batch.raster.across * batch.raster.down;
+    ensureTable!(AirLoad)(mut store.sums, ((count - 1usize) / fan) * batch.parts);
+    var tree: AirTree = make AirTree {
+        work: &batch,
+        sums: store.sums.base,
+        fan: fan
+    };
+    var stride: usize = 1usize;
+    while stride * fan < count {
+        stride = stride * fan;
+    }
+    if !batch.parallel {
+        airDispatch(read jobs, mut batch);
+        var step: usize = 1usize;
+        while step <= stride {
+            var first: usize = 0usize;
+            while first < count {
+                airCombine(read tree, first, airMin(first + step * fan, count), step);
+                first = first + step * fan;
+            }
+            step = step * fan;
+        }
+        return;
+    }
+    let value(finished) = airParallelTree(read jobs, read tree, count, stride) else error(code) {
+        report("Reduction failed", code as f32, 0i32);
+        trap;
+    }
+}
+fn airParallelTree(jobs: read Executor, tree: read AirTree, count: usize, stride: usize) -> Result!(
+    bool,
+    usize
+) {
+    let value(scope) = scope_open(read jobs.pool) else error(code) {
+        return err!(bool, usize)(code);
+    }
+    var fault: usize = TASK_OK;
+    {
+        var ctx: Context = scope_context(read scope);
+        fault = airSubmit(read ctx, read tree, count, stride);
+    }
+    var finish: Event = scope_finish(mut scope);
+    var status: usize = event_join(read jobs.host, read finish);
+    if fault != TASK_OK {
+        return err!(bool, usize)(fault);
+    }
+    if status != TASK_OK {
+        return err!(bool, usize)(status);
+    }
+    return ok!(bool, usize)(true);
+}
+
+fn airSubmit(ctx: read Context, tree: read AirTree, count: usize, stride: usize) -> usize {
+    let value(finalEvent) = airBranch(read ctx, read tree, 0usize, count, stride) else error(
+        issue
+    ) {
+        return issue;
+    }
+    drop finalEvent;
+    return TASK_OK;
+}

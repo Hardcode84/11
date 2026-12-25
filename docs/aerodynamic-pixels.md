@@ -16,15 +16,20 @@ rotation, deformation and fin lift. These results apply to the
 cylinder test. The [depth map trial](aerodynamic-raster.md) used
 different surfaces and a separate set of pressure samples.
 
+See [task size for direct pressure](aerodynamic-tiles.md) for the
+current tile sizes and reduction tree. The timings below used the
+original bands with a serial sum.
+
 ## Image size and reduction
 
 Let `a` be the projected width divided by the projected height. For
 a budget of `n²` pixels, round `n √a` columns and `n / √a` rows up to
 whole numbers. Use the same rule for all part counts and attitudes.
 
-Divide the [raster](../experiments/aero/host.crs) into at most eight
-bands of rows. Each task reuses a single row of depth and surface
-indices. Each index gives the part and the normal for the cap or wall.
+The original test divided the [raster](../experiments/aero/host.crs)
+into at most eight bands of rows. Each task reuses a single row of
+depth and surface indices. Each index gives the part and the normal
+for the cap or wall.
 Combine consecutive pixels with the same index and normal. Split at
 the transition from cap to wall. On each interval the force per pixel
 is constant. The position varies linearly with the column. Thus the
