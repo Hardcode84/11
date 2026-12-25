@@ -1,3 +1,7 @@
+record AirStart {
+    bottom: f64;
+    part: usize;
+}
 record AirBin {
     first: usize;
     last: usize;
@@ -16,6 +20,7 @@ record AirCell {
 }
 record AirScratch {
     shapes: Table!(AirCylinder);
+    starts: Table!(AirStart);
     bins: Table!(AirBin);
     cells: Table!(AirCell);
     chords: Table!(AirChord);
@@ -26,6 +31,7 @@ record AirScratch {
 fn airScratch(n: usize) -> AirScratch {
     return make AirScratch {
         shapes: sizedTable!(AirCylinder)(n),
+        starts: emptyTable!(AirStart)(),
         bins: emptyTable!(AirBin)(),
         cells: emptyTable!(AirCell)(),
         chords: emptyTable!(AirChord)(),
@@ -50,6 +56,7 @@ record AirWork {
     raster: AirGrid;
     bins: *AirBin;
     shapes: *AirCylinder;
+    starts: *AirStart;
     cells: *AirCell;
     chords: *AirChord;
     edges: *f64;
@@ -57,6 +64,9 @@ record AirWork {
     pixels: *AirPixel;
     spans: bool;
     lanes: usize;
+    parts: usize;
+    entries: usize;
+    loads: *AirLoad;
 }
 opaque;
 fn projectAir(w: read World, view: AirView, store: mut AirScratch) -> AirBounds {
@@ -97,7 +107,7 @@ fn airGrid(extent: AirBounds, pitch: Rotation, mode: AirMode) -> AirGrid {
     var n: usize = mode.samples;
     var width: usize = n;
     var rows: usize = n;
-    if mode.layout != airFitted {
+    if mode.layout != airFitted && mode.layout != airCyclic {
         if u > z {
             width = airCeil(u * n as f64 / z);
         } else {
@@ -341,6 +351,13 @@ fn airCompare(a: *u8, b: *u8) -> i32 {
     }
     return 0i32;
 }
+fn airPair(work: read AirWork, b: AirBin, z: f64, next: f64) -> unit {
+    var mid: f64 = (z + next) * 0.5f64;
+    var half: f64 = (next - z) * 0.5f64;
+    var offset: f64 = half * 0.5773502691896258f64;
+    airIntervals(read work, b, mid - offset, half);
+    airIntervals(read work, b, mid + offset, half);
+}
 fn airStrip(work: read AirWork, b: AirBin) -> unit {
     var g: AirGrid = work.raster;
     var edge: *f64 = work.edges;
@@ -357,11 +374,7 @@ fn airStrip(work: read AirWork, b: AirBin) -> unit {
         } else {
             row = row + 1usize;
         }
-        var mid: f64 = (z + next) * 0.5f64;
-        var half: f64 = (next - z) * 0.5f64;
-        var offset: f64 = half * 0.5773502691896258f64;
-        airIntervals(read work, b, mid - offset, half);
-        airIntervals(read work, b, mid + offset, half);
+        airPair(read work, b, z, next);
         z = next;
     }
 }
@@ -390,6 +403,56 @@ fn airLane(data: *u8, lane: usize) -> unit {
         i = i + work -> lanes;
     }
 }
+fn airPrepare(w: read World, store: mut AirScratch, view: AirView, mode: AirMode) -> AirWork {
+    var extent: AirBounds = projectAir(read w, view, mut store);
+    var raster: AirGrid = airGrid(extent, view.pitch, mode);
+    var n: usize = w.n as usize;
+    var size: usize = 0usize;
+    var lanes: usize = 1usize;
+    var edgeCount: usize = 0usize;
+    if mode.layout == airCyclic {
+        lanes = airStripes;
+        size = n * lanes;
+        ensureTable!(AirCell)(mut store.cells, size);
+        edgeCount = airCuts(mut store, n);
+    } else {
+        size = airBinShapes(mut store, read raster, n);
+        if mode.parallel {
+            lanes = airMin(raster.across * raster.down, 8usize);
+        }
+        if mode.spans {
+            edgeCount = airEdges(mut store, n);
+        } else {
+            ensureTable!(AirPixel)(mut store.pixels, raster.dx * lanes);
+        }
+    }
+    ensureTable!(AirChord)(mut store.chords, size);
+    return make AirWork {
+        raster: raster,
+        bins: store.bins.base,
+        shapes: store.shapes.base,
+        starts: store.starts.base,
+        cells: store.cells.base,
+        chords: store.chords.base,
+        edges: store.edges.base,
+        edgeCount: edgeCount,
+        pixels: store.pixels.base,
+        spans: mode.spans,
+        lanes: lanes,
+        parts: n,
+        entries: size,
+        loads: store.loads.base
+    };
+}
+fn airReduce(batch: read AirWork) -> unit {
+    clear(batch.loads as *u8, batch.parts * sizeof(AirLoad));
+    var i: usize = 0usize;
+    while i < batch.entries {
+        var cell: read AirCell = read batch.cells[i];
+        airInclude(mut batch.loads[cell.part], read cell.load);
+        i = i + 1usize;
+    }
+}
 fn airRun(
     jobs: read Executor,
     w: read World,
@@ -397,49 +460,21 @@ fn airRun(
     view: AirView,
     mode: AirMode
 ) -> usize {
-    var extent: AirBounds = projectAir(read w, view, mut store);
-    var raster: AirGrid = airGrid(extent, view.pitch, mode);
-    var size: usize = airBinShapes(mut store, read raster, w.n as usize);
-    var count: usize = raster.across * raster.down;
-    var lanes: usize = 1usize;
-    if mode.parallel {
-        lanes = airMin(count, 8usize);
+    var batch: AirWork = airPrepare(read w, mut store, view, mode);
+    if mode.layout == airCyclic {
+        airGroup(read jobs, &batch, 1usize, mode.parallel);
+        return airStripes;
     }
-    ensureTable!(AirChord)(mut store.chords, size);
-    var edgeCount: usize = 0usize;
-    if mode.spans {
-        edgeCount = airEdges(mut store, w.n as usize);
-    } else {
-        ensureTable!(AirPixel)(mut store.pixels, raster.dx * lanes);
-    }
-    var batch: AirWork = make AirWork {
-        raster: raster,
-        bins: store.bins.base,
-        shapes: store.shapes.base,
-        cells: store.cells.base,
-        chords: store.chords.base,
-        edges: store.edges.base,
-        edgeCount: edgeCount,
-        pixels: store.pixels.base,
-        spans: mode.spans,
-        lanes: lanes
-    };
-    if lanes == 1usize {
+    if batch.lanes == 1usize {
         airLane(&batch as *u8, 0usize);
     } else {
         expect(
-            runBatch(read jobs, lanes, &batch as *u8, airLane) == TASK_OK,
+            runBatch(read jobs, batch.lanes, &batch as *u8, airLane) == TASK_OK,
             "Complete air tasks"
         );
     }
-    clear(store.loads.base as *u8, w.n as usize * sizeof(AirLoad));
-    var i: usize = 0usize;
-    while i < size {
-        var cell: read AirCell = read store.cells.base[i];
-        airInclude(mut store.loads.base[cell.part], read cell.load);
-        i = i + 1usize;
-    }
-    return count;
+    airReduce(read batch);
+    return batch.raster.across * batch.raster.down;
 }
 fn airPrint(e: Label) -> unit {
     puts(e.text);
@@ -453,10 +488,13 @@ fn airEdges(store: mut AirScratch, n: usize) -> usize {
         edge[2usize * i + 1usize] = store.shapes.base[i].bounds.top;
         i = i + 1usize;
     }
-    sortRows(edge as *u8, 2usize * n, sizeof(f64), airCompare);
+    return airUnique(edge, 2usize * n);
+}
+fn airUnique(edge: *f64, count: usize) -> usize {
+    sortRows(edge as *u8, count, sizeof(f64), airCompare);
     var used: usize = 1usize;
-    i = 1usize;
-    while i < 2usize * n {
+    var i: usize = 1usize;
+    while i < count {
         if edge[i] > edge[used - 1usize] {
             edge[used] = edge[i];
             used = used + 1usize;
@@ -472,4 +510,59 @@ fn airTiming(times: mut Table!(f64)) -> unit {
 }
 fn airCount(store: read AirScratch) -> usize {
     return store.loads.capacity;
+}
+
+fn airFleetTrial(
+    jobs: read Executor,
+    first: read World,
+    second: read World,
+    third: read World,
+    fourth: read World,
+    shared: bool
+) -> unit {
+    var a: AirScratch = airScratch(first.n as usize);
+    var b: AirScratch = airScratch(second.n as usize);
+    var c: AirScratch = airScratch(third.n as usize);
+    var d: AirScratch = airScratch(fourth.n as usize);
+    var views: [AirView; 4] = {
+        airView(1f64, 0f64),
+        airView(70f64, 15f64),
+        airView(68f64, 18f64),
+        airView(0f64, 90f64)
+    };
+    var mode: AirMode = airPolicy(true);
+    var times: Table!(f64) = sizedTable!(f64)(101usize);
+    var i: usize = 0usize;
+    while i <= times.capacity {
+        var before: u64 = clockUs();
+        var planes: [AirWork; 4] = {
+            airPrepare(read first, mut a, views[0usize], mode),
+            airPrepare(read second, mut b, views[1usize], mode),
+            airPrepare(read third, mut c, views[2usize], mode),
+            airPrepare(read fourth, mut d, views[3usize], mode)
+        };
+        if shared {
+            airGroup(read jobs, &planes[0usize], countof(planes), true);
+        } else {
+            var j: usize = 0usize;
+            while j < countof(planes) {
+                airGroup(read jobs, &planes[j], 1usize, true);
+                j = j + 1usize;
+            }
+        }
+        if i > 0usize {
+            times.base[i - 1usize] = (clockUs() - before) as f64;
+        }
+        i = i + 1usize;
+    }
+    airTiming(mut times);
+    airMatch(read jobs, read first, read a, views[0usize]);
+    airMatch(read jobs, read second, read b, views[1usize]);
+    airMatch(read jobs, read third, read c, views[2usize]);
+    airMatch(read jobs, read fourth, read d, views[3usize]);
+}
+fn airMatch(jobs: read Executor, w: read World, store: read AirScratch, view: AirView) -> unit {
+    var expected: AirScratch = airScratch(w.n as usize);
+    airRun(read jobs, read w, mut expected, view, airPolicy(false));
+    airClose(read expected, read store, 0f64);
 }

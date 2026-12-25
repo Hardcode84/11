@@ -2,6 +2,12 @@ const airFitted: u32 = 0u32;
 const airDense: u32 = 1u32;
 const airSquares: u32 = 2u32;
 const airBands: u32 = 3u32;
+const airCyclic: u32 = 4u32;
+const airStripes: usize = 8usize;
+const airResolution: usize = 16usize;
+fn airPolicy(parallel: bool) -> AirMode {
+    return airMode(airResolution, airCyclic, true, parallel);
+}
 record AirMode {
     samples: usize;
     layout: u32;
@@ -120,6 +126,11 @@ fn airCheck(jobs: read Executor, w: read World, view: AirView, spans: bool) -> u
     airClose(read a, read b, 1e-7f64);
     airRun(read jobs, read w, mut a, view, airMode(16usize, airBands, spans, false));
     airClose(read a, read b, 0f64);
+    if spans {
+        airRun(read jobs, read w, mut b, view, airPolicy(true));
+        airRun(read jobs, read w, mut a, view, airPolicy(false));
+        airClose(read a, read b, 0f64);
+    }
 }
 fn airShadow(jobs: read Executor, w: read World) -> unit {
     var store: AirScratch = airScratch(w.n as usize);
@@ -218,6 +229,9 @@ fn airMeasure(e: mut AirError, base: read AirScratch, test: read AirScratch) -> 
     e.area = greater64(e.area, diff.area / a.area);
 }
 fn airSweep(jobs: read Executor, w: read World, mode: AirMode) -> unit {
+    airCompareSweep(read jobs, read w, mode, 1024usize);
+}
+fn airCompareSweep(jobs: read Executor, w: read World, mode: AirMode, reference: usize) -> unit {
     var base: AirScratch = airScratch(w.n as usize);
     var test: AirScratch = airScratch(w.n as usize);
     var e: AirError = make AirError {
@@ -234,22 +248,22 @@ fn airSweep(jobs: read Executor, w: read World, mode: AirMode) -> unit {
             read w,
             mut base,
             view,
-            airMode(1024usize, airFitted, true, false)
+            airMode(reference, airFitted, true, false)
         );
         airRun(read jobs, read w, mut test, view, mode);
         airMeasure(mut e, read base, read test);
         i = i + 1usize;
     }
+    report("Max force %", (100f64 * e.total) as f32, 4i32);
+    report("Max part force L1 %", (100f64 * e.parts) as f32, 4i32);
+    report("Max part area L1 %", (100f64 * e.area) as f32, 4i32);
+    report("Max moment arm mm", (1000f64 * e.arm) as f32, 3i32);
     if mode.spans {
         expect(
             e.parts < 0.01f64 && e.arm < 0.005f64,
             "Keep part force error below one percent and equivalent moment arm error below five millimetres"
         );
     }
-    report("Max force %", (100f64 * e.total) as f32, 4i32);
-    report("Max part force L1 %", (100f64 * e.parts) as f32, 4i32);
-    report("Max part area L1 %", (100f64 * e.area) as f32, 4i32);
-    report("Max moment arm mm", (1000f64 * e.arm) as f32, 3i32);
 }
 fn airTime(jobs: read Executor, w: read World, mode: AirMode, view: AirView, reps: usize) -> unit {
     var store: AirScratch = airScratch(w.n as usize);
@@ -267,7 +281,11 @@ fn airTime(jobs: read Executor, w: read World, mode: AirMode, view: AirView, rep
     } else {
         airPrint(caption("Serial"));
     }
-    report("Tiles", count as f32, 0i32);
+    if mode.layout == airCyclic {
+        report("Stripes", count as f32, 0i32);
+    } else {
+        report("Tiles", count as f32, 0i32);
+    }
     airTiming(mut times);
 }
 fn airTrial(jobs: read Executor, w: read World, name: Label, mode: AirMode) -> unit {
@@ -276,7 +294,7 @@ fn airTrial(jobs: read Executor, w: read World, name: Label, mode: AirMode) -> u
     airSweep(read jobs, read w, mode);
     var view: AirView = airView(70f64, 15f64);
     airTime(read jobs, read w, mode, view, 101usize);
-    if mode.layout == airSquares || mode.layout == airBands {
+    if mode.layout == airSquares || mode.layout == airBands || mode.layout == airCyclic {
         mode.parallel = true;
         airTime(read jobs, read w, mode, view, 101usize);
     }
@@ -287,17 +305,20 @@ fn airScale(jobs: read Executor, n: i32) -> unit {
     airCheck(read jobs, read game.w, airView(1f64, 0f64), true);
     airCheck(read jobs, read game.w, airView(70f64, 0f64), true);
     airPrint(caption("70 degrees"));
-    airLayouts(read jobs, read game.w, airView(70f64, 0f64), 8usize);
+    airLayouts(read jobs, read game.w, airView(70f64, 0f64));
     airPrint(caption("1 degree"));
-    airLayouts(read jobs, read game.w, airView(1f64, 0f64), 8usize);
+    airLayouts(read jobs, read game.w, airView(1f64, 0f64));
 }
-fn airLayouts(jobs: read Executor, w: read World, view: AirView, n: usize) -> unit {
+fn airLayouts(jobs: read Executor, w: read World, view: AirView) -> unit {
+    var n: usize = airResolution;
     airPrint(caption("Monolithic"));
     airTime(read jobs, read w, airMode(n, airDense, true, false), view, 51usize);
     airPrint(caption("Squares"));
     airTime(read jobs, read w, airMode(n, airSquares, true, true), view, 51usize);
     airPrint(caption("Bands"));
     airTime(read jobs, read w, airMode(n, airBands, true, true), view, 51usize);
+    airPrint(caption("Cyclic"));
+    airTime(read jobs, read w, airPolicy(true), view, 51usize);
 }
 fn airOffsets(jobs: read Executor, staggered: bool) -> unit {
     var game: Game = airCraft(read jobs, mountSlots, 0i32, false);
@@ -318,7 +339,90 @@ fn airOffsets(jobs: read Executor, staggered: bool) -> unit {
     expect(game.w.n == 2i32 * mountSlots + 2i32, "Fit one booster to each tank");
     var view: AirView = airView(70f64, 11f64);
     airCheck(read jobs, read game.w, view, true);
-    airLayouts(read jobs, read game.w, view, 16usize);
+    airLayouts(read jobs, read game.w, view);
+}
+fn airWide(jobs: read Executor, n: i32) -> Game {
+    var game: Game = airCraft(read jobs, 1i32, 0i32, false);
+    var plan: Design = copyDesign(read game.plan);
+    var host: i32 = 1i32;
+    while plan.n < n {
+        var row: i32 = plan.n;
+        appendRow(mut plan, partKey(read game.catalog, tank));
+        setMount(
+            mut plan,
+            row as usize,
+            make Mount {
+                parent: host,
+                count: 1i32,
+                slot: 0i32,
+                level: 2i32
+            }
+        );
+        host = row;
+    }
+    let value(okPlan) = tryGroup(mut game, read plan, plan.n - 1i32) else error(issue) {
+        airPrint(issue);
+        trap;
+    }
+    expect(game.w.n == n, "Build a transverse tank column");
+    return move game;
+}
+fn airAcross(jobs: read Executor, game: read Game) -> unit {
+    var n: i32 = game.w.n;
+    var view: AirView = airView(0f64, 90f64);
+    report("Transverse parts", n as f32, 0i32);
+    var store: AirScratch = airScratch(n as usize);
+    airRun(read jobs, read game.w, mut store, view, airPolicy(true));
+    var total: AirLoad = airTotal(read store);
+    var exact: f64 = (n as f64 - 2f64) * fullCircle * 0.5f64;
+    report(
+        "Axial area error %",
+        (absolute(total.area / exact - 1f64) * 100f64) as f32,
+        5i32
+    );
+    var old: AirScratch = airScratch(n as usize);
+    airRun(
+        read jobs,
+        read game.w,
+        mut old,
+        view,
+        airMode(16usize, airFitted, true, false)
+    );
+    var coarse: AirLoad = airTotal(read old);
+    report(
+        "Fixed grid area error %",
+        (absolute(coarse.area / exact - 1f64) * 100f64) as f32,
+        5i32
+    );
+    var exactMoment: Vec = zero();
+    var i: usize = 0usize;
+    var origin: Vec = atRead!(Body)(read game.w.bodies, 0usize).center;
+    while i < n as usize {
+        var area: f64 = fullCircle * 0.5f64;
+        if i == 1usize || i == 2usize {
+            area = 0f64;
+        }
+        var p: Vec = sub(atRead!(Part)(read game.w.parts, i).pos, origin);
+        var force: Vec = vec(0f64, -2f64 * area, 0f64);
+        exactMoment = add(exactMoment, wedge(vec(p.z, p.y, -p.x), force));
+        expect(
+            absolute(tableValue!(AirLoad)(read store.loads, i).area - area) < 0.003f64,
+            "Resolve each tank face"
+        );
+        i = i + 1usize;
+    }
+    report(
+        "Axial arm mm",
+        (mag(sub(total.moment, exactMoment)) * 500f64 / exact) as f32,
+        5i32
+    );
+    expect(
+        absolute(total.area / exact - 1f64) < 1e-5f64 && mag(sub(total.moment, exactMoment)) / (
+            2f64 * exact
+        ) < 0.00001f64,
+        "Resolve axial pressure on the transverse column"
+    );
+    airLayouts(read jobs, read game.w, view);
 }
 fn tests(jobs: read Executor) -> i32 {
     var straight: Game = airCraft(read jobs, 12i32, 0i32, false);
@@ -381,12 +485,16 @@ fn tests(jobs: read Executor) -> i32 {
         caption("Row bands"),
         airMode(32usize, airBands, true, false)
     );
+    airTrial(read jobs, read game.w, caption("Cyclic"), airPolicy(false));
     var cluster: Game = airCraft(read jobs, 3i32, 6i32, false);
     airCheck(read jobs, read cluster.w, airView(0f64, 15f64), true);
     airCheck(read jobs, read cluster.w, airView(64f64, 33f64), true);
     airPrint(caption("Six boosters"));
-    airLayouts(read jobs, read cluster.w, airView(68f64, 18f64), 16usize);
+    airLayouts(read jobs, read cluster.w, airView(68f64, 18f64));
+    airPrint(caption("Square errors"));
     airSweep(read jobs, read cluster.w, airMode(16usize, airSquares, true, false));
+    airPrint(caption("Cyclic errors"));
+    airSweep(read jobs, read cluster.w, airPolicy(true));
     airPrint(caption("Aligned boosters"));
     airOffsets(read jobs, false);
     airPrint(caption("Staggered boosters"));
@@ -394,6 +502,36 @@ fn tests(jobs: read Executor) -> i32 {
     airScale(read jobs, 100i32);
     airScale(read jobs, 500i32);
     airScale(read jobs, 2000i32);
+    var longer: Game = airWide(read jobs, 130i32);
+    var wide: Game = airWide(read jobs, 34i32);
+    airAcross(read jobs, read wide);
+    airAcross(read jobs, read longer);
+    var small: Game = airCraft(read jobs, 1i32, 0i32, false);
+
+    airPrint(caption("Three parts"));
+    airLayouts(read jobs, read small.w, airView(1f64, 0f64));
+    airPrint(caption("Separate groups"));
+    airFleetTrial(
+        read jobs,
+        read small.w,
+        read game.w,
+        read cluster.w,
+        read wide.w,
+        false
+    );
+    airPrint(caption("One group"));
+    airFleetTrial(
+        read jobs,
+        read small.w,
+        read game.w,
+        read cluster.w,
+        read wide.w,
+        true
+    );
+    airPrint(caption("Transverse sweep"));
+    airCompareSweep(read jobs, read wide.w, airPolicy(true), 8192usize);
+    airPrint(caption("Long transverse sweep"));
+    airCompareSweep(read jobs, read longer.w, airPolicy(true), 32768usize);
     passedTests();
     return 0i32;
 }

@@ -1,0 +1,144 @@
+fn airByBottom(a: *u8, b: *u8) -> i32 {
+    var x: *AirStart = a as *AirStart;
+    var y: *AirStart = b as *AirStart;
+    var cmp: i32 = airCompare(&x -> bottom as *u8, &y -> bottom as *u8);
+    if cmp != 0i32 {
+        return cmp;
+    }
+    return x -> part as i32 - y -> part as i32;
+}
+fn airCuts(store: mut AirScratch, n: usize) -> usize {
+    ensureTable!(f64)(mut store.edges, 2usize * n);
+    ensureTable!(AirStart)(mut store.starts, n);
+    var edge: *f64 = store.edges.base;
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    var ordered: bool = true;
+    while i < n {
+        var b: AirBounds = store.shapes.base[i].bounds;
+        if count == 0usize || edge[count - 2usize] != b.bottom || edge[count - 1usize] != b.top {
+            edge[count] = b.bottom;
+            edge[count + 1usize] = b.top;
+            count = count + 2usize;
+        }
+        store.starts.base[i] = make AirStart {
+            bottom: b.bottom,
+            part: i
+        };
+        if i > 0usize && b.bottom < store.starts.base[i - 1usize].bottom {
+            ordered = false;
+        }
+        i = i + 1usize;
+    }
+    if !ordered {
+        sortRows(store.starts.base as *u8, n, sizeof(AirStart), airByBottom);
+    }
+    return airUnique(edge, count);
+}
+record AirBatch {
+    planes: *AirWork;
+    count: usize;
+    workers: usize;
+}
+opaque;
+fn airMapped(work: read AirWork, b: AirBin, lo: f64, span: f64, t: f64, weight: f64) -> unit {
+    var z: f64 = lo + span * t * t * (3f64 - 2f64 * t);
+    airIntervals(read work, b, z, span * weight * 6f64 * t * (1f64 - t));
+}
+fn airStripe(work: read AirWork, bandId: usize) -> unit {
+    var start: usize = bandId * work.parts;
+    var b: AirBin = make AirBin {
+        first: 0usize,
+        last: work.raster.width,
+        low: 0usize,
+        high: work.raster.rows,
+        base: start,
+        count: 0usize
+    };
+    var i: usize = 0usize;
+    while i < work.parts {
+        work.cells[start + i] = make AirCell {
+            part: work.starts[i].part,
+            load: airZero()
+        };
+        i = i + 1usize;
+    }
+    var next: usize = start;
+    var cursor: usize = bandId;
+    i = 0usize;
+    while i + 1usize < work.edgeCount {
+        var lo: f64 = work.edges[i];
+        var hi: f64 = work.edges[i + 1usize];
+        while next < start + work.parts && work.starts[next - start].bottom <= lo {
+            next = next + 1usize;
+        }
+        var diameter: f64 = airActive(read work, mut b, next, lo);
+        if b.count > 0usize {
+            var n: usize = airCeil((hi - lo) * work.raster.rows as f64 / diameter);
+            var half: f64 = 0.5f64 / n as f64;
+            while cursor < n {
+                var mid: f64 = (cursor as f64 + 0.5f64) / n as f64;
+                var offset: f64 = half * 0.5773502691896258f64;
+                airMapped(read work, b, lo, hi - lo, mid - offset, half);
+                airMapped(read work, b, lo, hi - lo, mid + offset, half);
+                cursor = cursor + airStripes;
+            }
+            cursor = cursor - n;
+        }
+        i = i + 1usize;
+    }
+}
+fn airActive(work: read AirWork, b: mut AirBin, next: usize, z: f64) -> f64 {
+    var radius: f64 = 1e90f64;
+    var i: usize = b.base;
+    while i < next {
+        var p: read AirCylinder = read work.shapes[work.cells[i].part];
+        if p.bounds.top <= z {
+            var old: AirCell = work.cells[i];
+            work.cells[i] = work.cells[b.base];
+            work.cells[b.base] = old;
+            b.base = b.base + 1usize;
+        } else {
+            radius = lesser64(radius, p.radius);
+        }
+        i = i + 1usize;
+    }
+    b.count = next - b.base;
+    return radius * 2f64;
+}
+fn airSweepLane(data: *u8, worker: usize) -> unit {
+    var group: *AirBatch = data as *AirBatch;
+    var j: usize = 0usize;
+    while j < group -> count {
+        var bandId: usize = worker;
+        while bandId < airStripes {
+            airStripe(read group -> planes[j], (bandId + j) % airStripes);
+            bandId = bandId + group -> workers;
+        }
+        j = j + 1usize;
+    }
+}
+fn airGroup(jobs: read Executor, planes: *AirWork, count: usize, parallel: bool) -> unit {
+    var workers: usize = 1usize;
+    if parallel {
+        workers = airMin(airStripes, jobs.pool.runtime -> width);
+    }
+    var batch: AirBatch = make AirBatch {
+        planes: planes,
+        count: count,
+        workers: workers
+    };
+    if workers == 1usize {
+        airSweepLane(&batch as *u8, 0usize);
+    } else {
+        expect(
+            runBatch(read jobs, workers, &batch as *u8, airSweepLane) == TASK_OK,
+            "Complete the fleet pressure calculation"
+        );
+    }
+    var i: usize = 0usize;
+    while i < count {
+        airReduce(read planes[i]);
+        i = i + 1usize;
+    }
+}

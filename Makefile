@@ -240,8 +240,9 @@ build/vehicle-bench: build/apsides benchmarks/vehicle.crs benchmarks/parts/space
 bench-vehicle: build/vehicle-bench
 	./build/vehicle-bench --single-worker --test
 
-AERO := $(filter-out experiments/aero/host.crs,$(wildcard experiments/aero/*.crs))
-build/aero-bench: build/apsides $(AERO) experiments/aero/host.crs benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
+AERO_HOST := experiments/aero/host.crs experiments/aero/sweep.crs
+AERO := $(filter-out $(AERO_HOST),$(wildcard experiments/aero/*.crs))
+build/aero-bench: build/apsides $(AERO) $(AERO_HOST) benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
 	$(CRUST) --aero -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs $(AERO)
 
 .PHONY: bench-aero
