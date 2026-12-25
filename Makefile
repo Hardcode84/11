@@ -240,7 +240,7 @@ build/vehicle-bench: build/apsides benchmarks/vehicle.crs benchmarks/parts/space
 bench-vehicle: build/vehicle-bench
 	./build/vehicle-bench --single-worker --test
 
-AERO_HOST := experiments/aero/host.crs experiments/aero/sweep.crs experiments/aero/flow.crs
+AERO_HOST := experiments/aero/host.crs experiments/aero/sweep.crs experiments/aero/flow.crs experiments/aero/coverage.crs
 AERO := $(filter-out $(AERO_HOST),$(wildcard experiments/aero/*.crs))
 build/aero-bench: build/apsides $(AERO) $(AERO_HOST) benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
 	$(CRUST) --aero -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs $(AERO)

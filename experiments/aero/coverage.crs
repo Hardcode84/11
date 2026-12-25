@@ -1,0 +1,533 @@
+const edgeLevels: usize = 3usize;
+const edgeInset: f64 = 0.999999f64;
+const sideFace: usize = 0usize;
+const baseFace: usize = 1usize;
+const tipFace: usize = 2usize;
+record FlowTile {
+    x: f64;
+    y: f64;
+    dx: f64;
+    dy: f64;
+}
+fn flowTile(x: f64, y: f64, dx: f64, dy: f64) -> FlowTile {
+    return make FlowTile {
+        x: x,
+        y: y,
+        dx: dx,
+        dy: dy
+    };
+}
+fn flowProbe(
+    job: read FlowJob,
+    index: usize,
+    faceId: usize,
+    x: f64,
+    y: f64,
+    weight: f64,
+    load: mut AirLoad
+) -> f64 {
+    var p: read FlowSurface = read job.surfaces[index];
+    var s: read RoundShape = read p.shape;
+    if p.fin {
+        var offset: Vec = add(mul(s.u, x), mul(s.v, (1f64 - x) * y));
+        var sitePoint: Vec = add(s.base, offset);
+        var area: f64 = weight * (1f64 - x) * mag(wedge(s.u, s.v));
+        return flowSample(
+            read job,
+            mut load,
+            index,
+            sitePoint,
+            s.axis,
+            area,
+            0f64,
+            false
+        );
+    }
+    var a: Rotation = rotation(fullCircle * x);
+    var rim: Vec = add(mul(s.u, a.c), mul(s.v, a.s));
+    weight = weight * fullCircle;
+    if faceId == baseFace {
+        return flowSample(
+            read job,
+            mut load,
+            index,
+            add(s.base, mul(rim, y)),
+            mul(s.axis, -1f64),
+            weight * y * sq(p.radius),
+            0f64,
+            false
+        );
+    }
+    if faceId == tipFace {
+        return flowSample(
+            read job,
+            mut load,
+            index,
+            add(s.tip, mul(rim, y)),
+            s.axis,
+            weight * y * sq(p.radius),
+            1f64,
+            false
+        );
+    }
+    var side: Vec = p.extent;
+    if s.nose {
+        side = sub(side, rim);
+        weight = weight * (1f64 - y);
+    }
+    var tangent: Vec = sub(mul(s.v, a.c), mul(s.u, a.s));
+    var axis: Vec = wedge(side, tangent);
+    var scale: f64 = mag(axis);
+    var sitePoint: Vec = add(add(s.base, rim), mul(side, y));
+    return flowSample(
+        read job,
+        mut load,
+        index,
+        sitePoint,
+        mul(axis, 1f64 / scale),
+        weight * scale,
+        y,
+        true
+    );
+}
+fn flowCoverage(job: read FlowJob, index: usize, lane: usize, load: mut AirLoad) -> unit {
+    var p: read FlowSurface = read job.surfaces[index];
+    var nearby: FlowJob = job;
+    if job.candidates != null(*usize) {
+        nearby.candidates = &job.candidates[lane * job.count];
+    }
+    var across: usize = 32usize;
+    var down: usize = 6usize;
+    if p.fin {
+        across = 8usize;
+        down = 4usize;
+    }
+    var j: usize = (lane + index) % airStripes;
+    while j < across * down {
+        var dx: f64 = 0.5f64 / across as f64;
+        var dy: f64 = 0.5f64 / down as f64;
+        var cell: FlowTile = flowTile(
+            (2f64 * ((j + j / across) % across) as f64 + 1f64) * dx,
+            (2f64 * (j / across) as f64 + 1f64) * dy,
+            dx,
+            dy
+        );
+        flowPatch(mut nearby, index, sideFace, cell, mut load);
+        if !p.fin && p.bottom {
+            flowPatch(mut nearby, index, baseFace, cell, mut load);
+        }
+        if !p.fin && p.top {
+            flowPatch(mut nearby, index, tipFace, cell, mut load);
+        }
+        j = j + airStripes;
+    }
+}
+const edgeSpan: f64 = 0.15f64;
+const edgeGauss: f64 = 0.5773502691896258f64;
+fn flowSense(job: read FlowJob, index: usize, faceId: usize, x: f64, y: f64) -> f64 {
+    var dummy: AirLoad = airZero();
+    return flowProbe(read job, index, faceId, x, y, 0f64, mut dummy);
+}
+fn flowSpan(
+    job: read FlowJob,
+    index: usize,
+    faceId: usize,
+    pathLine: FlowTile,
+    a: f64,
+    b: f64,
+    w: f64,
+    load: mut AirLoad
+) -> unit {
+    var half: f64 = 0.5f64 * (b - a);
+    var mid: f64 = 0.5f64 * (b + a);
+    var t: f64 = mid - half * edgeGauss;
+    flowProbe(
+        read job,
+        index,
+        faceId,
+        pathLine.x + t * pathLine.dx,
+        pathLine.y + t * pathLine.dy,
+        w * half,
+        mut load
+    );
+    t = mid + half * edgeGauss;
+    flowProbe(
+        read job,
+        index,
+        faceId,
+        pathLine.x + t * pathLine.dx,
+        pathLine.y + t * pathLine.dy,
+        w * half,
+        mut load
+    );
+}
+fn flowSlice(
+    job: read FlowJob,
+    index: usize,
+    faceId: usize,
+    pathLine: FlowTile,
+    w: f64,
+    load: mut AirLoad
+) -> unit {
+    var lo: f64 = -edgeInset;
+    var hi: f64 = edgeInset;
+    var a: f64 = flowSense(
+        read job,
+        index,
+        faceId,
+        pathLine.x + lo * pathLine.dx,
+        pathLine.y + lo * pathLine.dy
+    );
+    var b: f64 = flowSense(
+        read job,
+        index,
+        faceId,
+        pathLine.x + hi * pathLine.dx,
+        pathLine.y + hi * pathLine.dy
+    );
+    if absolute(a - b) < edgeSpan {
+        flowSpan(read job, index, faceId, pathLine, -1f64, 1f64, w, mut load);
+        return;
+    }
+    var i: usize = 0usize;
+    while i < 9usize {
+        var t: f64 = 0.5f64 * (lo + hi);
+        var f: f64 = flowSense(
+            read job,
+            index,
+            faceId,
+            pathLine.x + t * pathLine.dx,
+            pathLine.y + t * pathLine.dy
+        );
+        if absolute(a - f) > absolute(f - b) {
+            hi = t;
+            b = f;
+        } else {
+            lo = t;
+            a = f;
+        }
+        i = i + 1usize;
+    }
+    var cut: f64 = 0.5f64 * (lo + hi);
+    flowSpan(read job, index, faceId, pathLine, -1f64, cut, w, mut load);
+    flowSpan(read job, index, faceId, pathLine, cut, 1f64, w, mut load);
+}
+fn patchDepth(job: read FlowJob, index: usize, faceId: usize, cell: FlowTile) -> usize {
+    var p: read FlowSurface = read job.surfaces[index];
+    if job.candidates != null(*usize) && job.nearby == 0usize {
+        return 0usize;
+    }
+    if faceId == sideFace && !p.fin {
+        var a: Rotation = rotation(fullCircle * cell.x);
+        var rim: Vec = add(mul(p.shape.u, a.c), mul(p.shape.v, a.s));
+        var sitePoint: Vec = add(add(p.shape.base, rim), mul(p.extent, cell.y));
+        var velocity: Vec = flowSpeed(read p, sitePoint, cell.y);
+        if inner(velocity, rim) < 0f64 && !p.shape.nose {
+            return 0usize;
+        }
+    }
+    return edgeLevels;
+}
+fn flowInterior(
+    job: read FlowJob,
+    index: usize,
+    faceId: usize,
+    cell: FlowTile,
+    depth: usize,
+    lo: f64,
+    hi: f64,
+    load: mut AirLoad
+) -> bool {
+    var x: f64 = cell.x;
+    var y: f64 = cell.y;
+    var dx: f64 = cell.dx;
+    var dy: f64 = cell.dy;
+    var p: read FlowSurface = read job.surfaces[index];
+    var sum: AirLoad = airZero();
+    var j: usize = 0usize;
+    while j < 4usize {
+        var u: f64 = x - dx * edgeGauss;
+        var v: f64 = y - dy * edgeGauss;
+        if j % 2usize == 1usize {
+            u = x + dx * edgeGauss;
+        }
+        if j >= 2usize {
+            v = y + dy * edgeGauss;
+        }
+        var f: f64 = flowProbe(read job, index, faceId, u, v, dx * dy, mut sum);
+        lo = lesser64(lo, f);
+        hi = greater64(hi, f);
+        j = j + 1usize;
+    }
+    if depth == edgeLevels && hi - lo < edgeSpan && !p.fin && faceId == sideFace {
+        var f: f64 = flowSense(read job, index, faceId, x, y);
+        var left: f64 = flowSense(read job, index, faceId, x - 0.5f64 * dx, y);
+        var right: f64 = flowSense(read job, index, faceId, x + 0.5f64 * dx, y);
+        lo = lesser64(lo, lesser64(left, right));
+        hi = greater64(hi, greater64(left, right));
+        lo = lesser64(lo, f);
+        hi = greater64(hi, f);
+    }
+    if depth == 0usize || hi - lo < edgeSpan {
+        airInclude(mut load, read sum);
+        return true;
+    }
+
+    return false;
+}
+fn flowQuad(
+    job: read FlowJob,
+    index: usize,
+    faceId: usize,
+    cell: FlowTile,
+    depth: usize,
+    load: mut AirLoad
+) -> unit {
+    var x: f64 = cell.x;
+    var y: f64 = cell.y;
+    var dx: f64 = cell.dx;
+    var dy: f64 = cell.dy;
+    var a: f64 = 1f64;
+    var b: f64 = 1f64;
+    var c: f64 = 1f64;
+    var d: f64 = 1f64;
+    if depth > 0usize {
+        a = flowSense(read job, index, faceId, x - edgeInset * dx, y - edgeInset * dy);
+        b = flowSense(read job, index, faceId, x + edgeInset * dx, y - edgeInset * dy);
+        c = flowSense(read job, index, faceId, x - edgeInset * dx, y + edgeInset * dy);
+        d = flowSense(read job, index, faceId, x + edgeInset * dx, y + edgeInset * dy);
+    }
+    var lo: f64 = lesser64(lesser64(a, b), lesser64(c, d));
+    var hi: f64 = greater64(greater64(a, b), greater64(c, d));
+    if hi - lo < edgeSpan || depth == 0usize {
+        if flowInterior(read job, index, faceId, cell, depth, lo, hi, mut load) {
+            return;
+        }
+    }
+    if (a - b) * (c - d) > sq(edgeSpan) {
+        flowSlice(
+            read job,
+            index,
+            faceId,
+            flowTile(x, y - dy * edgeGauss, dx, 0f64),
+            dx * dy,
+            mut load
+        );
+        flowSlice(
+            read job,
+            index,
+            faceId,
+            flowTile(x, y + dy * edgeGauss, dx, 0f64),
+            dx * dy,
+            mut load
+        );
+        return;
+    }
+    if (a - c) * (b - d) > sq(edgeSpan) {
+        flowSlice(
+            read job,
+            index,
+            faceId,
+            flowTile(x - dx * edgeGauss, y, 0f64, dy),
+            dx * dy,
+            mut load
+        );
+        flowSlice(
+            read job,
+            index,
+            faceId,
+            flowTile(x + dx * edgeGauss, y, 0f64, dy),
+            dx * dy,
+            mut load
+        );
+        return;
+    }
+    dx = dx * 0.5f64;
+    dy = dy * 0.5f64;
+    flowQuad(
+        read job,
+        index,
+        faceId,
+        flowTile(x - dx, y - dy, dx, dy),
+        depth - 1usize,
+        mut load
+    );
+    flowQuad(
+        read job,
+        index,
+        faceId,
+        flowTile(x + dx, y - dy, dx, dy),
+        depth - 1usize,
+        mut load
+    );
+    flowQuad(
+        read job,
+        index,
+        faceId,
+        flowTile(x - dx, y + dy, dx, dy),
+        depth - 1usize,
+        mut load
+    );
+    flowQuad(
+        read job,
+        index,
+        faceId,
+        flowTile(x + dx, y + dy, dx, dy),
+        depth - 1usize,
+        mut load
+    );
+}
+fn localExposure(job: read FlowJob, sitePoint: Vec, ray: Vec) -> f64 {
+    var f: f64 = 1f64;
+    var k: usize = 0usize;
+    while k < job.nearby {
+        var boxId: usize = job.candidates[k];
+        var b: read FlowBox = read job.boxes[boxId];
+        var gap: f64 = flowHit(read job.surfaces[b.source], sitePoint, ray);
+        if gap <= 1e-10f64 {
+            return 0f64;
+        }
+        f = lesser64(f, gap / b.reach);
+        k = k + 1usize;
+    }
+    return f * f * (3f64 - 2f64 * f);
+}
+record RayBundle {
+    lo: Vec;
+    hi: Vec;
+    dir: Vec;
+    spread: f64;
+    slow: f64;
+}
+fn flowCorner(p: read FlowSurface, faceId: usize, x: f64, y: f64) -> Vec {
+    var s: read RoundShape = read p.shape;
+    if p.fin {
+        return add(s.base, add(mul(s.u, x), mul(s.v, (1f64 - x) * y)));
+    }
+    var a: Rotation = rotation(x * fullCircle);
+    var rim: Vec = add(mul(s.u, a.c), mul(s.v, a.s));
+    if faceId == baseFace {
+        return add(s.base, mul(rim, y));
+    }
+    if faceId == tipFace {
+        return add(s.tip, mul(rim, y));
+    }
+    if s.nose {
+        rim = mul(rim, 1f64 - y);
+    }
+    return add(add(s.base, rim), mul(p.extent, y));
+}
+fn flowBundle(p: read FlowSurface, faceId: usize, cell: FlowTile) -> RayBundle {
+    var a: Vec = flowCorner(read p, faceId, cell.x - cell.dx, cell.y - cell.dy);
+    var b: Vec = flowCorner(read p, faceId, cell.x + cell.dx, cell.y - cell.dy);
+    var c: Vec = flowCorner(read p, faceId, cell.x - cell.dx, cell.y + cell.dy);
+    var d: Vec = flowCorner(read p, faceId, cell.x + cell.dx, cell.y + cell.dy);
+    var e: f64 = 0.5f64 * sq(cell.dx * fullCircle) * p.radius;
+    if p.fin {
+        e = 0f64;
+    }
+    var margin: Vec = vec(e, e, e);
+    var lo: Vec = sub(flowLow(flowLow(a, b), flowLow(c, d)), margin);
+    var hi: Vec = add(flowHigh(flowHigh(a, b), flowHigh(c, d)), margin);
+    var h: f64 = cell.y;
+    var travelSpread: f64 = mag(p.travel) * cell.dy;
+    if faceId != sideFace {
+        h = (faceId - 1usize) as f64;
+        travelSpread = 0f64;
+    }
+    var dir: Vec = flowSpeed(read p, mul(add(lo, hi), 0.5f64), h);
+    var spread: f64 = mag(p.spin) * 0.5f64 * mag(sub(hi, lo)) + travelSpread + 1e-10f64;
+    return make RayBundle {
+        lo: lo,
+        hi: hi,
+        dir: dir,
+        spread: spread,
+        slow: mag(dir) - spread
+    };
+}
+fn flowPlane(gap: f64, vel: f64, windowTime: mut FlowWindow) -> unit {
+    if gap > 0f64 {
+        if vel <= 0f64 {
+            windowTime.last = -1f64;
+        } else {
+            windowTime.first = greater64(windowTime.first, gap / vel);
+        }
+    } else if vel < 0f64 {
+        windowTime.last = lesser64(windowTime.last, gap / vel);
+    }
+}
+record FlowWindow {
+    first: f64;
+    last: f64;
+}
+fn flowCanReach(q: read RayBundle, b: read FlowBox) -> bool {
+    var windowTime: FlowWindow = make FlowWindow {
+        first: 0f64,
+        last: flowMiss
+    };
+    if q.slow > 0f64 {
+        windowTime.last = b.reach / q.slow;
+    }
+    flowPlane(b.lo.y - q.hi.y, q.dir.y + q.spread, mut windowTime);
+    flowPlane(q.lo.y - b.hi.y, q.spread - q.dir.y, mut windowTime);
+    if windowTime.first > windowTime.last {
+        return false;
+    }
+    flowPlane(b.lo.x - q.hi.x, q.dir.x + q.spread, mut windowTime);
+    flowPlane(q.lo.x - b.hi.x, q.spread - q.dir.x, mut windowTime);
+    if windowTime.first > windowTime.last {
+        return false;
+    }
+    flowPlane(b.lo.z - q.hi.z, q.dir.z + q.spread, mut windowTime);
+    flowPlane(q.lo.z - b.hi.z, q.spread - q.dir.z, mut windowTime);
+    return windowTime.first <= windowTime.last;
+}
+fn flowPatch(
+    job: mut FlowJob,
+    index: usize,
+    faceId: usize,
+    cell: FlowTile,
+    load: mut AirLoad
+) -> unit {
+    if job.candidates == null(*usize) {
+        flowQuad(
+            read job,
+            index,
+            faceId,
+            cell,
+            patchDepth(read job, index, faceId, cell),
+            mut load
+        );
+        return;
+    }
+    var q: RayBundle = flowBundle(read job.surfaces[index], faceId, cell);
+    if faceId != sideFace {
+        var v: f64 = inner(q.dir, job.surfaces[index].shape.axis);
+        if (faceId == baseFace && v >= q.spread) || (faceId == tipFace && v <= -q.spread) {
+            return;
+        }
+    }
+    var node: usize = job.roots[index];
+    var end: usize = job.boxes[node].end;
+    job.nearby = 0usize;
+    while node < end {
+        var b: read FlowBox = read job.boxes[node];
+        if b.source == index || !flowCanReach(read q, read b) {
+            node = b.end;
+        } else {
+            if b.source < job.count {
+                job.candidates[job.nearby] = node;
+                job.nearby = job.nearby + 1usize;
+            }
+            node = node + 1usize;
+        }
+    }
+    flowQuad(
+        read job,
+        index,
+        faceId,
+        cell,
+        patchDepth(read job, index, faceId, cell),
+        mut load
+    );
+}

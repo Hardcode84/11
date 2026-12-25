@@ -6,6 +6,7 @@ uses the vehicle assembly code and the Crust task pool. Flight still uses
 [the part force model](../src/sim/forces.crs). See [one rule for all
 vehicles](#one-rule-for-all-vehicles) for the pressure sweep. See the
 [local flow test](#local-flow-test) for rotation, lift and changes in shape.
+See [partial wake coverage](#partial-wake-coverage) for the latest results.
 
 ## Test conditions
 
@@ -343,7 +344,7 @@ loads, task waits and reduction. Allocate the sample tables and work
 arrays before timing. Exclude assembly, structural response and motion
 integration.
 
-The [comparison](../experiments/aero/accuracy.crs) uses 13 pitch angles
+The initial [comparison](../experiments/aero/accuracy.crs) used 13 pitch angles
 from 0 to 180 degrees in steps of 15 degrees. Use the same azimuth
 sequence as in the pressure test. Set speed to 225 m/s and wind velocity
 to (−5, 3, 2) m/s. Use 65,536 samples per surface as the reference.
@@ -386,18 +387,134 @@ samples per surface, the maximum part force error was 0.1790%. The
 maximum lever arm error was 56.376 mm. This check uses a different
 visibility calculation from the local flow reference.
 
-### Decision
-
-Keep the surface calculation in the experiment. No tested resolution
-met all three targets on both vehicles. At 1,024 samples per surface the
+No fixed sample count in this test met all three targets on both
+vehicles. At 1,024 samples per surface the
 force and median time met their targets. The torque error exceeded the
 target on both vehicles. Increasing the sample count by a factor of 16
 still gave a 6.398 mm error on the 12-part vehicle.
 
-A sample can change from full pressure to a small fraction of that
-pressure when its ray crosses the edge of a nearby obstruction. A force
-error at the end of a long vehicle produces a large moment. Test the
-integral of partial coverage across these edges before increasing the
-sample count again. Use the span result for a control with uniform flow.
-Repeat the tests with opposite velocity directions at the ends of the
-craft to check that the method preserves rotational damping.
+## Partial wake coverage
+
+The [patch calculation](../experiments/aero/coverage.crs) uses the local
+flow model above. It changes the integration of a partly shielded
+surface. A point can move from full pressure to a small fraction of that
+pressure when its ray crosses an obstruction. The change in force near
+the end of a long vehicle can cause a large moment. For example, at
+105 degrees of pitch, the moment errors on two adjacent tanks of the
+15-part craft gave equivalent lever arms of 19.1 and 35.3 mm. The errors
+partly canceled in the total of 16.4 mm.
+
+### Method
+
+Use the same rule for all vehicles. Keep the geometry, velocity field,
+wake length and pressure coefficients fixed for the comparison.
+
+1. Divide a round wall into 32 angular sectors and six height intervals.
+   Use angle and radius on a disk. Use an eight by four grid on a fin.
+   Map the square to the triangle. Include the change in area for each
+   surface in the integration weights.
+2. Find possible obstructions for each patch. For a clear patch, use
+   two Gauss points on each axis. Also use this rule on a cylinder wall
+   if the radial velocity at the patch center is inward. Keep the skin
+   load and the visibility calculation at each sample.
+3. For other patches, check the wake factor just inside the corners.
+   If the range is less than 0.15, check the four Gauss points. Also
+   check the middle of the original wall patch and two points halfway
+   to its angular limits. These points can detect a narrow shadow
+   between the Gauss points. If the range stays below 0.15, keep the
+   four Gauss loads.
+4. Calculate the change in wake factor along each of two opposite
+   edges, in the same direction. If the product exceeds 0.15², use
+   two parallel integration lines in that direction. On each line,
+   compare the factors at its ends. For a difference of at least
+   0.15, bisect the line nine times. At each step, keep the half with
+   the larger change. Cut the line at the middle of the last interval.
+   Apply two Gauss points to each side of the cut. For a smaller
+   difference, use two points for the whole line.
+5. If neither pair of edges identifies a direction, divide the patch
+   into four. Permit three divisions along each path. At the limit,
+   use the four Gauss points. The bound applies to each patch.
+   Total work also depends on the number of possible obstructions.
+
+A test that only divided patches took 2,478 µs on the 12-part craft and
+2,188 µs on the 15-part craft. It used 24 sectors, four height intervals,
+a wake factor range of 0.1 and four divisions. At the original 13
+directions, its maximum lever arm errors were 8.19 and 2.93 mm.
+Locating the crossing on each line reduces the need for subdivision.
+
+### Obstruction search
+
+Use the four corners to bound the patch. On round parts, expand each
+side of the box by `radius × halfAngle² / 2`. Use radians. This bounds
+the difference between a circular arc and its chord. The surface varies
+linearly along the other coordinate.
+
+Calculate velocity at the box center. Bound the velocity change by the
+angular speed times half the box diagonal plus the change from leg
+travel. For each axis, calculate the interval of ray travel times in
+which the patch can reach an obstruction box. Intersect the three
+intervals. If the lower speed bound is positive, limit the time by
+the wake length divided by that speed. Keep each box with a nonempty
+interval. Use this list for all rays in the patch and its subdivisions.
+
+Each of the eight groups owns space for one box index per vehicle part.
+The first patch assigned to a group changes with the part and the row.
+The storage stays with the group. Sharing storage by first patch number
+caused concurrent writes when two workers reached different parts.
+
+For each direction, repeat the patch calculation on one worker with
+a full tree search for each ray. Require equal area, force and moment
+on every part. Also run the flight checks for both integration methods,
+including roll damping and a tumble with opposite velocities at the ends.
+
+### Results
+
+The [benchmark](../experiments/aero/accuracy.crs) now checks 61 directions
+on each moving vehicle. Use pitch angles from 0 to 180 degrees in steps
+of three degrees. For pitch `p` in degrees, use azimuth `27 × (p mod 7)`
+degrees. This includes the original 13 directions. Use the same
+65,536-point reference, wind, vehicle motion and timing procedure as
+in the local flow test. The errors are maxima over the directions.
+The times are for the specified timing velocities.
+
+| Parts | Method | Median µs | 95th percentile µs | Max part force error | Max lever arm error |
+|---|---|---:|---:|---:|---:|
+| 12 | 1,024 points | 325 | 342 | 0.5650% | 13.160 mm |
+| 12 | Patches | 432 | 467 | 0.0695% | 4.720 mm |
+| 15 | 1,024 points | 308 | 314 | 0.1691% | 22.899 mm |
+| 15 | Patches | 373 | 389 | 0.0297% | 1.645 mm |
+
+For a separate test, use steps of one degree from 0 to 180 degrees.
+Multiply the pitch by 137.507764 to get the azimuth in degrees. This
+changes the direction of flow relative to the fins and side mounts.
+For the 181 directions, maximum patch errors were 0.0784% and 4.631 mm
+on the 12-part craft and 0.0282% and 2.211 mm on the 15-part craft.
+
+For the 91-direction pressure comparison against the span solution,
+the maximum part force error decreased from 0.1790% to 0.0053%. The
+maximum lever arm error decreased from 56.376 to 0.468 mm. At 70 degrees
+of pitch with zero spin, the pressure sweep took 9 µs. The full model
+took 299 µs with 1,024 points per surface and 362 µs with patches.
+
+| Vehicle | 1,024 points, median µs | Patches, median µs | Patches, 95th percentile µs |
+|---|---:|---:|---:|
+| 100 parts with thin sections | 5,862 | 5,103 | 5,145 |
+| 130 parts in a transverse stack | 5,832 | 6,760 | 6,850 |
+
+### Decision
+
+Patch integration met the force, moment and median time targets on both
+moving test vehicles. The 500 µs target applies to the median. On the
+15-part craft, the 95th percentile reached 693 µs in one run. The tests
+check the numerical integration of the specified load law. A narrow shadow can pass
+between all the probes. Two crossings on one line can also give equal
+values at its ends. Both conditions can cause a larger error on other
+vehicles or at other flow directions.
+
+Keep the method in the experiment. The transverse stack has many exposed
+end faces. Each of the 128 exposed disks requires 192 initial patches.
+Each patch requires a box search before subdivision. This work remains
+even when the flow over the face is uniform. Measure the cost of the
+search and the load integration separately. Test reuse of obstruction
+lists across adjacent patches and check each part against the full
+search before use in flight.
