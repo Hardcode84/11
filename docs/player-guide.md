@@ -131,8 +131,12 @@ Press **F2** to return to the external view. The camera switch keeps the port ar
 
 ### Operate a docked pair
 
-The selected vehicle controls the pair. Use manual controls and physical time warp. When you switch vehicles, the game cuts the throttle and releases the hold on the vehicle you leave. The two flights keep their launch numbers. You can save the mission with the ports locked.
+The two vehicles move and turn as one unit. The selected pod sets the forward direction. Press **[** or **]** to select a flight. When the noses point at each other, a change of pod reverses the forward direction. The game cuts thrust and releases the attitude hold on the vehicle you leave.
 
+* Press **R** to switch RCS on or off for both vehicles. If either vehicle has RCS on at capture, RCS stays on for the pair. Each set of jets uses its own tanks. You can still use the other jets if one vehicle has no monopropellant.
+* Use **W S**, **A D** and **Q E** to turn the pair. Both reaction wheels assist the turn. Press **T** to hold the attitude of the pair. The speed display, prograde and retrograde modes, and the orbital path use the center of mass of the pair.
+* Use **H N**, **J L** and **I K** to move the pair with RCS. Press **Caps Lock** for small corrections. The throttle controls the engines on the selected vehicle.
+* You can use physical time warp and save the mission with the ports locked. Both flights keep their launch numbers.
 * Press **Enter** or select **TAKE FUEL** to take up to 100 kg of liquid fuel from the other vehicle.
 * Press **Backspace** or select **TAKE MONO** to take up to 10 kg of monopropellant. Each transfer stops when the supply is empty or the tanks are full. Switch vehicles to reverse the transfer.
 * Cut thrust with **X**. Press **C** to undock. The ports push the vehicles apart at 0.20 m/s. They stay disarmed until you press **C** again. Atmospheric entry or loss of a port also releases the pair.

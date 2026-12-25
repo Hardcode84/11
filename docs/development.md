@@ -151,11 +151,15 @@ Each vehicle has at most one nose port. The [capture check](../src/sim/docking.c
 
 Each flight keeps its own parts, joints, debris and controller state. A [rigid constraint](../src/sim/dock_motion.crs) joins the two main bodies. Keep the relative pose at capture. Each physical step first applies the forces and contacts to the two flights. Then use their combined linear and angular momentum to calculate the motion of the pair. Include the parallel-axis terms for both bodies. Apply the same rotation to both poses and the line between their centers. The constraint transmits motion between the bodies. Each structural solver calculates the loads within one vehicle.
 
+Run the [attitude controller](../src/sim/dock_control.crs) once per pair at the start of each tick. Use the axes of the selected pod. If neither flight is selected, use the pod with the lower launch number. Calculate the combined center of mass and inertia from the current masses and poses. Use the combined orbital velocity for prograde and retrograde control.
+
+Calculate the torque of each active engine about the combined center of mass. Include the reaction wheels of both vehicles. Use one [RCS calculation](../src/sim/jet_mix.crs) for all blocks with a local supply of monopropellant. Balance the torque from translation and keep the net force from steering at zero for the jets. If a nozzle reaches its limit, reduce the commands by the same factor on both vehicles. Convert the commands to the local axes of each vehicle. Apply the forces and consume the propellant on the vehicle that owns each part.
+
 For a [transfer](../src/game/docking.crs), limit the mass by the supply and the free capacity of the receiver. Calculate the new mass properties of both bodies. Preserve the position and velocity of the combined mass center and the total angular momentum. For release, apply opposite impulses at the midpoint between the port faces.
 
-For a local vacuum step with RCS on and the main engines off, apply half of the impulse from the forces other than gravity before the orbital step. Apply the other half after the step. This keeps the gravity calculation consistent with that of a target in free flight.
+Use a local physics step for both main bodies while the ports are locked. In vacuum, if the ports are locked or RCS is on, and the main engines are off, apply half of the impulse from the forces other than gravity before the orbital step. Apply the other half after the step. This keeps the gravity calculation consistent with that of a target in free flight.
 
-The [docking test](../tests/game/docking.crs) launches two Tandems. It uses RCS to approach, checks capture without a collision, moves the pair, transfers both propellants and loads a saved lock. It then changes focus, releases the ports and checks the separation speed.
+The [docking test](../tests/game/docking.crs) launches two Tandems. It uses RCS to approach, checks capture without a collision, moves the pair, transfers both propellants and loads a saved lock. It then changes focus, releases the ports and checks the separation speed. The [control tests](../tests/game/dock_controls.crs) measure rotation during lateral thrust and the change in orbital velocity during a turn. They check the orbital path after a change of pod, attitude hold, operation with one empty tank, exhaust from the other vehicle and steering under engine power.
 
 ## Task execution
 

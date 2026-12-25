@@ -12,63 +12,77 @@ fn motionOf(w: read World) -> State {
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     return motionState(b.pos, b.vel);
 }
-fn targetSample(w: read World, mission: read MissionState, current: read World) -> Tracking {
+record TargetSample {
+    track: Tracking;
+    lost: bool;
+    enableJets: bool;
+}
+fn samplePeer(w: read World, peer: read World, slot: usize) -> TargetSample {
+    var track: Tracking = w.tracking;
+    track.slot = slot;
+    track.delta = relativeState(motionOf(read w), motionOf(read peer));
+    var locked: bool = w.dock == portLocked;
+    if locked {
+        var mass: f64 = atRead!(Body)(read peer.bodies, 0usize).mass;
+        track.peerFraction = mass / (mass + atRead!(Body)(read w.bodies, 0usize).mass);
+        track.relative = false;
+    }
+    return make TargetSample {
+        track: track,
+        lost: w.dock == portArmed && (
+            !dockOrbit(read w) || !dockOrbit(read peer) || peer.dock == portLocked
+        ),
+        enableJets: locked && peer.rcs.enabled
+    };
+}
+fn targetSample(w: read World, mission: read MissionState, current: read World) -> TargetSample {
     var track: Tracking = w.tracking;
     var n: usize = flightCount(read mission.others);
-    var target: State = uninit;
     if track.id == mission.current.id {
-        track.slot = n;
-        target = motionOf(read current);
-    } else {
-        if track.slot >= n || storedFlight(read mission.others, track.slot).info.id != track.id {
-            track.slot = targetSlot(read mission.others, track.id);
-        }
-        target = motionOf(read storedFlight(read mission.others, track.slot).w);
+        return samplePeer(read w, read current, n);
     }
-    track.delta = relativeState(motionOf(read w), target);
-    return track;
+    if track.slot >= n || storedFlight(read mission.others, track.slot).info.id != track.id {
+        track.slot = targetSlot(read mission.others, track.id);
+    }
+    return samplePeer(
+        read w,
+        read storedFlight(read mission.others, track.slot).w,
+        track.slot
+    );
 }
-fn lostApproach(game: read Game, w: read World, next: Tracking) -> bool {
-    if w.dock != portArmed {
-        return false;
+fn applySample(w: mut World, next: TargetSample) -> unit {
+    w.tracking = next.track;
+    if next.enableJets {
+        w.rcs.enabled = true;
     }
-    if !dockOrbit(read w) {
-        return true;
-    }
-    if next.id == game.mission.current.id {
-        return !dockOrbit(read game.w) || game.w.dock == portLocked;
-    }
-    var other: read StoredFlight = storedFlight(read game.mission.others, next.slot);
-    return !dockOrbit(read other.w) || other.w.dock == portLocked;
-}
-fn applySample(w: mut World, next: Tracking, lost: bool) -> unit {
-    w.tracking = next;
-    if lost {
+    if next.lost {
         w.dock = portIdle;
         announce(mut w, evPortLost);
     }
 }
-fn storeSample(craft: mut StoredFlight, next: Tracking, lost: bool) -> unit {
-    applySample(mut craft.w, next, lost);
+fn storeSample(craft: mut StoredFlight, next: TargetSample) -> unit {
+    applySample(mut craft.w, next);
 }
 fn refreshTargets(game: mut Game) -> unit {
     if game.w.tracking.id != 0u64 {
-        var sample: Tracking = targetSample(read game.w, read game.mission, read game.w);
-        var disarm: bool = lostApproach(read game, read game.w, sample);
-        applySample(mut game.w, sample, disarm);
+        var sample: TargetSample = targetSample(
+            read game.w,
+            read game.mission,
+            read game.w
+        );
+        applySample(mut game.w, sample);
     }
     var i: usize = 0usize;
     while i < flightCount(read game.mission.others) {
         var craft: read StoredFlight = storedFlight(read game.mission.others, i);
         if craft.w.tracking.id != 0u64 {
-            var next: Tracking = targetSample(
+            var next: TargetSample = targetSample(
                 read craft.w,
                 read game.mission,
                 read game.w
             );
-            var lost: bool = lostApproach(read game, read craft.w, next);
             drop craft;
-            storeSample(editFlight(mut game.mission.others, i), next, lost);
+            storeSample(editFlight(mut game.mission.others, i), next);
         }
         i = i + 1usize;
     }
@@ -99,6 +113,7 @@ fn selectTarget(game: mut Game, index: usize) -> unit {
                 id: craft.info.id,
                 slot: index,
                 relative: true,
+                peerFraction: 0f64,
                 delta: relativeState(motionOf(read game.w), motionOf(read craft.w))
             };
         }

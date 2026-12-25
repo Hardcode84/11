@@ -73,7 +73,26 @@ fn contribution(p: read Part, arm: Vec, power: f64, matrix: mut Axes) -> Vec {
 fn wheelLimits() -> Vec {
     return vec(18000f64, 3500f64, 18000f64);
 }
-fn turnAuthority(w: read World, b: read Body, coasting: bool, useJets: bool) -> TurnAuthority {
+record ControlFrame {
+    pose: Axes;
+    center: Vec;
+    jets: bool;
+}
+record TorqueSources {
+    matrix: Axes;
+    bias: Vec;
+    slew: f64;
+}
+fn turnDrive(sources: read TorqueSources, jets: JetMix) -> TurnAuthority {
+    return make TurnAuthority {
+        jets: jets,
+        matrix: sources.matrix,
+        inv: inverse(read sources.matrix),
+        bias: sources.bias,
+        slew: sources.slew
+    };
+}
+fn torqueSources(w: read World, cg: Vec, coasting: bool) -> TorqueSources {
     var travel: f64 = 0f64;
     var wheel: Vec = wheelLimits();
     var matrix: Axes = axes(
@@ -82,7 +101,7 @@ fn turnAuthority(w: read World, b: read Body, coasting: bool, useJets: bool) -> 
         vec(0f64, 0f64, wheel.z)
     );
     var bias: Vec = zero();
-    var remaining: MemberRange = b.members;
+    var remaining: MemberRange = atRead!(Body)(read w.bodies, 0usize).members;
     while remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
         var p: read Part = atRead!(Part)(read w.parts, i);
@@ -96,27 +115,42 @@ fn turnAuthority(w: read World, b: read Body, coasting: bool, useJets: bool) -> 
             bias,
             contribution(
                 read p,
-                engineArm(read p, b.center),
+                engineArm(read p, cg),
                 drivePower(read p, w.throttle) as f64,
                 mut matrix
             )
         );
     }
-    var jets: JetMix = idleMix();
-    if useJets {
-        jets = jetMix(read w, read b, mut matrix);
-    }
-    return make TurnAuthority {
-        jets: jets,
+    return make TorqueSources {
         matrix: matrix,
-        inv: inverse(read matrix),
         bias: bias,
         slew: travel
     };
 }
-fn allocateTorque(w: read World, b: read Body, drive: read TurnAuthority) -> Vec {
+fn turnAuthority(w: read World, b: read Body, coasting: bool, useJets: bool) -> TurnAuthority {
+    var sources: TorqueSources = torqueSources(read w, b.center, coasting);
+    var jets: JetMix = idleMix();
+    if useJets {
+        var frame: ControlFrame = make ControlFrame {
+            pose: identity(),
+            center: b.center,
+            jets: true
+        };
+        var layout: JetLayout = emptyLayout();
+        collectJets(read w, read frame, mut layout);
+        jets = translationMix(read layout, jetInput(read w.rcs));
+        collectTurns(read w, read frame, read jets, mut layout);
+        finishMix(read layout, mut jets, mut sources.matrix);
+    }
+    return turnDrive(read sources, jets);
+}
+fn allocateTorque(w: read World, inv: read Axes, drive: read TurnAuthority) -> Vec {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     if w.pilot && w.controlMode == aimDirection {
-        return turnDemand(read b, read drive, w.command);
+        return sub(
+            turnDemand(read b, read drive, w.command),
+            global(read drive.inv, drive.jets.bias)
+        );
     }
     var cmd: Vec = control(read w, read b);
     var matrix: Axes = drive.matrix;
@@ -130,11 +164,11 @@ fn allocateTorque(w: read World, b: read Body, drive: read TurnAuthority) -> Vec
     }
     var gain: f64 = tickRate as f64 / rateDamping;
     var demand: Vec = vec(
-        cmd.x * lesser64(matrix.x.x, gain / b.inv.x.x),
-        cmd.y * lesser64(matrix.y.y, gain / b.inv.y.y),
-        cmd.z * lesser64(matrix.z.z, gain / b.inv.z.z)
+        cmd.x * lesser64(matrix.x.x, gain / inv.x.x),
+        cmd.y * lesser64(matrix.y.y, gain / inv.y.y),
+        cmd.z * lesser64(matrix.z.z, gain / inv.z.z)
     );
-    return global(read drive.inv, sub(demand, bias));
+    return global(read drive.inv, sub(sub(demand, bias), drive.jets.bias));
 }
 fn torqueShare(col: Vec, solution: Vec) -> f64 {
     var r: f64 = mag(col);
@@ -144,19 +178,34 @@ fn torqueShare(col: Vec, solution: Vec) -> f64 {
     return inner(col, solution) / r;
 }
 fn actuate(w: mut World, dt: f64) -> unit {
-    var activeJets: bool = false;
+    var cg: Vec = atRead!(Body)(read w.bodies, 0usize).center;
+    var frame: ControlFrame = make ControlFrame {
+        pose: identity(),
+        center: cg,
+        jets: false
+    };
+    var peak: f64 = 1f64;
     var solution: Vec = zero();
     if !w.crashed && !driving(read w) {
         var b: read Body = atRead!(Body)(read w.bodies, 0usize);
         var drive: TurnAuthority = turnAuthority(read w, read b, false, rcsDemand(read w));
-        solution = allocateTorque(read w, read b, read drive);
+        solution = allocateTorque(read w, read b.inv, read drive);
         if drive.jets.scale > 0f64 {
-            solution = sub(solution, global(read drive.inv, drive.jets.bias));
-            activeJets = true;
-            solution = commandJets(mut w, read drive.jets, solution);
+            frame.jets = true;
+            peak = commandJets(mut w, read frame, read drive.jets, solution);
         }
     }
-    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    applyAllocation(mut w, read frame, solution, peak, dt);
+}
+fn applyAllocation(
+    w: mut World,
+    frame: read ControlFrame,
+    allocation: Vec,
+    peak: f64,
+    dt: f64
+) -> unit {
+    var solution: Vec = mul(local(read frame.pose, allocation), 1f64 / peak);
+    var cg: Vec = frame.center;
     w.wheelCommand = vec(
         greater64(-1f64, lesser64(1f64, solution.x)),
         greater64(-1f64, lesser64(1f64, solution.y)),
@@ -166,8 +215,13 @@ fn actuate(w: mut World, dt: f64) -> unit {
     while i < w.n as usize {
         var p: mut Part = atMut!(Part)(mut w.parts, i);
         i = i + 1usize;
-        if p.mesh == rcsMesh && (p.body != 0i32 || !activeJets) {
-            p.jets = closedJets();
+        if p.mesh == rcsMesh {
+            if p.body != 0i32 || !frame.jets {
+                p.jets = closedJets();
+            } else {
+                p.jets.axial = p.jets.axial / peak;
+                p.jets.tangent = p.jets.tangent / peak;
+            }
         }
         if p.body != 0i32 || w.crashed {
             p.servo.direct = 0u32;
@@ -179,7 +233,7 @@ fn actuate(w: mut World, dt: f64) -> unit {
         if p.servo.direct == 0u32 {
             p.servo.target = zero();
             if p.body == 0i32 && p.lit && drivePower(read p, w.throttle) > 0f32 {
-                var arm: Vec = engineArm(read p, b.center);
+                var arm: Vec = engineArm(read p, cg);
                 p.servo.target = limitMagnitude(
                     vec(
                         torqueShare(pitchColumn(read p, arm), solution),

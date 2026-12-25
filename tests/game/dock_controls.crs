@@ -1,0 +1,143 @@
+fn checkDockTranslation(jobs: read Executor, game: mut Game) -> unit {
+    var slot: usize = game.w.tracking.slot;
+    var mainKg: f64 = game.w.rcs.propellant;
+    var peerKg: f64 = storedFlight(read game.mission.others, slot).w.rcs.propellant;
+    var before: State = testPair(read game).barycenter;
+    var pose: Axes = atRead!(Body)(read game.w.bodies, 0usize).pose;
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.x = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    var a: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var peer: read StoredFlight = storedFlight(read game.mission.others, slot);
+    var b: read Body = atRead!(Body)(read peer.w.bodies, 0usize);
+    var arc: Conic = conic(mu(), instant(0u64), before);
+    var ballistic: State = universalSample(read arc, arc.speed / arc.radius);
+    var dv: Vec = local(
+        read pose,
+        sub(testPair(read game).barycenter.vel, ballistic.vel)
+    );
+    report("Docked lateral delta-v (m/s)", dv.x as f32, 6i32);
+    report("Docked spin (deg/s)", (mag(a.spin) * 360f64 / fullCircle) as f32, 6i32);
+    expect(
+        dv.x > 0.35f64 && norm(dv.y, dv.z) < 0.001f64 && mag(a.spin) < 0.0003f64,
+        "Translate the pair without turning"
+    );
+    expect(
+        mag(sub(global(read a.pose, a.spin), global(read b.pose, b.spin))) < 1e-10f64,
+        "Keep both angular velocities equal"
+    );
+    expect(
+        mainKg - game.w.rcs.propellant > 0.9f64 && peerKg - peer.w.rcs.propellant > 0.9f64,
+        "Draw monopropellant from both vehicles"
+    );
+}
+fn checkDockTurn(jobs: read Executor, game: mut Game) -> unit {
+    var slot: usize = game.w.tracking.slot;
+    dispatch(read jobs, mut game, press(actRcs));
+    expect(
+        !game.w.rcs.enabled && !storedFlight(read game.mission.others, slot).w.rcs.enabled,
+        "Disarm both jet sets from one pod"
+    );
+    var before: State = testPair(read game).barycenter;
+    var pilot: PilotInput = idlePilot();
+    pilot.stick.x = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    var arc: Conic = conic(mu(), instant(0u64), before);
+    var ballistic: State = universalSample(read arc, arc.speed / arc.radius);
+    var after: State = testPair(read game).barycenter;
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    report("Docked wheel pitch", b.spin.x as f32, 6i32);
+    report("Docked wheel drift", mag(sub(after.vel, ballistic.vel)) as f32, 8i32);
+    expect(
+        game.w.wheelCommand.x > 0.9f64 && mag(
+            storedFlight(read game.mission.others, slot).w.wheelCommand
+        ) > 0.9f64 && b.spin.x > 0.01f64,
+        "Turn with both wheels"
+    );
+    expect(
+        mag(sub(after.vel, ballistic.vel)) < 0.0001f64 && mag(
+            sub(navVelocity(read game.w), after.vel)
+        ) < 1e-9f64,
+        "Use the shared orbital velocity during rotation"
+    );
+    dispatch(read jobs, mut game, press(actNextFlight));
+    var arcStart: State = predictedPath(read game.w).arc.initial;
+    expect(
+        mag(sub(arcStart.pos, after.pos)) < 1e-8f64 && mag(sub(arcStart.vel, after.vel)) < 1e-9f64,
+        "Keep the same orbit when the reference changes during rotation"
+    );
+    dispatch(read jobs, mut game, press(actRcs));
+    dispatch(read jobs, mut game, press(actSas));
+    var goal: Vec = game.w.target;
+    requireSuccess(simulate(read jobs, mut game, 1200i32));
+    var end: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    report("Docked SAS error", mag(sub(goal, end.pose.y)) as f32, 8i32);
+    report("Docked final spin", mag(end.spin) as f32, 8i32);
+    expect(
+        mag(sub(goal, end.pose.y)) < 0.01f64 && mag(end.spin) < 0.003f64,
+        "Hold the new reference with one SAS"
+    );
+    dispatch(read jobs, mut game, press(actNextFlight));
+}
+fn checkDockSupply(jobs: read Executor, game: mut Game) -> unit {
+    var slot: usize = game.w.tracking.slot;
+    var left: f64 = game.w.rcs.propellant;
+    pumpTanks(mut game.w, read game.catalog, storesMono, false, left);
+    refreshTargets(mut game);
+    var stock: f64 = storedFlight(read game.mission.others, slot).w.rcs.propellant;
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.z = 1f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    var before: State = testPair(read game).barycenter;
+    var pose: Axes = atRead!(Body)(read game.w.bodies, 0usize).pose;
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 60i32));
+    expect(
+        countParticles(read cloud, gasJet, false) > 0usize,
+        "Show exhaust from the partner with the only usable jets"
+    );
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    var arc: Conic = conic(mu(), instant(0u64), before);
+    var ballistic: State = universalSample(read arc, arc.speed / arc.radius);
+    var dv: Vec = local(
+        read pose,
+        sub(testPair(read game).barycenter.vel, ballistic.vel)
+    );
+    var spin: f64 = mag(atRead!(Body)(read game.w.bodies, 0usize).spin);
+    report("Docked peer-only delta-v", dv.z as f32, 6i32);
+    report("Docked peer-only spin", spin as f32, 6i32);
+    expect(
+        dv.z > 0.15f64 && spin < 0.001f64 && game.w.rcs.propellant == 0f64 && storedFlight(
+            read game.mission.others,
+            slot
+        ).w.rcs.propellant < stock - 0.9f64,
+        "Use the peer jets when the reference tank is empty"
+    );
+}
+fn checkDockEngine(jobs: read Executor, game: mut Game) -> unit {
+    dispatch(read jobs, mut game, press(actRcs));
+    dispatch(read jobs, mut game, press(actFull));
+    var slot: usize = game.w.tracking.slot;
+    var stock: f32 = fuelLeft(read storedFlight(read game.mission.others, slot).w);
+    var pilot: PilotInput = idlePilot();
+    pilot.stick.z = 0.4f64;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 6i32));
+    var engine: read Part = atRead!(Part)(read game.w.parts, game.w.engine as usize);
+    var spin: Vec = atRead!(Body)(read game.w.bodies, 0usize).spin;
+    report("Docked powered yaw", spin.z as f32, 6i32);
+    expect(
+        engine.power > 0f32 && mag(engine.servo.actual) > 0.01f64 && spin.z > 0.001f64 && stock == fuelLeft(
+            read storedFlight(read game.mission.others, slot).w
+        ),
+        "Steer under power without firing the opposite engine"
+    );
+    drop engine;
+    dispatch(read jobs, mut game, press(actCut));
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 600i32));
+}
