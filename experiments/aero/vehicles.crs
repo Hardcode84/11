@@ -1,0 +1,302 @@
+fn flowMount(
+    game: mut Game,
+    name: ScriptName,
+    parent: i32,
+    count: i32,
+    slot: i32,
+    level: i32
+) -> unit {
+    var k: i32 = findPart(read game.catalog, read name);
+    expect(k >= 0i32, "Load the surface test part");
+    var plan: Design = copyDesign(read game.plan);
+    appendRow(mut plan, partKey(read game.catalog, k));
+    var row: usize = plan.n as usize - 1usize;
+    setMount(
+        mut plan,
+        row,
+        make Mount {
+            parent: parent,
+            count: count,
+            slot: slot,
+            level: level
+        }
+    );
+    let value(okPlan) = tryGroup(mut game, read plan, plan.n - 1i32) else error(issue) {
+        airPrint(issue);
+        trap;
+    }
+}
+fn flowFins(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.fin"), 2i32, 4i32, 0i32, 0i32);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowStore(w.n as usize, flowRows);
+    var law: FlowModel = flowModel();
+    flowState(mut w, vec(0f64, 100f64, 5f64), zero());
+    flowRun(read jobs, read w, mut store, law, true);
+    flowApply(mut w, read store);
+    var b: Body = tableValue!(Body)(read w.bodies, 0usize);
+    report("Stabilizing torque Nm", b.torque.x as f32, 2i32);
+    expect(
+        b.torque.x > 0f64 && b.force.z < 0f64 && flowValue(read store, 4usize).force.z < 0f64,
+        "Turn the nose toward the velocity with aft fins"
+    );
+    flowState(mut w, vec(0f64, 100f64, 0f64), zero());
+    var i: usize = 0usize;
+    var first: f64 = 0f64;
+    while i < 2usize {
+        var angle: f64 = (1f64 - 2f64 * i as f64) * 0.12f64;
+        putValue!(f64)(mut store.angles, 4usize, angle);
+        putValue!(f64)(mut store.angles, 6usize, -angle);
+        flowRun(read jobs, read w, mut store, law, true);
+        flowApply(mut w, read store);
+        var torque: f64 = atRead!(Body)(read w.bodies, 0usize).torque.x;
+        report("Deflection torque Nm", torque as f32, 2i32);
+        expect(torque * angle < 0f64, "Reverse the pitch response with the fin command");
+        if i == 0usize {
+            first = torque;
+        } else {
+            expect(absolute(torque + first) < 1e-6f64, "Balance opposite commands");
+        }
+        i = i + 1usize;
+    }
+    flowVerify(read jobs, read w, read store, law);
+    var n: Vec = vec(0f64, 0f64, 1f64);
+    var low: Vec = panelForce(
+        n,
+        vec(0f64, sqrt64(0.91f64), 0.3f64),
+        0.3f64,
+        law.skin
+    );
+    var high: Vec = panelForce(n, vec(0f64, 0.6f64, 0.8f64), 0.8f64, law.skin);
+    expect(
+        low.z < 0f64 && low.y > 0f64 && high.y < low.y && high.z < low.z,
+        "Check lift and pressure above and below stall"
+    );
+}
+fn flowDeploy(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.parachute"), 1i32, 1i32, 6i32, 2i32);
+    flowMount(mut game, scriptName("stock.leg"), 2i32, 1i32, 0i32, 0i32);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowStore(w.n as usize, flowRows);
+    var law: FlowModel = flowModel();
+    flowState(mut w, vec(0f64, -14f64, 0f64), zero());
+    flowRun(read jobs, read w, mut store, law, true);
+    flowApply(mut w, read store);
+    var packed: Body = tableValue!(Body)(read w.bodies, 0usize);
+    var small: f64 = flowValue(read store, 5usize).area;
+    openChute(atMut!(Part)(mut w.parts, 4usize), mut w.history, 0f64, 4usize);
+    flowRun(read jobs, read w, mut store, law, true);
+    flowApply(mut w, read store);
+    var b: Body = tableValue!(Body)(read w.bodies, 0usize);
+    var pull: Vec = vec(
+        0f64,
+        0.5f64 * forceField(read w, 0i32).rho * 196f64 * 600f64,
+        0f64
+    );
+    var arm: Vec = sub(atRead!(Part)(read w.parts, 4usize).pos, b.center);
+    expect(
+        mag(sub(sub(b.force, packed.force), pull)) < 1e-7f64 && mag(
+            sub(sub(b.torque, packed.torque), wedge(arm, pull))
+        ) < 1e-7f64 && mag(wedge(arm, pull)) > 0f64,
+        "Apply a single canopy load at the offset part"
+    );
+    expect(
+        !forceLoads(mut w, 0i32) && atRead!(Part)(read w.parts, 4usize).load > 0f32,
+        "Transfer the chute force into the structure"
+    );
+    atMut!(Part)(mut w.parts, 5usize).gear = gearDown;
+    moveLeg(atMut!(Part)(mut w.parts, 5usize), legTravelTicks / 2u32);
+    flowRun(read jobs, read w, mut store, law, true);
+    var middle: f64 = flowValue(read store, 5usize).area;
+    moveLeg(atMut!(Part)(mut w.parts, 5usize), legTravelTicks);
+    flowRun(read jobs, read w, mut store, law, true);
+    expect(
+        small < middle && middle < flowValue(read store, 5usize).area,
+        "Update the strut exposure during travel"
+    );
+    collapseChutes(mut w, 0i32);
+    flowRun(read jobs, read w, mut store, law, true);
+    expect(
+        mag(flowValue(read store, 4usize).force) < 0.01f64 * pull.y,
+        "Remove the canopy load after collapse"
+    );
+}
+fn flowMixed(jobs: read Executor) -> Game {
+    var game: Game = airCraft(read jobs, 3i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.tank"), 2i32, 1i32, 0i32, 2i32);
+    flowMount(mut game, scriptName("stock.flush-cone"), 5i32, 0i32, 0i32, topLevel);
+    flowMount(mut game, scriptName("stock.radial-port"), 1i32, 1i32, 6i32, 2i32);
+    flowMount(mut game, scriptName("stock.fin"), 3i32, 4i32, 3i32, 0i32);
+    flowState(
+        mut game.w,
+        vec(12f64, 163f64, -8f64),
+        vec(-0.2f64, 0.1f64, 0.35f64)
+    );
+    var p: mut Part = atMut!(Part)(mut game.w.parts, 7usize);
+    p.flex.turn = vec(0.1f64, 0.2f64, 0.03f64);
+    p.flex.shift = vec(0.01f64, 0f64, 0.03f64);
+    p.vibration.shift = vec(0.2f64, 0f64, 1f64);
+    p.vibration.turn = vec(0.3f64, 0f64, 0.1f64);
+    return move game;
+}
+fn flowGeometry(w: read World) -> unit {
+    var field: ForceField = forceField(read w, 0i32);
+    var p: Part = tableValue!(Part)(read w.parts, 7usize);
+    var port: FlowSurface = flowSurface(read p, read field, 0f64);
+    var n: Vec = partUp(read p);
+    var pos: Vec = add(port.shape.tip, n);
+    expect(
+        mag(sub(port.shape.axis, n)) < 1e-9f64 && absolute(
+            flowHit(read port, pos, mul(n, -1f64)) - 1f64
+        ) < 1e-9f64,
+        "Intersect the cap of a rotated radial port"
+    );
+    var arm: Vec = sub(pos, field.center);
+    var expected: Vec = add(
+        add(field.vel, wedge(field.spin, arm)),
+        flexSpeed(read p, sub(pos, partCenter(read p)))
+    );
+    expect(
+        mag(sub(flowSpeed(read port, pos, 1f64), expected)) < 1e-10f64,
+        "Include rigid and elastic point velocities"
+    );
+    var cone: FlowSurface = flowSurface(
+        atRead!(Part)(read w.parts, 6usize),
+        read field,
+        0f64
+    );
+    var mid: Vec = add(cone.shape.base, mul(cone.extent, 0.5f64));
+    var u: Vec = normal(cone.shape.u);
+    expect(
+        absolute(
+            flowHit(read cone, add(mid, mul(u, 2f64)), mul(u, -1f64)) - 1.5f64
+        ) < 1e-9f64,
+        "Intersect the offset cone at half height"
+    );
+    var flap: FlowSurface = flowSurface(
+        atRead!(Part)(read w.parts, 8usize),
+        read field,
+        0.2f64
+    );
+    var interior: Vec = add(
+        flap.shape.base,
+        mul(add(flap.shape.u, flap.shape.v), 0.25f64)
+    );
+    var axis: Vec = flap.shape.axis;
+    expect(
+        absolute(flowHit(read flap, sub(interior, axis), axis) - 1f64) < 1e-9f64 && flowHit(
+            read flap,
+            sub(add(interior, flap.shape.u), axis),
+            axis
+        ) == flowMiss,
+        "Clip a ray to a deflected triangular fin"
+    );
+}
+fn flowWake(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 3i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.tank"), 1i32, 1i32, 0i32, 2i32);
+    flowMount(mut game, scriptName("stock.tank"), 2i32, 1i32, 0i32, 2i32);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowStore(w.n as usize, flowRows);
+    var law: FlowModel = flowModel();
+    var i: usize = 0usize;
+    while i < 2usize {
+        var sign: f64 = 1f64 - 2f64 * i as f64;
+        flowState(mut w, vec(0f64, 100f64 * sign, 0f64), zero());
+        flowRun(read jobs, read w, mut store, law, true);
+        var front: AirLoad = flowValue(read store, 5usize + i);
+        var back: AirLoad = flowValue(read store, 6usize - i);
+        var gapRatio: f64 = 3f64 / 8f64;
+        expect(
+            absolute(front.area - fullCircle * 0.5f64) < 1e-8f64 && absolute(
+                back.area / front.area - sq(gapRatio) * (3f64 - 2f64 * gapRatio)
+            ) < 1e-8f64,
+            "Reverse the wake across a three metre gap"
+        );
+        i = i + 1usize;
+    }
+    flowState(mut w, vec(0f64, 100f64, 0f64), zero());
+    law.recoveryLengths = 1f64;
+    flowRun(read jobs, read w, mut store, law, true);
+    expect(
+        absolute(flowValue(read store, 6usize).area - fullCircle * 0.5f64) < 1e-8f64,
+        "Recover the full area beyond the wake"
+    );
+}
+fn flowCone(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.tank"), 2i32, 1i32, 0i32, 2i32);
+    flowMount(mut game, scriptName("stock.cone"), 4i32, 0i32, 0i32, topLevel);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowStore(w.n as usize, flowRows);
+    var law: FlowModel = flowModel();
+    law.skin = 0f64;
+    flowState(mut w, vec(0f64, 100f64, 0f64), zero());
+    flowRun(read jobs, read w, mut store, law, true);
+    var disk: AirLoad = flowValue(read store, 0usize);
+    var cone: AirLoad = flowValue(read store, 5usize);
+    expect(
+        absolute(cone.area - disk.area) < 1e-8f64 && absolute(
+            cone.force.y / disk.force.y - 0.2f64
+        ) < 1e-8f64 && flowValue(read store, 4usize).area == 0f64,
+        "Match the axial load on a cone with a two to one height to radius ratio"
+    );
+}
+fn flowEntry(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 1i32, 0i32, false);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowStore(w.n as usize, flowRows);
+    var law: FlowModel = flowModel();
+    expect(
+        flowMach(law.sound, law.sound) == 1.35f64 && flowMach(0f64, law.sound) == 1f64 && flowMach(
+            3f64 * law.sound,
+            law.sound
+        ) < 1.1f64,
+        "Bound the transonic pressure rise"
+    );
+    flowState(mut w, vec(0f64, -450f64, 0f64), zero());
+    atMut!(Body)(mut w.bodies, 0usize).pos.y = atmosphereRadius() + 2f64;
+    var i: usize = 0usize;
+    var prev: f64 = 0f64;
+    while i < 60usize {
+        flowRun(read jobs, read w, mut store, law, true);
+        flowApply(mut w, read store);
+        var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+        expect(
+            (i == 0usize && b.force.y == 0f64) || (i > 0usize && b.force.y > prev),
+            "Increase drag as the vehicle enters denser air"
+        );
+        prev = b.force.y;
+        advance(mut b, 1f64 / 60f64);
+        i = i + 1usize;
+    }
+    expect(
+        atRead!(Body)(read w.bodies, 0usize).vel.y > -450f64,
+        "Slow the descending vehicle during entry"
+    );
+}
+fn flowStage(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 1i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.separator"), 2i32, 0i32, 0i32, 0i32);
+    flowMount(mut game, scriptName("stock.tank"), 3i32, 0i32, 0i32, 0i32);
+    flowMount(mut game, scriptName("stock.vector"), 4i32, 0i32, 0i32, 0i32);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowStore(w.n as usize, flowRows);
+    var law: FlowModel = flowModel();
+    stageVehicle(mut w);
+    flowState(mut w, vec(0f64, 100f64, 0f64), zero());
+    flowRun(read jobs, read w, mut store, law, true);
+    expect(
+        w.nb == 1i32 && flowValue(read store, 3usize).area == 0f64,
+        "Keep the separator shielded after ignition"
+    );
+    stageVehicle(mut w);
+    flowRun(read jobs, read w, mut store, law, true);
+    expect(
+        w.nb == 2i32 && absolute(flowValue(read store, 3usize).area - 0.5f64 * fullCircle) < 1e-8f64,
+        "Expose the released stage at its own speed"
+    );
+    flowVerify(read jobs, read w, read store, law);
+}

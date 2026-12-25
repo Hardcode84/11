@@ -1,0 +1,192 @@
+record FlowModel {
+    wind: Vec;
+    sound: f64;
+    skin: f64;
+    recoveryLengths: f64;
+}
+fn flowModel() -> FlowModel {
+    return make FlowModel {
+        wind: zero(),
+        sound: 340f64,
+        skin: 0.004f64,
+        recoveryLengths: 4f64
+    };
+}
+record FlowSurface {
+    shape: RoundShape;
+    extent: Vec;
+    height: f64;
+    radius: f64;
+    fin: bool;
+    anchor: Vec;
+    velocity: Vec;
+    spin: Vec;
+    travel: Vec;
+    density: f64;
+    open: bool;
+    top: bool;
+    bottom: bool;
+}
+fn flowSurface(p: read Part, field: read ForceField, deflect: f64) -> FlowSurface {
+    var basis: Axes = identity();
+    var frame: Axes = orient(read basis, deltaRotation(p.flex.turn, 1f64));
+    var pivot: Vec = partCenter(read p);
+    var s: RoundShape = mountedShape(read p, flexCenter(read p), read frame, p.width);
+    var isFin: bool = (p.features & stabilizer) != 0i32;
+    var travel: Vec = zero();
+    var radius: f64 = p.width;
+    if isFin {
+        var spanDir: Vec = global(read frame, p.radialDir);
+        var chord: Vec = rotate(deltaRotation(spanDir, deflect), frame.y);
+        s.axis = wedge(spanDir, chord);
+        s.u = mul(spanDir, p.width * 1.25f64 / 0.38f64);
+        s.v = mul(chord, 2f64 * p.half);
+        s.base = sub(
+            sub(pivot, mul(spanDir, p.width * 0.43f64 / 0.38f64)),
+            mul(chord, p.half)
+        );
+        s.tip = add(s.base, s.v);
+        radius = 0.5f64 * mag(s.u);
+    } else if p.travel > 0u32 {
+        s.base = shoePosition(read p);
+        travel = legSpeed(read p);
+    }
+    var extent: Vec = sub(s.tip, s.base);
+    return make FlowSurface {
+        shape: s,
+        extent: extent,
+        height: inner(extent, s.axis),
+        radius: radius,
+        fin: isFin,
+        anchor: pivot,
+        velocity: add(
+            add(field.vel, wedge(field.spin, sub(pivot, field.center))),
+            p.vibration.shift
+        ),
+        spin: add(field.spin, p.vibration.turn),
+        travel: travel,
+        density: field.rho,
+        top: !s.nose,
+        bottom: true,
+        open: p.chute == chuteOpen
+    };
+}
+const flowMiss: f64 = 1e90f64;
+fn panelHit(s: read RoundShape, pos: Vec, ray: Vec) -> f64 {
+    var dot: f64 = inner(ray, s.axis);
+    if absolute(dot) < 1e-14f64 {
+        return flowMiss;
+    }
+    var t: f64 = -inner(pos, s.axis) / dot;
+    if t < 0f64 {
+        return flowMiss;
+    }
+    var q: Vec = add(pos, mul(ray, t));
+    var u: f64 = inner(q, s.u) / inner(s.u, s.u);
+    var v: f64 = inner(q, s.v) / inner(s.v, s.v);
+    if u < 0f64 || v < 0f64 || u + v > 1f64 {
+        return flowMiss;
+    }
+    return t;
+}
+fn flowRoot(a: f64, b: f64, c: f64, limit: f64) -> f64 {
+    if c <= 0f64 {
+        return 0f64;
+    }
+    var disc: f64 = b * b - a * c;
+    if disc < 0f64 || (b >= 0f64 && a >= 0f64) {
+        return flowMiss;
+    }
+    var t: f64 = 0f64;
+    if b < 0f64 {
+        t = c / (sqrt64(disc) - b);
+    } else {
+        t = (-b - sqrt64(disc)) / a;
+    }
+    if t > limit {
+        return flowMiss;
+    }
+    return t;
+}
+fn flowHit(p: read FlowSurface, sitePoint: Vec, ray: Vec) -> f64 {
+    var pos: Vec = sub(sitePoint, p.shape.base);
+    if p.fin {
+        return panelHit(read p.shape, pos, ray);
+    }
+    var h: f64 = inner(pos, p.shape.axis) / p.height;
+    var dh: f64 = inner(ray, p.shape.axis) / p.height;
+    var enter: f64 = 0f64;
+    var leave: f64 = flowMiss;
+    if dh > 0f64 {
+        enter = greater64(0f64, -h / dh);
+        leave = (1f64 - h) / dh;
+    } else if dh < 0f64 {
+        enter = greater64(0f64, (1f64 - h) / dh);
+        leave = -h / dh;
+    } else if h < 0f64 || h > 1f64 {
+        return flowMiss;
+    }
+    if leave < enter {
+        return flowMiss;
+    }
+    var d: Vec = sub(ray, mul(p.extent, dh));
+    var x: Vec = add(sub(pos, mul(p.extent, h)), mul(d, enter));
+    var r: f64 = p.radius;
+    var dr: f64 = 0f64;
+    if !p.shape.nose && inner(d, d) < 1e-26f64 && inner(x, x) >= sq(r) * (1f64 - 1e-12f64) {
+        return flowMiss;
+    }
+    if p.shape.nose {
+        r = r * (1f64 - h - dh * enter);
+        dr = -p.radius * dh;
+    }
+    return enter + flowRoot(
+        inner(d, d) - dr * dr,
+        inner(x, d) - r * dr,
+        inner(x, x) - r * r,
+        leave - enter
+    );
+}
+fn flowSpeed(p: read FlowSurface, sitePoint: Vec, h: f64) -> Vec {
+    return add(
+        add(p.velocity, wedge(p.spin, sub(sitePoint, p.anchor))),
+        mul(p.travel, 1f64 - h)
+    );
+}
+fn flowMach(airspeed: f64, sound: f64) -> f64 {
+    var m: f64 = airspeed / sound;
+    return 1f64 + 0.35f64 * sq(m) / (sq(m) + 4f64 * sq(sq(m) - 1f64));
+}
+fn panelForce(n: Vec, ray: Vec, sine: f64, skin: f64) -> Vec {
+    var transverse: Vec = sub(n, mul(ray, sine));
+    var slope: f64 = 4f64 / (1f64 + sq(sq(sine / 0.32f64)));
+    var lift: Vec = mul(transverse, -slope * sine);
+    var pressure: Vec = mul(n, -2f64 * sine * absolute(sine));
+    return sub(
+        add(pressure, lift),
+        mul(ray, 2f64 * skin + 0.06f64 * inner(lift, lift))
+    );
+}
+fn flowPush(load: mut AirLoad, anchor: Vec, sitePoint: Vec, force: Vec) -> unit {
+    load.force = add(load.force, force);
+    load.moment = add(load.moment, wedge(sub(sitePoint, anchor), force));
+}
+fn flowChute(load: mut AirLoad, p: read FlowSurface) -> unit {
+    var airspeed: f64 = mag(p.velocity);
+    var drag: f64 = 1200f64 / (1f64 + sq(airspeed / 14f64));
+    load.force = sub(load.force, mul(p.velocity, 0.5f64 * p.density * airspeed * drag));
+}
+
+fn flowContact(a: mut FlowSurface, b: mut FlowSurface) -> unit {
+    if a.fin || b.fin || mag(sub(a.shape.axis, b.shape.axis)) > 1e-12f64 {
+        return;
+    }
+    if !a.shape.nose && mag(sub(a.shape.tip, b.shape.base)) < 1e-10f64 {
+        a.top = a.top && a.radius > b.radius;
+        b.bottom = b.bottom && b.radius > a.radius;
+    }
+    if !b.shape.nose && mag(sub(b.shape.tip, a.shape.base)) < 1e-10f64 {
+        b.top = b.top && b.radius > a.radius;
+        a.bottom = a.bottom && a.radius > b.radius;
+    }
+}

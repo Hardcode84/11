@@ -1,0 +1,149 @@
+fn flowError(
+    w: read World,
+    ref: read FlowStore,
+    test: read FlowStore,
+    errMax: mut AirError
+) -> unit {
+    var pivot: Vec = atRead!(Body)(read w.bodies, 0usize).center;
+    var total: Vec = zero();
+    var delta: Vec = zero();
+    var torque: Vec = zero();
+    var sum: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var a: AirLoad = flowValue(read ref, i);
+        var b: AirLoad = flowValue(read test, i);
+        var d: Vec = sub(b.force, a.force);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        sum = sum + mag(d);
+        total = add(total, a.force);
+        delta = add(delta, d);
+        torque = add(
+            torque,
+            add(
+                sub(b.moment, a.moment),
+                wedge(sub(partCenter(read p), pivot), d)
+            )
+        );
+        i = i + 1usize;
+    }
+    var scale: f64 = mag(total);
+    expect(scale > 0f64 && finite(sum) && finite(mag(torque)), "Compare finite loads");
+    errMax.parts = greater64(errMax.parts, sum / scale);
+    errMax.total = greater64(errMax.total, mag(delta) / scale);
+    errMax.arm = greater64(errMax.arm, mag(torque) / scale);
+}
+fn flowErrors() -> AirError {
+    return make AirError {
+        parts: 0f64,
+        total: 0f64,
+        area: 0f64,
+        arm: 0f64
+    };
+}
+fn flowReport(worst: AirError) -> unit {
+    report("Max force %", (worst.total * 100f64) as f32, 4i32);
+    report("Max part force L1 %", (worst.parts * 100f64) as f32, 4i32);
+    report("Max moment arm mm", (worst.arm * 1000f64) as f32, 3i32);
+}
+fn flowDirection(view: AirView) -> Vec {
+    var p: Rotation = view.pitch;
+    var a: Rotation = view.roll;
+    return vec(p.s * a.c, p.c, p.s * a.s);
+}
+fn flowConvergence(jobs: read Executor, w: mut World) -> unit {
+    var n: usize = w.n as usize;
+    var fine: FlowStore = flowStore(n, 128usize);
+    var low: FlowStore = flowStore(n, 8usize);
+    var regular: FlowStore = flowStore(n, flowRows);
+    var high: FlowStore = flowStore(n, 32usize);
+    var dense: FlowStore = flowStore(n, 64usize);
+    var a: AirError = flowErrors();
+    var b: AirError = flowErrors();
+    var c: AirError = flowErrors();
+    var d: AirError = flowErrors();
+    var law: FlowModel = flowModel();
+    law.wind = vec(-5f64, 3f64, 2f64);
+    var vel: Vec = atRead!(Body)(read w.bodies, 0usize).vel;
+    var i: usize = 0usize;
+    while i <= 12usize {
+        var view: AirView = airView(15f64 * i as f64, 27f64 * (i % 7usize) as f64);
+        atMut!(Body)(mut w.bodies, 0usize).vel = mul(flowDirection(view), 225f64);
+        flowRun(read jobs, read w, mut fine, law, true);
+        flowRun(read jobs, read w, mut low, law, true);
+        flowRun(read jobs, read w, mut regular, law, true);
+        flowRun(read jobs, read w, mut high, law, true);
+        flowRun(read jobs, read w, mut dense, law, true);
+        flowError(read w, read fine, read low, mut a);
+        flowError(read w, read fine, read regular, mut b);
+        flowError(read w, read fine, read high, mut c);
+        flowError(read w, read fine, read dense, mut d);
+        i = i + 1usize;
+    }
+    flowVerify(read jobs, read w, read regular, law);
+    atMut!(Body)(mut w.bodies, 0usize).vel = vel;
+    flowTime(read jobs, read w, 8usize);
+    flowReport(a);
+    flowTime(read jobs, read w, flowRows);
+    flowReport(b);
+    flowTime(read jobs, read w, 32usize);
+    flowReport(c);
+    flowTime(read jobs, read w, 64usize);
+    flowReport(d);
+    expect(
+        b.parts < 0.01f64 && d.parts < b.parts && d.arm < b.arm,
+        "Resolve the part forces and check convergence of torque"
+    );
+}
+fn flowBaseline(jobs: read Executor, w: mut World) -> unit {
+    var ref: AirScratch = airScratch(w.n as usize);
+    var test: AirScratch = airScratch(w.n as usize);
+    var store: FlowStore = flowStore(w.n as usize, flowRows);
+    var worst: AirError = flowErrors();
+    var law: FlowModel = flowModel();
+    law.skin = 0f64;
+    law.recoveryLengths = 1e12f64;
+    var i: usize = 0usize;
+    while i <= 90usize {
+        var view: AirView = airView(i as f64, 27f64 * (i % 7usize) as f64);
+        var a: Rotation = view.roll;
+        var basis: Axes = axes(
+            vec(a.c, 0f64, a.s),
+            vec(0f64, 1f64, 0f64),
+            vec(-a.s, 0f64, a.c)
+        );
+        flowState(mut w, mul(flowDirection(view), 100f64), zero());
+        var q: f64 = 5000f64 * forceField(read w, 0i32).rho * flowMach(100f64, law.sound);
+        flowRun(read jobs, read w, mut store, law, true);
+        var j: usize = 0usize;
+        while j < w.n as usize {
+            var load: AirLoad = flowValue(read store, j);
+            var arm: Vec = sub(
+                atRead!(Part)(read w.parts, j).pos,
+                atRead!(Body)(read w.bodies, 0usize).center
+            );
+            load.moment = mul(
+                local(read basis, add(load.moment, wedge(arm, load.force))),
+                1f64 / q
+            );
+            load.force = mul(local(read basis, load.force), 1f64 / q);
+            putValue!(AirLoad)(mut test.loads, j, load);
+            j = j + 1usize;
+        }
+        airRun(
+            read jobs,
+            read w,
+            mut ref,
+            view,
+            airMode(1024usize, airFitted, true, false)
+        );
+        airMeasure(mut worst, read ref, read test);
+        i = i + 1usize;
+    }
+    airPrint(caption("Pressure against spans"));
+    flowReport(worst);
+    expect(
+        worst.parts < 0.01f64 && finite(worst.arm),
+        "Compare pressure with the independent span solution"
+    );
+}

@@ -1,0 +1,171 @@
+const flowRows: usize = 16usize;
+fn flowState(w: mut World, vel: Vec, spin: Vec) -> unit {
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    b.pose = identity();
+    b.vel = vel;
+    b.spin = spin;
+    b.pos = vec(0f64, worldRadius() + 1000f64, 0f64);
+    b.track.mode = localMotion;
+}
+fn flowApply(w: mut World, store: read FlowStore) -> unit {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        var load: AirLoad = tableValue!(AirLoad)(read store.loads, i);
+        p.force = load.force;
+        p.torque = add(load.moment, wedge(p.flex.shift, p.force));
+        i = i + 1usize;
+    }
+    var id: i32 = 0i32;
+    while id < w.nb {
+        totalForces(mut w, id);
+        id = id + 1i32;
+    }
+}
+fn flowValue(store: read FlowStore, i: usize) -> AirLoad {
+    return tableValue!(AirLoad)(read store.loads, i);
+}
+fn flowVerify(jobs: read Executor, w: read World, store: read FlowStore, law: FlowModel) -> unit {
+    var other: FlowStore = flowStore(w.n as usize, flowRows);
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        putValue!(f64)(mut other.angles, i, tableValue!(f64)(read store.angles, i));
+        i = i + 1usize;
+    }
+    flowRun(read jobs, read w, mut other, law, false);
+    i = 0usize;
+    while i < w.n as usize {
+        var a: AirLoad = flowValue(read store, i);
+        var b: AirLoad = flowValue(read other, i);
+        expect(
+            a.area == b.area && mag(sub(a.force, b.force)) + mag(sub(a.moment, b.moment)) == 0f64,
+            "Keep surface loads identical across task counts"
+        );
+        i = i + 1usize;
+    }
+}
+fn flowAxial(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 1i32, 0i32, false);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowStore(w.n as usize, flowRows);
+    var law: FlowModel = flowModel();
+    law.skin = 0f64;
+    var up: Vec = vec(0f64, 100f64, 0f64);
+    flowState(mut w, up, zero());
+    flowRun(read jobs, read w, mut store, law, true);
+    flowApply(mut w, read store);
+    var rho: f64 = forceField(read w, 0i32).rho;
+    var expected: f64 = 0.5f64 * fullCircle * rho * 10000f64 * flowMach(100f64, law.sound);
+    var body: Body = tableValue!(Body)(read w.bodies, 0usize);
+    report("Axial drag N", -body.force.y as f32, 2i32);
+    expect(
+        expected > 0f64 && mag(add(body.force, vec(0f64, expected, 0f64))) < 1e-7f64 && mag(
+            body.torque
+        ) < 1e-7f64,
+        "Match the pressure and torque on a circular face"
+    );
+    expect(flowValue(read store, 1usize).area == 0f64, "Shield the interior tank");
+    expect(
+        !forceLoads(mut w, 0i32) && atRead!(Part)(read w.parts, 1usize).load > 0f32,
+        "Transmit pressure through the tank mount"
+    );
+    advance(atMut!(Body)(mut w.bodies, 0usize), 1f64 / 60f64);
+    var after: Body = tableValue!(Body)(read w.bodies, 0usize);
+    expect(
+        absolute(after.vel.y - 100f64 + expected / (60f64 * body.mass)) < 1e-10f64 && absolute(
+            after.pos.y - body.pos.y - after.vel.y / 60f64
+        ) < 1e-8f64,
+        "Advance the body with the measured drag"
+    );
+    flowState(mut w, up, zero());
+    law.wind = up;
+    flowRun(read jobs, read w, mut store, law, true);
+    flowApply(mut w, read store);
+    expect(
+        mag(atRead!(Body)(read w.bodies, 0usize).force) == 0f64,
+        "Remove drag in co-moving air"
+    );
+    law.wind = zero();
+    atMut!(Body)(mut w.bodies, 0usize).pos.y = atmosphereRadius() + 1f64;
+    flowRun(read jobs, read w, mut store, law, true);
+    expect(
+        flowValue(read store, 0usize).area == 0f64 && mag(
+            flowValue(read store, 0usize).force
+        ) == 0f64,
+        "Clear previous loads in vacuum"
+    );
+    flowState(mut w, mul(up, 5f64), zero());
+    flowRun(read jobs, read w, mut store, law, true);
+    flowApply(mut w, read store);
+    expect(
+        forceLoads(mut w, 0i32) && atRead!(Part)(read w.parts, 1usize).fail,
+        "Break the tank mount under aerodynamic load"
+    );
+    release(mut w, false);
+    expected = 0.5f64 * fullCircle * forceField(read w, 1i32).rho * 250000f64 * flowMach(
+        500f64,
+        law.sound
+    );
+    flowRun(read jobs, read w, mut store, law, true);
+    expect(
+        w.nb == 2i32 && absolute(flowValue(read store, 1usize).force.y + expected) < 1e-7f64,
+        "Expose the tank after mount failure"
+    );
+    flowVerify(read jobs, read w, read store, law);
+}
+fn flowSpin(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 1i32, 0i32, false);
+    var store: FlowStore = flowStore(game.w.n as usize, flowRows);
+    var law: FlowModel = flowModel();
+    flowState(mut game.w, zero(), vec(0f64, 3f64, 0f64));
+    flowRun(read jobs, read game.w, mut store, law, true);
+    flowApply(mut game.w, read store);
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        b.torque.y < 0f64 && mag(b.force) < 1e-7f64,
+        "Damp roll at zero translational speed"
+    );
+    flowState(mut game.w, zero(), vec(0f64, 0f64, 1f64));
+    flowRun(read jobs, read game.w, mut store, law, true);
+    flowApply(mut game.w, read store);
+    expect(
+        atRead!(Body)(read game.w.bodies, 0usize).torque.z < 0f64 && flowValue(
+            read store,
+            0usize
+        ).force.x * flowValue(read store, 2usize).force.x < 0f64,
+        "Sample opposite flows on a tumbling vehicle"
+    );
+}
+fn flowTests(jobs: read Executor) -> unit {
+    airPrint(caption("Local surface loads"));
+    flowAxial(read jobs);
+    flowEntry(read jobs);
+    flowWake(read jobs);
+    flowStage(read jobs);
+    flowCone(read jobs);
+    flowSpin(read jobs);
+    var varied: Game = flowMixed(read jobs);
+    flowGeometry(read varied.w);
+    flowConvergence(read jobs, mut varied.w);
+    var game: Game = airCraft(read jobs, 12i32, 1i32, false);
+    flowBaseline(read jobs, mut game.w);
+    airPrint(caption("Pressure sweep only"));
+    airTime(read jobs, read game.w, airPolicy(true), airView(70f64, 15f64), 51usize);
+    flowState(
+        mut game.w,
+        mul(flowDirection(airView(70f64, 15f64)), 100f64),
+        zero()
+    );
+    flowTime(read jobs, read game.w, flowRows);
+    flowState(mut game.w, vec(70f64, 160f64, -50f64), vec(0.3f64, 0.2f64, 0.1f64));
+    flowConvergence(read jobs, mut game.w);
+    var large: Game = airCraft(read jobs, 98i32, 0i32, true);
+    flowState(mut large.w, vec(70f64, 160f64, -50f64), vec(0.3f64, 0.2f64, 0.1f64));
+    flowTime(read jobs, read large.w, flowRows);
+    var broad: Game = airWide(read jobs, 130i32);
+    flowState(mut broad.w, vec(70f64, 160f64, -50f64), vec(0.3f64, 0.2f64, 0.1f64));
+    flowTime(read jobs, read broad.w, flowRows);
+    flowDeploy(read jobs);
+    flowFins(read jobs);
+    airPrint(caption("Surface checks passed"));
+}

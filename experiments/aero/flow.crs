@@ -1,0 +1,409 @@
+record FlowBox {
+    lo: Vec;
+    hi: Vec;
+    end: usize;
+    source: usize;
+    reach: f64;
+}
+record FlowNode {
+    rim: Rotation;
+    height: f64;
+    disk: f64;
+    triangle: f64;
+}
+record FlowStore {
+    surfaces: Table!(FlowSurface);
+    boxes: Table!(FlowBox);
+    roots: Table!(usize);
+    nodes: Table!(FlowNode);
+    angles: Table!(f64);
+    loads: Table!(AirLoad);
+    groups: Table!(AirLoad);
+}
+record FlowJob {
+    surfaces: *FlowSurface;
+    boxes: *FlowBox;
+    roots: *usize;
+    nodes: *FlowNode;
+    samples: usize;
+    groups: *AirLoad;
+    count: usize;
+    workers: usize;
+    law: FlowModel;
+}
+opaque;
+fn flowStore(n: usize, rows: usize) -> FlowStore {
+    var count: usize = rows * rows * 4usize;
+    var pairs: usize = count / 8usize;
+    var step: usize = ((0.38196601125f64 * pairs as f64) as usize) | 1usize;
+    var nodes: Table!(FlowNode) = sizedTable!(FlowNode)(count);
+    var i: usize = 0usize;
+    while i < count {
+        var sample: usize = i / 8usize;
+        var h: f64 = (sample as f64 + 0.5f64) / (rows * rows) as f64;
+        if i % 8usize >= 4usize {
+            h = 1f64 - h;
+        }
+        var phase: f64 = ((sample * step % pairs) as f64 + 0.5f64) / pairs as f64;
+        var rim: Rotation = rotation(0.25f64 * fullCircle * phase);
+        if i % 2usize == 1usize {
+            rim.c = -rim.c;
+        }
+        if i % 4usize >= 2usize {
+            rim.s = -rim.s;
+        }
+        nodes.base[i] = make FlowNode {
+            rim: rim,
+            height: h,
+            disk: sqrt64(h),
+            triangle: (phase + (i % 4usize) as f64) * 0.25f64
+        };
+        i = i + 1usize;
+    }
+    var angles: Table!(f64) = sizedTable!(f64)(n);
+    clear(angles.base as *u8, n * sizeof(f64));
+    return make FlowStore {
+        surfaces: sizedTable!(FlowSurface)(n),
+        boxes: sizedTable!(FlowBox)(2usize * n),
+        roots: sizedTable!(usize)(n),
+        nodes: move nodes,
+        angles: move angles,
+        loads: sizedTable!(AirLoad)(n),
+        groups: sizedTable!(AirLoad)(n * airStripes)
+    };
+}
+fn flowLow(a: Vec, b: Vec) -> Vec {
+    return vec(
+        lesser64(a.x, b.x),
+        lesser64(a.y, b.y),
+        lesser64(a.z, b.z)
+    );
+}
+fn flowHigh(a: Vec, b: Vec) -> Vec {
+    return vec(
+        greater64(a.x, b.x),
+        greater64(a.y, b.y),
+        greater64(a.z, b.z)
+    );
+}
+fn flowLeaf(p: read FlowSurface, index: usize, end: usize, wake: f64) -> FlowBox {
+    var s: read RoundShape = read p.shape;
+    var lo: Vec = flowLow(s.base, s.tip);
+    var hi: Vec = flowHigh(s.base, s.tip);
+    if p.fin {
+        var tip: Vec = add(s.base, s.u);
+        lo = flowLow(lo, tip);
+        hi = flowHigh(hi, tip);
+    } else {
+        var d: Vec = vec(
+            norm(s.u.x, s.v.x),
+            norm(s.u.y, s.v.y),
+            norm(s.u.z, s.v.z)
+        );
+        lo = sub(lo, d);
+        hi = add(hi, d);
+    }
+    var margin: Vec = vec(1e-10f64, 1e-10f64, 1e-10f64);
+    return make FlowBox {
+        lo: sub(lo, margin),
+        hi: add(hi, margin),
+        source: index,
+        end: end,
+        reach: wake * 2f64 * p.radius
+    };
+}
+fn flowTree(job: read FlowJob, ids: *usize, begin: usize, end: usize, slot: usize) -> usize {
+    if end == begin + 1usize {
+        var i: usize = ids[begin];
+        job.boxes[slot] = flowLeaf(
+            read job.surfaces[i],
+            i,
+            slot + 1usize,
+            job.law.recoveryLengths
+        );
+        return slot + 1usize;
+    }
+    var mid: usize = (begin + end) / 2usize;
+    var right: usize = flowTree(read job, ids, begin, mid, slot + 1usize);
+    var next: usize = flowTree(read job, ids, mid, end, right);
+    var a: read FlowBox = read job.boxes[slot + 1usize];
+    var b: read FlowBox = read job.boxes[right];
+    job.boxes[slot] = make FlowBox {
+        lo: flowLow(a.lo, b.lo),
+        hi: flowHigh(a.hi, b.hi),
+        reach: greater64(a.reach, b.reach),
+        source: job.count,
+        end: next
+    };
+    return next;
+}
+fn flowInverse(x: f64) -> f64 {
+    if x == 0f64 {
+        return flowMiss;
+    }
+    return 1f64 / x;
+}
+fn flowCrosses(bounds: read FlowBox, sitePoint: Vec, inv: Vec, limit: f64) -> bool {
+    var a: Vec = diagonal(sub(bounds.lo, sitePoint), inv);
+    var b: Vec = diagonal(sub(bounds.hi, sitePoint), inv);
+    var low: Vec = flowLow(a, b);
+    var high: Vec = flowHigh(a, b);
+    var near: f64 = greater64(low.x, greater64(low.y, low.z));
+    var far: f64 = lesser64(high.x, lesser64(high.y, high.z));
+    return far >= 0f64 && near <= far && near <= limit;
+}
+fn flowExposure(job: read FlowJob, index: usize, sitePoint: Vec, ray: Vec) -> f64 {
+    var inv: Vec = vec(
+        flowInverse(ray.x),
+        flowInverse(ray.y),
+        flowInverse(ray.z)
+    );
+    var node: usize = job.roots[index];
+    var end: usize = job.boxes[node].end;
+    var f: f64 = 1f64;
+    while node < end {
+        var bounds: read FlowBox = read job.boxes[node];
+        if bounds.source == index || !flowCrosses(
+            read bounds,
+            sitePoint,
+            inv,
+            bounds.reach * f
+        ) {
+            node = bounds.end;
+        } else {
+            if bounds.source < job.count {
+                var gap: f64 = flowHit(read job.surfaces[bounds.source], sitePoint, ray);
+                if gap <= 1e-10f64 {
+                    return 0f64;
+                }
+                f = lesser64(f, gap / bounds.reach);
+            }
+            node = node + 1usize;
+        }
+    }
+    return f * f * (3f64 - 2f64 * f);
+}
+fn flowSample(
+    job: read FlowJob,
+    load: mut AirLoad,
+    index: usize,
+    sitePoint: Vec,
+    n: Vec,
+    area: f64,
+    h: f64,
+    wall: bool
+) -> unit {
+    var p: read FlowSurface = read job.surfaces[index];
+    var velocity: Vec = flowSpeed(read p, sitePoint, h);
+    var v2: f64 = inner(velocity, velocity);
+    if v2 == 0f64 {
+        return;
+    }
+    var airspeed: f64 = sqrt64(v2);
+    var ray: Vec = mul(velocity, 1f64 / airspeed);
+    var sine: f64 = inner(ray, n);
+    if !p.fin && sine <= 0f64 && !wall {
+        return;
+    }
+    var factor: f64 = flowExposure(read job, index, sitePoint, ray);
+    if factor == 0f64 {
+        return;
+    }
+    var pressure: f64 = 0.5f64 * p.density * v2 * area * factor;
+    var coeff: Vec = zero();
+    if p.fin {
+        coeff = panelForce(n, ray, sine, job.law.skin);
+    } else {
+        if sine > 0f64 {
+            coeff = mul(n, -2f64 * sq(sine));
+        }
+        if wall {
+            coeff = sub(coeff, mul(sub(ray, mul(n, sine)), job.law.skin));
+        }
+    }
+    var f: Vec = mul(coeff, pressure * flowMach(airspeed, job.law.sound));
+    flowPush(mut load, p.anchor, sitePoint, f);
+    if p.fin {
+        sine = absolute(sine);
+    }
+    load.area = load.area + area * factor * greater64(0f64, sine);
+}
+fn flowRound(job: read FlowJob, load: mut AirLoad, index: usize, node: FlowNode) -> unit {
+    var p: read FlowSurface = read job.surfaces[index];
+    var s: read RoundShape = read p.shape;
+    var rim: Vec = add(mul(s.u, node.rim.c), mul(s.v, node.rim.s));
+    var tangent: Vec = sub(mul(s.v, node.rim.c), mul(s.u, node.rim.s));
+    var disk: Vec = mul(rim, node.disk);
+    var weight: f64 = fullCircle / job.samples as f64;
+    var area: f64 = 0.5f64 * weight * sq(p.radius);
+    if p.bottom {
+        flowSample(
+            read job,
+            mut load,
+            index,
+            add(s.base, disk),
+            mul(s.axis, -1f64),
+            area,
+            0f64,
+            false
+        );
+    }
+    var side: Vec = p.extent;
+    if s.nose {
+        side = sub(side, rim);
+        weight = weight * (1f64 - node.height);
+    } else if p.top {
+        flowSample(
+            read job,
+            mut load,
+            index,
+            add(s.tip, disk),
+            s.axis,
+            area,
+            1f64,
+            false
+        );
+    }
+    var sitePoint: Vec = add(add(s.base, rim), mul(side, node.height));
+    var outward: Vec = wedge(side, tangent);
+    var scale: f64 = mag(outward);
+    flowSample(
+        read job,
+        mut load,
+        index,
+        sitePoint,
+        mul(outward, 1f64 / scale),
+        weight * scale,
+        node.height,
+        true
+    );
+}
+fn flowPanel(job: read FlowJob, load: mut AirLoad, index: usize, node: FlowNode) -> unit {
+    var s: read RoundShape = read job.surfaces[index].shape;
+    var offset: Vec = add(
+        mul(s.u, node.triangle),
+        mul(s.v, 1f64 - node.triangle)
+    );
+    var sitePoint: Vec = add(s.base, mul(offset, node.disk));
+    var area: f64 = 0.5f64 * mag(wedge(s.u, s.v)) / job.samples as f64;
+    flowSample(read job, mut load, index, sitePoint, s.axis, area, 0f64, false);
+}
+fn flowLane(data: *u8, worker: usize) -> unit {
+    var job: *FlowJob = data as *FlowJob;
+    var bandId: usize = worker;
+    while bandId < airStripes {
+        var i: usize = 0usize;
+        while i < job -> count {
+            var load: AirLoad = airZero();
+            var p: read FlowSurface = read job -> surfaces[i];
+            if p.density > 0f64 {
+                var j: usize = (bandId + i) % airStripes;
+                while j < job -> samples {
+                    if p.fin {
+                        flowPanel(read job[0usize], mut load, i, job -> nodes[j]);
+                    } else {
+                        flowRound(read job[0usize], mut load, i, job -> nodes[j]);
+                    }
+                    j = j + airStripes;
+                }
+            }
+            job -> groups[bandId * job -> count + i] = load;
+            i = i + 1usize;
+        }
+        bandId = bandId + job -> workers;
+    }
+}
+fn flowPrepare(job: read FlowJob, w: read World, angles: *f64) -> unit {
+    var id: usize = 0usize;
+    var rootIndex: usize = 0usize;
+    while id < w.nb as usize {
+        var b: read Body = read w.bodies.base[id];
+        var field: ForceField = forceField(read w, id as i32);
+        field.vel = sub(field.vel, local(read b.pose, job.law.wind));
+        var range: MemberRange = b.members;
+        while range.begin < range.end {
+            var i: usize = nextMember(read w.members, mut range);
+            job.surfaces[i] = flowSurface(read w.parts.base[i], read field, angles[i]);
+            job.roots[i] = rootIndex;
+        }
+        range = b.members;
+        while range.begin < range.end {
+            var j: usize = nextMember(read w.members, mut range);
+            var parent: i32 = w.parts.base[j].parent;
+            if parent >= 0i32 {
+                flowContact(mut job.surfaces[j], mut job.surfaces[parent as usize]);
+            }
+        }
+        rootIndex = flowTree(
+            read job,
+            w.members.base,
+            b.members.begin,
+            b.members.end,
+            rootIndex
+        );
+        id = id + 1usize;
+    }
+}
+fn flowRun(
+    jobs: read Executor,
+    w: read World,
+    store: mut FlowStore,
+    law: FlowModel,
+    parallel: bool
+) -> unit {
+    var workers: usize = 1usize;
+    if parallel {
+        workers = airMin(airStripes, jobs.pool.runtime -> width);
+    }
+    var job: FlowJob = make FlowJob {
+        surfaces: store.surfaces.base,
+        boxes: store.boxes.base,
+        roots: store.roots.base,
+        nodes: store.nodes.base,
+        samples: store.nodes.capacity,
+        groups: store.groups.base,
+        count: w.n as usize,
+        workers: workers,
+        law: law
+    };
+    flowPrepare(read job, read w, store.angles.base);
+    if workers == 1usize {
+        flowLane(&job as *u8, 0usize);
+    } else {
+        expect(
+            runBatch(read jobs, workers, &job as *u8, flowLane) == TASK_OK,
+            "Complete the surface tasks"
+        );
+    }
+    var i: usize = 0usize;
+    while i < job.count {
+        var load: AirLoad = airZero();
+        var bandId: usize = 0usize;
+        while bandId < airStripes {
+            airInclude(mut load, read job.groups[bandId * job.count + i]);
+            bandId = bandId + 1usize;
+        }
+        var p: read FlowSurface = read job.surfaces[i];
+        if p.open {
+            flowChute(mut load, read p);
+        }
+        store.loads.base[i] = load;
+        i = i + 1usize;
+    }
+}
+fn flowTime(jobs: read Executor, w: read World, rows: usize) -> unit {
+    var store: FlowStore = flowStore(w.n as usize, rows);
+    var times: Table!(f64) = sizedTable!(f64)(51usize);
+    var law: FlowModel = flowModel();
+    flowRun(read jobs, read w, mut store, law, true);
+    var i: usize = 0usize;
+    while i < times.capacity {
+        var before: u64 = clockUs();
+        flowRun(read jobs, read w, mut store, law, true);
+        times.base[i] = (clockUs() - before) as f64;
+        i = i + 1usize;
+    }
+    report("Surface parts", w.n as f32, 0i32);
+    report("Samples per face", store.nodes.capacity as f32, 0i32);
+    airTiming(mut times);
+}

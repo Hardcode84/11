@@ -4,7 +4,8 @@ Run `make bench-aero`. For a test with one worker, run
 `./build/aero-bench --single-worker --test`. The [test](../experiments/aero/bench.crs)
 uses the vehicle assembly code and the Crust task pool. Flight still uses
 [the part force model](../src/sim/forces.crs). See [one rule for all
-vehicles](#one-rule-for-all-vehicles) for the latest comparison.
+vehicles](#one-rule-for-all-vehicles) for the pressure sweep. See the
+[local flow test](#local-flow-test) for rotation, lift and changes in shape.
 
 ## Test conditions
 
@@ -139,8 +140,8 @@ percentile was 164 µs for squares and 65 µs for row tasks.
 
 ## One rule for all vehicles
 
-Use the [transverse sweep](../experiments/aero/sweep.crs) for the next
-flight test. The benchmark calls this method `Cyclic`. It uses the same
+Use the [transverse sweep](../experiments/aero/sweep.crs) for the
+pressure timing comparison. The benchmark calls this method `Cyclic`. It uses the same
 integration and task assignment for every vehicle. The only resolution
 setting is 16 intervals per diameter.
 
@@ -224,3 +225,179 @@ linearly with part count. The time also depends on how many cylinders
 intersect each strip. A group of cylinders with many different offsets
 and extensive overlap can require repeated tests of the same parts.
 The measurements apply to parallel cylinders at a single air velocity.
+
+## Local flow test
+
+The [atmosphere requirement](flight-requirements.md) includes changes in
+attitude and shape. A single projection has one flow direction. During a
+tumble, the nose and tail can move in opposite directions through the air.
+At zero speed of the center of mass, a spinning cylinder can still have
+a torque from skin friction.
+
+Use the same [surface calculation](../experiments/aero/flow.crs) for each
+vehicle. Compare it with the pressure sweep. For the 12-part and 15-part
+vehicles, use these test targets.
+
+- Keep the median time per evaluation below 500 µs.
+- Keep the sum of part force error magnitudes below 1% of the reference
+  net force magnitude.
+- Keep the equivalent lever arm error below 5 mm.
+
+### Geometry and load calculation
+
+1. Read the current member list for each body. Get the local density from
+   the flight model. Subtract the specified wind velocity in the body
+   frame. Use one density and one wind vector per body.
+2. Get the [surface geometry](../experiments/aero/surface.crs) from the
+   mount and the elastic displacement. Use round sections for tanks,
+   engines and pods. Use the actual axis for radial ports. Use the tip
+   offset for a flush cone. Move the base of each leg to the shoe.
+   Use a thin triangle for each fin. Rotate its chord about the span
+   axis by the specified control angle. The test supplies this angle in
+   radians for each fin.
+3. Remove fully covered end faces at aligned joints. Build a tree of
+   bounding boxes for each body. Split the member list into halves at
+   each level. Update the tree on each evaluation. After release, each
+   body has its own set of obstructions. This excludes wakes between
+   separate bodies.
+4. Sample the wall, each remaining end face and each fin. Use the same
+   number of samples for each surface. Distribute the samples in angle
+   and height. Reflect them across the two radial planes and the plane
+   at half height. Use the square root of the height fraction for disk
+   radius and triangle coordinates. Multiply the cone wall weight by the
+   local radius fraction.
+5. Calculate the velocity at the sample. Include rigid rotation about
+   the center of mass, elastic translation, elastic rotation about the
+   displaced part center and leg travel. Trace a ray upstream from the
+   sample. Intersect the other surfaces in the body. For each hit, divide
+   the gap by four times the diameter of the obstruction. For a fin, use
+   the span in place of the diameter. Set `f` to the smallest ratio, with
+   an upper limit of one. Use one for a clear ray.
+6. Multiply the dynamic pressure by the sample area, the wake factor
+   `f² (3 − 2 f)` and the Mach factor below. Apply the force at the
+   sample position. Sum the force and the moment about the displaced
+   part center. Use eight groups with a fixed summation order. One set of
+   Crust tasks processes all bodies in the test world.
+7. For an open parachute, add the canopy force once at the part center.
+   Use the [flight drag area](../src/sim/forces.crs) of
+   `1200 / (1 + (speed / 14)²)` m² with speed in m/s. The canopy is a
+   separate drag load. Its fabric has no geometry in the ray test.
+8. For the [flight checks](../experiments/aero/trials.crs), transfer the
+   moment to the nominal part center. Use the flight functions
+   `totalForces`, `forceLoads` and `advance` to check the resulting motion
+   and mount reactions. Isolate aerodynamic loads during these checks.
+
+### Test coefficients
+
+These coefficients are experimental. The numerical comparisons measure
+integration error. They cannot establish agreement with flight data.
+
+Let `v` be the unit direction of motion through the air, `n` the unit surface
+normal and `s = n · v`. Use a skin friction coefficient `k = 0.004`. Use a
+test speed of sound of 340 m/s. For Mach number `M`, the pressure multiplier
+is `1 + 0.35 M² / (M² + 4 (M² − 1)²)`. This gives a peak at Mach one.
+The multiplier and the steady wake factor are approximations. They omit
+shock propagation and the time delay of a wake.
+
+For round parts, use the pressure coefficient vector
+`−2 max(s, 0)² n`. On the wall, add `−k (v − s n)` for skin friction.
+For fins, use the following two-sided load. The denominator in the lift
+term reduces the lift from circulation at high incidence.
+
+```
+L = −4 s (n − s v) / (1 + (s / 0.32)⁴)
+C = L − 2 s |s| n − (2 k + 0.06 |L|²) v
+```
+
+### Checks
+
+The [vehicle tests](../experiments/aero/vehicles.crs) use parts from
+the assembly catalog.
+
+- Check axial force and torque against a circular face. Check a cone
+  with a height of two radii. Its axial pressure force is one fifth of
+  that on a flat disk with the same radius.
+- Check zero drag in air that moves with the craft. Cross the atmosphere
+  boundary at 450 m/s and advance 60 steps. Check the increase in drag
+  and the decrease in descent speed.
+- Reverse the flow across a 3 m gap between two tanks. Check partial
+  recovery and full recovery. Check cap exposure after a stage command
+  and after a mount breaks under pressure.
+- Check roll damping and opposite forces on the ends of a tumbling
+  vehicle. Check the restoring torque from aft fins, both signs of a
+  control command and the change in lift at high incidence.
+- Check an inclined port, an offset cone, a deflected fin and elastic
+  point velocity. Check three leg positions and the force, moment and
+  mount reaction during parachute deployment. Check canopy collapse.
+- Compare each part load with a serial reduction. Repeat the test with
+  one worker. A ray parallel to a cylinder wall at its radius must pass
+  the wall. Counting a grazing ray as a hit made opposite fin commands
+  give different torque magnitudes on a symmetric vehicle.
+
+### Measurements
+
+Use the processor, affinity and three-run procedure in
+[initial measurements](#initial-measurements). Time 51 evaluations after
+one warm-up. Include surface preparation, the box tree, visibility,
+loads, task waits and reduction. Allocate the sample tables and work
+arrays before timing. Exclude assembly, structural response and motion
+integration.
+
+The [comparison](../experiments/aero/accuracy.crs) uses 13 pitch angles
+from 0 to 180 degrees in steps of 15 degrees. Use the same azimuth
+sequence as in the pressure test. Set speed to 225 m/s and wind velocity
+to (−5, 3, 2) m/s. Use 65,536 samples per surface as the reference.
+The reference uses the same load law and visibility calculation.
+
+- The 12-part craft has a side tank, a flush cone, a radial port with
+  elastic motion and four fins. Set spin to (−0.2, 0.1, 0.35) rad/s.
+  For timing, use velocity (12, 163, −8) m/s and zero wind.
+- The 15-part craft has one booster and 12 long tanks. Set spin to
+  (0.3, 0.2, 0.1) rad/s. For timing, use velocity (70, 160, −50) m/s
+  and zero wind. Use this motion for the two large vehicles.
+
+| Parts | Samples per surface | Median µs | 95th percentile µs | Max part force error | Max lever arm error |
+|---:|---:|---:|---:|---:|---:|
+| 12 | 256 | 86 | 168 | 1.8053% | 84.029 mm |
+| 12 | 1,024 | 316 | 364 | 0.5650% | 11.733 mm |
+| 12 | 4,096 | 1,257 | 1,335 | 0.3155% | 10.885 mm |
+| 12 | 16,384 | 4,950 | 5,156 | 0.1126% | 6.398 mm |
+| 15 | 256 | 144 | 238 | 0.3276% | 85.665 mm |
+| 15 | 1,024 | 345 | 566 | 0.1691% | 16.407 mm |
+| 15 | 4,096 | 1,189 | 2,180 | 0.0344% | 10.860 mm |
+| 15 | 16,384 | 4,674 | 7,972 | 0.0163% | 2.730 mm |
+
+At 1,024 samples per surface, the 100-part stack with thin sections took
+5,640 µs at the median and 8,443 µs at the 95th percentile. The 130-part
+transverse stack took 5,332 µs and 5,611 µs. Each remaining wall on the
+100-part stack requires 1,024 samples. Thus even the 125 mm sections
+require as many samples as a long tank.
+
+Use the 15-part craft for a separate comparison at 100 m/s, 70 degrees
+of pitch and 15 degrees of azimuth. Set spin and wind to zero. The
+pressure sweep took 13 µs at the median. The full model at 1,024 samples
+per surface took 291 µs. The load laws differ in this timing comparison.
+
+For an independent check of integration, set skin friction to zero and
+the wake length to 10¹² diameters. Divide out dynamic pressure and the
+Mach multiplier. Compare each part with the span solution at 1,024
+transverse intervals across the 91 original directions. With 1,024
+samples per surface, the maximum part force error was 0.1790%. The
+maximum lever arm error was 56.376 mm. This check uses a different
+visibility calculation from the local flow reference.
+
+### Decision
+
+Keep the surface calculation in the experiment. No tested resolution
+met all three targets on both vehicles. At 1,024 samples per surface the
+force and median time met their targets. The torque error exceeded the
+target on both vehicles. Increasing the sample count by a factor of 16
+still gave a 6.398 mm error on the 12-part vehicle.
+
+A sample can change from full pressure to a small fraction of that
+pressure when its ray crosses the edge of a nearby obstruction. A force
+error at the end of a long vehicle produces a large moment. Test the
+integral of partial coverage across these edges before increasing the
+sample count again. Use the span result for a control with uniform flow.
+Repeat the tests with opposite velocity directions at the ends of the
+craft to check that the method preserves rotational damping.
