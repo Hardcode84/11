@@ -1,4 +1,6 @@
 record SurfaceSource {
+    skipAt: usize;
+    skip: usize;
     mesh: usize;
     part: usize;
     first: usize;
@@ -6,6 +8,8 @@ record SurfaceSource {
     end: usize;
 }
 record SurfaceStore {
+    caps: Table!(ShellEnds);
+    owners: Table!(usize);
     drafts: Drafts;
     lists: DrawLists;
     sources: Table!(SurfaceSource);
@@ -14,10 +18,35 @@ record SurfaceStore {
     ranges: Table!(FaceRange);
     starts: Table!(usize);
 }
-fn surfaceBake(data: *u8, i: usize) -> unit {
-    bakeMesh(data, i + openCanopyMesh);
+record SurfaceBake {
+    batch: BakeBatch;
+    sides: usize;
 }
-fn surfaceMeshes(jobs: read Executor, book: read Catalog) -> Result!(Drafts, Failure) {
+opaque;
+fn surfaceBake(data: *u8, i: usize) -> unit {
+    var p: read SurfaceBake = read(data as *SurfaceBake)[0usize];
+    var mesh: usize = i + openCanopyMesh;
+    if p.sides > 0usize && mesh >= partMeshStart {
+        var part: PartSpec = definition(
+            read p.batch.book[0usize],
+            (mesh - partMeshStart) as i32
+        );
+        if part.spec.mesh == barrelMesh || part.spec.mesh == stripedMesh {
+            shellMesh(
+                mut p.batch.drafts[mesh].storage,
+                part.spec.radiusM as f32,
+                part.spec.heightM as f32,
+                p.sides
+            );
+            return;
+        }
+    }
+    bakeMesh(&p.batch as *u8, mesh);
+}
+fn surfaceMeshes(jobs: read Executor, book: read Catalog, sides: usize) -> Result!(
+    Drafts,
+    Failure
+) {
     var count: usize = partMeshStart + catalogCount(read book) as usize;
     let value(buffers) = array(count as u32, sizeof(MeshBuilder)) else error(e) {
         return err!(Drafts, Failure)(move e);
@@ -27,9 +56,12 @@ fn surfaceMeshes(jobs: read Executor, book: read Catalog) -> Result!(Drafts, Fai
         buffers: move buffers,
         count: count
     };
-    var batch: BakeBatch = make BakeBatch {
-        book: &book,
-        drafts: ptr
+    var batch: SurfaceBake = make SurfaceBake {
+        sides: sides,
+        batch: make BakeBatch {
+            book: &book,
+            drafts: ptr
+        }
     };
     var status: usize = runBatch(
         read jobs,
@@ -49,12 +81,18 @@ fn surfaceMeshes(jobs: read Executor, book: read Catalog) -> Result!(Drafts, Fai
     }
     return ok!(Drafts, Failure)(move drafts);
 }
-fn surfaceCatalog(jobs: read Executor, book: read Catalog) -> SurfaceStore {
-    let value(drafts) = surfaceMeshes(read jobs, read book) else error(e) {
+fn surfaceCatalog(jobs: read Executor, book: read Catalog, sides: usize, trimEnds: bool) -> SurfaceStore {
+    let value(drafts) = surfaceMeshes(read jobs, read book, sides) else error(e) {
         diagnose(read e);
         trap;
     }
+    var caps: Table!(ShellEnds) = emptyTable!(ShellEnds)();
+    if trimEnds {
+        caps = shellCaps(read book, read drafts);
+    }
     return make SurfaceStore {
+        caps: move caps,
+        owners: emptyTable!(usize)(),
         drafts: move drafts,
         lists: newDrawLists(),
         starts: emptyTable!(usize)(),
@@ -95,6 +133,7 @@ fn surfaceInstances(s: mut SurfaceStore, w: read World) -> usize {
     expect(!g.storage.failed, "Allocate the surface placements");
     var ptr: *MeshBuilder = s.drafts.buffers.ptr as *MeshBuilder;
     ensureTable!(SurfaceSource)(mut s.sources, g.instances);
+    ensureTable!(usize)(mut s.owners, w.n as usize);
     var first: usize = 0usize;
     var current: usize = 0usize;
     var i: usize = 0usize;
@@ -102,9 +141,14 @@ fn surfaceInstances(s: mut SurfaceStore, w: read World) -> usize {
     while i < g.instances {
         var item: read Placement = read g.storage.placements[i];
         var owner: usize = surfaceOwner(read w, item.mesh, mut current);
+        if item.mesh >= partMeshStart {
+            s.owners.base[owner] = i;
+        }
         var mesh: *MeshStorage = &ptr[item.mesh].storage;
         var end: usize = first + mesh -> count / 3usize;
         s.sources.base[i] = make SurfaceSource {
+            skipAt: 0usize,
+            skip: 0usize,
             mesh: item.mesh,
             part: owner,
             first: first,
@@ -116,6 +160,15 @@ fn surfaceInstances(s: mut SurfaceStore, w: read World) -> usize {
         i = i + 1usize;
     }
     expect(current == w.n as usize && first > 0usize, "Project the complete assembly");
+    if s.caps.capacity > 0usize {
+        first = shellTrim(
+            read w,
+            read g,
+            s.sources.base,
+            s.caps.base,
+            s.owners.base
+        );
+    }
     ensureTable!(AirVec)(mut s.points, vertices);
     ensureTable!(AirFace)(mut s.faces, first);
     return g.instances;
@@ -183,7 +236,11 @@ fn surfaceTransform(p: read SurfacePass, i: usize) -> unit {
     };
     k = s.first;
     while k < s.end {
-        var j: usize = (k - s.first) * 3usize;
+        var j: usize = k - s.first;
+        if j >= s.skipAt {
+            j = j + s.skip;
+        }
+        j = j * 3usize;
         p.faces[k] = airFace(
             v[mesh.indices[j] as usize],
             v[mesh.indices[j + 1usize] as usize],

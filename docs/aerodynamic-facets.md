@@ -116,9 +116,8 @@ All 1,000 parts received pressure at 70°. The stack includes 996
 [scripted spacers](../benchmarks/parts/spacer.crs). Each spacer
 uses a complete tank mesh. Projection alone exceeds the
 [1 ms tick target](vehicle-physics.md#timing-experiment-and-decision).
-Keep this test separate from flight. To reduce the cost, test
-simpler pressure geometry for repeated parts against the full mesh.
-Check mount failure and part coverage again before integration.
+Keep this test separate from flight. See the [tank shell tests](aerodynamic-shells.md)
+for the cost, coverage and mount failures with simpler geometry.
 
 Use the cylinder control with 128 parts per range and tile culling
 to isolate the effect of the precision change. The two large cases

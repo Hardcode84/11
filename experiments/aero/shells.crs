@@ -1,0 +1,190 @@
+fn shellVertex(x: f32, y: f32, z: f32) -> MeshVertex {
+    return make MeshVertex {
+        x: x,
+        y: y,
+        z: z,
+        fixedX: 0f32,
+        fixedZ: 0f32,
+        color: 0u32,
+        light: 0f32,
+        nx: 0f32,
+        nz: 0f32
+    };
+}
+fn shellTriangle(g: mut MeshStorage, a: usize, b: usize, c: usize) -> unit {
+    g.indices[g.count] = a as u32;
+    g.indices[g.count + 1usize] = b as u32;
+    g.indices[g.count + 2usize] = c as u32;
+    g.count = g.count + 3usize;
+}
+fn shellMesh(g: mut MeshStorage, r: f32, h: f32, sides: usize) -> unit {
+    while g.capacity < 12usize * sides {
+        if !growMesh(mut g) {
+            g.failed = true;
+            return;
+        }
+    }
+    g.unique = 2usize * sides + 2usize;
+    var i: usize = 0usize;
+    while i < sides {
+        var angle: f32 = i as f32 * (2f32 * pi / sides as f32);
+        var x: f32 = r * sin(angle);
+        var z: f32 = r * cos(angle);
+        g.vertices[i] = shellVertex(x, 0f32, z);
+        g.vertices[i + sides] = shellVertex(x, h, z);
+        var next: usize = (i + 1usize) % sides;
+        shellTriangle(mut g, i, next, i + sides);
+        shellTriangle(mut g, next, next + sides, i + sides);
+        i = i + 1usize;
+    }
+    var end: usize = 0usize;
+    while end < 2usize {
+        var hub: usize = 2usize * sides + end;
+        g.vertices[hub] = shellVertex(0f32, end as f32 * h, 0f32);
+        var first: usize = sides * end;
+        i = 0usize;
+        while i < sides {
+            shellTriangle(mut g, first + i, first + (i + 1usize) % sides, hub);
+            i = i + 1usize;
+        }
+        end = end + 1usize;
+    }
+}
+record ShellEnds {
+    height: f32;
+    first: usize;
+    count: usize;
+}
+fn shellEnds(g: read MeshStorage) -> ShellEnds {
+    var ends: ShellEnds = make ShellEnds {
+        height: 0f32,
+        first: 0usize,
+        count: 0usize
+    };
+    var upper: usize = 0usize;
+    var i: usize = 0usize;
+    while i < g.count {
+        var y: f32 = g.vertices[g.indices[i] as usize].y;
+        if y == g.vertices[g.indices[i + 1usize] as usize].y && y == g.vertices[
+            g.indices[i + 2usize] as usize
+        ].y {
+            if y == 0f32 {
+                if ends.count == 0usize {
+                    ends.first = i / 3usize;
+                }
+                expect(
+                    i / 3usize == ends.first + ends.count,
+                    "Keep the bottom cap triangles together"
+                );
+                ends.count = ends.count + 1usize;
+            } else {
+                if upper == 0usize {
+                    ends.height = y;
+                }
+                expect(y == ends.height, "Keep all upper cap triangles on one plane");
+                expect(
+                    i / 3usize == ends.first + ends.count + upper,
+                    "Keep both caps together"
+                );
+                upper = upper + 1usize;
+            }
+        }
+        i = i + 3usize;
+    }
+    expect(ends.count > 0usize && upper == ends.count, "Find matching caps on a tank");
+    return ends;
+}
+fn shellCaps(book: read Catalog, drafts: read Drafts) -> Table!(ShellEnds) {
+    var caps: Table!(ShellEnds) = sizedTable!(ShellEnds)(drafts.count);
+    var ptr: *MeshBuilder = drafts.buffers.ptr as *MeshBuilder;
+    var i: usize = partMeshStart;
+    while i < drafts.count {
+        var part: PartSpec = definition(read book, (i - partMeshStart) as i32);
+        if part.spec.mesh == barrelMesh || part.spec.mesh == stripedMesh {
+            caps.base[i] = shellEnds(read ptr[i].storage);
+        }
+        i = i + 1usize;
+    }
+    return move caps;
+}
+fn shellAligned(a: read Transform, b: read Transform) -> bool {
+    if a.right[3usize] != b.right[3usize] || a.forward[3usize] != b.forward[3usize] || a.lens[
+        3usize
+    ] != b.lens[3usize] {
+        return false;
+    }
+    if a.up[0usize] != 0f32 || a.up[1usize] != 1f32 || a.up[2usize] != 0f32 {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < 3usize {
+        if a.right[i] != b.right[i] || a.up[i] != b.up[i] || a.forward[i] != b.forward[i] {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+fn shellHide(s: mut SurfaceSource, at: usize, ends: ShellEnds) -> unit {
+    if s.skip == 0usize {
+        s.skipAt = at;
+        s.skip = ends.count;
+    } else if s.skipAt != at {
+        s.skipAt = ends.first;
+        s.skip = 2usize * ends.count;
+    }
+}
+fn shellJoin(
+    placements: *Placement,
+    sources: *SurfaceSource,
+    i: usize,
+    j: usize,
+    ends: ShellEnds
+) -> unit {
+    var a: read Transform = read placements[i].transform;
+    var b: read Transform = read placements[j].transform;
+    if sources[i].mesh != sources[j].mesh || !shellAligned(read a, read b) {
+        return;
+    }
+    if a.up[3usize] + ends.height == b.up[3usize] {
+        shellHide(mut sources[i], ends.first + ends.count, ends);
+        shellHide(mut sources[j], ends.first, ends);
+    } else if b.up[3usize] + ends.height == a.up[3usize] {
+        shellHide(mut sources[j], ends.first + ends.count, ends);
+        shellHide(mut sources[i], ends.first, ends);
+    }
+}
+fn shellTrim(
+    w: read World,
+    g: read Canvas,
+    sources: *SurfaceSource,
+    caps: *ShellEnds,
+    owners: *usize
+) -> usize {
+    var k: usize = 0usize;
+    while k < w.n as usize {
+        var p: read Part = read w.parts.base[k];
+        var i: usize = owners[k];
+        var ends: ShellEnds = caps[sources[i].mesh];
+        if ends.count > 0usize && p.parent >= 0i32 && !p.sideLink {
+            shellJoin(
+                g.storage.placements,
+                sources,
+                i,
+                owners[p.parent as usize],
+                ends
+            );
+        }
+        k = k + 1usize;
+    }
+    var cursor: usize = 0usize;
+    k = 0usize;
+    while k < g.instances {
+        var count: usize = sources[k].end - sources[k].first - sources[k].skip;
+        sources[k].first = cursor;
+        cursor = cursor + count;
+        sources[k].end = cursor;
+        k = k + 1usize;
+    }
+    return cursor;
+}

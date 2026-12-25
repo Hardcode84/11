@@ -1,0 +1,256 @@
+fn shellSeams(
+    a: read AirScratch,
+    b: read AirScratch,
+    full: read SurfaceStore,
+    candidate: read SurfaceStore,
+    pixels: usize
+) -> unit {
+    var changed: usize = 0usize;
+    var moved: usize = 0usize;
+    var depth: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < pixels {
+        var x: AirPixel = tableValue!(AirPixel)(read a.pixels, i);
+        var y: AirPixel = tableValue!(AirPixel)(read b.pixels, i);
+        expect(
+            (x.id == ~0u32) == (y.id == ~0u32),
+            "Keep the covered pixels at a closed joint"
+        );
+        if x.id != ~0u32 {
+            var old: AirFace = tableValue!(AirFace)(read full.faces, x.id as usize);
+            var next: AirFace = tableValue!(AirFace)(read candidate.faces, y.id as usize);
+            if old.part != next.part {
+                moved = moved + 1usize;
+            }
+            if old.part != next.part || !avSame(old.push, next.push) || x.depth != y.depth {
+                var slot: usize = tableValue!(usize)(read full.owners, old.part);
+                var raw: SurfaceSource = tableValue!(SurfaceSource)(read full.sources, slot);
+                var trimmed: SurfaceSource = tableValue!(SurfaceSource)(
+                    read candidate.sources,
+                    slot
+                );
+                var first: usize = raw.first + trimmed.skipAt;
+                expect(
+                    (x.id as usize) >= first && (x.id as usize) < first + trimmed.skip,
+                    "Change a sample only if the removed cap won its depth test"
+                );
+                changed = changed + 1usize;
+                depth = max(depth, ab(x.depth - y.depth));
+            }
+        }
+        i = i + 1usize;
+    }
+    report("Changed samples", changed as f32, 0i32);
+    report("Changed owner", moved as f32, 0i32);
+    report("Maximum depth change in micrometers", depth * 1e6f32, 3i32);
+}
+fn shellCheck(
+    jobs: read Executor,
+    w: mut World,
+    full: mut SurfaceStore,
+    candidate: mut SurfaceStore,
+    view: AirView,
+    keepDetail: bool
+) -> unit {
+    var a: AirScratch = airScratch(w.n as usize);
+    var b: AirScratch = airScratch(w.n as usize);
+    var raw: SectionStats = surfaceRun(
+        read jobs,
+        read w,
+        mut full,
+        mut a,
+        view,
+        512usize,
+        true
+    );
+    var reduced: SectionStats = surfaceRun(
+        read jobs,
+        read w,
+        mut candidate,
+        mut b,
+        view,
+        512usize,
+        true
+    );
+    expect(reduced.groups < raw.groups, "Reduce the triangle count on the scripted stack");
+    var errors: AirError = flowErrors();
+    airMeasure(mut errors, read a, read b);
+    flowReport(errors);
+    report("Area %", errors.area as f32 * 100f32, 4i32);
+    var missed: usize = pixelMissing(read a, read b);
+    var extra: usize = pixelMissing(read b, read a);
+    report("Missing", missed as f32, 0i32);
+    report("Extra", extra as f32, 0i32);
+    var first: f32 = pixelLimit(mut w, read a, view);
+    var limit: f32 = pixelLimit(mut w, read b, view);
+    if keepDetail {
+        expect(
+            raw.pixels == reduced.pixels,
+            "Keep the image size when removing internal caps"
+        );
+        shellSeams(read a, read b, read full, read candidate, raw.pixels);
+        expect(missed == 0usize && extra == 0usize, "Preserve exposed parts at the shared ends");
+        expect(
+            errors.parts as f32 < 0.01f32 && errors.area as f32 < 0.01f32 && ab(
+                limit / first - 1f32
+            ) < 0.01f32,
+            "Keep pressure and load changes below one percent"
+        );
+    }
+    report("Base Pa", first, 3i32);
+    report("Limit %", (limit / first - 1f32) * 100f32, 4i32);
+}
+fn shellSweep(
+    jobs: read Executor,
+    w: mut World,
+    full: mut SurfaceStore,
+    candidate: mut SurfaceStore,
+    keepDetail: bool
+) -> unit {
+    var a: AirScratch = airScratch(w.n as usize);
+    var b: AirScratch = airScratch(w.n as usize);
+    var errors: AirError = flowErrors();
+    var missed: usize = 0usize;
+    var extra: usize = 0usize;
+    var counts: RasterChanges = rasterCounts();
+    var i: usize = 0usize;
+    while i <= 36usize {
+        var view: AirView = airView(i as f32 * 5f32, (i % 7usize) as f32 * 27f32);
+        surfaceRun(read jobs, read w, mut full, mut a, view, 512usize, true);
+        surfaceRun(read jobs, read w, mut candidate, mut b, view, 512usize, true);
+        airMeasure(mut errors, read a, read b);
+        missed = missed + pixelMissing(read a, read b);
+        extra = extra + pixelMissing(read b, read a);
+        var j: usize = 0usize;
+        while j < 5usize {
+            var airspeed: f32 = 450f32 + j as f32 * 200f32;
+            var old: u32 = pixelFailures(mut w, read a, view, airspeed);
+            var proposed: u32 = pixelFailures(mut w, read b, view, airspeed);
+            rasterCount(mut counts, old, proposed);
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    flowReport(errors);
+    report("Area %", errors.area as f32 * 100f32, 4i32);
+    report("Missing", missed as f32, 0i32);
+    report("Extra", extra as f32, 0i32);
+    if keepDetail {
+        expect(
+            counts.mounts == 0usize && missed == 0usize && extra == 0usize && errors.parts as f32 < 0.01f32 && errors.area as f32 < 0.01f32,
+            "Preserve coverage and failure sets with shared caps removed"
+        );
+    }
+    rasterReport(caption("Shell pressure over 185 states"), counts);
+}
+fn shellFlex(
+    jobs: read Executor,
+    w: mut World,
+    base: mut SurfaceStore,
+    trimmed: mut SurfaceStore
+) -> unit {
+    var a: AirScratch = airScratch(w.n as usize);
+    var b: AirScratch = airScratch(w.n as usize);
+    var view: AirView = airView(12f32, 15f32);
+    var intact: SectionStats = surfaceRun(
+        read jobs,
+        read w,
+        mut trimmed,
+        mut b,
+        view,
+        512usize,
+        true
+    );
+    var saved: Deflection = atRead!(Part)(read w.parts, 2usize).flex;
+    atMut!(Part)(mut w.parts, 2usize).flex.turn = bodyVector(av(0f32, 0f32, 0.12f32));
+    var allFaces: SectionStats = surfaceRun(
+        read jobs,
+        read w,
+        mut base,
+        mut a,
+        view,
+        512usize,
+        true
+    );
+    var bent: SectionStats = surfaceRun(
+        read jobs,
+        read w,
+        mut trimmed,
+        mut b,
+        view,
+        512usize,
+        true
+    );
+    expect(
+        bent.groups > intact.groups && bent.groups == allFaces.groups,
+        "Restore both tank ends at an open joint"
+    );
+    airExact(read a, read b);
+    atMut!(Part)(mut w.parts, 2usize).flex = saved;
+    var restored: SectionStats = surfaceRun(
+        read jobs,
+        read w,
+        mut trimmed,
+        mut b,
+        view,
+        512usize,
+        true
+    );
+    expect(restored.groups == intact.groups, "Remove the end caps after the joint closes");
+}
+fn shellCase(
+    jobs: read Executor,
+    mixed: mut Game,
+    tall: mut Game,
+    base: mut SurfaceStore,
+    stackBase: mut SurfaceStore,
+    sides: usize,
+    trim: bool
+) -> unit {
+    if trim {
+        airPrint(caption("Remove shared caps"));
+    } else {
+        airPrint(caption("Keep all caps"));
+    }
+    report("Sides", sides as f32, 0i32);
+    var candidate: SurfaceStore = surfaceCatalog(read jobs, read mixed.catalog, sides, trim);
+    if sides == 0usize {
+        shellFlex(read jobs, mut mixed.w, mut base, mut candidate);
+    }
+    faceTrial(read jobs, read mixed.w, mut candidate, airView(40f32, 135f32));
+    shellSweep(read jobs, mut mixed.w, mut base, mut candidate, sides == 0usize);
+    var stackShell: SurfaceStore = surfaceCatalog(read jobs, read tall.catalog, sides, trim);
+    faceTrial(read jobs, read tall.w, mut stackShell, airView(70f32, 15f32));
+    var pitches: [f32; 4] = {
+        70f32,
+        1f32,
+        90f32,
+        179f32
+    };
+    var i: usize = 0usize;
+    while i < countof(pitches) {
+        report("Pitch", pitches[i], 0i32);
+        shellCheck(
+            read jobs,
+            mut tall.w,
+            mut stackBase,
+            mut stackShell,
+            airView(pitches[i], 15f32),
+            sides == 0usize
+        );
+        i = i + 1usize;
+    }
+}
+fn shellTests(jobs: read Executor) -> unit {
+    var mixed: Game = flowMixed(read jobs);
+    var tall: Game = benchmarkStack(read jobs, 1000i32, tank);
+    var base: SurfaceStore = surfaceCatalog(read jobs, read mixed.catalog, 0usize, false);
+    var stackBase: SurfaceStore = surfaceCatalog(read jobs, read tall.catalog, 0usize, false);
+    shellCase(read jobs, mut mixed, mut tall, mut base, mut stackBase, 0usize, true);
+    var sides: usize = 32usize;
+    while sides >= 8usize {
+        shellCase(read jobs, mut mixed, mut tall, mut base, mut stackBase, sides, false);
+        shellCase(read jobs, mut mixed, mut tall, mut base, mut stackBase, sides, true);
+        sides = sides / 2usize;
+    }
+}
