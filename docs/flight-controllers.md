@@ -67,7 +67,7 @@ In the bay, the game reloads an assigned file when you leave the editor after a 
 ## Test a custom program
 
 1. Copy `controllers/ascent.crs` to `controllers/test.crs`.
-2. In the copy, set `target_periapsis` to `26000f32`.
+2. In the copy, set `target_periapsis` to `82000f32`.
 3. In the bay, press **L**, select the stock **Rocket** and press **Enter**. Press **G**. Click `test.crs`. Press **Enter** to confirm.
 4. Press **Enter** to go to the pad. Press **Space** for the first stage.
 5. Press **M** to see the orbit. Check the periapsis at cutoff.
@@ -341,6 +341,10 @@ The adapter compiles separately with the pinned Crust API. Keep the typed dispat
 
 Run `make test` in the source tree with the supplied ascent program. The test runs eight copies of the event order program. Each copy must process both empty fuel sources in order. All eight copies must request the same stage and throttle. The vehicle must advance by one stage. Run `make smoke` with a display. For the JIT tests, run `make -C crust check-script`. For the proofs and emitter checks, run `make -C crust check-script-proof` with Lean.
 
+With a 600 km radius for Lyra, the preset rocket releases the boosters at step 3,523. It separates the core and starts the upper engine at full throttle at step 5,736. The engine stops at step 14,049. The [ascent test](../tests/game/controllers.crs) checks the periapsis of 80,007.9 m and the apoapsis of 93,548.2 m to within 1 m.
+
+### Measurements on the 180 km planet
+
 The following comparison used the preset vehicle with integral booster mounts and full initial throttle. The script and native reference produced identical throttle values, attitude commands and body counts for each of 7,500 steps.
 
 | Course | Booster release | Core separation | Cutoff | Periapsis at step 7,500 | Apoapsis at step 7,500 |
@@ -350,7 +354,7 @@ The following comparison used the preset vehicle with integral booster mounts an
 
 At step 6,166 on the 0° course, the script set the new engine throttle to 0.81939. With separate side decouplers and a rigid tank, the value was 0.81936.
 
-With the flexible long tank and movable engine bells, the throttle at step 6,161 is 0.8231914. The engine stops at step 7,030. At step 7,500, the periapsis is 24,500.8 m and the apoapsis is 44,843.5 m. The regression test requires both apsides to agree with these values within 1 m.
+With the flexible long tank and movable engine bells, the throttle at step 6,161 was 0.8231914. The engine stopped at step 7,030. At step 7,500, the periapsis was 24,500.8 m and the apoapsis was 44,843.5 m.
 
 Before the change to the Crust task pool, a test on Linux x86-64 used 101 preset flights after two warm-up flights. Each flight supplied eleven consecutive batches of 600 ticks with exhaust simulation. Compilation and initialization were outside the timed interval.
 

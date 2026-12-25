@@ -69,16 +69,16 @@ Vulkan uses vertical synchronization (FIFO). The game limits the frame rate to t
 2. Press **Enter** to move the vehicle to the pad. Drag with the right mouse button to look around the rocket.
 3. Press **Space** or click **Ignite**. Check that the mission clock starts and the altitude increases.
 4. Press **M** to see the map. Press **.** three times for 10× time acceleration.
-5. Watch the booster release and the stage separation. Guidance cuts the engine when the periapsis exceeds 24.5 km.
-6. Check the lowest point (PE) and the highest point (AP). Keep PE above the atmosphere at 18 km.
+5. Watch the booster release and the stage separation. Allow about four minutes of flight time for the preset rocket. Guidance cuts the engine when the periapsis exceeds 80 km.
+6. Check the lowest point (PE) and the highest point (AP). Keep PE above the atmosphere at 70 km.
 7. Press **Esc** to pause. Rotate the map to compare the orbit with the equator. Press **Esc** again to continue.
 8. Press **/** for normal speed. Press **M** to see the rocket.
 
-In flight, **ALT M** gives the altitude of the centre of mass above sea level. Below 18 km, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
+In flight, **ALT M** gives the altitude of the centre of mass above sea level. Below 70 km, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
 
 ## Read the orbital map
 
-Above 18 km, the cyan line shows the coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** at the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. The line disappears at entry.
+Above 70 km, the cyan line shows the coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** at the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. The line disappears at entry.
 
 The blue dashed lines show the coast paths of released stages. A small amber dot marks the first contact with the atmosphere. In the atmosphere, only the stage marker stays on the map. The thin blue circle shows the top of the atmosphere. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
@@ -101,7 +101,7 @@ The estimate covers up to two hours. Both vehicles must be above the atmosphere.
 
 ## Dock two vehicles
 
-1. Launch two **Tandem** vehicles and complete a [rendezvous](#rendezvous) above 18 km. Each vehicle has RCS and one **DOCKING PORT** on top of the command pod. For a custom design, keep the top of the pod free for the port. Install parachutes on the sides.
+1. Launch two **Tandem** vehicles and complete a [rendezvous](#rendezvous) above 70 km. Each vehicle has RCS and one **DOCKING PORT** on top of the command pod. For a custom design, keep the top of the pod free for the port. Install parachutes on the sides.
 2. Select 1× with **/**. Press **X** to cut the throttle. Select the other vehicle with **Y**. Press **O** to point the nose at it. Use **[** or **]** to switch vehicles. Do the same on the second vehicle. Wait until both noses point at each other.
 3. Press **F2** for the [port camera](#use-the-port-camera). Press **C** on one vehicle to arm its port. The instruments measure the distance and speed between the port faces. Positive **CLOSING M/S** means the ports move closer.
 4. Switch on RCS with **R**. Use **J** and **L** to bring **RIGHT M** to zero. Use **I** and **K** to bring **UP M** to zero. Apply short pulses of **H** to approach and **N** to brake. Keep **PORT M/S** below 0.25 m/s.
@@ -153,7 +153,7 @@ Press **F2** to return to the external view. The camera switch keeps the selecte
 
 Use [rendezvous.crs](../controllers/rendezvous.crs) for two nearby vehicles in vacuum orbits. The script plans a departure burn and an arrival burn. Both burns can change the orbital plane. The target must coast at a constant rotation rate. The script assumes that the path is clear.
 
-1. Cut thrust on both vehicles. Select the chaser. Use **Y** to select the target. For docking, select the ports with **F4** and **F5**.
+1. Cut thrust on both vehicles. Use **T** on the target to stop rotation. Press **T** again to release the hold. Select the chaser. Use **Y** to select the target. For docking, select the ports with **F4** and **F5**.
 2. Remove future nodes. Switch off `maneuver.crs` with its number key if you want to review the plan before execution. An active burn controller follows new nodes automatically.
 3. Press **F7**. Select `rendezvous.crs` and press **Enter**. Close the manager with **Esc**. Check **F3** for **TRANSFER PLANNED** or the reason for a stop.
 4. Press **M**. Check **TOTAL DV M/S**, the distance at final cutoff (**ARRIVE M**) and the relative speed (**ARRIVE M/S**). **MISS M** gives the minimum distance during the closest approach search. It can differ from the distance at cutoff.
@@ -191,7 +191,7 @@ You can use physical time warp and save the mission while docked. Each flight ke
 
 ## Plan a maneuver
 
-1. Above 18 km, press **M**. Move the pointer near the cyan path. A circled plus shows where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
+1. Above 70 km, press **M**. Move the pointer near the cyan path. A circled plus shows where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
 2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. For fine adjustment, hold **Alt** when you start the drag. Each display unit then changes the velocity by 0.001 m/s. Drag back to decrease it.
 3. Check the solid yellow line. It shows the path from ignition to cutoff. The dashed path starts at cutoff. The first dashed path is orange. Each subsequent path has a different color. The final apsides and the entry marker have the color of the last path.
 4. Click a dashed path to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
@@ -361,7 +361,7 @@ Use [Save Mission](#save-files) to keep all flights and the design in the bay fo
 
 The vehicle stays on the pad until you press **Space** or click the stage button. You can set the throttle and select guidance before ignition. The engines use no fuel before ignition. The bay shows the first group’s TWR in amber if it is 1 or less. If thrust is too low after ignition, increase the throttle or activate more engines. The mission clock starts at liftoff.
 
-Each engine has its own exhaust plume. The liquid engines have blue flames. The solid boosters have orange flames and emit sparks. Smoke spreads across the pad and becomes thinner as air density decreases. The engines produce no smoke above 18 km.
+Each engine has its own exhaust plume. The liquid engines have blue flames. The solid boosters have orange flames and emit sparks. Smoke spreads across the pad and becomes thinner as air density decreases. The engines produce no smoke above 70 km.
 
 The first stage command keeps your program selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic control. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. Liquid engines use the current throttle setting. The stage button controls the parts that stay with the pod. A released stage can deploy its own parachutes. An unsafe manual deployment blocks its entire group. Reduce speed and altitude before you try again.
 
@@ -561,7 +561,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS06`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS07`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

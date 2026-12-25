@@ -23,7 +23,7 @@ Use **1**, **2** and **3** to inspect the coast and the mountain range. Use the 
 
 ## Surface model
 
-Lyra has a reference radius of 180 km. The [generator](../src/terrain/geology.crs) uses seed 7619. It projects six square grids onto the sphere. Each grid has 257 samples on each side. All faces that meet at an edge use the same sample on that edge.
+Lyra has a reference radius of 600 km. The [generator](../src/terrain/geology.crs) uses seed 7619. It projects six square grids onto the sphere. Each grid has 257 samples on each side. All faces that meet at an edge use the same sample on that edge.
 
 The generator uses the distance to the two nearest plate centres to locate mountain belts. It changes the shape of the belts with noise in three dimensions. Rain flows to the lowest adjacent sample in a lower elevation band. The generator cuts channels along the flow. Each band is 1 m high. Water that reaches a local minimum stays there.
 
@@ -31,15 +31,15 @@ The [surface function](../src/terrain/surface.crs) adds ridges and small rocks t
 
 ## Detail and contact
 
-Each [tile](../src/render/tiles.crs) contains 8 by 8 cells. A diagonal divides each cell into two triangles. Each division of a tile produces four smaller tiles. The smallest cells at the centre of a face have a width of approximately 17 cm.
+Each [tile](../src/render/tiles.crs) contains 8 by 8 cells. A diagonal divides each cell into two triangles. Each division of a tile produces four smaller tiles. The smallest cells at the centre of a face have a width of approximately 14 cm.
 
 The viewer selects tiles from the position and height of the camera. It moves each new vertex from the midpoint of a parent edge or diagonal to the calculated surface. At a boundary with a larger tile, the intermediate vertices stay on the edge of that tile.
 
-In the flight view, the camera distance sets a lower limit on cell size on the level launch area. This limit decreases to zero at the edge of the area. The renderer can use larger triangles on the plane. The contact query always uses the full resolution.
+In the flight view, the distance from the camera to the vehicle sets a lower limit on cell size. As you move the camera closer, the renderer uses smaller cells. On the flat launch area, the renderer can use larger cells. This extra allowance decreases to zero at the edge of the area. The contact query always uses the full resolution.
 
 For each tile, measure the lateral distance from the focus on the cube. Count the part of this distance that exceeds the height above ground twice. Use the same distance rule for tile division and vertex movement. Divide a tile when the adjusted distance is less than three tile widths. Across one tile, the adjusted distance can increase by up to two widths. Thus, the parent vertices must stay at their surface positions up to five widths. Move the intermediate vertices to the parent edges between five and six widths.
 
-The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of Lyra. It finds the cell at level 18, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
+The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of Lyra. It finds the cell at level 20, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
 
 ## Terrain buffer
 
@@ -53,7 +53,7 @@ Both frame slots use the same device buffer. Before a transfer, wait for the pre
 
 The [height check](../src/sim/terrain_bounds.crs) includes the radius of the vehicle about its centre of mass and the distance it can move during the step. It checks each cube face in range. It uses the maximum bed height and a bound on the added relief. If the entire area is below sea level, the solver uses the reference sphere. Inside the level launch area it uses the plane of the pad.
 
-For other sites, the [sweep](../src/sim/terrain_sweep.crs) checks each rigid part and each extended foot. It includes translation and rotation. It checks the triangles at level 18, independent of the camera position. For a rigid part, use its 18 face normals at the start of the step to find the possible times of contact with each cell. Skip a cell if these time intervals have no common point before the first known strike.
+For other sites, the [sweep](../src/sim/terrain_sweep.crs) checks each rigid part and each extended foot. It includes translation and rotation. It checks the triangles at level 20, independent of the camera position. For a rigid part, use its 18 face normals at the start of the step to find the possible times of contact with each cell. Skip a cell if these time intervals have no common point before the first known strike.
 
 The [triangle tests](../src/sim/facets.crs) use face normals and the cross products of edges. For a fraction `u` of the remaining interval, the gap along a separating axis has a lower bound of `(1 − u) g₀ + u g₁ − C u (1 − u)`. Use the same axis in the frame of the part to measure both end gaps `g₀` and `g₁`. The value of `C` includes translation, rotation and the distance to the farthest triangle vertex. Advance to the first zero of the bound. At each trial time, transform the triangle into the initial frame of the part and check the gap again.
 
@@ -85,7 +85,7 @@ Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket 
 
 The [launch site tests](../tests/game/site.crs) move a rocket through the tower at 900 m/s. Check that the first impact breaks a mount before the end of the tick. Check a strike on the beacon and a pass beside the mast. Slide the rocket into a barrier. Start 0.3 mm from the barrier at 20 m/s. Check that the impact occurs after 15 microseconds. Check that a detached motor rebounds from the tower. Hit a hangar wall with one extended foot. Check that the other legs stay down. Land on the hangar roof with the engine and then with four legs. Check that the vehicle stays at rest and that the load on each leg is equal.
 
-The sliding test starts an empty motor at its recorded position and speed at tick 28,918. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
+The sliding test starts an empty motor on the terrain with the velocity from the recovery at tick 28,918. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
 
 The [recovery test](../tests/game/landing.crs) starts a vehicle with its engine 8 mm below the pad. Check the depth after each of six ticks. The load must stay within 0.01% of the vehicle weight. The speed at the rim must stay below 0.1 mm/s. Check that the vehicle goes to sleep.
 
@@ -98,6 +98,8 @@ The [driving test](../tests/game/rendering.crs) advances the rover one tick per 
 The [regeneration checks](../experiments/terrain/checks.crs) compare every sample of a second planet with the first. They also force the cache to replace a tile and compare all 81 samples after its return. A repeated frame must load zero new tiles.
 
 ## Measurements
+
+The following measurements used the 180 km version of Lyra.
 
 The test route includes 24 descent steps and eight large changes of site. The test repeats each frame once. Timing includes the radial query, tile selection, generation, visibility checks and preparation of changed vertices. It excludes GPU transfer, display and the wait for the next refresh.
 

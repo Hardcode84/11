@@ -2,11 +2,11 @@
 
 Use `make bench-scheduling` on Linux x86-64. Use the supplied ascent controller. The command builds a separate executable. It runs the same test with the default pool and with the host alone.
 
-Each flight uses the preset vehicle and 7,500 ticks. The first test uses one script. The second test adds seven scripts. Each additional script increments a private counter at each tick. The last test replaces the seven counters with longer callbacks. Each callback does 1,500 iterations of `v = (v + 2 / v) / 2` in double precision per tick.
+Each flight uses the preset vehicle and 18,000 ticks. The first test uses one script. The second test adds seven scripts. Each additional script increments a private counter at each tick. The last test replaces the seven counters with longer callbacks. Each callback does 1,500 iterations of `v = (v + 2 / v) / 2` in double precision per tick.
 
 The test checks the number of bodies, the tick count, the mount condition, both apsides and the state of each observer. It discards one flight and measures five more flights for each case. The clock starts after ignition and stops before the orbit checks. For complete flights, the test reports the minimum, median and maximum times.
 
-All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
+All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. The measurements below used 7,500 ticks on the 180 km version of Lyra. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
 
 ## Task storage during powered flight
 
@@ -20,9 +20,9 @@ At all six sizes, the ten assembly operations used 170 allocations. The 60 power
 
 ## Powered flight at 200×
 
-At 200× and 60 frames per second, each frame requires 200 ticks. The warp test calls `simulateFlight` once for each full update. It includes the exhaust calculations for the last 144 ticks of each update. It completes the final 100 ticks for the orbit checks. It excludes this short update from the measurements.
+At 200× and 60 frames per second, each frame requires 200 ticks. The warp test calls `simulateFlight` once for each full update. It includes the exhaust calculations for the last 144 ticks of each update. Each flight has 90 full updates.
 
-The test reports the mean and longest update times. It counts updates that took more than 1/60 s. Each case has 185 full updates. The test supplies a fixed number of ticks. It excludes frame pacing. The interactive update also checks the time after each batch and updates the exhaust for each tick of powered flight.
+The test reports the mean and longest update times. It counts updates that took more than 1/60 s. Each case has 450 full updates in five flights. The test supplies a fixed number of ticks. It excludes frame pacing. The interactive update also checks the time after each batch and updates the exhaust for each tick of powered flight.
 
 ## Worker notification in Crust 044a9c2
 
