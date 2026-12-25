@@ -1,5 +1,8 @@
 # CPU test of aerodynamic exposure
 
+Read the [flight accuracy audit](aerodynamic-audit.md) before selecting
+a model. The limits in this report are numerical test targets.
+
 Run `make bench-aero`. For a test with one worker, run
 `./build/aero-bench --single-worker --test`. The [test](../experiments/aero/bench.crs)
 uses the vehicle assembly code and the Crust task pool. Flight still uses
@@ -1642,8 +1645,10 @@ The extra subdivision missed the impulse target on seven of the
 12 flights with a side tank. It also exceeded the median time target
 on the mixed control vehicle. Keep flight physics unchanged.
 
-For the next test, find where the projected edges of an obstruction
-cross a wall cell. Use the crossings to divide the integration lines.
+The [flight accuracy audit](aerodynamic-audit.md#decision-for-the-next-test)
+gives priority to force calibration and cost per tick. If a missed
+shadow changes a flight result, find where the projected edges of an
+obstruction cross a wall cell. Use the crossings to divide the integration lines.
 Check both entry and exit when both ends of a line are clear. Measure
 the error on the same body states before another flight comparison.
 Use Sine at tick 53 and Hold at tick 60 as checks for missed shadows.
