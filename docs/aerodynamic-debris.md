@@ -81,9 +81,9 @@ reduced the force time to 6.3 ms at 48². The first tick still took
 Use the [debris search](../experiments/aero/debris_host.crs) after
 the solver uses its contact budget. All bodies must share a local
 frame. A body can have one or more parts. It must be at rest on
-the ground or have a full tick of free flight left. Use the standard
-search if any body needs active ground contact, coupled motion,
-an orbital thrust step or a partial step.
+the ground or have a full tick of local motion left. This includes
+bodies in contact with the ground. Use the standard search for
+orbital thrust, partial steps and motion after an impact.
 
 1. Select the axis with the largest spread of part centres. Subtract
    a common velocity and acceleration along this axis. Include the
@@ -93,8 +93,11 @@ an orbital thrust step or a partial step.
    max(1,024, 4 N) pairs. If the search needs more, discard the list
    before starting the contact tasks. Repeat the search with the
    [3D tree](../experiments/aero/debris_tree.crs).
-3. Start one task per pair. If relative travel is within the overlap
-   allowance of both parts, test contact at the end of the tick.
+3. Start one task per pair. Use the standard contact test for parts
+   near the ground. Skip pairs that already transmit support loads.
+   For parts in free flight, compare relative travel with the overlap
+   allowance of both parts. If it is within both limits, test contact
+   at the end of the tick.
    Do the same if both bodies have a motion limit. Otherwise, use
    the flight traffic test to find crossings during the tick.
 4. Sort impacts by time and then by part indices. Accept a pair
@@ -102,6 +105,37 @@ an orbital thrust step or a partial step.
    accepted impact. Apply impulses in order. Record the time of each
    mount failure. Release the broken mounts together. Calculate new
    loads for the time left on each body.
+
+## Ground contact
+
+Apply the support loads before the search. Use the same travel
+limit for the search and for the motion of a body that can hit
+the ground. A dense cloud can reduce this limit further.
+
+For impacts on groups of bodies that support each other, find the
+earliest impact time. Stop each affected group and its projectiles
+at that time. Apply the first impulses and repeat the contact test
+for the remaining time. Exclude bodies that already received an
+impact. Independent debris can finish its motion in the same tick.
+For a body with no support links to other bodies, solve only the
+forces at its own points of contact.
+
+The [ground tests](../experiments/aero/ground_debris.crs) include a
+free crossing during an impact on a stack. Check that the members
+of the stack reach the same impact time. In a separate test, fire
+two discs from opposite sides at different members of one stack.
+Check that both projectiles transfer momentum. Drop two other discs
+at the same speed. Check that they collide when the ground limits
+the motion of the lower disc. Break a mount on a separate stage
+while a capsule falls onto the pad. Check that the flight log puts
+the earlier mount failure before the crash.
+
+The terrain near the launch site is a mixture of local hills and
+the surrounding terrain. To bound the height, use the maximum
+hill height and the larger of the two height limits. Use the
+mixture ratio at the maximum distance from the launch site in
+the swept region. The [terrain test](../tests/game/terrain.crs)
+compares this limit with the surface triangles in 16 directions.
 
 ## Search in a dense cloud
 
@@ -114,7 +148,10 @@ the sort and tree construction. The storage requirement is linear
 in N. A minimum queue size of 1,024 permits the 100-part release
 to run at full speed. That test needed up to 642 pairs per tick.
 
-If the search for a part stops early, limit the motion of its body.
+A pair can be absent from the list only if the searches for both
+parts stop early. If all incomplete searches belong to one body,
+keep full motion. Otherwise, limit the motion of each body with
+an incomplete search. Keep a stricter ground limit if applicable.
 Use half the smallest overlap allowance as the maximum travel for
 translation and rotation together. Keep the full time interval for
 velocity and spin updates. If neither part completes
@@ -128,6 +165,8 @@ The [contact tests](../experiments/aero/crowd.crs) check these cases.
 - A projectile at 500 m/s breaks two mounts at the time of impact.
 - A falling part wakes a body at rest on the pad.
 - All 1,600 parts on a grid with 10 m spacing keep full motion.
+- A spacer at 1,500 m/s hits a motor even if the search for the
+  spacer stops early. All other parts complete their searches.
 - Two parts approach the same target near a dense cloud. The earlier
   impact has the larger part indices and must take priority.
 
@@ -162,5 +201,41 @@ other 60-tick tests in the table kept full motion.
 With one worker, the 95th percentile for the three 1,000-part
 tests was 98.07 ms, 97.99 ms and 74.89 ms in table order. With
 eight workers, no delay accumulated in these runs. The tests
-exclude rendering. An active terrain contact can still cause the
-standard search to run again after each impact.
+exclude rendering.
+
+## Ground contact measurements
+
+Use the same eight workers. For the grid test, put 1,024 separate
+parts at 1 km in 32 rows of 32. Use 10 m spacing and an upward
+speed of 10 m/s. For the capsule tests, repeat the release with
+three parts still attached. Put the capsule at rest on the pad
+before the first tick. Let it settle under load. For the support
+test, put 1,024 separate spacers on the pad in 32 rows of 32.
+Use 2.5 m spacing and leave gaps for the tower and barriers.
+Keep the other four parts in flight.
+
+| Test | Previous first tick, ms | First tick, ms | Impacts | Motion limits from the debris search |
+| --- | ---: | ---: | ---: | ---: |
+| Grid at 1 km | 255.52 | 5.30 | 0 | 0 |
+| Grid on pad | 21.90 | 11.19 | 0 | 0 |
+| 100 parts with capsule on pad | 202.37 | 1.50 | 22 | 0 |
+| 1,000 parts with capsule on pad | No measurement | 9.18 | 355 | 0 |
+
+At 1 km, the previous height limit included the full
+height of the surrounding terrain. Support preparation took
+116.95 ms. Surface checks took 113.11 ms. The search for pairs
+took 0.47 ms. With the new height limit, support preparation
+and surface checks each took 0.42 ms.
+
+On the pad, the previous solver scanned all bodies and pairs on
+each pass for each independent spacer. The support time decreased
+from 20.22 ms to 9.37 ms. Compare two ticks with 256, 512 and
+1,024 spacers. All positions, attitudes, velocities, angular
+velocities, forces, moments and support loads agreed exactly.
+
+With 100 parts, the previous solver made 24 searches in 196.04 ms
+and found 23 impacts. The new first sweep tested 115 pairs.
+With 1,000 parts, the next 60 ticks took 12.92 ms at the median,
+14.77 ms at the 95th percentile and 14.97 ms at the maximum.
+The capsule went to sleep. All 60 ticks kept full motion. With
+one worker the 95th percentile was 97.33 ms.
