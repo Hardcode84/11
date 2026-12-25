@@ -1,0 +1,250 @@
+record PointLayer {
+    rotating: usize;
+    zone: usize;
+    nominal: bool;
+    target: SkyTarget;
+}
+fn pointLayer(v: read SolarView, target: SkyTarget, live: bool) -> PointLayer {
+    var zone: usize = v.request.focus;
+    var rotating: usize = v.request.rotating;
+    if live {
+        zone = noBody;
+        rotating = 0usize;
+    }
+    return make PointLayer {
+        zone: zone,
+        rotating: rotating,
+        nominal: v.nominal,
+        target: target
+    };
+}
+fn sameSky(a: SkyTarget, b: SkyTarget) -> bool {
+    return a.member == b.member && a.point == b.point;
+}
+fn pointName(n: u32) -> Label {
+    if n == 1u32 {
+        return caption("L1");
+    }
+    if n == 2u32 {
+        return caption("L2");
+    }
+    if n == 3u32 {
+        return caption("L3");
+    }
+    if n == 4u32 {
+        return caption("L4");
+    }
+    if n == 5u32 {
+        return caption("L5");
+    }
+    return caption("");
+}
+fn chartLocal(plot: read SolarPlot, pos: Vec) -> Vec {
+    return local(read plot.axes, sub(pos, plot.centre));
+}
+fn skyPosition(plot: read SolarPlot, ref: SkyTarget, live: bool) -> Vec {
+    var b: SolarMarker = markerAt(read plot, ref.member);
+    var p: Vec = b.pos;
+    if ref.point != 0u32 {
+        p = pointAt(read plot, ref).motion.pos;
+    }
+    if !live {
+        return chartLocal(read plot, p);
+    }
+    var home: SolarMarker = markerAt(read plot, homeBody);
+    return add(sub(b.group, home.group), sub(p, home.pos));
+}
+fn moonLabelY(
+    plot: read SolarPlot,
+    m: read Camera,
+    i: usize,
+    p: Vec,
+    r: f32,
+    live: bool
+) -> f32 {
+    var y: f32 = p.y as f32 + r + 12f32;
+    var b: SolarMarker = markerAt(read plot, i);
+    if i == b.primary || b.orbitAxis * m.scale as f64 <= 60f64 {
+        return y;
+    }
+    var n: u32 = 1u32;
+    while n <= 2u32 {
+        var ref: SkyTarget = skyTarget(i, n);
+        if pointAt(read plot, ref).kind != hiddenPoint {
+            var q: Vec = mapPoint(read m, skyPosition(read plot, ref, live));
+            if absolute(q.x - p.x) < 36f64 && q.y as f32 < y + 22f32 {
+                y = max(y, q.y as f32 + 12f32);
+            }
+        }
+        n = n + 1u32;
+    }
+    return y;
+}
+fn pointGroupVisible(p: SolarMarker, m: read Camera, layer: PointLayer, i: usize) -> bool {
+    if i == p.primary || layer.zone == 0usize {
+        return false;
+    }
+    if layer.zone != noBody && layer.zone != p.zone {
+        return false;
+    }
+    if layer.rotating != 0usize && i != p.primary + layer.rotating && i != layer.target.member {
+        return false;
+    }
+    return p.orbitAxis * m.scale as f64 > 60f64;
+}
+fn visiblePoint(item: PointMarker, ref: SkyTarget, layer: PointLayer) -> bool {
+    return item.kind == exactPoint || (
+        item.kind == nominalPoint && (layer.nominal || sameSky(ref, layer.target))
+    );
+}
+fn pickPoint(plot: read SolarPlot, m: read Camera, layer: PointLayer, h: read InputState) -> SkyTarget {
+    var best: f64 = 100f64;
+    var hit: SkyTarget = noSkyTarget();
+    var i: usize = 0usize;
+    while i < markerCount(read plot) {
+        if pointGroupVisible(markerAt(read plot, i), read m, layer, i) {
+            var n: u32 = 1u32;
+            while n <= 5u32 {
+                var ref: SkyTarget = skyTarget(i, n);
+                if visiblePoint(pointAt(read plot, ref), ref, layer) {
+                    var p: Vec = mapPoint(
+                        read m,
+                        skyPosition(read plot, ref, layer.zone == noBody)
+                    );
+                    var d: f64 = sq(p.x - h.mx as f64) + sq(p.y - h.my as f64);
+                    if d < best {
+                        best = d;
+                        hit = ref;
+                    }
+                }
+                n = n + 1u32;
+            }
+        }
+        i = i + 1usize;
+    }
+    return hit;
+}
+fn drawPoint(
+    g: mut Canvas,
+    p: Vec,
+    ref: SkyTarget,
+    kind: u32,
+    selected: bool,
+    hover: bool
+) -> unit {
+    var x: f32 = p.x as f32;
+    var y: f32 = p.y as f32;
+    if ab(x - 640f32) > 660f32 + g.area.extraX || ab(y - 400f32) > 420f32 + g.area.extraY {
+        return;
+    }
+    var tint: u32 = aqua;
+    if kind == nominalPoint {
+        tint = amber;
+    }
+    if selected {
+        targetSymbol(mut g, x, y, 8f32, true);
+    }
+    line(mut g, x - 4f32, y, x, y - 4f32, 1.3f32, tint);
+    line(mut g, x, y - 4f32, x + 4f32, y, 1.3f32, tint);
+    line(mut g, x + 4f32, y, x, y + 4f32, 1.3f32, tint);
+    line(mut g, x, y + 4f32, x - 4f32, y, 1.3f32, tint);
+    if hover || selected {
+        text(mut g, x + 10f32, y - 17f32, 1.55f32, tint, pointName(ref.point));
+        if kind == nominalPoint {
+            text(mut g, x + 36f32, y - 17f32, 1.35f32, tint, caption("NOMINAL"));
+        } else if ref.point <= 3u32 {
+            text(mut g, x + 36f32, y - 17f32, 1.35f32, tint, caption("UNSTABLE"));
+        }
+    }
+}
+fn drawPoints(
+    g: mut Canvas,
+    plot: read SolarPlot,
+    m: read Camera,
+    layer: PointLayer,
+    h: read InputState
+) -> unit {
+    var hit: SkyTarget = pickPoint(read plot, read m, layer, read h);
+    var i: usize = 0usize;
+    while i < markerCount(read plot) {
+        var b: SolarMarker = markerAt(read plot, i);
+        if pointGroupVisible(b, read m, layer, i) {
+            var n: u32 = 1u32;
+            while n <= 5u32 {
+                var ref: SkyTarget = skyTarget(i, n);
+                var item: PointMarker = pointAt(read plot, ref);
+                if visiblePoint(item, ref, layer) {
+                    var p: Vec = mapPoint(
+                        read m,
+                        skyPosition(read plot, ref, layer.zone == noBody)
+                    );
+                    drawPoint(
+                        mut g,
+                        p,
+                        ref,
+                        item.kind,
+                        sameSky(layer.target, ref),
+                        sameSky(hit, ref)
+                    );
+                }
+                n = n + 1u32;
+            }
+        }
+        if layer.target.member == i && layer.target.point == 0u32 && (
+            layer.zone == noBody || layer.zone == b.zone || (
+                layer.zone == 0usize && b.primary == i
+            )
+        ) {
+            var pos: Vec = skyPosition(read plot, layer.target, layer.zone == noBody);
+            if layer.zone == 0usize {
+                pos = b.group;
+            }
+            var q: Vec = mapPoint(read m, pos);
+            targetSymbol(mut g, q.x as f32, q.y as f32, 13f32, true);
+        }
+        i = i + 1usize;
+    }
+}
+fn arrivalDelta(plot: read SolarPlot, ref: SkyTarget) -> State {
+    var from: SolarMarker = markerAt(read plot, plot.reference);
+    var to: SolarMarker = markerAt(read plot, ref.member);
+    var dest: State = motionState(to.pos, to.velocity);
+    if ref.point != 0u32 {
+        dest = pointAt(read plot, ref).motion;
+    }
+    var delta: State = relativeState(motionState(from.pos, from.velocity), dest);
+    delta.pos = add(delta.pos, sub(to.group, from.group));
+    delta.vel = add(delta.vel, sub(to.groupVelocity, from.groupVelocity));
+    return relativeState(plot.arrival, delta);
+}
+fn chartTarget(g: mut Canvas, v: read SolarView, ref: SkyTarget) -> unit {
+    if ref.member == noBody {
+        return;
+    }
+    var x: f32 = 1024f32 + g.area.extraX;
+    var b: SolarMember = solarMember(read v.data, ref.member);
+    text(mut g, x, 556f32, 1.55f32, targetTint, caption("TGT"));
+    text(mut g, x + 55f32, 556f32, 1.55f32, targetTint, chartLabel(b.name));
+    text(mut g, x + 187f32, 556f32, 1.55f32, targetTint, pointName(ref.point));
+    if ref.point != 0u32 && pointAt(read v.plot, ref).kind == nominalPoint {
+        text(mut g, x, 579f32, 1.4f32, amber, caption("NOMINAL PAIR REFERENCE"));
+    }
+    if !v.request.flying || !v.plot.complete || v.plot.contact < markerCount(read v.plot) || length(
+        read v.errorText
+    ) > 0f32 {
+        return;
+    }
+    var delta: State = arrivalDelta(read v.plot, ref);
+    text(mut g, x, 609f32, 1.5f32, muted, caption("END KM"));
+    num(
+        mut g,
+        x + 224f32,
+        609f32,
+        1.5f32,
+        paper,
+        (mag(delta.pos) / 1000f64) as f32,
+        2i32
+    );
+    text(mut g, x, 631f32, 1.5f32, muted, caption("REL M/S"));
+    num(mut g, x + 224f32, 631f32, 1.5f32, paper, mag(delta.vel) as f32, 2i32);
+}

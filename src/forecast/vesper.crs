@@ -1,17 +1,20 @@
-fn vesperSystem(map: mut StarMap, data: read SolarCatalogue) -> Result!(usize, Problem) {
+fn buildStarMap(map: mut StarMap, data: read SolarCatalogue) -> Result!(usize, Problem) {
+    if catalogueSize(read data) == 0usize {
+        return err!(usize, Problem)(problem("Expected a central star"));
+    }
     var sun: CelestialBody = solarMember(read data, 0usize).body;
     let value(star) = addStar(mut map, sun.mu, sun.radius) else error(e) {
         return err!(usize, Problem)(move e);
     }
     var i: usize = 1usize;
-    while i < solarCount {
+    while i < catalogueSize(read data) {
         var planet: SolarMember = solarMember(read data, i);
         var b: CelestialBody = planet.body;
         var w: PlanetarySystem = newSystem(
             centralBody(b.mu, physicsRadius(planet), b.inner, b.outer)
         );
         i = i + 1usize;
-        while i < solarCount && solarMember(read data, i).edge == 0f64 {
+        while i < catalogueSize(read data) && solarMember(read data, i).edge == 0f64 {
             var moon: SolarMember = solarMember(read data, i);
             var o: MoonOrbit = make MoonOrbit {
                 semimajor: moon.semimajor,
@@ -92,14 +95,20 @@ fn solarMarkers(map: read StarMap, t: Moment, plot: mut SolarPlot) -> unit {
     while zone < regionCount(read map) {
         var w: read PlanetarySystem = systemAt(read map, zone);
         var r: Region = regionAt(read map, zone);
-        var group: Vec = mul(planetCenter(read r, t).pos, lengthUnit);
+        var centre: State = asSI(planetCenter(read r, t));
         var origin: PathState = restPath();
         var i: usize = moonCount(read w) + 1usize;
         while i > 0usize {
             i = i - 1usize;
             var b: OrbitBody = bodyAt(read w, i);
             var base: Vec = origin.pos;
-            var pos: PathState = nextBody(mut origin, read b, t);
+            var pos: PathState = origin;
+            if i != 0usize {
+                var orbit: PathState = orbitPath(b.orbit, t);
+                plotPoints(mut plot, read w, primary, i, origin, orbit);
+                pos = shiftPath(origin, orbit, 1f64 - b.fraction);
+                origin = shiftPath(origin, orbit, -b.fraction);
+            }
             var axis: f64 = b.orbit.axis * (1f64 - b.fraction);
             var period: f64 = solarPeriod(b.orbit.rate);
             if i == 0usize {
@@ -110,26 +119,46 @@ fn solarMarkers(map: read StarMap, t: Moment, plot: mut SolarPlot) -> unit {
                     axis = first.orbit.axis * first.fraction;
                 }
             }
-            plot.markers[primary + i] = make SolarMarker {
-                pos: mul(pos.pos, lengthUnit),
-                group: group,
-                orbitFocus: mul(base, lengthUnit),
-                orbitAxis: axis * lengthUnit,
-                period: period,
-                zone: zone,
-                primary: primary
-            };
+            putMarker(
+                mut plot,
+                primary + i,
+                make SolarMarker {
+                    pos: mul(pos.pos, lengthUnit),
+                    group: centre.pos,
+                    velocity: mul(pos.vel, velocityUnit()),
+                    groupVelocity: centre.vel,
+                    orbitFocus: mul(base, lengthUnit),
+                    orbitAxis: axis * lengthUnit,
+                    period: period,
+                    zone: zone,
+                    primary: primary
+                }
+            );
         }
         primary = primary + moonCount(read w) + 1usize;
         zone = zone + 1usize;
     }
 }
-fn solarPoint(map: read StarMap, cursor: read SolarCursor, focus: usize) -> Vec {
-    var r: Region = regionAt(read map, focus);
-    return mul(
-        planetaryState(read r, cursor.through, cursor.absoluteState).pos,
-        lengthUnit
-    );
+fn chartMarkers(map: read StarMap, q: read SolarRequest, plot: mut SolarPlot) -> unit {
+    var t: Moment = moment(plot.end);
+    solarMarkers(read map, t, mut plot);
+    plot.axes = identity();
+    plot.centre = zero();
+    if q.rotating != 0usize {
+        var w: read PlanetarySystem = systemAt(read map, q.focus);
+        plot.axes = pairRotation(bodyAt(read w, q.rotating).orbit, t).basis;
+        plot.centre = mul(groupPath(read w, q.rotating, t).pos, lengthUnit);
+    }
+}
+fn solarPoint(map: read StarMap, cursor: read SolarCursor, q: read SolarRequest) -> Vec {
+    var r: Region = regionAt(read map, q.focus);
+    var state: State = planetaryState(read r, cursor.through, cursor.absoluteState);
+    if q.rotating != 0usize {
+        var w: read PlanetarySystem = systemAt(read map, q.focus);
+        var f: ReferenceFrame = pairFrame(read w, q.rotating);
+        state = toRotating(read w, read f, cursor.through, state);
+    }
+    return mul(state.pos, lengthUnit);
 }
 fn solarArrival(map: read StarMap, c: read SolarCursor, plot: mut SolarPlot) -> unit {
     var index: usize = 0usize;
@@ -259,7 +288,7 @@ fn solarAdvance(
         if event.status != batchPending || cursor.through.ticks > plot.end.ticks {
             if !appendTrail(
                 mut plot,
-                solarPoint(read map, read cursor, request.focus),
+                solarPoint(read map, read cursor, read request),
                 cursor.through,
                 event.changes != noChange
             ) {
@@ -274,6 +303,6 @@ fn solarAdvance(
     }
     plot.evaluations = cursor.evaluations;
     plot.complete = cursor.ended || plot.end.ticks == end;
-    solarMarkers(read map, moment(plot.end), mut plot);
+    chartMarkers(read map, read request, mut plot);
     return ok!(bool, Problem)(plot.complete);
 }

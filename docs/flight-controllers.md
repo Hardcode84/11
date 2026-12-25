@@ -172,7 +172,9 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the reference sphere of the current body and distance from its centre in metres. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
-| `flight.targetId` | `u64` | Launch ID of the selected target. Zero means no target. |
+| `flight.targetId` | `u64` | Launch ID of the selected vehicle. Zero for all other targets. |
+| `flight.targetBody` | `usize` | Body number in catalogue order, starting at 1 for the star. For a Lagrange point, this is the moon number. Zero for a vehicle or no target. |
+| `flight.targetPoint` | `u32` | Lagrange point number from 1 to 5. Zero for all other targets. |
 | `flight.relativePosition` | `Vec` | Target position minus own position in metres. |
 | `flight.relativeVelocity` | `Vec` | Target velocity minus own velocity in m/s. |
 | `flight.closingSpeed` | `f64` | Rate of decrease of range in m/s. Positive during approach. Zero at zero range. |
@@ -194,7 +196,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `e -> kind`, `e -> stage` | `u32` | Event type and last stage activated when the source became empty. |
 | `e -> part`, `e -> engine` | `i32` | Source and engine indices. A solid motor supplies its own fuel. A monopropellant tank gives −1 for the engine. |
 
-Check `flight.targetId` before you use the target data. All three readings are zero without a target. Both vectors use the same inertial axes as `flight.position`. Both vehicles have the same mission time at the sample. Use `mag(&flight.relativePosition)` for range and `mag(&flight.relativeVelocity)` for relative speed. The relative velocity ring on the attitude indicator points along your velocity minus the target velocity. This is the negative of `flight.relativeVelocity`. The **V** key changes the display and the holds. Script values keep the same axes and sign.
+If both `flight.targetId` and `flight.targetBody` are zero, there is no target. All three readings are zero without a target. Both vectors use the same inertial axes as `flight.position`. The vehicle and target use the same mission time. Use `mag(&flight.relativePosition)` for range and `mag(&flight.relativeVelocity)` for relative speed. The relative velocity ring on the attitude indicator points along your velocity minus the target velocity. This is the negative of `flight.relativeVelocity`. The **V** key changes the display and the holds. Script values keep the same axes and sign.
 
 Use `readPart(i, &info)` to copy the current data for one part into a `PartInfo` variable. Use this call in place of `flight.parts[i]` in older scripts. The index must be less than `flight.partCount as usize`. An invalid index causes a script fault. The copy stays in the memory of the script. Call the function again to get new data.
 
@@ -238,14 +240,17 @@ Read these fields from the `OrbitForecast` result.
 
 | Fields | Meaning |
 | --- | --- |
-| `epoch`, `targetId` | Requested sample time and target ID at the time of the request. Compare the ID with `flight.targetId`. |
+| `epoch` | Requested sample time. |
+| `targetId`, `targetBody`, `targetPoint` | Target at the time of the request. Compare all three fields with the flight readings. |
 | `valid` | The coast and the hypothetical burn give a valid vehicle path. |
 | `departurePosition`, `departureVelocity` | Vehicle state immediately before the impulse. |
 | `position`, `velocity` | Vehicle state at the sample time. |
 | `targetValid` | The selected target has a valid path to the sample time. |
 | `targetPosition`, `targetVelocity` | Target state at the sample time. |
 
-Check the applicable flag before you use a state. All vectors use planet-centered inertial axes, metres and m/s. A path is invalid for a time in the past, a forecast beyond 365 days, atmospheric entry or departure from the map region. A missing target gives a false `targetValid`.
+Check each flag before you use the corresponding state. The vectors use the same origin and axes as `flight.position`. Units are metres and m/s. Select a time from the current flight time through the next 365 days. The forecast stops the vehicle path at atmospheric entry or surface contact. A missing target gives a false `targetValid`.
+
+For a body or a Lagrange point, the forecast calculates the position and velocity directly at the requested time. You can get a valid target state even if the vehicle path ends earlier. In a system with several moons, the forecast follows the [nominal point](player-guide.md#target-a-lagrange-point).
 
 See [rendezvous.crs](../controllers/rendezvous.crs). It changes one impulse component at a time to measure the effect on arrival position. It solves for a correction along all three axes. It stops after six corrections or when the predicted position error is below 5 cm. The two maneuver nodes use the local axes at departure and arrival.
 

@@ -86,6 +86,10 @@ Press **M** to open the live map. Scroll out to see the moons and then the full 
 | --- | --- |
 | Middle-click a vehicle marker | Follow that flight. Keep control of the current vehicle and keep the current target. |
 | Middle-click a body or click its name | Follow the star, planet or moon as it moves. |
+| Click a diamond | Select a Lagrange point as the target. Click it again to clear the target. |
+| Middle-click a diamond | Follow the point with the camera. |
+| **Alt** + click a body | Select the body as the target. Click it again with **Alt** to clear the target. |
+| **F9** | Show or hide nominal points in systems with several moons. |
 | **Home** | Release the camera focus and restore the automatic zoom. |
 | **F8** | Pause the mission and open the [transfer preview](#preview-a-transfer). |
 
@@ -120,6 +124,18 @@ Select a body to see its **Eccentricity**. A value of zero indicates a circle. F
 To see the change in distance, select **Echo**. Press **Right** to advance the preview by one hour. Hold **Shift** and press **Right** to advance by one day. Watch the distance from Echo to Wisp.
 
 The arrows show the direction of motion. The chart enlarges small bodies so you can select them. The solar view marks each planetary system at its centre of mass.
+
+### Target a Lagrange point
+
+Open **F8** and select a moon. Move the pointer over a diamond to see its number. Zoom in if the markers are close together.
+
+- Cyan diamonds show exact solutions of the local gravity model. A small error can cause drift away from L1, L2 or L3.
+- Press **F9** to show amber diamonds. These are nominal positions for the moon and the combined mass inside its orbit. Other moons can cause drift at these positions.
+- The chart omits a point if its path can enter a gravity correction region or leave the local gravity field. The model has no Lagrange points between a star and a planet.
+
+Click a diamond to select it. Press **R** to turn the chart axes with the selected moon. The positive X axis points towards the moon. The vehicle path uses the direction of this axis at each time on the path. On an elliptical orbit, the distance between the bodies changes. The points move along with the bodies. Press **R** again to return to inertial axes.
+
+Use **END KM** and **REL M/S** to check the distance and relative speed at the end of a transfer. The target stays active when you close the preview. The live instruments use the current mission time. Press **O** to point at the target. Press **V** to change the velocity reference.
 
 ### Preview a transfer
 
