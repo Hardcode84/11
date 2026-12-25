@@ -142,3 +142,6 @@ The block test saved 396 µs at 0°. At 12°, the saving fell
 to 2 µs. At 15°, the test increased the time by 8 µs.
 The projected area criterion selects the cheaper method on each
 side of this transition without a pitch limit.
+
+See the [four-lane SIMD test](aerodynamic-simd.md) for the number
+of adjacent pixel tests that remain after depth rejection.
