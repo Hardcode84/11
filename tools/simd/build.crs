@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+
+host_source(run, "../../crust/stages/build/load.crs");
+if !application_setup(run, "../../crust") {
+    return 1i32;
+};
+var stages: *StageSession = stage_open(run, "../../crust", "../../crust/build/stage-cache");
+host_source(run, "../../crust/stages/generics/model.crs");
+host_source(run, "../../crust/stages/generics/source_model.crs");
+host_source(run, "../../crust/stages/generics/source_api.crs");
+host_source(run, "../../crust/stages/unroll/generics-api.crs");
+if stages == null(*StageSession) || !stage_import(stages, "stages/unroll/generics-package.crs") {
+    return 1i32;
+};
+host_source(run, "../../crust/stages/simd/api.crs");
+host_source(run, "../../crust/lib/simd/register.crs");
+host_source(run, "../../crust/stages/llvm/simd/api.crs");
+if !stage_import(stages, "../tools/simd/package.crs") {
+    return 1i32;
+};
+fn vectorObject(root: *CrustRun, program: *GsProgram) -> i32 {
+    var library: *CrustSource = host_input(root, "../../crust/lib/simd/simd.crs", 1u64);
+    if library == null(*CrustSource) || !gu_init(program, 1048576u64) || !gu_read(
+        program,
+        library
+    ) {
+        return 1i32;
+    }
+    var i: i32 = 1i32;
+    while i < root -> argc {
+        var source: *CrustSource = host_input(
+            root,
+            root -> argv[i as usize],
+            i as u64 + 1u64
+        );
+        if source == null(*CrustSource) || !gu_read(program, source) {
+            return 1i32;
+        }
+        i = i + 1i32;
+    }
+    if !gu_check(program) {
+        return 1i32;
+    }
+    var instance: *GpInstance = gp_instances(program);
+    while instance != null(*GpInstance) {
+        instance -> declaration -> link_name = "";
+        instance = instance -> next;
+    }
+    var names: [*u8; _] = {
+        "projectVertices",
+        "rasterCopies",
+        "buildFaces",
+        "rasterSpan"
+    };
+    var n: usize = 0usize;
+    while n < countof(names) {
+        var kernel: *CrustDecl = gp_find(program, names[n]);
+        if kernel == null(*CrustDecl) {
+            return 1i32;
+        }
+        kernel -> link_name = names[n];
+        n = n + 1usize;
+    }
+    var options: BackendOptions = make BackendOptions {
+        mode: CRUST_OUTPUT_OBJECT,
+        output: host_path(root, root -> argv[0usize]),
+        symbols: null(*u8),
+        cflags: null(**u8),
+        cflag_count: 0usize,
+        ldflags: null(**u8),
+        ldflag_count: 0usize
+    };
+    var backend: SimdBackend = uninit;
+    if options.output == null(*u8) || !llvm_simd_init(&backend, &program -> context) || !simd_register(
+        &backend,
+        program,
+        program -> syntax.units
+    ) {
+        return 1i32;
+    }
+    return llvm_simd_build(&backend, null(*CrustDecl), &options);
+}
+if run -> argc < 2i32 {
+    crust_set_error(
+        run -> context,
+        run -> source,
+        run -> cursor,
+        "expected output object and SIMD sources"
+    );
+    return 1i32;
+};
+var program: GsProgram = uninit;
+gp_init(&program, null(*CrustAllocator), 100u64);
+var result: i32 = vectorObject(run, &program);
+if program.syntax.error_count != 0usize {
+    crust_run_diagnostic(&program.syntax);
+};
+if program.context.error_count != 0usize {
+    crust_run_diagnostic(&program.context);
+};
+gp_destroy(&program);
+return result;

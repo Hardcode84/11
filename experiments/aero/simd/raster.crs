@@ -1,0 +1,110 @@
+fn spanColumns(out: *Simd!(f32, 4), x: *Simd!(f32, 4), lo: f32, du: f32) -> unit {
+    var v: Simd!(f32, 4) = uninit;
+    simd_splat!(f32, 4)(&v, lo);
+    simd_sub!(f32, 4)(out, x, &v);
+    simd_splat!(f32, 4)(&v, du);
+    simd_div!(f32, 4)(out, out, &v);
+    simd_splat!(f32, 4)(&v, 0.5f32);
+    simd_add!(f32, 4)(out, out, &v);
+}
+fn rasterSpan(
+    columns: *f32,
+    depths: *f32,
+    ids: *u32,
+    k: usize,
+    end: usize,
+    front: f32,
+    left: f32,
+    slope: f32,
+    id: u32
+) -> unit {
+    while end - k >= 4usize {
+        var z: Simd!(f32, 4) = uninit;
+        var a: Simd!(f32, 4) = uninit;
+        var old: Simd!(f32, 4) = uninit;
+        var owners: Simd!(u32, 4) = uninit;
+        var key: Simd!(u32, 4) = uninit;
+        simd_load!(f32, 4)(&z, &columns[k]);
+        simd_splat!(f32, 4)(&a, left);
+        simd_sub!(f32, 4)(&z, &z, &a);
+        scale(&z, &z, slope);
+        simd_splat!(f32, 4)(&a, front);
+        simd_add!(f32, 4)(&z, &a, &z);
+        simd_load!(f32, 4)(&old, &depths[k]);
+        simd_load!(u32, 4)(&owners, &ids[k]);
+        simd_splat!(u32, 4)(&key, id);
+        var gt: Mask!(4) = uninit;
+        var eq: Mask!(4) = uninit;
+        var lt: Mask!(4) = uninit;
+        simd_gt!(f32, 4)(&gt, &z, &old);
+        simd_eq!(f32, 4)(&eq, &z, &old);
+        simd_lt!(u32, 4)(&lt, &key, &owners);
+        includeTies(&gt, &eq, &lt);
+        simd_select!(f32, 4)(&z, &gt, &z, &old);
+        simd_select!(u32, 4)(&key, &gt, &key, &owners);
+        simd_store!(f32, 4)(&depths[k], &z);
+        simd_store!(u32, 4)(&ids[k], &key);
+        k = k + 4usize;
+    }
+    while k < end {
+        var depth: f32 = front + (columns[k] - left) * slope;
+        if depth > depths[k] || (id < ids[k] && depth == depths[k]) {
+            depths[k] = depth;
+            ids[k] = id;
+        }
+        k = k + 1usize;
+    }
+}
+fn rasterCopies(
+    columns: *f32,
+    depths: *f32,
+    ids: *u32,
+    shifts: *f32,
+    spans: *SpanCopy,
+    count: usize,
+    batch: *SpanBatch
+) -> unit {
+    var p: SpanBatch = *batch;
+    var i: usize = 0usize;
+    while i < count {
+        var shift: Simd!(f32, 4) = uninit;
+        simd_load!(f32, 4)(&shift, &shifts[i]);
+        var a: Simd!(f32, 4) = uninit;
+        var b: Simd!(f32, 4) = uninit;
+        var starts: Simd!(f32, 4) = uninit;
+        var stops: Simd!(f32, 4) = uninit;
+        simd_splat!(f32, 4)(&a, p.left);
+        simd_splat!(f32, 4)(&b, p.right);
+        simd_add!(f32, 4)(&a, &a, &shift);
+        simd_add!(f32, 4)(&b, &b, &shift);
+        spanColumns(&starts, &a, p.lo, p.du);
+        spanColumns(&stops, &b, p.lo, p.du);
+        var lane: usize = 0usize;
+        while lane < 4usize {
+            var k: usize = starts.lanes[lane] as u32 as usize;
+            var end: usize = stops.lanes[lane] as u32 as usize;
+            if k < p.first {
+                k = p.first;
+            }
+            if end > p.last {
+                end = p.last;
+            }
+            if k < end {
+                var item: SpanCopy = spans[i + lane];
+                rasterSpan(
+                    columns,
+                    depths,
+                    ids,
+                    k,
+                    end,
+                    p.front + item.y,
+                    a.lanes[lane],
+                    p.slope,
+                    item.first + p.offset
+                );
+            }
+            lane = lane + 1usize;
+        }
+        i = i + 4usize;
+    }
+}

@@ -1,0 +1,105 @@
+fn includeTies(take: *Mask!(4), equal: *Mask!(4), preferred: *Mask!(4)) -> unit {
+    unroll i in 0usize..4usize {
+        take -> lanes[i] = (
+            (take -> lanes[i] as u32) | (
+                (equal -> lanes[i] as u32) & (preferred -> lanes[i] as u32)
+            )
+        ) != 0u32;
+    }
+}
+fn min(a: f32, b: f32) -> f32 {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+fn max(a: f32, b: f32) -> f32 {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+fn scale(out: *Simd!(f32, 4), a: *Simd!(f32, 4), b: f32) -> unit {
+    var v: Simd!(f32, 4) = uninit;
+    simd_splat!(f32, 4)(&v, b);
+    simd_mul!(f32, 4)(&v, a, &v);
+    *out = v;
+}
+fn affine(a: *Simd!(f32, 4), x: *Simd!(f32, 4), b: f32) -> unit {
+    var v: Simd!(f32, 4) = uninit;
+    scale(&v, x, b);
+    simd_add!(f32, 4)(a, a, &v);
+}
+fn column(
+    out: *Simd!(f32, 4),
+    x: *Simd!(f32, 4),
+    y: *Simd!(f32, 4),
+    z: *Simd!(f32, 4),
+    t: *MeshPose,
+    col: usize,
+    base: f32
+) -> unit {
+    var v: Simd!(f32, 4) = uninit;
+    simd_splat!(f32, 4)(&v, base);
+    affine(&v, x, t -> right[col]);
+    affine(&v, y, t -> up[col]);
+    affine(&v, z, t -> forward[col]);
+    *out = v;
+}
+fn projectVertices(
+    v: *f32,
+    dst: *AirVec,
+    n: usize,
+    t: *MeshPose,
+    view: *AirView,
+    bounds: *AirBounds
+) -> unit {
+    var i: usize = 0usize;
+    var b: AirBounds = *bounds;
+    while i < n {
+        var x: Simd!(f32, 4) = uninit;
+        var y: Simd!(f32, 4) = uninit;
+        var z: Simd!(f32, 4) = uninit;
+        var dx: Simd!(f32, 4) = uninit;
+        var dz: Simd!(f32, 4) = uninit;
+        simd_load!(f32, 4)(&x, &v[i]);
+        simd_load!(f32, 4)(&y, &v[i + n]);
+        simd_load!(f32, 4)(&z, &v[i + 2usize * n]);
+        simd_load!(f32, 4)(&dx, &v[i + 3usize * n]);
+        simd_load!(f32, 4)(&dz, &v[i + 4usize * n]);
+        scale(&x, &x, t -> radial);
+        scale(&z, &z, t -> radial);
+        simd_add!(f32, 4)(&x, &x, &dx);
+        simd_add!(f32, 4)(&z, &z, &dz);
+        var px: Simd!(f32, 4) = uninit;
+        column(&px, &x, &y, &z, t, 0usize, t -> right[3usize]);
+        var py: Simd!(f32, 4) = uninit;
+        column(&py, &x, &y, &z, t, 1usize, t -> up[3usize]);
+        var pz: Simd!(f32, 4) = uninit;
+        column(&pz, &x, &y, &z, t, 2usize, t -> forward[3usize]);
+        var u: Simd!(f32, 4) = uninit;
+        scale(&u, &px, view -> roll.c);
+        affine(&u, &pz, view -> roll.s);
+        scale(&x, &u, view -> pitch.c);
+        scale(&dx, &py, view -> pitch.s);
+        simd_sub!(f32, 4)(&x, &x, &dx);
+        scale(&y, &u, view -> pitch.s);
+        affine(&y, &py, view -> pitch.c);
+        scale(&z, &pz, view -> roll.c);
+        scale(&dz, &px, view -> roll.s);
+        simd_sub!(f32, 4)(&z, &z, &dz);
+        unroll j in 0usize..4usize {
+            dst[i + j] = make AirVec {
+                x: x.lanes[j],
+                y: y.lanes[j],
+                z: z.lanes[j]
+            };
+            b.lo = min(b.lo, x.lanes[j]);
+            b.hi = max(b.hi, x.lanes[j]);
+            b.bottom = min(b.bottom, z.lanes[j]);
+            b.top = max(b.top, z.lanes[j]);
+        }
+        i = i + 4usize;
+    }
+    * bounds = b;
+}

@@ -163,7 +163,7 @@ smoke: all
 	./build/apsides --smoke
 
 clean:
-	rm -f build/aero-bench build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
+	rm -f build/aero-bench build/aero-simd.o build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
 	if test -L build/controllers; then unlink build/controllers; fi
 	if test -L build/designs; then unlink build/designs; fi
 	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
@@ -257,8 +257,12 @@ bench-vehicle: build/vehicle-bench
 
 AERO_HOST := experiments/aero/host.crs experiments/aero/sweep.crs experiments/aero/flow.crs experiments/aero/coverage.crs experiments/aero/shadow.crs experiments/aero/reduction.crs experiments/aero/adaptive.crs experiments/aero/sections.crs experiments/aero/facets.crs experiments/aero/catalog.crs experiments/aero/shells.crs experiments/aero/instances.crs experiments/aero/span_index.crs experiments/aero/depth.crs
 AERO := benchmarks/stack.crs $(filter-out $(AERO_HOST),$(wildcard experiments/aero/*.crs))
-build/aero-bench: build/apsides $(AERO) $(AERO_HOST) benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
-	$(CRUST) --aero -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs $(AERO)
+AERO_SIMD := experiments/aero/layout.crs $(wildcard experiments/aero/simd/*.crs)
+build/aero-simd.o: $(AERO_SIMD) $(wildcard tools/simd/*.crs crust/lib/simd/*.crs crust/stages/llvm/simd/*.crs) $(LLVM_INPUTS) crust/build/crust Makefile
+	crust/build/crust tools/simd/build.crs ../../$@ $(addprefix ../../,$(AERO_SIMD))
+
+build/aero-bench: build/aero-simd.o build/apsides $(AERO) $(AERO_HOST) benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
+	$(CRUST) --aero -o $@ --ldflag=build/aero-simd.o $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs $(AERO)
 
 .PHONY: bench-aero
 bench-aero: build/aero-bench

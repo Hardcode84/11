@@ -6,6 +6,7 @@ record InstancePlan {
     deferred: Table!(usize);
     depths: Table!(f32);
     audit: SpanAudit;
+    shifts: Table!(f32);
     spans: Table!(SpanCopy);
     groups: Table!(SpanIndex);
     copies: Table!(InstanceCopy);
@@ -20,6 +21,7 @@ fn instancePlan() -> InstancePlan {
         deferred: emptyTable!(usize)(),
         depths: emptyTable!(f32)(),
         audit: spanCounters(),
+        shifts: emptyTable!(f32)(),
         spans: emptyTable!(SpanCopy)(),
         groups: emptyTable!(SpanIndex)(),
         copies: emptyTable!(InstanceCopy)(),
@@ -36,6 +38,7 @@ record InstanceView {
     deferredCount: usize;
     depths: *f32;
     audit: *SpanAudit;
+    shifts: *f32;
     spans: *SpanCopy;
     groups: *SpanIndex;
     cuts: *usize;
@@ -52,6 +55,7 @@ fn instanceView(plan: read InstancePlan, s: read SurfaceStore) -> InstanceView {
         deferredCount: 0usize,
         depths: null(*f32),
         audit: null(*SpanAudit),
+        shifts: plan.shifts.base,
         spans: plan.spans.base,
         groups: plan.groups.base,
         cuts: plan.scratch.base,
@@ -259,10 +263,19 @@ fn instanceClip(g: read AirGrid, bin: AirBin, a: f32, b: f32, shift: f32) -> Pix
         left: left
     };
 }
+extern fn rasterCopies(
+    columns: *f32,
+    depths: *f32,
+    ids: *u32,
+    shifts: *f32,
+    spans: *SpanCopy,
+    count: usize,
+    batch: *SpanBatch
+) -> unit = "rasterCopies";
 fn instanceLines(
     g: read AirGrid,
     bin: AirBin,
-    pixels: *AirPixel,
+    pixels: FaceRow,
     row: usize,
     run: read FaceRun,
     offset: usize,
@@ -287,29 +300,44 @@ fn instanceLines(
         return;
     }
     var i: usize = window.first;
+    var n: usize = window.end - i;
+    if n >= 4usize && bin.last <= (~0u32) as usize && run.audit == null(*SpanAudit) {
+        var batch: SpanBatch = make SpanBatch {
+            lo: g.extent.lo,
+            du: g.du,
+            left: a.x,
+            right: b.x,
+            front: a.y,
+            slope: slope,
+            offset: offset as u32,
+            first: bin.first,
+            last: bin.last
+        };
+        n = n - n % 4usize;
+        rasterCopies(
+            pixels.columns,
+            pixels.depths,
+            pixels.ids,
+            &run.shifts[i],
+            &run.spans[i],
+            n,
+            &batch
+        );
+        i = i + n;
+    }
     while i < window.end {
         var shift: SpanCopy = run.spans[i];
-        var span: PixelSpan = instanceClip(read g, bin, a.x, b.x, shift.x);
+        var span: PixelSpan = instanceClip(read g, bin, a.x, b.x, run.shifts[i]);
         if span.first < span.end {
             var id: u32 = shift.first + offset as u32;
             var front: f32 = a.y + shift.y;
-            instanceWrite(
-                read g,
-                pixels,
-                span.first,
-                span.end,
-                id,
-                front,
-                span.left,
-                slope
-            );
+            instanceWrite(pixels, span.first, span.end, id, front, span.left, slope);
         }
         i = i + 1usize;
     }
 }
 fn instanceWrite(
-    g: read AirGrid,
-    pixels: *AirPixel,
+    pixels: FaceRow,
     k: usize,
     end: usize,
     id: u32,
@@ -318,19 +346,17 @@ fn instanceWrite(
     slope: f32
 ) -> unit {
     while k < end {
-        var x: f32 = g.extent.lo + (k as f32 + 0.5f32) * g.du;
+        var x: f32 = pixels.columns[k];
         var depth: f32 = front + (x - left) * slope;
-        if depth > pixels[k].depth || (id < pixels[k].id && depth == pixels[k].depth) {
-            pixels[k] = make AirPixel {
-                id: id,
-                depth: depth
-            };
+        if depth > pixels.depths[k] || (id < pixels.ids[k] && depth == pixels.depths[k]) {
+            pixels.ids[k] = id;
+            pixels.depths[k] = depth;
         }
         k = k + 1usize;
     }
 }
 fn instanceRows(
-    work: read AirWork,
+    work: read FaceDraw,
     bin: AirBin,
     s: read FaceSet,
     i: usize,
@@ -371,7 +397,7 @@ fn instanceRows(
     instanceFaces(read work, bin, read s, i, bottom, top, &run, src.first, src.end);
 }
 fn instanceFaces(
-    work: read AirWork,
+    work: read FaceDraw,
     bin: AirBin,
     s: read FaceSet,
     i: usize,

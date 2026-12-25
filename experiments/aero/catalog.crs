@@ -13,6 +13,8 @@ record SurfaceStore {
     caps: Table!(ShellEnds);
     owners: Table!(usize);
     drafts: Drafts;
+    offsets: Table!(usize);
+    coordinates: Table!(f32);
     lists: DrawLists;
     sources: Table!(SurfaceSource);
     points: Table!(AirVec);
@@ -92,7 +94,29 @@ fn surfaceCatalog(jobs: read Executor, book: read Catalog, sides: usize, trimEnd
     if trimEnds {
         caps = shellCaps(read book, read drafts);
     }
+    var offsets: Table!(usize) = sizedTable!(usize)(drafts.count);
+    var ptr: *MeshBuilder = drafts.buffers.ptr as *MeshBuilder;
+    var total: usize = 0usize;
+    var mesh: usize = openCanopyMesh;
+    while mesh < drafts.count {
+        offsets.base[mesh] = total;
+        var unique: usize = ptr[mesh].storage.unique;
+        total = total + 5usize * (unique - unique % 4usize);
+        mesh = mesh + 1usize;
+    }
+    var coordinates: Table!(f32) = sizedTable!(f32)(total);
+    var pack: VertexPack = make VertexPack {
+        meshes: ptr,
+        offsets: offsets.base,
+        coordinates: coordinates.base
+    };
+    expect(
+        runBatch(read jobs, drafts.count - openCanopyMesh, &pack as *u8, packVertices) == TASK_OK,
+        "Pack the mesh coordinates"
+    );
     return make SurfaceStore {
+        offsets: move offsets,
+        coordinates: move coordinates,
         caps: move caps,
         owners: emptyTable!(usize)(),
         drafts: move drafts,
@@ -104,6 +128,37 @@ fn surfaceCatalog(jobs: read Executor, book: read Catalog, sides: usize, trimEnd
         ranges: emptyTable!(FaceRange)()
     };
 }
+record VertexPack {
+    meshes: *MeshBuilder;
+    offsets: *usize;
+    coordinates: *f32;
+}
+opaque;
+fn packVertices(data: *u8, index: usize) -> unit {
+    var pack: read VertexPack = read(data as *VertexPack)[0usize];
+    var mesh: usize = index + openCanopyMesh;
+    var src: read MeshStorage = read pack.meshes[mesh].storage;
+    var n: usize = src.unique - src.unique % 4usize;
+    var start: usize = pack.offsets[mesh];
+    var i: usize = 0usize;
+    while i < n {
+        var v: read MeshVertex = read src.vertices[i];
+        pack.coordinates[start + i] = v.x;
+        pack.coordinates[start + n + i] = v.y;
+        pack.coordinates[start + 2usize * n + i] = v.z;
+        pack.coordinates[start + 3usize * n + i] = v.fixedX;
+        pack.coordinates[start + 4usize * n + i] = v.fixedZ;
+        i = i + 1usize;
+    }
+}
+extern fn projectVertices(
+    v: *f32,
+    dst: *AirVec,
+    n: usize,
+    t: *MeshPose,
+    view: *AirView,
+    bounds: *AirBounds
+) -> unit = "projectVertices";
 fn surfaceOwner(w: read World, mesh: usize, current: mut usize) -> usize {
     if mesh == movingBell || mesh == openCanopyMesh {
         expect(current > 0usize, "Attach the auxiliary mesh to a part");
@@ -191,6 +246,8 @@ fn surfaceRotate(px: f32, py: f32, pz: f32, view: AirView) -> AirVec {
 record SurfacePass {
     placements: *Placement;
     meshes: *MeshBuilder;
+    offsets: *usize;
+    coordinates: *f32;
     sources: *SurfaceSource;
     starts: *usize;
     points: *AirVec;
@@ -209,6 +266,14 @@ fn surfaceChunkEnd(p: read SurfacePass, start: usize) -> usize {
     }
     return i;
 }
+extern fn buildFaces(
+    dst: *AirFace,
+    vertices: *AirVec,
+    indices: *u32,
+    count: usize,
+    pitch: *AirTurn,
+    part: usize
+) -> unit = "buildFaces";
 fn surfaceTransform(p: read SurfacePass, i: usize) -> unit {
     var s: read SurfaceSource = read p.sources[i];
     var mesh: read MeshStorage = read p.meshes[s.mesh].storage;
@@ -221,6 +286,23 @@ fn surfaceTransform(p: read SurfacePass, i: usize) -> unit {
     var v: *AirVec = &p.points[s.vertex];
     var k: usize = 0usize;
     var b: AirBounds = airEmptyExtent();
+    if mesh.unique >= 4usize {
+        k = mesh.unique - mesh.unique % 4usize;
+        var matrix: MeshPose = make MeshPose {
+            right: pose.right,
+            up: pose.up,
+            forward: pose.forward,
+            radial: pose.lens[3usize]
+        };
+        projectVertices(
+            &p.coordinates[p.offsets[s.mesh]],
+            v,
+            k,
+            &matrix,
+            &p.view,
+            &b
+        );
+    }
     while k < mesh.unique {
         var a: AirVec = surfacePoint(read mesh.vertices[k], read pose, p.view);
         v[k] = a;
@@ -235,17 +317,38 @@ fn surfaceTransform(p: read SurfacePass, i: usize) -> unit {
         first: s.first,
         end: s.end
     };
-    k = s.first;
-    while k < s.end {
-        var j: usize = k - s.first;
-        if j >= s.skipAt {
-            j = j + s.skip;
-        }
-        j = j * 3usize;
+    var split: usize = s.first + s.skipAt;
+    projectRange(read p, read s, mesh.indices, s.first, split, 0usize);
+    projectRange(read p, read s, mesh.indices, split, s.end, s.skip);
+}
+fn projectRange(
+    p: read SurfacePass,
+    s: read SurfaceSource,
+    indices: *u32,
+    k: usize,
+    end: usize,
+    skip: usize
+) -> unit {
+    var v: *AirVec = &p.points[s.vertex];
+    if end - k >= 4usize {
+        var count: usize = end - k;
+        count = count - count % 4usize;
+        buildFaces(
+            &p.faces[k],
+            v,
+            &indices[3usize * (k - s.first + skip)],
+            count,
+            &p.view.pitch,
+            s.part
+        );
+        k = k + count;
+    }
+    while k < end {
+        var j: usize = 3usize * (k - s.first + skip);
         p.faces[k] = airFace(
-            v[mesh.indices[j] as usize],
-            v[mesh.indices[j + 1usize] as usize],
-            v[mesh.indices[j + 2usize] as usize],
+            v[indices[j] as usize],
+            v[indices[j + 1usize] as usize],
+            v[indices[j + 2usize] as usize],
             p.view.pitch,
             s.part
         );
@@ -279,6 +382,8 @@ fn surfacePass(
     return make SurfacePass {
         placements: s.lists.storage.layers[0usize].storage.placements,
         meshes: meshes,
+        offsets: s.offsets.base,
+        coordinates: s.coordinates.base,
         sources: sources,
         points: s.points.base,
         faces: s.faces.base,
@@ -355,4 +460,62 @@ fn surfaceDirect(
         count: p.count
     };
     return faceRaster(read jobs, mut store, g, parallel, read set);
+}
+
+fn checkSurfaceProjection(s: read SurfaceStore, view: AirView) -> unit {
+    var canvas: read Canvas = read s.lists.storage.layers[0usize];
+    var meshes: *MeshBuilder = s.drafts.buffers.ptr as *MeshBuilder;
+    var i: usize = 0usize;
+    while i < canvas.instances {
+        var src: read SurfaceSource = read s.sources.base[i];
+        var mesh: read MeshStorage = read meshes[src.mesh].storage;
+        var pose: read Transform = read canvas.storage.placements[src.placement].transform;
+        var vertices: *AirVec = &s.points.base[src.vertex];
+        var k: usize = 0usize;
+        var bounds: AirBounds = airEmptyExtent();
+        while k < mesh.unique {
+            var v: AirVec = surfacePoint(read mesh.vertices[k], read pose, view);
+            expect(avSame(vertices[k], v), "Match the scalar projection of each vertex");
+            bounds.lo = min(bounds.lo, v.x);
+            bounds.hi = max(bounds.hi, v.x);
+            bounds.bottom = min(bounds.bottom, v.z);
+            bounds.top = max(bounds.top, v.z);
+            k = k + 1usize;
+        }
+        var actual: AirBounds = s.ranges.base[i].bounds;
+        expect(
+            actual.lo == bounds.lo && actual.hi == bounds.hi && actual.bottom == bounds.bottom && actual.top == bounds.top,
+            "Match the scalar projection bounds"
+        );
+        checkFaces(read s, read src, read mesh, vertices, view.pitch);
+        i = i + 1usize;
+    }
+}
+fn checkFaces(
+    s: read SurfaceStore,
+    src: read SurfaceSource,
+    mesh: read MeshStorage,
+    vertices: *AirVec,
+    pitch: AirTurn
+) -> unit {
+    var k: usize = src.first;
+    while k < src.end {
+        var j: usize = 3usize * instanceIndex(read src, 0usize, k);
+        var expected: AirFace = airFace(
+            vertices[mesh.indices[j] as usize],
+            vertices[mesh.indices[j + 1usize] as usize],
+            vertices[mesh.indices[j + 2usize] as usize],
+            pitch,
+            src.part
+        );
+        var actual: AirFace = s.faces.base[k];
+        expect(
+            avSame(actual.low, expected.low) && avSame(actual.mid, expected.mid) && avSame(
+                actual.high,
+                expected.high
+            ) && avSame(actual.push, expected.push) && actual.part == expected.part,
+            "Match scalar triangle order, normal pressure and owner"
+        );
+        k = k + 1usize;
+    }
 }

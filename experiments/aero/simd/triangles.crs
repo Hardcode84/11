@@ -1,0 +1,130 @@
+record Points {
+    x: Simd!(f32, 4);
+    y: Simd!(f32, 4);
+    z: Simd!(f32, 4);
+}
+fn gather(dst: *Points, vertices: *AirVec, indices: *u32) -> unit {
+    unroll j in 0usize..4usize {
+        var v: AirVec = vertices[indices[3usize * j] as usize];
+        dst -> x.lanes[j] = v.x;
+        dst -> y.lanes[j] = v.y;
+        dst -> z.lanes[j] = v.z;
+    }
+}
+fn exchange(a: *Simd!(f32, 4), b: *Simd!(f32, 4), swap: *Mask!(4)) -> unit {
+    var tmp: Simd!(f32, 4) = *a;
+    simd_select!(f32, 4)(a, swap, b, a);
+    simd_select!(f32, 4)(b, swap, &tmp, b);
+}
+fn orderPoints(a: *Points, b: *Points) -> unit {
+    var after: Mask!(4) = uninit;
+    var equal: Mask!(4) = uninit;
+    var right: Mask!(4) = uninit;
+    simd_gt!(f32, 4)(&after, &a -> z, &b -> z);
+    simd_eq!(f32, 4)(&equal, &a -> z, &b -> z);
+    simd_gt!(f32, 4)(&right, &a -> x, &b -> x);
+    includeTies(&after, &equal, &right);
+    exchange(&a -> x, &b -> x, &after);
+    exchange(&a -> y, &b -> y, &after);
+    exchange(&a -> z, &b -> z, &after);
+}
+fn difference(out: *Points, b: *Points, a: *Points) -> unit {
+    simd_sub!(f32, 4)(&out -> x, &b -> x, &a -> x);
+    simd_sub!(f32, 4)(&out -> y, &b -> y, &a -> y);
+    simd_sub!(f32, 4)(&out -> z, &b -> z, &a -> z);
+}
+fn determinant(
+    out: *Simd!(f32, 4),
+    a: *Simd!(f32, 4),
+    b: *Simd!(f32, 4),
+    c: *Simd!(f32, 4),
+    d: *Simd!(f32, 4)
+) -> unit {
+    var tmp: Simd!(f32, 4) = uninit;
+    simd_mul!(f32, 4)(out, a, b);
+    simd_mul!(f32, 4)(&tmp, c, d);
+    simd_sub!(f32, 4)(out, out, &tmp);
+}
+fn pressure(out: *Points, n: *Points, pitch: *AirTurn, empty: *Mask!(4)) -> unit {
+    var d: Simd!(f32, 4) = uninit;
+    var t: Simd!(f32, 4) = uninit;
+    var k: Simd!(f32, 4) = uninit;
+    simd_mul!(f32, 4)(&d, &n -> x, &n -> x);
+    simd_mul!(f32, 4)(&t, &n -> y, &n -> y);
+    simd_add!(f32, 4)(&d, &d, &t);
+    simd_mul!(f32, 4)(&t, &n -> z, &n -> z);
+    simd_add!(f32, 4)(&d, &d, &t);
+    simd_splat!(f32, 4)(&t, 0f32);
+    simd_eq!(f32, 4)(empty, &n -> y, &t);
+    simd_splat!(f32, 4)(&t, 1f32);
+    simd_select!(f32, 4)(&d, empty, &t, &d);
+    scale(&k, &n -> y, -2f32);
+    simd_div!(f32, 4)(&k, &k, &d);
+    simd_mul!(f32, 4)(&n -> x, &n -> x, &k);
+    simd_mul!(f32, 4)(&n -> y, &n -> y, &k);
+    simd_mul!(f32, 4)(&out -> z, &n -> z, &k);
+    scale(&out -> x, &n -> x, pitch -> c);
+    affine(&out -> x, &n -> y, pitch -> s);
+    scale(&out -> y, &n -> y, pitch -> c);
+    scale(&t, &n -> x, pitch -> s);
+    simd_sub!(f32, 4)(&out -> y, &out -> y, &t);
+}
+fn buildFaces(
+    dst: *AirFace,
+    vertices: *AirVec,
+    indices: *u32,
+    count: usize,
+    pitch: *AirTurn,
+    part: usize
+) -> unit {
+    var i: usize = 0usize;
+    while i < count {
+        var a: Points = uninit;
+        var b: Points = uninit;
+        var c: Points = uninit;
+        gather(&a, vertices, &indices[i * 3usize]);
+        gather(&b, vertices, &indices[i * 3usize + 1usize]);
+        gather(&c, vertices, &indices[i * 3usize + 2usize]);
+        orderPoints(&a, &b);
+        orderPoints(&b, &c);
+        orderPoints(&a, &b);
+        var u: Points = uninit;
+        var v: Points = uninit;
+        var n: Points = uninit;
+        difference(&u, &b, &a);
+        difference(&v, &c, &a);
+        determinant(&n.x, &u.y, &v.z, &u.z, &v.y);
+        determinant(&n.y, &u.z, &v.x, &u.x, &v.z);
+        determinant(&n.z, &u.x, &v.y, &u.y, &v.x);
+        var push: Points = uninit;
+        var empty: Mask!(4) = uninit;
+        pressure(&push, &n, pitch, &empty);
+        simd_select!(f32, 4)(&c.z, &empty, &a.z, &c.z);
+        unroll j in 0usize..4usize {
+            dst[i + j] = make AirFace {
+                low: make AirVec {
+                    x: a.x.lanes[j],
+                    y: a.y.lanes[j],
+                    z: a.z.lanes[j]
+                },
+                mid: make AirVec {
+                    x: b.x.lanes[j],
+                    y: b.y.lanes[j],
+                    z: b.z.lanes[j]
+                },
+                high: make AirVec {
+                    x: c.x.lanes[j],
+                    y: c.y.lanes[j],
+                    z: c.z.lanes[j]
+                },
+                push: make AirVec {
+                    x: push.x.lanes[j],
+                    y: push.y.lanes[j],
+                    z: push.z.lanes[j]
+                },
+                part: part
+            };
+        }
+        i = i + 4usize;
+    }
+}

@@ -1,10 +1,3 @@
-record AirFace {
-    low: AirVec;
-    mid: AirVec;
-    high: AirVec;
-    push: AirVec;
-    part: usize;
-}
 fn faceUnpitch(a: AirVec, t: AirTurn) -> AirVec {
     return av(a.x * t.c + a.y * t.s, a.y * t.c - a.x * t.s, a.z);
 }
@@ -46,11 +39,35 @@ record FaceSet {
     count: usize;
 }
 opaque;
+record FaceRow {
+    columns: *f32;
+    depths: *f32;
+    ids: *u32;
+}
+opaque;
 record FaceDraw {
-    work: *AirWork;
+    raster: AirGrid;
+    bins: *AirBin;
+    cells: *AirCell;
+    parts: usize;
+    image: FaceRow;
     source: *FaceSet;
 }
 opaque;
+fn faceRow(work: read FaceDraw, row: usize) -> FaceRow {
+    var offset: usize = row * work.raster.width;
+    return make FaceRow {
+        columns: work.image.columns,
+        depths: &work.image.depths[offset],
+        ids: &work.image.ids[offset]
+    };
+}
+fn facePixel(store: read AirScratch, i: usize) -> AirPixel {
+    return make AirPixel {
+        depth: tableValue!(f32)(read store.depths, i),
+        id: tableValue!(u32)(read store.triangles, i)
+    };
+}
 fn faceEdge(a: AirVec, b: AirVec, z: f32) -> AirVec {
     if z == b.z {
         return b;
@@ -58,10 +75,21 @@ fn faceEdge(a: AirVec, b: AirVec, z: f32) -> AirVec {
     var t: f32 = (z - a.z) / (b.z - a.z);
     return av(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, z);
 }
+extern fn rasterSpan(
+    columns: *f32,
+    depths: *f32,
+    ids: *u32,
+    k: usize,
+    end: usize,
+    front: f32,
+    left: f32,
+    slope: f32,
+    id: u32
+) -> unit = "rasterSpan";
 fn faceLine(
     g: read AirGrid,
     bin: AirBin,
-    pixels: *AirPixel,
+    pixels: FaceRow,
     id: usize,
     a: AirVec,
     b: AirVec
@@ -80,19 +108,31 @@ fn faceLine(
         return;
     }
     var slope: f32 = (b.y - a.y) / (b.x - a.x);
+    if end - k >= 4usize {
+        rasterSpan(
+            pixels.columns,
+            pixels.depths,
+            pixels.ids,
+            k,
+            end,
+            a.y,
+            a.x,
+            slope,
+            id as u32
+        );
+        return;
+    }
     while k < end {
-        var x: f32 = g.extent.lo + (k as f32 + 0.5f32) * g.du;
+        var x: f32 = pixels.columns[k];
         var depth: f32 = a.y + (x - a.x) * slope;
-        if depth > pixels[k].depth {
-            pixels[k] = make AirPixel {
-                id: id as u32,
-                depth: depth
-            };
+        if depth > pixels.depths[k] {
+            pixels.ids[k] = id as u32;
+            pixels.depths[k] = depth;
         }
         k = k + 1usize;
     }
 }
-fn faceRows(work: read AirWork, bin: AirBin, f: read AirFace, id: usize, run: *FaceRun) -> unit {
+fn faceRows(work: read FaceDraw, bin: AirBin, f: read AirFace, id: usize, run: *FaceRun) -> unit {
     var g: read AirGrid = read work.raster;
     var row: usize = bin.low;
     var last: usize = airMin(
@@ -114,12 +154,12 @@ fn faceRows(work: read AirWork, bin: AirBin, f: read AirFace, id: usize, run: *F
                 b = faceEdge(f.mid, f.high, z);
             }
             if run == null(*FaceRun) {
-                faceLine(read g, bin, &work.pixels[row * g.width], id, a, b);
+                faceLine(read g, bin, faceRow(read work, row), id, a, b);
             } else {
                 instanceLines(
                     read g,
                     bin,
-                    &work.pixels[row * g.width],
+                    faceRow(read work, row),
                     row,
                     read run[0usize],
                     id,
@@ -131,22 +171,22 @@ fn faceRows(work: read AirWork, bin: AirBin, f: read AirFace, id: usize, run: *F
         row = row + 1usize;
     }
 }
-fn faceLoad(work: read AirWork, bin: AirBin, s: read FaceSet, row: usize) -> unit {
+fn faceLoad(work: read FaceDraw, bin: AirBin, s: read FaceSet, row: usize) -> unit {
     var g: read AirGrid = read work.raster;
     var z: f32 = g.extent.bottom + (row as f32 + 0.5f32) * g.dz;
-    var pixels: *AirPixel = &work.pixels[row * g.width];
+    var pixels: FaceRow = faceRow(read work, row);
     var k: usize = bin.first;
     while k < bin.last {
-        var id: u32 = pixels[k].id;
+        var id: u32 = pixels.ids[k];
         var end: usize = k + 1usize;
         if id != ~0u32 {
-            while end < bin.last && pixels[end].id == id {
+            while end < bin.last && pixels.ids[end] == id {
                 end = end + 1usize;
             }
             var hit: FaceHit = faceHit(read s, id as usize);
             var load: mut PressureLoad = mut work.cells[bin.base + hit.part].load;
             var u: f32 = g.extent.lo + (k + end) as f32 * 0.5f32 * g.du;
-            var d: f32 = 0.5f32 * (pixels[k].depth + pixels[end - 1usize].depth);
+            var d: f32 = 0.5f32 * (pixels.depths[k] + pixels.depths[end - 1usize]);
             var area: f32 = (end - k) as f32 * g.du * g.dz;
             var force: AirVec = avMul(hit.push, area);
             load.area = load.area + area;
@@ -159,10 +199,30 @@ fn faceLoad(work: read AirWork, bin: AirBin, s: read FaceSet, row: usize) -> uni
         k = end;
     }
 }
+fn clearFaces(work: read FaceDraw, bin: AirBin) -> unit {
+    var i: usize = 0usize;
+    while i < work.parts {
+        work.cells[bin.base + i] = make AirCell {
+            part: i,
+            load: pressureZero()
+        };
+        i = i + 1usize;
+    }
+    i = bin.low;
+    while i < bin.high {
+        var row: FaceRow = faceRow(read work, i);
+        var column: usize = bin.first;
+        while column < bin.last {
+            row.ids[column] = ~0u32;
+            row.depths[column] = -1e30f32;
+            column = column + 1usize;
+        }
+        i = i + 1usize;
+    }
+}
 fn faceTile(data: *u8, index: usize) -> unit {
-    var draw: read FaceDraw = read(data as *FaceDraw)[0usize];
-    var work: read AirWork = read draw.work[0usize];
-    var s: read FaceSet = read draw.source[0usize];
+    var work: read FaceDraw = read(data as *FaceDraw)[0usize];
+    var s: read FaceSet = read work.source[0usize];
     var g: read AirGrid = read work.raster;
     var x: usize = index % g.across * g.dx;
     var y: usize = index / g.across;
@@ -175,22 +235,10 @@ fn faceTile(data: *u8, index: usize) -> unit {
         count: work.parts
     };
     work.bins[index] = bin;
+    clearFaces(read work, bin);
     var i: usize = 0usize;
-    while i < work.parts {
-        work.cells[bin.base + i] = make AirCell {
-            part: i,
-            load: pressureZero()
-        };
-        i = i + 1usize;
-    }
-    i = bin.low;
-    while i < bin.high {
-        airClearRow(bin, &work.pixels[i * g.width + bin.first]);
-        i = i + 1usize;
-    }
     var bottom: f32 = g.extent.bottom + (bin.low as f32 + 0.5f32) * g.dz;
     var top: f32 = g.extent.bottom + ((bin.high - 1usize) as f32 + 0.5f32) * g.dz;
-    i = 0usize;
     while i < s.count {
         var until: usize = i + 1usize;
         if s.instances != null(*InstanceView) {
@@ -240,7 +288,14 @@ fn faceRaster(
     var n: usize = airCount(read store);
     ensureTable!(AirBin)(mut store.bins, count);
     ensureTable!(AirCell)(mut store.cells, n * count);
-    ensureTable!(AirPixel)(mut store.pixels, g.width * g.rows);
+    ensureTable!(f32)(mut store.depths, g.width * g.rows);
+    ensureTable!(u32)(mut store.triangles, g.width * g.rows);
+    ensureTable!(f32)(mut store.columns, g.width);
+    var k: usize = 0usize;
+    while k < g.width {
+        store.columns.base[k] = g.extent.lo + (k as f32 + 0.5f32) * g.du;
+        k = k + 1usize;
+    }
     var work: AirWork = make AirWork {
         raster: g,
         bins: store.bins.base,
@@ -250,7 +305,7 @@ fn faceRaster(
         chords: null(*AirChord),
         edges: null(*f32),
         edgeCount: 0usize,
-        pixels: store.pixels.base,
+        pixels: null(*AirPixel),
         spans: false,
         parallel: parallel,
         parts: n,
@@ -258,7 +313,15 @@ fn faceRaster(
         loads: store.loads.base
     };
     var batch: FaceDraw = make FaceDraw {
-        work: &work,
+        raster: g,
+        parts: n,
+        cells: store.cells.base,
+        bins: store.bins.base,
+        image: make FaceRow {
+            columns: store.columns.base,
+            ids: store.triangles.base,
+            depths: store.depths.base
+        },
         source: &p
     };
     var draw: SinglePass = make SinglePass {
@@ -331,4 +394,78 @@ fn faceCrossing(jobs: read Executor) -> unit {
         ) == 0f32,
         "Integrate the depth of each exposed half"
     );
+}
+
+fn checkSpanBatch() -> unit {
+    var x: [f32; 13] = uninit;
+    var depths: [f32; 13] = uninit;
+    var ids: [u32; 13] = uninit;
+    var i: usize = 0usize;
+    while i < countof(x) {
+        x[i] = i as f32 + 0.5f32;
+        depths[i] = -1e30f32;
+        ids[i] = ~0u32;
+        i = i + 1usize;
+    }
+    var shifts: [f32; 4] = {
+        -3f32,
+        1f32,
+        3f32,
+        13f32
+    };
+    var copies: [SpanCopy; 4] = {
+        make SpanCopy {
+            y: 1f32,
+            first: 3000000000u32
+        },
+        make SpanCopy {
+            y: 1f32,
+            first: 5u32
+        },
+        make SpanCopy {
+            y: 0f32,
+            first: 1u32
+        },
+        make SpanCopy {
+            y: 2f32,
+            first: 3u32
+        }
+    };
+    var batch: SpanBatch = make SpanBatch {
+        lo: 0f32,
+        du: 1f32,
+        left: 0f32,
+        right: 10f32,
+        front: 0f32,
+        slope: 0f32,
+        offset: 2u32,
+        first: 2usize,
+        last: 12usize
+    };
+    rasterCopies(
+        &x[0usize],
+        &depths[0usize],
+        &ids[0usize],
+        &shifts[0usize],
+        &copies[0usize],
+        4usize,
+        &batch
+    );
+    i = 0usize;
+    while i < countof(x) {
+        if i < 2usize || i >= 12usize {
+            expect(
+                ids[i] == ~0u32 && depths[i] == -1e30f32,
+                "Keep the other tile intact"
+            );
+        } else if i < 11usize {
+            expect(
+                ids[i] == 7u32 && depths[i] == 1f32,
+                "Use the lowest unsigned ID at equal depth"
+            );
+        } else {
+            expect(ids[i] == 3u32 && depths[i] == 0f32, "Write the last partial group");
+        }
+        i = i + 1usize;
+    }
 }
