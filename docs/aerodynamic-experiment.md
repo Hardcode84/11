@@ -7,8 +7,8 @@ uses the vehicle assembly code and the Crust task pool. Flight still uses
 vehicles](#one-rule-for-all-vehicles) for the pressure sweep. See the
 [local flow test](#local-flow-test) for rotation, lift and changes in shape.
 See [partial wake coverage](#partial-wake-coverage) for the integration
-rule and [shared obstruction search](#shared-obstruction-search) for the
-latest results.
+rule and [bounds on ray travel](#bounds-on-ray-travel) for the latest
+results and the check of skin friction.
 
 ## Test conditions
 
@@ -623,9 +623,130 @@ all patches. The ray test then checks each entry until it finds a zero
 gap or reaches the end of the list. A small positive gap can reduce
 the wake factor without a reduction in the number of tests.
 
-Test a lower bound on the gap divided by the wake length for each
-obstruction. Visit the lowest bounds first. Stop when the next bound
-cannot reduce the current factor. Include the cost of ordering the
-list. Check the two axial directions, the transverse stack and the
-two small vehicles against the same serial reference before a flight
-test.
+## Bounds on ray travel
+
+Use the [same 13 directions](#effect-of-the-flow-direction). For the
+100-part vehicle at 180 degrees, a full sort by the lower bound on
+gap divided by wake length reduced the time from 14.856 to 12.178 ms.
+If the ray misses all obstructions, the current wake factor stays at
+one. The sort can then save very few intersection tests.
+
+### Comparison at 180 degrees
+
+Each row gives the median of 51 evaluations on eight workers in one
+run. The times include the sort or partition, the calculation of the
+bounds and the task waits. Count calls to the part intersection test
+in a separate run. All methods used 158,361 rays.
+
+| Method | Intersection tests | Median |
+|---|---:|---:|
+| Shared list in tree order | 6,841,583 | 14.856 ms |
+| Heap sort on the part list | 4,844,185 | 12.178 ms |
+| Heap sort and enclosing cylinder | 188,352 | 3.991 ms |
+| Two groups and enclosing cylinder | 212,151 | 3.979 ms |
+
+Use two groups. The partition takes one pass over the part list. Both
+lists still use one index per entry. A full sort required an additional
+distance ratio per entry. The sorted and partitioned times were close.
+
+### Calculation
+
+1. Use the first possible time of entry into each box from the search
+   for the full part. Multiply this time by the lower bound on speed.
+   Subtract the contact tolerance of 1e-10 m. Put all entries with a
+   zero or negative result first. Keep this group order when you filter
+   the list for a patch.
+2. For the second group, keep the minimum positive distance and the
+   minimum ratio of distance to wake length. These minima can come
+   from different parts. The [overlap test](../experiments/aero/vehicles.crs)
+   puts a narrow port 2.45 m from a tank face. A wider tank at 3 m
+   has the stronger wake because 3 / 8 is less than 2.45 / 4.64.
+3. Enclose the second group in an infinite cylinder about the axis of
+   the part that supplies the rays. For a round obstruction use the
+   larger radial distance of its two end centers plus its radius.
+   For a fin use the largest radial distance of its three vertices.
+   Each obstruction is inside the convex hull of these end disks or
+   vertices.
+4. For uniform velocity, use the same test for a ray parallel to a
+   cylinder wall as in the [part intersection](../experiments/aero/surface.crs).
+   For these rays, a hit requires a squared radius below
+   `r² × (1 − 1e-12)` at entry. Use that radius for the bound.
+   Increase the enclosing radius by a rounding allowance of 64 times
+   the machine epsilon for a double times the sum of the position,
+   extent and gap scales.
+5. Test the first group. If the current factor is at or below the
+   minimum ratio, stop. Otherwise evaluate the ray at the minimum
+   positive distance. Let **x** be its displacement from the axis and
+   **d** its direction perpendicular to the axis. If the point is
+   outside the cylinder and `x · d ≥ 0`, stop. For any further
+   distance `s ≥ 0`, the squared radial distance increases by
+   `2s(x · d) + s²(d · d) ≥ 0`. Otherwise test the second group.
+
+### Results with two groups
+
+The [direction checks](../experiments/aero/trials.crs) compare the
+results with the full serial search for each ray. They include the 13
+directions on both large vehicles, exact axial flow, a small transverse
+velocity and roll. Area and all force and moment components matched
+exactly. In separate timing runs, use 51 evaluations per direction.
+The table gives the mean of two run medians for each direction.
+The times include the parallel flow test for grazing rays.
+
+| Thin stack pitch | Before, ms | After, ms | Intersection tests before | Tests after |
+|---|---:|---:|---:|---:|
+| 0° | 14.175 | 3.990 | 6,648,758 | 213,304 |
+| 90° | 1.855 | 1.862 | 56,529 | 56,529 |
+| 180° | 14.930 | 4.097 | 6,841,583 | 212,151 |
+
+Across the 13 directions, the median time on the thin stack decreased
+from 3.719 to 3.138 ms. On the transverse stack, it increased from
+4.687 to 4.731 ms. Many short lists on this vehicle already end after
+one test. The additional bounds then save little work.
+
+For the standard moving vehicle test, use three runs as before. On
+the 12-part vehicle, the median was 411 µs. On the 15-part vehicle,
+it was 338 µs. Both met the 500 µs target. The maximum errors in the
+61-direction comparison stayed the same.
+
+For a separate test, give the thin stack an axial velocity of −225 m/s.
+Use one run of 51 evaluations per case. With zero spin and zero
+transverse velocity, the median was 16.165 ms before the change and
+4.877 ms after it. With a roll rate of 1 rad/s it decreased from
+52.697 to 6.795 ms. At zero spin and a transverse velocity of 1e-8 m/s,
+the time decreased from 21.143 to 8.353 ms.
+
+### Check of skin friction at a joint
+
+Use the same axial velocity and zero spin. Vary only the transverse
+velocity along the x axis. Apply the patch loads to the body and
+measure the torque about the z axis. Use the same capsule and engine
+on each stack. The first two stacks have the same outer dimensions.
+The last stack is the 100-part timing case. Use a skin coefficient
+of 0.004.
+
+| Tank sections | Tank length, m | Torque at −1e-8 m/s | Torque at zero | Torque at +1e-8 m/s |
+|---|---:|---:|---:|---:|
+| 2 | 12 | −2,252.65 N·m | 0 | 2,252.65 N·m |
+| 96 | 12 | −3,210.12 N·m | 0 | 3,210.12 N·m |
+| 98 | 12.25 | −3,266.88 N·m | 0 | 3,266.88 N·m |
+
+For the 100-part stack, the axial force decreased from 189,971.52 N
+to 184,839.72 N with the positive transverse velocity. With the skin
+coefficient set to zero, the force was 178,377 N and the torque was
+zero to the displayed precision at all three velocities. The original
+search and the revised search gave the same results.
+
+At exactly parallel flow, the ray passes the wall of the adjacent
+section. With a small inward transverse component, the ray enters
+the end disk of that section. The pressure term tends to zero at
+grazing incidence. The tangential skin load remains finite. Applying
+the same wake factor to both terms removes much of the skin load on
+one side of the stack. Each additional joint changes the distance
+to the next disk and thus the wake factor.
+
+Keep the two-group search in the experiment. Before flight integration,
+test a separate exposure rule for skin friction. A continuous outer
+wall must retain its tangential load across internal joints. Check
+that torque tends to zero from both directions on the symmetric stack.
+Compare the two 12 m configurations. Also check that a separate
+upstream part can still shield a surface across a real gap.

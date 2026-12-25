@@ -90,10 +90,57 @@ fn flowProbe(
         true
     );
 }
+const flowEpsilon: f64 = 2.220446049250313e-16f64;
+fn flowEnclose(tube: mut FlowTube, p: read FlowSurface, gap: f64, fixedRay: Vec) -> unit {
+    var a: Vec = wedge(tube.axis, sub(p.shape.base, tube.origin));
+    var b: Vec = wedge(tube.axis, sub(p.shape.tip, tube.origin));
+    var extent: f64 = greater64(mag(a), mag(b));
+    if p.fin {
+        var c: Vec = add(a, wedge(tube.axis, p.shape.u));
+        extent = greater64(extent, mag(c));
+    } else {
+        var radius: f64 = p.radius;
+        if inner(fixedRay, fixedRay) > 0f64 {
+            var dh: f64 = inner(fixedRay, p.shape.axis) / p.height;
+            if flowParallel(read p, sub(fixedRay, mul(p.extent, dh))) {
+                radius = sqrt64(flowGrazingRadius2(radius));
+            }
+        }
+        extent = extent + radius;
+    }
+    var scale: f64 = mag(tube.origin) + mag(p.shape.base) + mag(p.extent) + extent + gap;
+    tube.radius = greater64(tube.radius, extent + 64f64 * flowEpsilon * scale);
+    tube.distance = lesser64(tube.distance, gap);
+}
+fn flowOutside(tube: read FlowTube, sitePoint: Vec, ray: Vec) -> bool {
+    var d: Vec = wedge(tube.axis, ray);
+    var x: Vec = add(
+        wedge(tube.axis, sub(sitePoint, tube.origin)),
+        mul(d, tube.distance)
+    );
+    return inner(x, d) >= 0f64 && inner(x, x) > sq(tube.radius);
+}
+fn flowInsert(job: mut FlowJob, node: usize, gap: f64, fixedRay: Vec) -> unit {
+    if gap > 0f64 {
+        var b: read FlowBox = read job.boxes[node];
+        flowEnclose(mut job.tube, read job.surfaces[b.source], gap, fixedRay);
+        job.tube.lower = lesser64(job.tube.lower, gap / b.reach);
+        job.blockers[job.possible] = node;
+    } else {
+        if job.touching < job.possible {
+            job.blockers[job.possible] = job.blockers[job.touching];
+        }
+        job.blockers[job.touching] = node;
+        job.touching = job.touching + 1usize;
+    }
+    job.possible = job.possible + 1usize;
+}
 fn flowBlockers(job: mut FlowJob, index: usize, lane: usize) -> unit {
     job.candidates = &job.candidates[2usize * lane * job.count];
     job.blockers = &job.candidates[job.count];
     var p: read FlowSurface = read job.surfaces[index];
+    job.tube.origin = p.shape.base;
+    job.tube.axis = normal(p.shape.axis);
     var bounds: FlowBox = flowLeaf(read p, index, 0usize, job.law.recoveryLengths);
     var q: RayBundle = flowBounds(
         read p,
@@ -102,17 +149,23 @@ fn flowBlockers(job: mut FlowJob, index: usize, lane: usize) -> unit {
         0.5f64,
         0.5f64 * mag(p.travel)
     );
+    var fixedRay: Vec = zero();
+    if flowEqual(p.spin, zero()) && flowEqual(p.travel, zero()) && inner(
+        p.velocity,
+        p.velocity
+    ) > 0f64 {
+        fixedRay = normal(p.velocity);
+    }
     var node: usize = job.roots[index];
     var end: usize = job.boxes[node].end;
-    job.possible = 0usize;
     while node < end {
         var b: read FlowBox = read job.boxes[node];
-        if b.source == index || !flowCanReach(read q, read b) {
+        var earliest: f64 = flowEarliest(read q, read b);
+        if b.source == index || earliest == flowMiss {
             node = b.end;
         } else {
             if b.source < job.count {
-                job.blockers[job.possible] = node;
-                job.possible = job.possible + 1usize;
+                flowInsert(mut job, node, earliest * q.slow - flowContactGap, fixedRay);
             }
             node = node + 1usize;
         }
@@ -438,10 +491,15 @@ fn localExposure(job: read FlowJob, sitePoint: Vec, ray: Vec) -> f64 {
     var f: f64 = 1f64;
     var k: usize = 0usize;
     while k < job.nearby {
+        if k == job.split && (
+            job.tube.lower >= f || flowOutside(read job.tube, sitePoint, ray)
+        ) {
+            break;
+        }
         var boxId: usize = job.candidates[k];
         var b: read FlowBox = read job.boxes[boxId];
         var gap: f64 = flowHit(read job.surfaces[b.source], sitePoint, ray);
-        if gap <= 1e-10f64 {
+        if gap <= flowContactGap {
             return 0f64;
         }
         f = lesser64(f, gap / b.reach);
@@ -521,7 +579,7 @@ record FlowWindow {
     first: f64;
     last: f64;
 }
-fn flowCanReach(q: read RayBundle, b: read FlowBox) -> bool {
+fn flowEarliest(q: read RayBundle, b: read FlowBox) -> f64 {
     var windowTime: FlowWindow = make FlowWindow {
         first: 0f64,
         last: flowMiss
@@ -532,16 +590,19 @@ fn flowCanReach(q: read RayBundle, b: read FlowBox) -> bool {
     flowPlane(b.lo.y - q.hi.y, q.dir.y + q.spread, mut windowTime);
     flowPlane(q.lo.y - b.hi.y, q.spread - q.dir.y, mut windowTime);
     if windowTime.first > windowTime.last {
-        return false;
+        return flowMiss;
     }
     flowPlane(b.lo.x - q.hi.x, q.dir.x + q.spread, mut windowTime);
     flowPlane(q.lo.x - b.hi.x, q.spread - q.dir.x, mut windowTime);
     if windowTime.first > windowTime.last {
-        return false;
+        return flowMiss;
     }
     flowPlane(b.lo.z - q.hi.z, q.dir.z + q.spread, mut windowTime);
     flowPlane(q.lo.z - b.hi.z, q.spread - q.dir.z, mut windowTime);
-    return windowTime.first <= windowTime.last;
+    if windowTime.first > windowTime.last {
+        return flowMiss;
+    }
+    return windowTime.first;
 }
 fn flowPatch(
     job: mut FlowJob,
@@ -556,11 +617,14 @@ fn flowPatch(
         var k: usize = 0usize;
         while k < job.possible {
             var node: usize = job.blockers[k];
-            if flowCanReach(read q, read job.boxes[node]) {
+            if flowEarliest(read q, read job.boxes[node]) != flowMiss {
                 job.candidates[job.nearby] = node;
                 job.nearby = job.nearby + 1usize;
             }
             k = k + 1usize;
+            if k == job.touching {
+                job.split = job.nearby;
+            }
         }
     }
     flowQuad(
