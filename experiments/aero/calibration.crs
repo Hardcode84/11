@@ -1,0 +1,212 @@
+fn flightLaw() -> FlowModel {
+    var law: FlowModel = flowModel();
+    law.surfaceScale = 0.12f64;
+    return law;
+}
+fn flightAirLoads(jobs: read Executor, w: mut World, store: mut FlowStore) -> unit {
+    flowRun(read jobs, read w, mut store, flightLaw(), true);
+    flowApply(mut w, read store);
+    expect(!forceLoads(mut w, 0i32), "Keep the mounts intact under the test loads");
+}
+fn flightArea(jobs: read Executor, w: mut World, airspeed: f64) -> f64 {
+    flowState(mut w, vec(0f64, airspeed, 0f64), zero());
+    var store: FlowStore = flowPatches(w.n as usize);
+    flightAirLoads(read jobs, mut w, mut store);
+    var q: f64 = 0.5f64 * forceField(read w, 0i32).rho * sq(airspeed);
+    return -atRead!(Body)(read w.bodies, 0usize).force.y / q;
+}
+fn flightDrag(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    var w: mut World = mut game.w;
+    var area: f64 = flightArea(read jobs, mut w, 150f64);
+    var field: ForceField = forceField(read w, 0i32);
+    var force: Vec = zero();
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: Part = tableValue!(Part)(read w.parts, i);
+        p.force = zero();
+        aero(mut p, field.vel, field.rho);
+        force = add(force, p.force);
+        i = i + 1usize;
+    }
+    var reference: f64 = -force.y / (0.5f64 * field.rho * inner(field.vel, field.vel));
+    var transonic: f64 = flightArea(read jobs, mut w, 340f64);
+    report("Flight area at 150 m/s", reference as f32, 4i32);
+    report("Trial area at 150 m/s", area as f32, 4i32);
+    report("Trial area at 340 m/s", transonic as f32, 4i32);
+    expect(
+        absolute(area - reference) < 0.05f64 * reference && transonic > area,
+        "Preserve the stock drag area within five percent at 150 m/s and increase drag at Mach one"
+    );
+}
+fn flightExposure(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 2i32, 0i32, false);
+    var bare: f64 = flightArea(read jobs, mut game.w, 150f64);
+    flowMount(mut game, scriptName("stock.tank"), 1i32, 1i32, 0i32, 0i32);
+    var exposed: f64 = flightArea(read jobs, mut game.w, 150f64);
+    flowMount(mut game, scriptName("stock.cone"), 4i32, 0i32, 0i32, topLevel);
+    var capped: f64 = flightArea(read jobs, mut game.w, 150f64);
+    report("Bare area", bare as f32, 4i32);
+    report("With side tank", exposed as f32, 4i32);
+    report("With capped side tank", capped as f32, 4i32);
+    expect(
+        bare < capped && capped < exposed,
+        "Reduce the extra drag of the side tank with a cone"
+    );
+}
+fn flightResponse(jobs: read Executor) -> unit {
+    var game: Game = finShield(read jobs, 0i32);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowPatches(w.n as usize);
+    flowState(mut w, vec(0f64, 450f64, 0f64), zero());
+    flightAirLoads(read jobs, mut w, mut store);
+    var neutral: f64 = atRead!(Body)(read w.bodies, 0usize).torque.x;
+    finAngles(mut store, 5usize, 0.12f64);
+    flightAirLoads(read jobs, mut w, mut store);
+    var positive: f64 = atRead!(Body)(read w.bodies, 0usize).torque.x - neutral;
+    finAngles(mut store, 5usize, -0.12f64);
+    flightAirLoads(read jobs, mut w, mut store);
+    var negative: f64 = atRead!(Body)(read w.bodies, 0usize).torque.x - neutral;
+    report("Positive command torque change Nm", positive as f32, 2i32);
+    report("Negative command torque change Nm", negative as f32, 2i32);
+    expect(
+        positive < 0f64 && negative > 0f64,
+        "Reverse the control moment under partial shielding"
+    );
+    finAngles(mut store, 5usize, 0f64);
+    flowState(mut w, zero(), vec(0.7f64, 0.2f64, -0.5f64));
+    var initial: f64 = freeEnergy(atRead!(Body)(read w.bodies, 0usize));
+    var i: usize = 0usize;
+    while i < 120usize {
+        flightAirLoads(read jobs, mut w, mut store);
+        var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+        expect(
+            inner(b.torque, b.spin) + inner(b.force, local(read b.pose, b.vel)) <= 0f64,
+            "Remove energy during an unpowered tumble"
+        );
+        advance(mut b, 1f64 / tickRate as f64);
+        i = i + 1usize;
+    }
+    var remaining: f64 = freeEnergy(atRead!(Body)(read w.bodies, 0usize)) / initial;
+    report("Tumble energy remaining pct", (100f64 * remaining) as f32, 5i32);
+    expect(remaining < 1f64, "Damp an initial tumble in still air");
+}
+fn flightCalibration(jobs: read Executor) -> unit {
+    airPrint(caption("Flight calibration"));
+    flightDrag(read jobs);
+    flightExposure(read jobs);
+    flightResponse(read jobs);
+    flightCanopy(read jobs);
+    flightGap(read jobs);
+    flightBend(read jobs);
+}
+fn flightCanopy(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 2i32, 0i32, false);
+    flowMount(mut game, scriptName("stock.parachute"), 1i32, 1i32, 6i32, 2i32);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowPatches(w.n as usize);
+    flowState(mut w, vec(0f64, -14f64, 0f64), zero());
+    flightAirLoads(read jobs, mut w, mut store);
+    var packed: Vec = flowValue(read store, 4usize).force;
+    openChute(atMut!(Part)(mut w.parts, 4usize), mut w.history, 0f64, 4usize);
+    flightAirLoads(read jobs, mut w, mut store);
+    var pull: Vec = sub(flowValue(read store, 4usize).force, packed);
+    var q: f64 = 0.5f64 * forceField(read w, 0i32).rho * sq(14f64);
+    expect(
+        mag(sub(pull, vec(0f64, q * 600f64, 0f64))) < 1e-7f64,
+        "Preserve the full canopy force when changing the surface coefficients"
+    );
+}
+fn flightSections(jobs: read Executor, w: read World, store: mut FlowStore) -> f64 {
+    var before: u64 = clockUs();
+    flowRun(read jobs, read w, mut store, flightLaw(), true);
+    report("Surface pass us", (clockUs() - before) as f32, 0i32);
+    var i: usize = 0usize;
+    var ends: usize = 0usize;
+    var deflectionAngle: f64 = 0f64;
+    var shift: f64 = 0f64;
+    var enclosed: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        deflectionAngle = greater64(deflectionAngle, mag(p.flex.turn));
+        shift = greater64(shift, mag(p.flex.shift));
+        var s: read FlowSurface = atRead!(FlowSurface)(read store.surfaces, i);
+        if s.top {
+            ends = ends + 1usize;
+        }
+        if s.bottom {
+            ends = ends + 1usize;
+        }
+        if p.parent >= 0i32 && s.wallRoot == atRead!(FlowSurface)(
+            read store.surfaces,
+            p.parent as usize
+        ).wallRoot {
+            enclosed = enclosed + 1usize;
+        }
+        i = i + 1usize;
+    }
+    report("Maximum displacement mm", (shift * 1000f64) as f32, 6i32);
+    report("End faces after joint removal", ends as f32, 0i32);
+    report("Joints in continuous walls", enclosed as f32, 0i32);
+    report("Maximum elastic angle rad", deflectionAngle as f32, 9i32);
+    expect(
+        ends == 4usize,
+        "Keep the rigid joints closed and expose both sides of the elastic joint"
+    );
+    expect(enclosed == 998usize, "Keep two separate walls across the flexible joint");
+    return deflectionAngle;
+}
+fn flightBend(jobs: read Executor) -> unit {
+    var game: Game = benchmarkStack(read jobs, 1000i32, longTank);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    var store: FlowStore = flowPatches(game.w.n as usize);
+    var i: usize = 0usize;
+    while i < 66usize {
+        if i == 60usize {
+            airPrint(caption("Straight powered stack"));
+            var straight: f64 = flightSections(read jobs, read game.w, mut store);
+            expect(straight == 0f64, "Start the steering test with a straight stack");
+            manualControl(mut game.w, vec(1f64, 0f64, 0f64), 0f32, false, 16667u64);
+        }
+        let value(span) = flightBatch(read jobs, mut game, 1i32) else error(e) {
+            airPrint(e);
+            trap;
+        }
+        expect(
+            span == 1i32 && game.w.nb == 1i32 && game.w.failed < 0i32,
+            "Keep the powered stack intact through the steering input"
+        );
+        i = i + 1usize;
+    }
+    airPrint(caption("Powered stack after six ticks of pitch"));
+    var bent: f64 = flightSections(read jobs, read game.w, mut store);
+    expect(bent > 0f64, "Exercise the elastic mount in flight");
+}
+
+fn flightGap(jobs: read Executor) -> unit {
+    var game: Game = airCraft(read jobs, 2i32, 0i32, true);
+    var w: mut World = mut game.w;
+    var store: FlowStore = flowPatches(w.n as usize);
+    flowState(mut w, vec(0f64, 150f64, 0f64), zero());
+    flowRun(read jobs, read w, mut store, flightLaw(), true);
+    expect(
+        atRead!(FlowSurface)(read store.surfaces, 1usize).wallRoot == atRead!(FlowSurface)(
+            read store.surfaces,
+            2usize
+        ).wallRoot,
+        "Join the walls of two rigid sections"
+    );
+    atMut!(Part)(mut w.parts, 0usize).flex.shift.y = 1e-8f64;
+    atMut!(Part)(mut w.parts, 1usize).flex.shift.y = 1e-8f64;
+    flowRun(read jobs, read w, mut store, flightLaw(), true);
+    var upper: read FlowSurface = atRead!(FlowSurface)(read store.surfaces, 1usize);
+    var lower: read FlowSurface = atRead!(FlowSurface)(read store.surfaces, 2usize);
+    expect(
+        upper.wallRoot != lower.wallRoot && upper.bottom && lower.top,
+        "Expose both faces when a gap opens between the sections"
+    );
+}

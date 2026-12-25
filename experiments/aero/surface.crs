@@ -1,4 +1,5 @@
 record FlowModel {
+    surfaceScale: f64;
     wind: Vec;
     sound: f64;
     skin: f64;
@@ -6,6 +7,7 @@ record FlowModel {
 }
 fn flowModel() -> FlowModel {
     return make FlowModel {
+        surfaceScale: 1f64,
         wind: zero(),
         sound: 340f64,
         skin: 0.004f64,
@@ -13,6 +15,7 @@ fn flowModel() -> FlowModel {
     };
 }
 record FlowSurface {
+    wallRoot: usize;
     shape: RoundShape;
     extent: Vec;
     height: f64;
@@ -53,6 +56,7 @@ fn flowSurface(p: read Part, field: read ForceField, deflect: f64) -> FlowSurfac
     }
     var extent: Vec = sub(s.tip, s.base);
     return make FlowSurface {
+        wallRoot: 0usize,
         shape: s,
         extent: extent,
         height: inner(extent, s.axis),
@@ -187,17 +191,52 @@ fn flowChute(load: mut AirLoad, p: read FlowSurface) -> unit {
     load.force = sub(load.force, mul(p.velocity, 0.5f64 * p.density * airspeed * drag));
 }
 
-fn flowContact(a: mut FlowSurface, b: mut FlowSurface) -> unit {
+fn flowJointEnd(p: read Part, s: read FlowSurface, top: bool) -> Vec {
+    if !top && p.travel > 0u32 {
+        return s.shape.base;
+    }
+    var frame: Axes = identity();
+    var axis: Vec = portMount(read frame, read p).y;
+    var height: f64 = -p.half;
+    if top {
+        height = p.half;
+    }
+    var rest: Vec = add(boundsCenter(read p), mul(axis, height));
+    return add(rest, atOffset(p.flex, sub(rest, p.pos)).shift);
+}
+fn continuousWall(
+    a: read FlowSurface,
+    b: read FlowSurface,
+    left: read Part,
+    right: read Part
+) -> bool {
+    return a.radius == b.radius && !a.shape.nose && !b.shape.nose && left.beam.bending == 0f64 && left.travel == 0u32 && right.travel == 0u32;
+}
+fn flowContact(a: mut FlowSurface, b: mut FlowSurface, left: read Part, right: read Part) -> unit {
     if a.fin || b.fin || mag(sub(a.shape.axis, b.shape.axis)) > 1e-12f64 {
         return;
     }
-    if !a.shape.nose && mag(sub(a.shape.tip, b.shape.base)) < 1e-10f64 {
+    if !a.shape.nose && mag(
+        sub(
+            flowJointEnd(read left, read a, true),
+            flowJointEnd(read right, read b, false)
+        )
+    ) < flowContactGap {
         a.top = a.top && a.radius > b.radius;
         b.bottom = b.bottom && b.radius > a.radius;
-    }
-    if !b.shape.nose && mag(sub(b.shape.tip, a.shape.base)) < 1e-10f64 {
+    } else if !b.shape.nose && mag(
+        sub(
+            flowJointEnd(read right, read b, true),
+            flowJointEnd(read left, read a, false)
+        )
+    ) < flowContactGap {
         b.top = b.top && b.radius > a.radius;
         a.bottom = a.bottom && a.radius > b.radius;
+    } else {
+        return;
+    }
+    if continuousWall(read a, read b, read left, read right) {
+        a.wallRoot = b.wallRoot;
     }
 }
 
@@ -253,6 +292,9 @@ fn flowAttenuate(
 }
 
 fn flowInsideWall(p: read FlowSurface, b: read FlowSurface) -> bool {
+    if p.wallRoot == b.wallRoot {
+        return true;
+    }
     if p.top || p.bottom || p.fin || p.shape.nose || b.fin || b.radius > p.radius {
         return false;
     }

@@ -1,7 +1,9 @@
 # CPU test of aerodynamic exposure
 
 Read the [flight accuracy audit](aerodynamic-audit.md) before selecting
-a model. The limits in this report are numerical test targets.
+a model. The limits in this report are numerical test targets. See the
+[flight calibration](aerodynamic-calibration.md) for the new load and
+flexure checks.
 
 Run `make bench-aero`. For a test with one worker, run
 `./build/aero-bench --single-worker --test`. The [test](../experiments/aero/bench.crs)

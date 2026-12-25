@@ -1,5 +1,8 @@
 # Aerodynamic accuracy for flight
 
+See the [flight calibration results](aerodynamic-calibration.md) for the
+scaled force law, the powered steering test and the cost of flexure.
+
 **Decision.** Keep the current flight model. Keep the CPU surface model as
 a comparison tool. Stop work on finer shadow edges until a flight test
 shows that an edge error changes a decision. The tests give no basis for

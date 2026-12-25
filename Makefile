@@ -233,15 +233,15 @@ bench-parts: | build
 	ln -sfnT ../../parts/stock build/bench-parts/stock
 	ln -sfnT ../../benchmarks/parts build/bench-parts/custom
 
-build/vehicle-bench: build/apsides benchmarks/vehicle.crs benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
-	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs benchmarks/vehicle.crs
+build/vehicle-bench: build/apsides benchmarks/vehicle.crs benchmarks/stack.crs benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs benchmarks/stack.crs benchmarks/vehicle.crs
 
 .PHONY: bench-vehicle
 bench-vehicle: build/vehicle-bench
 	./build/vehicle-bench --single-worker --test
 
 AERO_HOST := experiments/aero/host.crs experiments/aero/sweep.crs experiments/aero/flow.crs experiments/aero/coverage.crs
-AERO := $(filter-out $(AERO_HOST),$(wildcard experiments/aero/*.crs))
+AERO := benchmarks/stack.crs $(filter-out $(AERO_HOST),$(wildcard experiments/aero/*.crs))
 build/aero-bench: build/apsides $(AERO) $(AERO_HOST) benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
 	$(CRUST) --aero -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs $(AERO)
 
