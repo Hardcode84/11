@@ -6,7 +6,9 @@ uses the vehicle assembly code and the Crust task pool. Flight still uses
 [the part force model](../src/sim/forces.crs). See [one rule for all
 vehicles](#one-rule-for-all-vehicles) for the pressure sweep. See the
 [local flow test](#local-flow-test) for rotation, lift and changes in shape.
-See [partial wake coverage](#partial-wake-coverage) for the latest results.
+See [partial wake coverage](#partial-wake-coverage) for the integration
+rule and [shared obstruction search](#shared-obstruction-search) for the
+latest results.
 
 ## Test conditions
 
@@ -457,7 +459,8 @@ intervals. If the lower speed bound is positive, limit the time by
 the wake length divided by that speed. Keep each box with a nonempty
 interval. Use this list for all rays in the patch and its subdivisions.
 
-Each of the eight groups owns space for one box index per vehicle part.
+In this first test, each of the eight groups had space for one box index
+per vehicle part.
 The first patch assigned to a group changes with the part and the row.
 The storage stays with the group. Sharing storage by first patch number
 caused concurrent writes when two workers reached different parts.
@@ -511,10 +514,118 @@ between all the probes. Two crossings on one line can also give equal
 values at its ends. Both conditions can cause a larger error on other
 vehicles or at other flow directions.
 
-Keep the method in the experiment. The transverse stack has many exposed
-end faces. Each of the 128 exposed disks requires 192 initial patches.
-Each patch requires a box search before subdivision. This work remains
-even when the flow over the face is uniform. Measure the cost of the
-search and the load integration separately. Test reuse of obstruction
-lists across adjacent patches and check each part against the full
-search before use in flight.
+## Shared obstruction search
+
+The transverse stack has 128 exposed tank disks on the windward side.
+There are 192 initial patches per disk. With a separate search for
+each patch, the solver repeats many of the same box tests.
+
+### Cost of the search
+
+Use the same velocity and rotation as in the two large vehicle tests.
+For this measurement, use one worker on CPU 8. In a separate build, stop
+each patch before integration. Add the number of possible obstructions
+to a counter in the load record. Keep the vehicle preparation and the
+final reduction. Subtract this time from the full time to estimate the
+cost of the ray tests and the load calculations. Use the median of
+three runs with 51 timed evaluations each.
+
+| Parts | Search | Search and preparation, ms | Ray tests and loads, ms | Total, ms | Sum of list lengths |
+|---|---|---:|---:|---:|---:|
+| 100 thin | Per patch | 6.276 | 29.294 | 35.570 | 222,739 |
+| 100 thin | Shared | 5.743 | 28.374 | 34.117 | 222,739 |
+| 130 transverse | Per patch | 12.558 | 34.507 | 47.065 | 11,734 |
+| 130 transverse | Shared | 6.652 | 34.531 | 41.183 | 11,734 |
+
+The shared search includes the test for an entire disk given below.
+Both builds used the same edge probes. On the transverse stack, the
+search took 47% less time. On the thin stack, many boxes remain in the
+list for each patch. Each ray can require many part intersection tests.
+
+### Calculation
+
+1. For each part in a task group, use its full box to bound the ray
+   origins. Calculate the velocity at the box center and at half travel.
+   Add half the leg travel speed to the bound for rotation. Search the
+   tree once for this group and part. Keep the possible obstructions in
+   tree order.
+2. Check the normal velocity at the center of each disk. Across a disk
+   of radius `r`, the maximum change in this velocity is
+   `r × |axis × angular velocity|`. The leg travel speed is constant on
+   the disk. Omit a disk only if the entire disk is on the leeward side.
+   Include a margin of 1e-10 m/s.
+3. For each patch, apply the patch bounds to the list from step 1.
+   If the part list is empty, omit the patch search. Each of the eight
+   groups has two lists with space for one index per part in each list.
+   On a 64-bit machine, the second list adds 64 bytes per part across
+   all groups.
+4. For a probe that locates an edge, calculate the local ray and wake
+   factor. Only a disk requires a test of the normal velocity here.
+   Calculate wall normals, area weights and loads at integration points.
+
+### Checks and times
+
+For the serial reference, use the full surface calculation with zero
+weight at each edge probe. Search the tree for each ray. Compare area
+and each force and moment component for exact equality. Include a leg
+at half travel and a rotating disk with opposite flow directions on its
+two sides of the diameter. With rotation omitted from the disk bound,
+the comparison failed on the tumbling vehicle.
+
+Use eight workers for the full calculation. Repeat the original test
+and the revised test three times each. The table gives the median of
+each percentile in microseconds. The two fixed sampling columns show
+the variation of the control between builds.
+
+| Vehicle | Fixed before | Fixed after | Patches before | Patches after | Patches after, 95th percentile |
+|---|---:|---:|---:|---:|---:|
+| 12 mixed | 322 | 350 | 435 | 377 | 406 |
+| 15 without spin | 296 | 347 | 364 | 322 | 329 |
+| 15 with spin | 310 | 356 | 373 | 322 | 334 |
+| 100 thin | 6,016 | 6,072 | 5,026 | 4,681 | 4,713 |
+| 130 transverse | 5,684 | 6,045 | 6,794 | 5,474 | 5,511 |
+
+The [61-direction tests](../experiments/aero/accuracy.crs) gave the
+same maximum errors as before. Both moving vehicles met the 500 µs
+median target. The two large vehicles use the same search and
+integration rules.
+
+### Effect of the flow direction
+
+In a separate test, set the speed to 225 m/s and the angular velocity
+to (0.3, 0.2, 0.1) rad/s. For each integer `i` from 0 to 12, set pitch
+to `15 × i` degrees and azimuth to `137.507764 × i` degrees. Use one
+run of 51 timed evaluations for each direction and method. Repeat the
+serial comparison at each direction. All 26 comparisons passed.
+
+| Parts | Median of 13 patch medians before | Median after | Range after | Directions faster than fixed sampling in the revised build |
+|---|---:|---:|---:|---:|
+| 100 thin | 3.976 ms | 3.717 ms | 1.849–14.922 ms | 7 of 13 |
+| 130 transverse | 5.631 ms | 4.683 ms | 3.893–6.280 ms | 13 of 13 |
+
+In a separate build, count each call to the part intersection test
+in the patch calculation. On the thin stack, the number of rays
+increased by 46% between 90 and 180 degrees. The number of
+intersection tests increased by a factor of 121.
+
+| Pitch | Rays | Intersection tests | Patch median | Fixed median |
+|---|---:|---:|---:|---:|
+| 0° | 158,361 | 6,648,758 | 14.137 ms | 15.281 ms |
+| 90° | 108,753 | 56,529 | 1.849 ms | 2.266 ms |
+| 180° | 158,361 | 6,841,583 | 14.922 ms | 8.700 ms |
+
+### Decision
+
+Keep the shared search in the CPU experiment. At 180 degrees, the boxes
+of many thin sections overlap the ray path within the wake length.
+The patch test kept 829,552 of 855,360 possible obstructions across
+all patches. The ray test then checks each entry until it finds a zero
+gap or reaches the end of the list. A small positive gap can reduce
+the wake factor without a reduction in the number of tests.
+
+Test a lower bound on the gap divided by the wake length for each
+obstruction. Visit the lowest bounds first. Stop when the next bound
+cannot reduce the current factor. Include the cost of ordering the
+list. Check the two axial directions, the transverse stack and the
+two small vehicles against the same serial reference before a flight
+test.
