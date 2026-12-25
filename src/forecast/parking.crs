@@ -10,7 +10,7 @@ fn canPark(b: OrbitBody, y: State) -> bool {
         return false;
     }
     var h: Vec = wedge(y.pos, y.vel);
-    var energy2: f64 = inner(y.vel, y.vel) - 2f64 * b.mass / r;
+    var energy2: f64 = -bindingEnergy(b.mass, y);
     var h2: f64 = inner(h, h);
     return energy2 < 0f64 && inaccessible(energy2, h2, b.mass, b.surface) && inaccessible(
         energy2,
@@ -19,49 +19,84 @@ fn canPark(b: OrbitBody, y: State) -> bool {
         b.innerRadius
     );
 }
-fn stellarParking(map: read StarMap, y: State) -> bool {
+// A system boundary requires entry. A touch at periapsis or apoapsis stays outside.
+fn turningClear(y: State, mu: f64, radius: f64, outside: bool) -> bool {
+    var radial: Wide = wideDot(y.pos, y.vel);
+    if radial.hi != 0f64 || radial.lo != 0f64 {
+        return false;
+    }
+    var r: Wide = wideRoot(wideDot(y.pos, y.pos));
+    var acceleration: Wide = minus(times(wideDot(y.vel, y.vel), r), wide(mu));
+    var gap: Wide = minus(r, wide(radius));
+    if outside {
+        return gap.hi >= 0f64 && acceleration.hi >= 0f64;
+    }
+    return gap.hi <= 0f64 && acceleration.hi <= 0f64;
+}
+fn stellarParking(map: read StarMap, y: State, binding: f64) -> bool {
     var r: f64 = mag(y.pos);
     var star: Region = regionAt(read map, 0usize);
-    if r <= star.edge {
+    var muSI: f64 = stellarMuSI(read map);
+    if r <= star.edge * lengthUnit {
         return false;
     }
     var h: Vec = wedge(y.pos, y.vel);
     var h2: f64 = inner(h, h);
-    var energy2: f64 = inner(y.vel, y.vel) - 2f64 * star.mu / r;
-    if energy2 >= 0f64 || !inaccessible(energy2, h2, star.mu, star.edge) {
+    var energy2: f64 = -binding;
+    if energy2 >= 0f64 || !inaccessible(energy2, h2, muSI, star.edge * lengthUnit) {
         return false;
     }
     var i: usize = 1usize;
     while i < regionCount(read map) {
         var zone: Region = regionAt(read map, i);
-        if r >= regionLow(read zone) && r <= regionHigh(read zone) {
+        var low: f64 = orbitMin(zone.orbit) * lengthUnit - zone.edge * lengthUnit;
+        var high: f64 = orbitMax(zone.orbit) * lengthUnit + zone.edge * lengthUnit;
+        if r > low && r < high {
             return false;
         }
-        var nearest: f64 = regionLow(read zone);
-        if r > regionHigh(read zone) {
-            nearest = regionHigh(read zone);
+        var nearest: f64 = low;
+        if r >= high {
+            nearest = high;
         }
-        if !inaccessible(energy2, h2, star.mu, nearest) {
+        if !inaccessible(energy2, h2, muSI, nearest) && !turningClear(
+            y,
+            muSI,
+            nearest,
+            r >= high
+        ) {
             return false;
         }
         i = i + 1usize;
     }
     return true;
 }
-fn parkedState(w: read PlanetarySystem, index: usize, step: read CoastStep, t: Epoch) -> Result!(
-    State,
-    Problem
-) {
+fn parkingEllipse(map: read StarMap, c: read SolarCursor) -> Result!(Ellipse, Problem) {
+    if c.zone == 0usize {
+        return ellipse(stellarMuSI(read map), c.stellarInitial);
+    }
+    var w: read PlanetarySystem = systemAt(read map, c.zone);
+    var y: State = bodyRelative(
+        read w,
+        c.coast.host,
+        c.coast.step.start,
+        c.coast.step.from
+    );
+    return ellipse(bodyAt(read w, c.coast.host).mass * massUnit, asSI(y));
+}
+fn parkedState(map: read StarMap, c: read SolarCursor, t: Epoch) -> Result!(State, Problem) {
+    var step: read CoastStep = read c.coast.step;
     if t.ticks == step.start.ticks {
         return ok!(State, Problem)(step.from);
     }
-    var p: PathState = primaryPath(read w, index, moment(step.start));
-    var y: State = asSI(relativeState(motionState(p.pos, p.vel), step.from));
-    let value(orbit) = ellipse(bodyAt(read w, index).mass * massUnit, y) else error(e) {
+    let value(orbit) = parkingEllipse(read map, read c) else error(e) {
         return err!(State, Problem)(move e);
     }
     var now: State = fromSI(sample(read orbit, elapsed(step.start, t)));
-    p = primaryPath(read w, index, moment(t));
+    var p: PathState = primaryPath(
+        systemAt(read map, c.zone),
+        c.coast.host,
+        moment(t)
+    );
     return ok!(State, Problem)(
         motionState(add(p.pos, now.pos), add(p.vel, now.vel))
     );

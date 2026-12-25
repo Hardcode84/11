@@ -61,7 +61,7 @@ The list includes only devices that can show the game on the current display. On
 
 Resize the window or press **F11** to switch to full screen. The scene fills the display area. The controls stay at the edges of the window. A wider window shows more of the scene on each side. A taller window shows more above and below the vehicle.
 
-Vulkan uses vertical synchronization (FIFO). The game limits the frame rate to the refresh rate of the display that contains the window. If the display specifies no refresh rate, the game uses a limit of 60 FPS.
+Vulkan uses vertical synchronization. It selects mailbox mode when the display supports it. Otherwise, it uses FIFO mode. The game limits the frame rate to the refresh rate of the display that contains the window. If the display specifies no refresh rate, the game uses a limit of 60 FPS.
 
 ## First flight
 

@@ -96,7 +96,7 @@ record SweepList {
     spread: Vec;
 }
 opaque;
-fn contactShapes(w: read World, plan: read TickPlan, end: f64) -> SweepList {
+fn contactShapes(w: read World, plan: read TickPlan, end: f64, mission: bool) -> SweepList {
     var list: SweepList = make SweepList {
         entries: workViews(read w).shapes.base,
         count: 0usize,
@@ -118,6 +118,12 @@ fn contactShapes(w: read World, plan: read TickPlan, end: f64) -> SweepList {
                 partTravel(read b, read p),
                 mul(v, end * 0.5f64 - path.offset)
             );
+            if mission && b.localFrame != 0usize {
+                var origin: State = sweepOrigin(read w, read b, 0.5f64 * end);
+                c = add(c, origin.pos);
+                v = add(v, origin.vel);
+                path.curvature = path.curvature + 128f64;
+            }
             var r: f64 = contactSkin + end * (path.turn * path.reach + 0.5f64 * mag(v)) + 0.5f64 * sq(
                 end
             ) * path.curvature;
@@ -267,9 +273,10 @@ fn queueContact(
     ) {
         return;
     }
-    if batch.world -> bodies.base[x.body].localFrame != batch.other -> bodies.base[y.body].localFrame {
-        return;
-    }
+    x.mission = batch.world -> bodies.base[x.body].localFrame != batch.other -> bodies.base[
+        y.body
+    ].localFrame;
+    y.mission = x.mission;
     if batch.world -> bodies.base[x.body].grounded && batch.other -> bodies.base[y.body].grounded {
         return;
     }
@@ -332,10 +339,20 @@ fn sweepContacts(
 }
 fn searchLocal(jobs: read Executor, w: read World, plan: read TickPlan) -> Result!(Strike, Label) {
     var best: Strike = clearInterval(intervalEnd(read w, read plan));
-    if w.nb < 2i32 || w.phase != flying || canJump(read w) {
+    if w.nb < 2i32 || w.phase != flying || jumpSpan(read w, 1i32) > 0i32 {
         return ok!(Strike, Label)(best);
     }
     return searchPairs(read jobs, read w, read plan, read w, read plan, best.time);
+}
+fn otherFrames(w: read World, frame: usize) -> bool {
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        if w.bodies.base[i].localFrame != frame {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
 }
 fn searchPairs(
     jobs: read Executor,
@@ -357,10 +374,14 @@ fn searchPairs(
     batch.start = plan.cursor;
     batch.lanes = 0usize;
     batch.same = same;
-    var a: SweepList = contactShapes(read w, read plan, end);
+    var frame: usize = w.bodies.base[0usize].localFrame;
+    var mission: bool = otherFrames(read w, frame) || (
+        !same && otherFrames(read other, frame)
+    );
+    var a: SweepList = contactShapes(read w, read plan, end, mission);
     var b: SweepList = a;
     if !same {
-        b = contactShapes(read other, read second, end);
+        b = contactShapes(read other, read second, end, mission);
     }
     if !sweepContacts(read jobs, mut batch, read plan, read a, read b, mut best) {
         return err!(Strike, Label)(caption("CONTACT TASK FAILED"));

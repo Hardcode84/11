@@ -165,6 +165,69 @@ fn trailEpoch(c: read SolarCursor, q: read SolarRequest) -> Epoch {
         q.start.ticks + q.duration * ticksPerSecond - (period * ticksPerSecond as f64) as u64
     );
 }
+// Keep short turns near a body visible even when the deadline is many days away.
+fn trailStep(map: read StarMap, c: read SolarCursor, focus: usize, span: u64) -> u64 {
+    var ticks: u64 = (span - 1u64) / 256u64 + 1u64;
+    var w: read PlanetarySystem = systemAt(read map, c.zone);
+    if (c.parked && focus != c.zone) || c.coast.host > moonCount(read w) {
+        return ticks;
+    }
+    var y: State = bodyRelative(read w, c.coast.host, c.through, c.relative);
+    var radius: f64 = mag(y.pos);
+    if radius > 0f64 {
+        var rate: f64 = sqrt64(
+            inner(y.vel, y.vel) + bodyAt(read w, c.coast.host).mass / radius
+        );
+        var step: f64 = 0.035f64 * radius / rate * lengthUnit / velocityUnit() * ticksPerSecond as f64;
+        if step < ticks as f64 {
+            ticks = step as u64 + 1u64;
+        }
+    }
+    return ticks;
+}
+// Keep both endpoints and all changes of domain.
+fn appendTrail(plot: mut SolarPlot, point: Vec, time: Epoch, crossing: bool) -> bool {
+    if plot.n != 0usize && time.ticks == plot.end.ticks {
+        plot.path[plot.n - 1usize] = point;
+        plot.crossing[plot.n - 1usize] = crossing || plot.crossing[plot.n - 1usize];
+        return true;
+    }
+    if plot.n == 257usize {
+        var index: usize = 0usize;
+        var best: f64 = 1e100f64;
+        var i: usize = 1usize;
+        while i < plot.n {
+            if !plot.crossing[i] {
+                var next: Vec = point;
+                if i + 1usize < plot.n {
+                    next = plot.path[i + 1usize];
+                }
+                var a: Vec = sub(plot.path[i - 1usize], plot.path[i]);
+                var b: Vec = sub(next, plot.path[i]);
+                var errorDistance: f64 = chordMinimum(a, b);
+                if errorDistance < best {
+                    best = errorDistance;
+                    index = i;
+                }
+            }
+            i = i + 1usize;
+        }
+        if index == 0usize {
+            return false;
+        }
+        while index < 256usize {
+            plot.path[index] = plot.path[index + 1usize];
+            plot.crossing[index] = plot.crossing[index + 1usize];
+            index = index + 1usize;
+        }
+        plot.n = 256usize;
+    }
+    plot.crossing[plot.n] = crossing;
+    plot.path[plot.n] = point;
+    plot.n = plot.n + 1usize;
+    plot.end = time;
+    return true;
+}
 fn solarAdvance(
     map: read StarMap,
     plan: read FlightPlan,
@@ -174,21 +237,35 @@ fn solarAdvance(
 ) -> Result!(bool, Problem) {
     var calls: usize = 0usize;
     var before: u64 = cursor.evaluations;
-    while plot.n < 257usize && calls < 64usize && cursor.evaluations - before < 2048u64 {
-        var dt: u64 = request.start.ticks + request.duration * ticksPerSecond - plot.trailStart.ticks;
-        var t: Epoch = instant(
-            plot.trailStart.ticks + dt / 256u64 * plot.n as u64 + (dt % 256u64) * plot.n as u64 / 256u64
-        );
+    var end: u64 = request.start.ticks + request.duration * ticksPerSecond;
+    while !cursor.ended && cursor.through.ticks < end && calls < 64usize && cursor.evaluations - before < 2048u64 {
+        var t: Epoch = plot.trailStart;
+        if plot.n > 0usize {
+            var step: u64 = trailStep(
+                read map,
+                read cursor,
+                request.focus,
+                end - plot.trailStart.ticks
+            );
+            if step > end - plot.end.ticks {
+                step = end - plot.end.ticks;
+            }
+            t = instant(plot.end.ticks + step);
+        }
         let value(event) = nextSolar(read map, read plan, mut cursor, t) else error(e) {
             return err!(bool, Problem)(move e);
         }
         calls = calls + 1usize;
-        if event.status == reached || cursor.ended {
-            plot.path[plot.n] = solarPoint(read map, read cursor, request.focus);
-            plot.n = plot.n + 1usize;
-            plot.end = cursor.through;
-            if cursor.ended {
-                break;
+        if event.status != batchPending || cursor.through.ticks > plot.end.ticks {
+            if !appendTrail(
+                mut plot,
+                solarPoint(read map, read cursor, request.focus),
+                cursor.through,
+                event.changes != noChange
+            ) {
+                return err!(bool, Problem)(
+                    problem("TOO MANY CROSSINGS. SHORTEN THE CHART INTERVAL")
+                );
             }
         }
     }
@@ -196,7 +273,7 @@ fn solarAdvance(
         solarArrival(read map, read cursor, mut plot);
     }
     plot.evaluations = cursor.evaluations;
-    plot.complete = cursor.ended || plot.n == 257usize;
+    plot.complete = cursor.ended || plot.end.ticks == end;
     solarMarkers(read map, moment(plot.end), mut plot);
     return ok!(bool, Problem)(plot.complete);
 }

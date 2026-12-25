@@ -5,7 +5,7 @@ record Strike {
     first: usize;
     second: usize;
     axis: Vec;
-    position: Vec;
+    offsetFromFirst: Vec;
 }
 fn clearInterval(dt: f64) -> Strike {
     return make Strike {
@@ -15,11 +15,11 @@ fn clearInterval(dt: f64) -> Strike {
         first: 0usize,
         second: 0usize,
         axis: zero(),
-        position: zero()
+        offsetFromFirst: zero()
     };
 }
 record ShapeMotion {
-
+    mission: bool;
     body: usize;
     part: usize;
     turn: f64;
@@ -64,6 +64,7 @@ fn shapeMotion(w: read World, plan: read TickPlan, i: usize) -> ShapeMotion {
         turn = turn + alpha * span.seconds;
     }
     return make ShapeMotion {
+        mission: false,
         body: id,
         part: i,
         turn: turn,
@@ -84,7 +85,42 @@ fn projectedExtent(w: read World, path: ShapeMotion, axis: Vec) -> f64 {
     var up: Vec = global(read b.pose, partUp(read p));
     return p.half * absolute(inner(up, axis)) + p.width * mag(wedge(up, axis));
 }
+// Offset from a body frame to the mission frame during one tick.
+fn sweepOrigin(w: read World, b: read Body, t: f64) -> State {
+    var start: Epoch = liveEpoch(read w);
+    var dt: f64 = t;
+    if b.sky.time.ticks >= start.ticks {
+        dt = dt - (b.sky.time.ticks - start.ticks) as f64 / ticksPerSecond as f64;
+    } else {
+        dt = dt + (start.ticks - b.sky.time.ticks) as f64 / ticksPerSecond as f64;
+    }
+    var origin: State = relativeState(b.sky.relative, b.sky.motion);
+    var p: Vec = b.sky.relative.pos;
+    var r: f64 = mag(p);
+    var acc: Vec = add(
+        b.sky.gravity,
+        mul(p, groundWorld(read b).body.mu / (r * r * r))
+    );
+    return motionState(
+        add(origin.pos, mul(add(origin.vel, mul(acc, 0.5f64 * dt)), dt)),
+        add(origin.vel, mul(acc, dt))
+    );
+}
+fn missionBody(w: read World, b: mut Body, t: f64) -> unit {
+    if b.localFrame != 0usize {
+        var offset: State = sweepOrigin(read w, read b, t);
+        b.pos = add(b.pos, offset.pos);
+        b.vel = add(b.vel, offset.vel);
+    }
+}
 fn trialBody(w: read World, path: ShapeMotion, t: f64) -> Body {
+    var b: Body = trialLocal(read w, path, t);
+    if path.mission {
+        missionBody(read w, mut b, t);
+    }
+    return b;
+}
+fn trialLocal(w: read World, path: ShapeMotion, t: f64) -> Body {
     var b: Body = tableValue!(Body)(read w.bodies, path.body);
     if b.grounded {
         return b;
@@ -167,6 +203,25 @@ fn clearSweep(
     var bound: f64 = curve + mag(sub(n, gap.axis)) * shift;
     return separatedForSpan(gap.meters, shapeGap(read ha, read hb, n), bound);
 }
+// Prefer the radial normal when two parallel cylinders touch at a shared rim vertex.
+fn contactNormal(a: read ContactHull, b: read ContactHull, gap: Gap) -> Vec {
+    var axis: Vec = a.shape.axis;
+    if a.shape.nose || b.shape.nose || absolute(inner(axis, b.shape.axis)) <= 1f64 - 1e-12f64 || absolute(
+        inner(axis, gap.axis)
+    ) >= rimSin {
+        return gap.axis;
+    }
+    var offset: Vec = sub(b.shape.center, a.shape.center);
+    var side: Vec = sub(offset, mul(axis, inner(offset, axis)));
+    if mag(side) <= contactSkin {
+        return gap.axis;
+    }
+    var rimAxis: Vec = normal(side);
+    if inner(rimAxis, gap.axis) > rimCos && planeGap(read a, read b, rimAxis) >= gap.meters - contactSkin {
+        return rimAxis;
+    }
+    return gap.axis;
+}
 fn contactAt(
     w: read World,
     other: read World,
@@ -195,6 +250,7 @@ fn contactAt(
     var hb: ContactHull = ringHull(read sb);
     gap = hullGap(read ha, read hb, contactSkin);
     if gap.meters <= contactSkin {
+        gap.axis = contactNormal(read ha, read hb, gap);
         var spin: Vec = sub(
             global(read a.pose, a.spin),
             global(read b.pose, b.spin)
@@ -218,7 +274,7 @@ fn contactAt(
                     first: x.part,
                     second: y.part,
                     axis: gap.axis,
-                    position: at
+                    offsetFromFirst: sub(at, a.pos)
                 };
             }
         }
@@ -333,6 +389,16 @@ fn closeParts(w: read World, other: read World, x: ShapeMotion, y: ShapeMotion, 
     var va: Vec = mul(a.vel, x.motionScale);
     var vb: Vec = mul(b.vel, y.motionScale);
     start = add(start, sub(mul(vb, y.offset), mul(va, x.offset)));
+    if x.mission && a.localFrame != 0usize {
+        var originA: State = sweepOrigin(read w, read a, 0f64);
+        start = add(start, originA.pos);
+        va = add(va, originA.vel);
+    }
+    if y.mission && b.localFrame != 0usize {
+        var originB: State = sweepOrigin(read other, read b, 0f64);
+        start = sub(start, originB.pos);
+        vb = add(vb, originB.vel);
+    }
     var extent: f64 = hullExtent(read p) + hullExtent(read q) + contactSkin;
     var bound: f64 = extent + t * (x.turn * x.reach + y.turn * y.reach) + 0.5f64 * sq(t) * (
         x.curvature + y.curvature

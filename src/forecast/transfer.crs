@@ -10,6 +10,7 @@ record SolarCursor {
     planet: usize;
     coast: CoastCursor;
     arc: Conic;
+    stellarInitial: State;
     checked: Boundary;
     through: Epoch;
     absoluteState: State;
@@ -20,7 +21,7 @@ fn startFlight(map: read StarMap, plan: read FlightPlan) -> SolarCursor {
     var seed: FlightStart = flightStart(read plan);
     var zone: Region = regionAt(read map, seed.zone);
     var w: read PlanetarySystem = systemAt(read map, seed.zone);
-    var y: State = seed.state;
+    var y: State = fromSI(seed.initialSI);
     var m: CoastMission = inertialCoast(read w, seed.time, y);
     var end: Boundary = seed.limit;
     if end.kind == systemExit {
@@ -52,6 +53,7 @@ fn startFlight(map: read StarMap, plan: read FlightPlan) -> SolarCursor {
         absoluteState: absoluteY,
         relative: y,
         arc: conic(zone.mu, seed.time, anchor),
+        stellarInitial: seed.initialSI,
         checked: boundary(seed.time, noChange),
         ended: false
     };
@@ -71,7 +73,12 @@ fn selectDomain(
     c.parked = false;
     var coast: bool = c.coast.forces.engine.finish.ticks == 0u64;
     if c.zone == 0usize {
-        c.parked = coast && stellarParking(read map, y);
+        if coast {
+            var muSI: f64 = stellarMuSI(read map);
+            var binding: f64 = bindingEnergy(muSI, c.stellarInitial);
+            c.arc.alpha = binding * mag(c.stellarInitial.pos) / muSI;
+            c.parked = stellarParking(read map, c.stellarInitial, binding);
+        }
         return;
     }
     var index: usize = bodyDomain(read w, read c.coast.forces, c.through, y);
@@ -132,9 +139,7 @@ fn advancePath(map: read StarMap, c: mut SolarCursor, limit: Epoch, budget: u32)
         return ok!(Batch, Problem)(publishCoast(mut c.coast, c.through));
     }
     if c.parked {
-        let value(state) = parkedState(read w, c.coast.host, read c.coast.step, limit) else error(
-            e
-        ) {
+        let value(state) = parkedState(read map, read c, limit) else error(e) {
             return err!(Batch, Problem)(move e);
         }
         c.relative = state;
@@ -150,7 +155,7 @@ fn advancePath(map: read StarMap, c: mut SolarCursor, limit: Epoch, budget: u32)
         );
     }
     if c.zone != 0usize && c.coast.host <= moonCount(read w) && c.coast.forces.engine.finish.ticks == 0u64 {
-        return advanceLocal(read w, mut c, limit);
+        return advanceLocal(read map, mut c, limit);
     }
     var before: u64 = c.coast.stats.evaluations;
     var batch: Batch = make Batch {
@@ -188,6 +193,7 @@ fn restartFlight(map: read StarMap, c: mut SolarCursor, engine: Maneuver, transi
     if c.zone == 0usize {
         y = c.absoluteState;
         c.arc = conic(r.mu, c.through, y);
+        c.stellarInitial = asSI(y);
         c.checked = boundary(c.through, noChange);
     }
     var m: CoastMission = inertialCoast(read w, c.through, y);

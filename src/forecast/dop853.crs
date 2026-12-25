@@ -20,7 +20,7 @@ fn statePlus(a: State, b: State, factor: f64) -> State {
         add(a.vel, mul(b.vel, factor))
     );
 }
-fn stageValue(table: read Tableau, k: read Stages, y: State, h: f64, row: usize) -> State {
+fn stageRate(table: read Tableau, k: read Stages, row: usize) -> State {
     var base: usize = row * (row - 1usize) / 2usize;
     var sum: State = motionState(zero(), zero());
     var i: usize = 0usize;
@@ -28,7 +28,7 @@ fn stageValue(table: read Tableau, k: read Stages, y: State, h: f64, row: usize)
         sum = statePlus(sum, k.k[i], table.a[base + i]);
         i = i + 1usize;
     }
-    return statePlus(y, sum, h);
+    return sum;
 }
 fn errorScale(a: f64, b: f64) -> f64 {
     var size: f64 = absolute(a);
@@ -79,15 +79,16 @@ fn denseStep(
     w: read PlanetarySystem,
     forces: read Forces,
     k: mut Stages,
+    delta: Vec,
     step: mut CoastStep
 ) -> unit {
     var i: usize = 13usize;
     while i < 16usize {
-        var y: State = stageValue(read table, read k, step.from, step.h, i);
+        var y: State = statePlus(step.from, stageRate(read table, read k, i), step.h);
         k.k[i] = systemFlow(read w, read forces, step.start, step.h * table.c[i], y);
         i = i + 1usize;
     }
-    var delta: Vec = sub(step.to.pos, step.from.pos);
+    // Use the integrated displacement. Subtracting two rounded positions loses speed on short steps.
     step.coefficients[0usize] = delta;
     step.coefficients[1usize] = sub(mul(step.from.vel, step.h), delta);
     step.coefficients[2usize] = sub(
@@ -161,9 +162,18 @@ fn travelLimit(body: read OrbitBody, r: f64) -> f64 {
     }
     return distance;
 }
-fn stepLimit(w: read PlanetarySystem, start: Epoch, y: State) -> f64 {
+fn stepLimit(w: read PlanetarySystem, zone: read Region, start: Epoch, y: State) -> f64 {
     var origin: PathState = restPath();
     var limit: f64 = 600f64;
+    if zone.orbit.axis > 0f64 {
+        var travel: f64 = blendDistance(mag(y.pos), systemExtent(read w), zone.edge);
+        var secondsToEdge: f64 = travel * lengthUnit / (
+            velocityUnit() * (mag(y.vel) + 0.15f64)
+        );
+        if secondsToEdge < limit {
+            limit = secondsToEdge;
+        }
+    }
     var i: usize = moonCount(read w) + 1usize;
     while i > 0usize {
         i = i - 1usize;
@@ -189,7 +199,7 @@ fn integrateCoast(
 ) -> Result!(f64, Problem) {
     var y: State = step.to;
     var start: Epoch = step.finish;
-    var limit: f64 = stepLimit(read w, start, y);
+    var limit: f64 = stepLimit(read w, read forces.zone, start, y);
     if proposed < limit {
         limit = proposed;
     }
@@ -229,8 +239,10 @@ fn integrateCoast(
         var h: f64 = dt * velocityUnit() / lengthUnit;
         var i: usize = 1usize;
         var next: State = y;
+        var rate: State = empty;
         while i <= 12usize {
-            next = stageValue(read table, read k, y, h, i);
+            rate = stageRate(read table, read k, i);
+            next = statePlus(y, rate, h);
             k.k[i] = systemFlow(read w, read forces, start, h * table.c[i], next);
             i = i + 1usize;
         }
@@ -246,7 +258,14 @@ fn integrateCoast(
             step.from = y;
             step.to = next;
             step.h = h;
-            denseStep(read table, read w, read forces, mut k, mut step);
+            denseStep(
+                read table,
+                read w,
+                read forces,
+                mut k,
+                mul(rate.pos, h),
+                mut step
+            );
             stats.evaluations = stats.evaluations + 3u64;
             stats.accepted = stats.accepted + 1u64;
             return ok!(f64, Problem)(proposed);

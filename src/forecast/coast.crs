@@ -5,7 +5,7 @@ record CoastMission {
     initial: State;
     point: u32;
     offset: f64;
-    stationary: bool;
+    exactPair: bool;
 }
 record CoastCursor {
     host: usize;
@@ -38,7 +38,7 @@ fn inertialCoast(w: read PlanetarySystem, start: Epoch, y: State) -> CoastMissio
         nominal: zero(),
         point: 0u32,
         offset: 0f64,
-        stationary: false,
+        exactPair: false,
         start: start,
         initial: y
     };
@@ -76,19 +76,14 @@ fn prepareLagrange(
         return err!(CoastMission, Problem)(problem("Offset below rotating frame precision"));
     }
     m.initial = toInertial(read w, read f, start, m.initial);
-    if f.body.orbit.ecc == 0f64 && moonCount(read w) == 1usize && exactlyZero(offset.pos) && exactlyZero(
-        offset.vel
-    ) {
-        var planet: OrbitBody = bodyAt(read w, 0usize);
-        var d: Vec = sub(
-            m.initial.pos,
-            primaryPath(read w, 0usize, moment(start)).pos
-        );
-        var q: Vec = sub(
-            m.initial.pos,
-            primaryPath(read w, moon, moment(start)).pos
-        );
-        m.stationary = mag(d) >= planet.outerRadius && mag(q) >= f.body.outerRadius;
+    if moonCount(read w) == 1usize && exactlyZero(offset.pos) && exactlyZero(offset.vel) {
+        var o: KeplerOrbit = f.body.orbit;
+        var peri: f64 = 1f64 - o.ecc;
+        var primary: Vec = vec(-o.axis * f.body.fraction, 0f64, 0f64);
+        var secondary: Vec = vec(o.axis * (1f64 - f.body.fraction), 0f64, 0f64);
+        m.exactPair = mag(sub(center, primary)) * peri >= bodyAt(read w, 0usize).outerRadius && mag(
+            sub(center, secondary)
+        ) * peri >= f.body.outerRadius && mag(center) * (1f64 + o.ecc) < systemExtent(read w);
     }
     return ok!(CoastMission, Problem)(m);
 }
@@ -121,7 +116,7 @@ fn coastForecast(w: read PlanetarySystem, m: read CoastMission) -> CoastCursor {
 }
 fn regionCursor(m: read CoastMission, zone: Region, end: Boundary) -> CoastCursor {
     var finish: Epoch = m.start;
-    if m.stationary {
+    if m.exactPair {
         finish = instant(forever);
     }
     return make CoastCursor {
@@ -169,7 +164,9 @@ fn sampleCoast(w: read PlanetarySystem, c: read CoastCursor, t: Epoch) -> Result
         );
     }
     if c.step.finish.ticks == forever {
-        return ok!(State, Problem)(motionState(mul(c.nominal, lengthUnit), zero()));
+        return ok!(State, Problem)(
+            asSI(nominalMotion(c.frame.body.orbit, c.nominal, t))
+        );
     }
     var y: State = toRotating(read w, read c.frame, t, interpolate(read c.step, t));
     return ok!(State, Problem)(asSI(y));

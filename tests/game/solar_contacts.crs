@@ -1,0 +1,150 @@
+fn shellApproach(w: mut World, index: usize, height: f64, velocity: f64) -> unit {
+    arriveAt(
+        mut w,
+        index,
+        vec(physicsRadius(worldMember(index)) + height, 0f64, 0f64),
+        vec(velocity, 0f64, 0f64)
+    );
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    b.pose = identity();
+    if height < 0f64 {
+        return;
+    }
+    b.localFrame = 0usize;
+    b.pos = b.sky.motion.pos;
+    b.vel = b.sky.motion.vel;
+    drop b;
+    requireSuccess(updateSky(mut w));
+}
+fn reedPeer(peer: mut StoredFlight, h: f64, v: f64) -> unit {
+    shellApproach(mut peer.w, 5usize, h, v);
+}
+fn replayStrike(jobs: read Executor, original: read Game, path: read Bytes) -> unit {
+    var expected: ImpactReport = original.w.collision;
+    var now: u64 = original.mission.ticks;
+    var game: Game = newGame(read jobs);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+        "Replay the collision at normal speed"
+    );
+    var actual: ImpactReport = game.w.collision;
+    expect(
+        game.mission.ticks == now && expected.count == actual.count && expected.first == actual.first && expected.second == actual.second && near(
+            actual.time,
+            expected.time,
+            1e-8f64
+        ) && near(actual.speed, expected.speed, 0.001f64),
+        "Match collision time, parts and speed after reload"
+    );
+}
+fn checkReedStrike(jobs: read Executor, h: f64, split: bool) -> unit {
+    var game: Game = newGame(read jobs);
+    if split {
+        dispatch(read jobs, mut game, press(actNew));
+        launchTraffic(read jobs, mut game, 1f64);
+        requireSuccess(simulate(read jobs, mut game, 31i32));
+        dispatch(read jobs, mut game, press(actReturnToBay));
+        launchTraffic(read jobs, mut game, -1f64);
+        shellApproach(mut game.w, 5usize, 1.5f64, -150f64);
+        reedPeer(editFlight(mut game.mission.others, 0usize), -1.5f64, 150f64);
+    } else {
+        setUpTraffic(read jobs, mut game);
+        shellApproach(mut game.w, 5usize, h + 16f64, -1200f64);
+        reedPeer(editFlight(mut game.mission.others, 0usize), h + 8f64, 0f64);
+    }
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    var start: u64 = clockUs();
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000i32) == 1i32,
+        "Use a physical tick at an encounter"
+    );
+    report("Reed crossing tick us", (clockUs() - start) as f32, 0i32);
+    var hit: ImpactReport = game.w.collision;
+    expect(hit.count > 0u64, "Detect an impact at the atmospheric boundary");
+    if split {
+        expect(
+            near(hit.time, 1f64 / 300f64, 1e-5f64) && near(hit.speed, 300f64, 1f64),
+            "Resolve contact across two frames before either ship crosses"
+        );
+    } else {
+        expect(
+            near(hit.time, 0.005f64, 1e-7f64) && near(hit.speed, 1200f64, 0.01f64),
+            "Resolve the first contact before atmospheric entry"
+        );
+    }
+    replayStrike(read jobs, read game, read path);
+}
+fn checkSolarStrike(jobs: read Executor, game: mut Game, power: bool) -> unit {
+    var initial: World = copyWorld(read game.w);
+    var epoch: u64 = game.mission.ticks;
+    dispatch(read jobs, mut game, press(actCut));
+    circularStage(atMut!(Body)(mut game.w.bodies, 0usize), 700000f64);
+    var radius: f64 = 1.1f64 * lyra().inner;
+    circularStage(atMut!(Body)(mut game.w.bodies, 1usize), radius);
+    circularStage(atMut!(Body)(mut game.w.bodies, 2usize), -radius);
+    crossingStages(mut game.w, radius);
+    if power {
+        dispatch(read jobs, mut game, press(actFull));
+        expect(game.w.throttle > 0f32, "Power the core during the pass");
+    }
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000i32) == 1i32,
+        "Approach a solar encounter"
+    );
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000i32) == 1i32 && game.w.nb == 5i32 && game.w.collision.count > 0u64,
+        "Sweep both spent stages regardless of core throttle"
+    );
+    replayStrike(read jobs, read game, read path);
+    replaceWorld(mut game.w, move initial);
+    game.mission.ticks = epoch;
+}
+fn checkStellarSave(jobs: read Executor, power: f32) -> unit {
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(700000f64, 0f64, 0f64),
+        vec(0f64, 2100f64, 0f64)
+    );
+    requireSuccess(simulate(read jobs, mut game, 31i32));
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), power);
+    shellApproach(mut game.w, 0usize, 100f64, -110000f64);
+    expect(scheduledAdvance(read jobs, mut game, 1i32) == 1i32, "Reach the star");
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    var time: u64 = game.mission.ticks;
+    var peer: Body = tableValue!(Body)(
+        read storedFlight(read game.mission.others, 0usize).w.bodies,
+        0usize
+    );
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    var stored: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var other: read World = read stored.w;
+    expect(
+        game.mission.ticks == time && other.launchTick + other.ticks == time && !other.crashed,
+        "Keep the other ship in flight at the contact tick"
+    );
+    sameCoast(atRead!(Body)(read other.bodies, 0usize), read peer);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    expect(
+        game.w.crashed && b.grounded && b.localFrame == 1usize && absolute(
+            altitude(read b) as f64
+        ) < 1e-5f64,
+        "Restore the lost vessel at the surface"
+    );
+}
+fn checkSolarContacts(jobs: read Executor) -> unit {
+    checkStellarSave(read jobs, 0f32);
+    checkStellarSave(read jobs, 1f32);
+    checkReedStrike(read jobs, 100f64, false);
+    checkReedStrike(read jobs, 0f64, false);
+    checkReedStrike(read jobs, 0f64, true);
+}

@@ -148,7 +148,7 @@ Keep the five equilibrium points of the trial pair outside the corrections. Show
 
 Use the [Lagrange point commands](forecast.md#coast-near-a-lagrange-point). The [ephemeris](../src/forecast/ephemeris.crs) takes the planet properties from the [body definition](../src/forecast/core/bodies.crs). It also defines the study moon. The two bodies follow prescribed circles. Check contact against both moving surfaces. Measure the outer limit of the system from the centre of mass.
 
-Use `prepareLagrange` to specify a displacement from an equilibrium or `prepareCoast` to supply a state relative to the center of mass. For a single moon, an explicit zero displacement with zero rotating velocity selects the constant solution if the point is outside both gravity corrections. Near L1, a small error in the starting state can grow until the vessel leaves the region. The test with a 10 µm displacement checks that the solver integrates small departures.
+Use `prepareLagrange` to specify a displacement from an equilibrium or `prepareCoast` to supply a state relative to the center of mass. For a single moon, set both offsets to zero to follow the exact solution. The point must stay outside both gravity corrections and inside the system on the full orbit. On an ellipse, its position in the rotating frame changes with the separation of the two bodies. Use its radial velocity when you apply an impulse. Near L1, a small error in the starting state can grow until the vessel leaves the region. The test with a 10 µm displacement checks that the solver integrates small departures.
 
 Open a cursor with `coastForecast`. Call `nextCoast` with an absolute deadline. It returns an event, the requested time or partial progress after 64 accepted steps. Use `sampleCoast` to read the retained step through the reported time. Each new step replaces the previous one. The client can resume after an alarm. A surface or exit event ends the path.
 
@@ -614,6 +614,8 @@ Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Chec
 To compare the map with the command line client, use the first position and velocity in [`checkLyraBoundaries`](../tests/game/trajectory.crs). In the [standalone forecast](forecast.md#define-a-world-and-a-flight-plan), use `--star` with the gravitational parameter of the planet and the radius at the top of the atmosphere. Use `--ship` in frame 0 at time zero. Set the deadline after the expected entry. Compare the time of surface contact with the map entry time to within 1 ns.
 
 ### Live flight in Vesper
+
+The solar chart stores up to 257 positions. Use shorter time intervals near a body. Keep the two end points and each change of domain. When the line is full, remove the other point nearest to the straight line between its neighbours. If all points are necessary, the chart requests a shorter interval. For a parking orbit, show the last revolution in the local view. In the system view, sample the full interval. Stop the forecast at contact. Limit each update to 64 forecast calls. Check the count of force evaluations after each call. At 2,048 evaluations, continue in the next update.
 
 Use the mission clock for all body positions. Add the launch tick to the vehicle tick to get the mission tick. Use nonrotating axes. Use Lyra as the origin of the mission coordinates for all launch sites. Use the [active reference body](../src/forecast/live.crs) for the solar chart and the flight display.
 

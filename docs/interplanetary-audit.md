@@ -4,12 +4,62 @@ This audit compares game revision `d695bc1` with revision `342fcfe` of
 `orbital-analysis`. The study file names below refer to that revision.
 The [flight design](flight-design.md) gives the intended behavior.
 
-**Keep the gravity model. Repair the checks that let the clock advance.**
-First correct the two missed collisions and the invalid save in live flight.
-Then correct the orbit clearance test and the step limit for custom systems.
-A wrong first event can invalidate all later maneuvers.
+## Results after repair
 
-## What the tests establish
+The gravity law is the same. Run `make test` to check the forecast and
+the game with one worker and with two workers. Use `make bench-planning`
+to measure the cost of a new forecast and the cost to extend it.
+
+| Test | Result |
+| --- | --- |
+| [Spent stages](../tests/game/stage_clock.crs) | Both mounts break with the core engine off or at full thrust. A near miss permits warp again. |
+| [Atmospheric entry](../tests/game/solar_contacts.crs) | Both Reed approaches give 1,200 m/s at 5 ms. Two ships in different frames collide at 300 m/s after 3.33 ms. The same parts collide after a reload at normal speed. |
+| [Stellar impact](../tests/game/solar_contacts.crs) | With either throttle setting, the lost vessel stays at the surface after a reload. The other ship keeps its orbit and clock. |
+| [Solar chart](../tests/game/solar.crs) | A 30-day request gives 113 points to Pip. The line stays more than 666 km from the final centre of Lyra. Contact occurs at 9,664.598 s for all four durations. |
+| [Eccentric L1](../tests/forecast/clearance.crs) | An exact start follows Echo L1 for 1,000,000 s with zero force evaluations. A 10 µm offset still gives a drift alarm. |
+| [Tangency](../tests/forecast/clearance.crs) | The tangent and a 1 m miss give no entry. A 1 m penetration gives an entry. |
+| [Parking](../tests/forecast/clearance.crs) | The ship enters the planetary region at 510,029,358.816688 s. A deadline one clock unit before entry gives the same next event. |
+| [Narrow transition](../tests/forecast/clearance.crs) | The radial exit speed is 999.602781926 m/s. The radial, oblique and inward tests agree with the 1 µs and 5 µs step limits to within 0.0000001 m/s. |
+| [Fleet](../tests/forecast/clearance.crs) | Surface contact and the encounter alarm both occur at time zero. Each event occurs once. |
+| [Co-orbital search](../tests/forecast/clearance.crs) | The one-hour search takes one interval for eccentricities 0, 1e-14, 1e-10 and 0.1. |
+
+For the narrow transition, use the integrated displacement to calculate
+the velocity between samples. If you subtract the two rounded positions,
+the velocity error can increase as the step gets shorter.
+
+## Flight and timing checks
+
+Start with the [Pip transfer](../tests/game/live_solar.crs). Use full thrust
+for one, two or three ticks. At each cutoff, use the measured state for
+the chart and the script. Advance the flight by 9,500 s. The position
+differences were less than 0.1 mm. The velocity differences were less
+than 0.000001 m/s.
+
+One frame at 60 Hz takes 16.67 ms. The display test used a 1,440 × 960
+Weston display without a physical monitor. It measured the time between
+game frames. With the frame rate limit on, both GPUs averaged 60 FPS
+on the pad, during ascent, on the map near Pip and during repeated
+30-day chart requests. The test excluded loading and scene changes.
+
+For the impact test, load the two Reed vessels at heights of 16 m and
+8 m above the atmosphere. Draw ten frames before the first tick. Measure
+from the start of that tick to the next frame after presentation.
+Repeat ten times on each GPU. With the frame rate limit off, the longest
+impact frame took 14.88 ms on the Radeon PRO W7900 and 13.84 ms on the
+Arc Pro B60. The separate setup frame took 56 to 69 ms. It included
+vehicle construction and a mission save and reload.
+
+On one worker, the [planning test](../benchmarks/fleet/planning.crs)
+took 10.48 ms to predict a 30-day transfer and 0.033 ms to extend it to
+90 days. The [full fleet test](../benchmarks/fleet/stream.crs) took
+1.99 s to collect all 65,514 events for 512 vessels over 90 days. It
+gave the same events with five successive deadlines. Keep this complete
+search outside the frame loop.
+
+## Original results at `d695bc1`
+
+The rest of this report gives the original measurements and the checks
+for each failure. The code links open the current files.
 
 - `make test-forecast check-layers` passed. The forecast tests ran with one
   and two workers. The [solar chart](../tests/game/solar.crs) and
