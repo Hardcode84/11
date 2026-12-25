@@ -1,6 +1,6 @@
 # Apsides
 
-Apsides is a 3D spaceflight game for Linux. Build a rocket, launch it from Lyra and track its orbit on the map. Fly by hand or use Crust scripts for guidance and staging. Bring the crew pod back with a parachute.
+Apsides is a 3D spaceflight game for Linux. Build a rocket, launch it from any of 12 solid bodies and track its orbit on the map. Fly by hand or use Crust scripts for guidance and staging. Land on another world with engine thrust or a parachute.
 
 The game and its shaders use [Crust](https://github.com/Hardcode84/9). SDL3 handles the window and input. Vulkan draws the scene.
 
@@ -8,7 +8,7 @@ The game and its shaders use [Crust](https://github.com/Hardcode84/9). SDL3 hand
 
 On x86-64 Linux with Vulkan 1.2, run `./apsides` from the extracted package. To build from source, install the [build dependencies](docs/player-guide.md#build-from-source) and run `make run` from the repository root.
 
-For your first flight, select **Vehicle Assembly** and keep the preset rocket. Press **Enter** to go to the pad, **Space** to launch and **M** to open the map. Press **F8** on the map to [explore Vesper](docs/player-guide.md#explore-vesper).
+For your first flight, select **Vehicle Assembly** and keep the preset rocket on Lyra. Use **B** to select another launch site. Press **Enter** to go to the pad, **Space** to launch and **M** to open the map. Press **F8** on the map to [explore Vesper](docs/player-guide.md#explore-vesper).
 
 ## Documentation
 

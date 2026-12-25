@@ -65,6 +65,8 @@ Vulkan uses vertical synchronization (FIFO). The game limits the frame rate to t
 
 ## First flight
 
+Start on **Lyra** for this procedure. To change the launch site, press **B** in the assembly bay or click the body name next to **Enter Pad**. Check **Lift TWR** after you change the site. A vehicle needs more thrust than its weight to lift off. A retry uses the original launch site.
+
 1. Select **Vehicle Assembly**. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
 2. Press **Enter** to move the vehicle to the pad. Drag with the right mouse button to look around the rocket.
 3. Press **Space** or click **Ignite**. Check that the mission clock starts and the altitude increases.
@@ -74,7 +76,7 @@ Vulkan uses vertical synchronization (FIFO). The game limits the frame rate to t
 7. Press **Esc** to pause. Rotate the map to compare the orbit with the equator. Press **Esc** again to continue.
 8. Press **/** for normal speed. Press **M** to see the rocket.
 
-In flight, **ALT M** gives the altitude of the centre of mass above sea level. In the atmosphere, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
+In flight, **ALT M** gives the altitude of the centre of mass above the reference sphere of the current body. Near a solid surface, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
 
 ## Read the orbital map
 
@@ -127,7 +129,7 @@ Above the atmosphere, the chart starts with the position and velocity of the act
 | **Enter** | Use the predicted position, velocity and time to start the next leg. |
 | **F8**, **M** or **Esc** | Discard the preview and return to the live map. |
 
-The cross marks the vehicle at the end of the cyan path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. A surface contact or atmospheric entry ends the preview.
+The cross marks the vehicle at the end of the cyan path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. The preview ends at the atmosphere, the terrain limit or the surface of the star.
 
 Live flight and the chart use the same [Vesper gravity model](forecast.md#use-the-vesper-system). Preview burns and elapsed time apply only to the chart.
 
@@ -137,7 +139,18 @@ Use the local map to place a maneuver node before you leave the inner gravity re
 
 Outside this region, the live map shows the current planetary system or the orbits around Vesper. The flight display identifies the reference body. It shows altitude in kilometres and speed in metres per second. The horizon and the prograde and retrograde holds use this body as their reference. Use the engine or a flight script to correct the path. Open **F8** again after cutoff to check the result.
 
-Return to Lyra for a landing with terrain and atmospheric flight. Contact with another solid body ends control of the vehicle. At Veld, this occurs at the top of the atmosphere. The wreck stays with the body.
+### Land on another body
+
+You can launch and land on all 12 solid bodies. At low altitude, use **AGL M** for clearance. Extend the legs before contact. On a slope, wait for the vehicle to come to rest before you increase time acceleration.
+
+| Bodies | Conditions |
+| --- | --- |
+| Lyra, Flint, Reed, Bell, Kiln, Spindle, Wisp | The atmosphere slows the vehicle. Check your speed during descent. Use thrust if the air is too thin for a parachute to slow the vehicle sufficiently. |
+| Pip, Loom, Keel, Rime, Echo | There is no atmosphere. Use thrust to slow the vehicle. |
+| Veld | The gas giant has an atmosphere. You lose the vehicle if it reaches the lower limit of the cloud layer. |
+| Vesper | Contact with the star destroys the vehicle. |
+
+On an airless body, **Terrain Limit** marks the maximum terrain height. The solar chart stops at this height. Live flight uses the actual terrain. A hard impact can break the vehicle into parts. A vehicle at rest moves with the body until a force disturbs it.
 
 ## Rendezvous
 
@@ -540,6 +553,7 @@ undo, you cannot redo the discarded edits.
 
 | In the assembly bay | Action |
 | --- | --- |
+| B | Select the next launch site. |
 | Hold Tab | Show part data, height, mass center, top view, thrust, fuel and camera controls |
 | Move the pointer over a part in the list on the left | Show the data for that part |
 | Click a part in the list on the left | Start a placement preview |
@@ -612,7 +626,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS08`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS09`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

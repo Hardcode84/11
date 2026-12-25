@@ -24,17 +24,20 @@ fn sweepRadius(b: read Body, p: read Part, sweep: PartSweep) -> f64 {
 fn nearPartGround(land: read Atlas, b: read Body, p: read Part, sweep: PartSweep) -> bool {
     var pos: Vec = partTravel(read b, read p);
     var reach: f64 = sweepRadius(read b, read p, sweep);
-    return mag(pos) - worldRadius() - reach <= groundCeiling(read land, pos, reach);
+    return reachesGround(read land, read b, pos, reach);
 }
 fn nearPartSite(b: read Body, p: read Part, sweep: PartSweep) -> bool {
     var r: f64 = sweepRadius(read b, read p, sweep);
-    return siteStart(padLocal(partTravel(read b, read p)), vec(r, r, r)) < siteEnd;
+    return siteStart(
+        siteLocal(partTravel(read b, read p), groundWorld(read b).body.radius),
+        vec(r, r, r)
+    ) < siteEnd;
 }
 fn padRegion(b: read Body, t: f64) -> bool {
-    return b.pos.y >= worldRadius() - 1f64 && norm(b.pos.x, b.pos.z) + b.hullRadius + motionRange(
-        read b,
-        t
-    ) < 78f64;
+    return hasGround(groundWorld(read b).geo) && b.pos.y >= groundWorld(read b).body.radius - 1f64 && norm(
+        b.pos.x,
+        b.pos.z
+    ) + b.hullRadius + motionRange(read b, t) < 78f64;
 }
 fn groundCeiling(land: read Atlas, pos: Vec, reach: f64) -> f64 {
     var d: Vec = normal(pos);
@@ -71,10 +74,21 @@ fn groundCeiling(land: read Atlas, pos: Vec, reach: f64) -> f64 {
 }
 fn nearSurface(land: read Atlas, b: read Body, t: f64) -> bool {
     var reach: f64 = b.hullRadius + supportSkin + motionRange(read b, t);
-    var base: f64 = mag(b.pos) - worldRadius() - reach;
-    return base <= summit && (
-        base <= groundCeiling(read land, b.pos, reach) || nearSite(read b, t)
-    );
+    return reachesGround(read land, read b, b.pos, reach) || nearSite(read b, t);
+}
+fn reachesGround(land: read Atlas, b: read Body, pos: Vec, reach: f64) -> bool {
+    if b.localFrame != 0usize {
+        var member: SolarMember = groundWorld(read b);
+        if !hasGround(member.geo) || mag(pos) - reach > member.body.radius + member.geo.relief {
+            return false;
+        }
+        var span: f64 = reach + 0.5f64;
+        var height: f64 = mineralRelief(member, normal(pos)).height;
+        var allowance: f64 = 400f64 * member.geo.relief * span / member.body.radius;
+        return mag(pos) - reach <= member.body.radius + height + allowance;
+    }
+    var base: f64 = mag(pos) - worldRadius() - reach;
+    return base <= summit && (base <= groundCeiling(read land, pos, reach));
 }
 record CellRange {
     left: u32;
@@ -82,8 +96,8 @@ record CellRange {
     right: u32;
     bottom: u32;
 }
-fn gridIndex(x: f64) -> u32 {
-    var n: u32 = grid << groundLevel;
+fn gridIndex(x: f64, level: u32) -> u32 {
+    var n: u32 = grid << level;
     if x <= -1f64 {
         return 0u32;
     }
@@ -92,7 +106,7 @@ fn gridIndex(x: f64) -> u32 {
     }
     return ((x + 1f64) * (0.5f64 * n as f64)) as u32;
 }
-fn cellRange(face: u32, midpoint: Vec, r: Vec) -> CellRange {
+fn cellRange(face: u32, midpoint: Vec, r: Vec, level: u32) -> CellRange {
     var p: Vec = cubeUV(face, midpoint);
     var span: Vec = cubeUV(face, r);
     if face >= 3u32 {
@@ -113,14 +127,14 @@ fn cellRange(face: u32, midpoint: Vec, r: Vec) -> CellRange {
     var top: f64 = p.y - span.y;
     var bottom: f64 = p.y + span.y;
     return make CellRange {
-        left: gridIndex(lesser64(left / nearPlane, left / farPlane)),
-        right: gridIndex(greater64(right / nearPlane, right / farPlane)),
-        top: gridIndex(lesser64(top / nearPlane, top / farPlane)),
-        bottom: gridIndex(greater64(bottom / nearPlane, bottom / farPlane))
+        left: gridIndex(lesser64(left / nearPlane, left / farPlane), level),
+        right: gridIndex(greater64(right / nearPlane, right / farPlane), level),
+        top: gridIndex(lesser64(top / nearPlane, top / farPlane), level),
+        bottom: gridIndex(greater64(bottom / nearPlane, bottom / farPlane), level)
     };
 }
 fn openSea(land: read Atlas, b: read Body, t: f64) -> bool {
-    return groundCeiling(
+    return b.localFrame == 0usize && groundCeiling(
         read land,
         b.pos,
         b.hullRadius + motionRange(read b, t) + supportSkin

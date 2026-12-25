@@ -76,7 +76,7 @@ Use `--vesper` in place of the star, planet and moon definitions. The [body cata
 
 For a single ship or a fleet, put the uppercase body name in the frame field of `--ship`. For example, use `LYRA` for a state relative to the centre of Lyra. Use `BELL` for a state relative to the moving binary companion. Give position and velocity in nonrotating axes. A numeric planetary frame refers to the centre of mass of the full planetary system.
 
-For a transfer from Lyra through the Reed system, use the initial state in [the flyby test](../tests/forecast/vesper.crs). Check for `SystemExit`, `SystemEntry` and a second `SystemExit`, in that order. The surface event for a body with an atmosphere marks entry at the top of that atmosphere.
+For a transfer from Lyra through the Reed system, use the initial state in [the flyby test](../tests/forecast/vesper.crs). Check for `SystemExit`, `SystemEntry` and a second `SystemExit`, in that order. The surface event marks the change to local flight. It occurs at the top of the atmosphere or the maximum terrain height, whichever is higher. For Vesper, it occurs at the stellar radius.
 
 ## Define a world and a flight plan
 

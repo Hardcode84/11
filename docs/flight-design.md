@@ -609,13 +609,17 @@ To compare the map with the command line client, use the first position and velo
 
 ### Live flight in Vesper
 
-Use the mission clock for all body positions. Add the launch tick to the vehicle tick to get the mission tick. Keep vehicle positions and velocities in nonrotating axes relative to Lyra. Use the [active reference body](../src/forecast/live.crs) for the solar chart and the flight display.
+Use the mission clock for all body positions. Add the launch tick to the vehicle tick to get the mission tick. Use nonrotating axes. Use Lyra as the origin of the mission coordinates for all launch sites. Use the [active reference body](../src/forecast/live.crs) for the solar chart and the flight display.
 
 Use the local conic for a coast that stays inside the inner region of Lyra until entry into air. For other coasts, start a [solar forecast](../src/sim/solar.crs) at cutoff. Keep one cursor for each vehicle or released stage. Stop at a change of gravity region or the requested time. Round the change up to a flight tick. Use the shortest approved interval for all flights. Sample each path again if another flight requires an earlier stop.
 
-During thrust, calculate the acceleration of the vehicle relative to Lyra. Include the motion of the centre of each system and the motion of Lyra about its system centre. Start a new coast after cutoff. For a close pass on a solar path, use the current relative speed and an upper limit on acceleration to bound the time to possible contact. Check again at the end of that interval. Use single steps during the approach.
+During thrust outside local flight, calculate the acceleration of the vehicle relative to Lyra. Include the motion of the centre of each system and the motion of Lyra about its system centre. Start a new coast after cutoff. For a close pass on a solar path, use the current relative speed and an upper limit on acceleration to bound the time to possible contact. Check again at the end of that interval. Use single steps during the approach.
 
-Run the [live transfer tests](../tests/game/live_solar.crs). Compare the position at Pip with a script forecast. Compare the position, velocity and gravity region at each stop with a control flight at normal speed. Save the flight during the transfer and repeat the approach after a load. Check contact on the predicted tick. Fly through the Reed system and check the map, the engine acceleration and the return to stellar space.
+At the outer limit of the atmosphere or terrain, change to a frame with its origin at the centre of the body. Subtract the position and velocity of the body at the crossing time. Use local gravity, density and terrain for the remaining part of the step. Keep the local coordinates of a vehicle at rest. Calculate its mission coordinates at the new time after each advance. On departure, add the current position and velocity of the body. Each detached stage can change frames independently.
+
+Run the [surface flight tests](../tests/game/worlds.crs). Check launch and retry at each site. Check the change to physical time steps at Reed, drag in dense air, loss of control at Veld and a landing on Pip. Save the landed vehicle, load the mission, advance the clock and launch again.
+
+Run the [live transfer tests](../tests/game/live_solar.crs). Compare the position at Pip with a script forecast. Compare the position, velocity and gravity region at each stop with a control flight at normal speed. Save the flight during the transfer and repeat the approach after a load. Check the change to local flight before terrain contact. Check the motion of fragments after impact. Fly through the Reed system and check the map, the engine acceleration and the return to stellar space.
 
 ### Persistent coasts and the flight clock
 
@@ -699,7 +703,7 @@ To measure the cost of a return to the pad, use the standard rocket. Switch off 
 
 ### Ground contact and relaunch
 
-Check each part against the [terrain of Lyra](terrain.md#vehicle-contact) and the [launch site structures](terrain.md#launch-site). Use a plane for the level pad and a local tangent plane for open water. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. At a closing speed of 11 m/s or more along the normal, disable control of the main vehicle if it takes the strike. Stop its guidance, steering and throttle commands. Complete the rest of the tick for each body. Continue to check contacts between launches and between parts from the same launch.
+Check each part against the [terrain of the local body](terrain.md#vehicle-contact) and the [launch site structures](terrain.md#launch-site). Use a plane for the level pad and a local tangent plane for open water. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. At a closing speed of 11 m/s or more along the normal, disable control of the main vehicle if it takes the strike. Stop its guidance, steering and throttle commands. Complete the rest of the tick for each body. Continue to check contacts between launches and between parts from the same launch.
 
 If the strike breaks mounts, use up to 4% of the kinetic energy lost to the surface for separation. Let `E` be the positive energy loss, `M` the mass of the body before separation and `R` its hull radius. For each fragment, let `d` be the vector from the old center of mass to the center of mass of the fragment. Add `d * sqrt(2 * 0.04 * E / M) / R` to its velocity. The mass-weighted offsets sum to zero. The change in velocity is parallel to each offset. Thus separation preserves linear and angular momentum. The distance to each fragment center is at most `R`, which limits the energy increase.
 

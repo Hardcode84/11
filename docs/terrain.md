@@ -1,6 +1,14 @@
-# Lyra terrain
+# Planetary terrain
 
-The flight view and the contact solver use the same surface on Lyra. Run `make terrain` from the repository root to inspect it in a separate SDL3 and Vulkan viewer. The viewer uses the same tile selection, projection and Crust shaders as the game.
+The flight view and the contact solver use the same surface on each solid body. The [catalogue](../src/solar/catalogue.crs) specifies the radius, terrain type, seed and maximum relief of each body. The launch site selection has no effect on the terrain.
+
+The [surface generator](../src/terrain/worlds.crs) uses the drainage atlas for Lyra. For the other solid bodies, it samples noise in three dimensions along the radial unit vector. The terrain type selects a profile for crater rims, ice ridges, volcanic plateaus or dunes. The profile changes gradually to a level surface around the launch pad. The grid level decreases on small bodies to keep the size of the contact triangles in the same range. The terrain caches use the seed to distinguish the surfaces.
+
+Veld and Vesper have no solid surface. Use the atmospheric properties of Veld for drag down to its reference radius.
+
+## Lyra terrain viewer
+
+Run `make terrain` from the repository root to inspect it in a separate SDL3 and Vulkan viewer. The viewer uses the same tile selection, projection and Crust shaders as the game.
 
 ## Inspect the planet
 
@@ -39,7 +47,7 @@ In the flight view, the distance from the camera to the vehicle sets a lower lim
 
 For each tile, measure the lateral distance from the focus on the cube. Count the part of this distance that exceeds the height above ground twice. Use the same distance rule for tile division and vertex movement. Divide a tile when the adjusted distance is less than three tile widths. Across one tile, the adjusted distance can increase by up to two widths. Thus, the parent vertices must stay at their surface positions up to five widths. Move the intermediate vertices to the parent edges between five and six widths.
 
-The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of Lyra. It finds the cell at `groundLevel`, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
+The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of the body. It finds the cell at the physical grid level, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
 
 ## Terrain buffer
 
@@ -53,7 +61,7 @@ Both frame slots use the same device buffer. Before a transfer, wait for the pre
 
 The [height check](../src/sim/terrain_bounds.crs) includes the radius of the vehicle about its centre of mass and the distance it can move during the step. It checks each cube face in range. It uses the maximum bed height and a bound on the added relief. If the entire area is below sea level, the solver uses the reference sphere. Inside the level launch area it uses the plane of the pad.
 
-For other sites, the [sweep](../src/sim/terrain_sweep.crs) checks each rigid part and each extended foot. It includes translation and rotation. It checks the triangles at `groundLevel`, independent of the camera position. For a rigid part, use its 18 face normals at the start of the step to find the possible times of contact with each cell. Skip a cell if these time intervals have no common point before the first known strike.
+For other sites, the [sweep](../src/sim/terrain_sweep.crs) checks each rigid part and each extended foot. It includes translation and rotation. It checks the triangles at the physical grid level, independent of the camera position. For a rigid part, use its 18 face normals at the start of the step to find the possible times of contact with each cell. Skip a cell if these time intervals have no common point before the first known strike.
 
 The [triangle tests](../src/sim/facets.crs) use face normals and the cross products of edges. For a fraction `u` of the remaining interval, the gap along a separating axis has a lower bound of `(1 − u) g₀ + u g₁ − C u (1 − u)`. Use the same axis in the frame of the part to measure both end gaps `g₀` and `g₁`. The value of `C` includes translation, rotation and the distance to the farthest triangle vertex. Advance to the first zero of the bound. At each trial time, transform the triangle into the initial frame of the part and check the gap again.
 

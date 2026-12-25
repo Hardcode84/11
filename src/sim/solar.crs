@@ -1,11 +1,11 @@
 fn systemMap(w: read World) -> bool {
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
-    return w.phase == flying && mag(b.pos) >= lyra().inner && b.sky.time.ticks == liveEpoch(
-        read w
-    ).ticks && mag(b.sky.motion.pos) > 0f64;
+    return (
+        b.localFrame != 0usize || (w.phase == flying && mag(b.pos) >= lyra().inner)
+    ) && b.sky.time.ticks == liveEpoch(read w).ticks && mag(b.sky.motion.pos) > 0f64;
 }
 fn solarMotion(b: read Body) -> bool {
-    return b.surfaceId != 0usize || (b.track.mode != localMotion && b.track.solar);
+    return b.localFrame != 0usize || (b.track.mode != localMotion && b.track.solar);
 }
 fn liveEpoch(w: read World) -> Epoch {
     return instant((w.launchTick + w.ticks) * unitsPerTick());
@@ -23,6 +23,9 @@ fn solarCoast(a: read Conic) -> bool {
 }
 fn remoteGravity(b: read Body) -> Vec {
     var r: f64 = mag(b.pos);
+    if b.localFrame != 0usize {
+        return mul(b.pos, -groundWorld(read b).body.mu / (r * r * r));
+    }
     if r < lyra().inner {
         return planetGravity(b.pos, r);
     }
@@ -42,11 +45,9 @@ fn queryBody(cache: mut LiveCache, b: mut Body, id: usize, now: Epoch, until: Ep
         until: until,
         interval: unitsPerTick(),
         initial: motionState(b.pos, b.vel),
-        attached: b.surfaceId
+        localFrame: b.localFrame
     };
-    if b.surfaceId != 0usize {
-        q.initial.pos = b.sky.relative.pos;
-    } else if b.track.mode != localMotion && b.track.solar {
+    if b.track.mode != localMotion && b.track.solar {
         q.start = b.track.arc.start;
         q.initial = b.track.arc.initial;
     }
@@ -61,13 +62,13 @@ fn solarSpan(w: mut World, n: i32) -> Result!(i32, Label) {
     var i: usize = 0usize;
     while i < w.nb as usize {
         var b: mut Body = atMut!(Body)(mut w.bodies, i);
-        if solarMotion(read b) {
+        if b.track.mode != localMotion && b.track.solar {
             var end: Epoch = instant(now.ticks + n as u64 * unitsPerTick());
             let value(t) = queryBody(mut w.solar, mut b, i, now, end) else error(e) {
                 return err!(i32, Label)(move e);
             }
             var duration: u64 = t.ticks - now.ticks;
-            if b.surfaceId == 0usize && b.sky.contact != 0usize && duration > 0u64 {
+            if b.localFrame == 0usize && b.sky.contact != 0usize && duration > 0u64 {
                 duration = duration - 1u64;
             }
             n = (duration / unitsPerTick()) as i32;
@@ -85,13 +86,13 @@ fn alignSolar(w: mut World, n: i32) -> Result!(bool, Label) {
     var i: usize = 0usize;
     while i < w.nb as usize {
         var b: mut Body = atMut!(Body)(mut w.bodies, i);
-        if solarMotion(read b) {
+        if b.track.mode != localMotion && b.track.solar {
             if b.sky.time.ticks > end.ticks {
                 let value(t) = queryBody(mut w.solar, mut b, i, now, end) else error(e) {
                     return err!(bool, Label)(move e);
                 }
             }
-            if b.sky.contact == homeBody + 1usize {
+            if b.sky.contact != 0usize {
                 b.track.airStep = (b.sky.time.ticks - b.track.arc.start.ticks) as f64 / unitsPerTick() as f64;
             }
         }
@@ -99,39 +100,58 @@ fn alignSolar(w: mut World, n: i32) -> Result!(bool, Label) {
     }
     return ok!(bool, Label)(true);
 }
+fn enterLocal(b: mut Body) -> unit {
+    b.localFrame = b.sky.reference + 1usize;
+    b.pos = b.sky.relative.pos;
+    b.vel = b.sky.relative.vel;
+    b.track.mode = localMotion;
+    b.track.solar = false;
+}
+fn syncLocal(cache: mut LiveCache, b: mut Body, i: usize, now: Epoch) -> Result!(bool, Label) {
+    var member: SolarMember = groundWorld(read b);
+    var lost: bool = !hasGround(member.geo) && !b.grounded && mag(b.pos) <= member.body.radius;
+    if lost {
+        b.grounded = true;
+        b.vibrating = false;
+        b.vel = zero();
+        b.spin = zero();
+    }
+    let value(fixed) = queryBody(mut cache, mut b, i, now, now) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if !b.grounded && mag(b.pos) > physicsRadius(member) && inner(b.pos, b.vel) > 0f64 {
+        b.pos = b.sky.motion.pos;
+        b.vel = b.sky.motion.vel;
+        b.localFrame = 0usize;
+        let value(departed) = queryBody(mut cache, mut b, i, now, now) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+    }
+    return ok!(bool, Label)(lost);
+}
 fn updateSky(w: mut World) -> Result!(bool, Label) {
     var now: Epoch = liveEpoch(read w);
     var i: usize = 0usize;
     while i < w.nb as usize {
         var b: mut Body = atMut!(Body)(mut w.bodies, i);
-        if b.track.mode == localMotion && b.surfaceId == 0usize && mag(b.pos) >= lyra().inner {
+        if b.track.mode == localMotion && b.localFrame == 0usize && mag(b.pos) >= lyra().inner {
             let value(t) = queryBody(mut w.solar, mut b, i, now, now) else error(e) {
                 return err!(bool, Label)(move e);
+            }
+            if b.sky.contact != 0usize && b.sky.reference != homeBody {
+                enterLocal(mut b);
+                w.watch.through = 0u64;
             }
         }
         var struck: bool = false;
-        if b.surfaceId == 0usize && b.sky.contact != 0usize && b.sky.contact != homeBody + 1usize && b.sky.time.ticks <= now.ticks {
-            b.surfaceId = b.sky.contact;
-            var data: SolarCatalogue = vesper();
-            var body: CelestialBody = solarMember(read data, b.surfaceId - 1usize).body;
-            var direction: Vec = b.sky.relative.pos;
-            if mag(direction) == 0f64 {
-                return err!(bool, Label)(caption("CONTACT AT BODY CENTRE"));
-            }
-            b.sky.relative.pos = mul(normal(direction), body.radius + body.atmosphere);
-            let value(t) = queryBody(mut w.solar, mut b, i, now, now) else error(e) {
+        if b.localFrame != 0usize {
+            let value(lost) = syncLocal(mut w.solar, mut b, i, now) else error(e) {
                 return err!(bool, Label)(move e);
             }
-            b.grounded = true;
-            b.vibrating = false;
-            b.track.mode = localMotion;
-            b.spin = zero();
-            w.watch.through = 0u64;
-            struck = true;
-        }
-        if b.surfaceId != 0usize {
-            b.pos = b.sky.motion.pos;
-            b.vel = b.sky.motion.vel;
+            if b.localFrame == 0usize {
+                w.watch.through = 0u64;
+            }
+            struck = lost;
         }
         drop b;
         if struck {
@@ -144,7 +164,6 @@ fn updateSky(w: mut World) -> Result!(bool, Label) {
     }
     return ok!(bool, Label)(true);
 }
-
 fn restoreSky(w: mut World) -> Result!(bool, Label) {
     var now: Epoch = liveEpoch(read w);
     var i: usize = 0usize;
@@ -157,9 +176,13 @@ fn restoreSky(w: mut World) -> Result!(bool, Label) {
             let value(t) = queryBody(mut w.solar, mut b, i, now, now) else error(e) {
                 return err!(bool, Label)(move e);
             }
-            if t.ticks != now.ticks || b.sky.contact != b.surfaceId || mag(
-                sub(b.pos, b.sky.motion.pos)
-            ) > 0.01f64 || mag(sub(b.vel, b.sky.motion.vel)) > 1e-4f64 {
+            if t.ticks != now.ticks || b.sky.contact != b.localFrame || (
+                b.localFrame == 0usize && (
+                    mag(sub(b.pos, b.sky.motion.pos)) > 0.01f64 || mag(
+                        sub(b.vel, b.sky.motion.vel)
+                    ) > 1e-4f64
+                )
+            ) {
                 return err!(bool, Label)(caption("INVALID SOLAR STATE"));
             }
         }
@@ -170,14 +193,16 @@ fn restoreSky(w: mut World) -> Result!(bool, Label) {
 // Bound the closing distance over a coast. The greatest acceleration at a
 // Vesper surface is below 84 m/s2. Allow 128 m/s2 per trajectory.
 fn solarClearance(a: read Body, b: read Body) -> u64 {
-    var gap: f64 = mag(sub(a.pos, b.pos)) - greater64(
+    var x: State = missionMotionState(read a);
+    var y: State = missionMotionState(read b);
+    var gap: f64 = mag(sub(x.pos, y.pos)) - greater64(
         approachDistance,
         a.hullRadius + b.hullRadius + 1f64
     );
     if gap <= 0f64 {
         return 0u64;
     }
-    var speedBound: f64 = mag(sub(a.vel, b.vel));
+    var speedBound: f64 = mag(sub(x.vel, y.vel));
     var dt: f64 = 2f64 * gap / (speedBound + sqrt64(sq(speedBound) + 512f64 * gap));
     return lesser64(dt * tickRate as f64, maxSolarSpan as f64) as u64;
 }
