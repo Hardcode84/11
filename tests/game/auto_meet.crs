@@ -1,0 +1,240 @@
+fn planMeeting(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    launchPair(read jobs, mut game, mut view, read h, shipName("Tandem"));
+    dispatch(read jobs, mut game, press(actTarget));
+    var epoch: f64 = flightSeconds(read game.w) + 60f64;
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, epoch, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, epoch, vec(3f64, 2f64, 0f64));
+    requireSuccess(simulate(read jobs, mut game, 10800i32));
+    var ship: State = motionOf(read game.w);
+    var peer: State = motionOf(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w
+    );
+    expect(
+        mag(game.w.tracking.delta.pos) > 350f64 && mag(game.w.tracking.delta.vel) > 3f64 && orbitPlane(
+            ship,
+            peer
+        ).angle > 0.001f64,
+        "Start in different orbital planes beyond docking range"
+    );
+    toggleScript(mut game, 1usize);
+    installFlightScript(read jobs, mut game, scriptName("rendezvous.crs"));
+    expect(game.auto.count == 3usize, "Load planner");
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.nodes.count == 1usize && game.auto.slots[2usize].reply.targetValid,
+        "Queue a private forecast before the next tick"
+    );
+    checkDockPause(read jobs, mut game);
+    requireSuccess(simulate(read jobs, mut game, 59i32));
+    expect(
+        game.w.nodes.count == 3usize && !game.w.pilot,
+        "Review two new nodes before enabling the burn controller"
+    );
+}
+fn checkMeetingPreview(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    var first: PlanLeg = firstPlanLeg(read game);
+    var second: PlanLeg = nextPlanLeg(read game, read first);
+    var end: PlanLeg = nextPlanLeg(read game, read second);
+    var peer: State = motionOf(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w
+    );
+    var arc: Conic = conic(mu(), instant(0u64), peer);
+    var predicted: State = rendezvousSample(
+        read arc,
+        end.start - flightSeconds(read game.w)
+    );
+    var delta: State = relativeState(end.path.arc.initial, predicted);
+    report("Planned separation in metres", mag(delta.pos) as f32, 3i32);
+    report("Planned relative speed in m/s", mag(delta.vel) as f32, 3i32);
+    expect(
+        near(mag(delta.pos), 50f64, 1f64) && mag(delta.vel) < 0.4f64 && absolute(
+            nodeAt(read game.w.nodes, 1usize).delta.y
+        ) > 0.1f64,
+        "Predict a plane correction and a velocity match at the rotating port"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+}
+fn checkAutoMeeting(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    planMeeting(read jobs, mut game, mut view);
+    checkMeetingPreview(read jobs, mut game, mut view);
+    toggleScript(mut game, 1usize);
+    startDockPilot(read jobs, mut game, mut view);
+    var arrival: f64 = nodeAt(read game.w.nodes, 2usize).epoch;
+    var ticks: i32 = ((arrival - flightSeconds(read game.w) + 1f64) * 60f64) as i32;
+    var before: u64 = game.w.history.total;
+    var peer: u64 = storedFlight(read game.mission.others, game.w.tracking.slot).w.history.total;
+    flyTransfer(read jobs, mut game, ticks);
+    var gap: DockingInfo = dockingReading(read game.w);
+    checkTransferImpacts(read game.w, before);
+    checkTransferImpacts(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w,
+        peer
+    );
+    report(
+        "Actual separation in metres",
+        mag(game.w.tracking.delta.pos) as f32,
+        3i32
+    );
+    report(
+        "Actual relative speed in m/s",
+        mag(game.w.tracking.delta.vel) as f32,
+        3i32
+    );
+    expect(
+        near(mag(game.w.tracking.delta.pos), 50f64, 2f64) && mag(
+            game.w.tracking.delta.vel
+        ) < 0.4f64 && inner(gap.position, gap.targetNormal) < -40f64,
+        "Reach the approach point in front of the port without impact"
+    );
+    flyTransfer(read jobs, mut game, 5400i32);
+    expect(
+        portStatus(read game.w) == portLocked && !game.w.pilot,
+        "Lock the selected ports automatically"
+    );
+    checkTransferImpacts(read game.w, before);
+    checkTransferImpacts(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w,
+        peer
+    );
+}
+fn checkScriptEdits(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0f64);
+    var source: Label = caption(
+        "fn begin()->unit{addNode(200f64,1f64,0f64,0f64);addNode(100f64,2f64,0f64,0f64);} fn edit()->unit{changeNode(nodeId(0usize),150f64,0f64,1f64,0f64);removeNode(nodeId(1usize));}wakeAfter(1u64,begin);wakeAfter(2u64,edit);"
+    );
+    loadRevision(read jobs, mut game, scriptName("edits.crs"), testSource(read source));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.nodes.count == 2usize && nodeAt(read game.w.nodes, 0usize).epoch == 100f64,
+        "Insert script nodes in time order"
+    );
+    var id: u64 = nodeAt(read game.w.nodes, 0usize).id;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var item: ImpulseNode = nodeAt(read game.w.nodes, 0usize);
+    expect(
+        game.w.nodes.count == 1usize && item.id == id && item.epoch == 150f64 && item.delta.y == 1f64 && game.w.nodes.deleted == 1usize,
+        "Revise by identity and report deletion"
+    );
+    var bad: Label = caption(
+        "fn edit()->unit{removeNode(nodeId(0usize));removeNode(nodeId(0usize));throttle(1f32);}wakeAfter(1u64,edit);"
+    );
+    loadRevision(read jobs, mut game, scriptName("edits.crs"), testSource(read bad));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.slots[0usize].status == scriptTrapped && game.w.nodes.count == 1usize && game.w.throttle == 0f32,
+        "Roll back all outputs on an invalid second edit"
+    );
+    loadRevision(read jobs, mut game, scriptName("edits.crs"), testSource(read source));
+    loadRevision(read jobs, mut game, scriptName("second.crs"), testSource(read source));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.nodes.count == 1usize && game.auto.slots[0usize].status == scriptConflict && game.auto.slots[
+            1usize
+        ].status == scriptConflict,
+        "Reject concurrent plan writers"
+    );
+}
+fn checkPrivateForecasts(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0f64);
+    var a: Label = caption(
+        "fn begin()->unit{forecast(100f64,100f64,1f64,0f64,0f64);}fn result(e:*FlightEvent)->unit{var q:OrbitForecast=e -> forecast;if !q.valid || !q.targetValid || q.velocity.x-q.departureVelocity.x<0.99f64 {trap;}logMessage(\"FIRST\");}onEvent(FORECAST_READY,result);wakeAfter(1u64,begin);"
+    );
+    var b: Label = caption(
+        "fn begin()->unit{forecast(100f64,100f64,-2f64,0f64,0f64);}fn result(e:*FlightEvent)->unit{var q:OrbitForecast=e -> forecast;if !q.valid || !q.targetValid || q.velocity.x-q.departureVelocity.x> -1.99f64 {trap;}logMessage(\"SECOND\");}onEvent(FORECAST_READY,result);wakeAfter(1u64,begin);"
+    );
+    loadRevision(read jobs, mut game, scriptName("first.crs"), testSource(read a));
+    loadRevision(read jobs, mut game, scriptName("second.crs"), testSource(read b));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.count == 2usize && game.auto.slots[0usize].reply.epoch == 100f64 && game.auto.slots[
+            1usize
+        ].reply.epoch == 100f64,
+        "Retain both forecasts until the next tick"
+    );
+    requireSuccess(simulate(read jobs, mut game, 8i32));
+    expect(
+        eventCount(read game.w.history, logMessage, 0i32) == 1i32 && eventCount(
+            read game.w.history,
+            logMessage,
+            1i32
+        ) == 1i32 && game.w.nodes.count == 0usize,
+        "Deliver independent hypothetical impulses once without editing the plan"
+    );
+}
+fn checkTransferImpacts(w: read World, start: u64) -> unit {
+    expect(
+        start >= oldestEntry(read w.history) && !w.crashed,
+        "Retain all transfer events on an intact vehicle"
+    );
+    while start < w.history.total {
+        var item: LogEntry = w.history.entries[(start % logCapacity) as usize];
+        expect(
+            item.kind != evCollision && item.kind != logTrap && item.kind != logConflict,
+            "No collision with the controlled body or script failure during transfer"
+        );
+        start = start + 1u64;
+    }
+}
+
+fn checkDebris(w: read World, prior: u64) -> unit {
+    var hit: ImpactReport = w.collision;
+    if hit.count != prior {
+        expect(
+            atRead!(Part)(read w.parts, hit.first).body != 0i32 && (
+                hit.other != 0u64 || atRead!(Part)(read w.parts, hit.second).body != 0i32
+            ),
+            "Only detached debris can collide during the transfer"
+        );
+    }
+}
+fn flyTransfer(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
+    var t: i32 = 0i32;
+    while t < ticks && !joined(read game.w) {
+        var count: u64 = game.w.collision.count;
+        var peer: u64 = storedFlight(read game.mission.others, game.w.tracking.slot).w.collision.count;
+        t = t + scheduledAdvance(read jobs, mut game, ticks - t);
+        checkDebris(read game.w, count);
+        checkDebris(
+            read storedFlight(read game.mission.others, game.w.tracking.slot).w,
+            peer
+        );
+    }
+}
+fn checkForecastBoundary(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0f64);
+    var sample: Flight = measurements(read game.w, 1u64);
+    var request: OrbitQuery = make OrbitQuery {
+        burn: 0f64,
+        epoch: 120f64,
+        delta: mul(sample.velocity, -1f64)
+    };
+    var prediction: OrbitForecast = predictOrbit(read sample, request);
+    expect(
+        !prediction.valid && prediction.targetValid,
+        "Stop the radial fall at atmosphere entry"
+    );
+    request.delta = zero();
+    request.epoch = forecastLimit;
+    prediction = predictOrbit(read sample, request);
+    expect(prediction.valid && prediction.targetValid, "Allow a year of orbital coasting");
+    request.epoch = forecastLimit + 1f64;
+    prediction = predictOrbit(read sample, request);
+    expect(
+        !prediction.valid && !prediction.targetValid,
+        "Reject a query past the forecast bound"
+    );
+    checkScriptFault(
+        read jobs,
+        caption(
+            "fn f()->unit{forecast(100f64,0f64,0f64,0f64,0f64);forecast(100f64,0f64,0f64,0f64,0f64);}eachNthTick(1u32,f);"
+        ),
+        caption("CONFLICTING COMMANDS")
+    );
+}

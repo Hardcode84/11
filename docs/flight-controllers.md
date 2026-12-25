@@ -105,6 +105,7 @@ Use `fn() -> unit` for clock handlers. Use `fn(*FlightEvent) -> unit` for event 
 | Registration | When the game calls the handler |
 | --- | --- |
 | `eachNthTick(n, handler)` | Steps `n`, `2n`, `3n` and so on. Use a `u32` period. |
+| `onEvent(FORECAST_READY, handler)` | Once on the next active step after a forecast request. |
 | `onEvent(FUEL_EMPTY, handler)` | Once for each attached fuel source that runs dry. |
 | `onEvent(SCRIPT_RESUMED, handler)` | On the first step after you enable the script again. |
 | `onEvent(NODE_ADDED, handler)` | On the first step after insertion. |
@@ -159,7 +160,7 @@ The game records each empty fuel source during the physics step. A tank can beco
 
 At the start of the next step, each active script receives the same vehicle measurements. Scripts with scheduled work run in parallel. Each has a private instance, global variables, input records, subscriptions and poll allowance. A script has access only to its own data and the supplied interface.
 
-Each active script receives the resume event first. Target and port selection events follow in that order. Then the script receives fuel events in part order, node deletions in edit order and other node edits in path order. Scheduled calls follow in registration order. Each handler gets a fresh event copy. After a stage request, subsequent handlers in the same script see the predicted vehicle after separation. Other scripts see the original vehicle until the game applies the commands.
+Each active script receives the resume event first. Target and port selection events follow in that order. The script receives a pending forecast next. Then it receives fuel events in part order, node deletions in edit order and other node edits in path order. Scheduled calls follow in registration order. Each handler gets a fresh event copy. After a stage request, subsequent handlers in the same script see the predicted vehicle after separation. Other scripts see the original vehicle until the game applies the commands.
 
 ## Inputs
 
@@ -204,7 +205,32 @@ Before you advance a stage, compare `e -> stage` with `flight.stage`. If they di
 
 For an engine, `PartInfo.thrust` gives the rated thrust. `power` gives the last power fraction. Read `exhaust` in m/s, `gimbalLimit` in radians and `slewRate` in rad/s. The `x` and `z` components of `gimbal` and `gimbalTarget` give actual and requested angles as fractions of the limit. The `position` and `axis` fields give the offset from the mass center and the thrust direction in body axes.
 
+## Orbit forecasts
+
+Call `forecast(epoch, burn, x, y, z)` once per step at most. Use five `f64` values. Give the sample time and burn time in absolute flight seconds. Use zero for an immediate burn. Supply an inertial impulse in m/s. Use three zeros for a coast. The impulse must be at most 100000 m/s. The sample time must be positive and at or after the burn.
+
+Each script task uses the measurements at the start of the step. The forecast assumes vacuum motion under the gravity of Lyra. It ignores planned nodes, pending controls and collisions. The impulse applies only to the requesting vehicle. The game keeps the reply private during a pause, a save or a script suspension. A reload starts a new instance.
+
+Read `e -> forecast` in the `FORECAST_READY` handler. The `OrbitForecast` record contains the following data.
+
+| Fields | Meaning |
+| --- | --- |
+| `epoch`, `targetId` | Requested sample time and target ID at the time of the request. Compare the ID with `flight.targetId`. |
+| `valid` | The coast and the hypothetical burn give a valid vehicle path. |
+| `departurePosition`, `departureVelocity` | Vehicle state immediately before the impulse. |
+| `position`, `velocity` | Vehicle state at the sample time. |
+| `targetValid` | The selected target has a valid path to the sample time. |
+| `targetPosition`, `targetVelocity` | Target state at the sample time. |
+
+Check the applicable flag before you use a state. All vectors use planet-centered inertial axes, metres and m/s. A path is invalid for a time in the past, a forecast beyond 365 days, atmospheric entry or departure from the map region. A missing target gives a false `targetValid`.
+
+See [rendezvous.crs](../controllers/rendezvous.crs). It changes one impulse component at a time to measure the effect on arrival position. It solves for a correction along all three axes. It stops after six corrections or when the predicted position error is below 5 cm. The two maneuver nodes use the local axes at departure and arrival.
+
 ## Maneuver nodes
+
+Use `addNode(epoch, p, n, r)`, `changeNode(id, epoch, p, n, r)` and `removeNode(id)` in a callback. Supply a `u64` ID. Supply the other arguments as `f64` values. Give an absolute future flight time and prograde, normal and radial components in m/s. The magnitude limit is 100000 m/s.
+
+The game inserts nodes in time order. Keep a revised time between the adjacent times. An ID must exist at the time of the edit. The game applies up to four edits from one script in call order after all callbacks. Reads during the same step show the original plan. An invalid edit traps the script and cancels all its commands. Two scripts that edit the plan on the same step cause a conflict. Check the node events on the next step for the new IDs.
 
 Call `nodeCount()` to get the number of nodes, including past nodes. Use `nodeId(index)` with a zero-based `usize`. Zero indicates an absent node. Each flight assigns a stable `u64` ID. Adding a node earlier on the path changes later indices. The IDs stay the same.
 

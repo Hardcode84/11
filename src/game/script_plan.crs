@@ -1,0 +1,149 @@
+fn blankForecast() -> OrbitForecast {
+    var v: Vec = make Vec {
+        x: 0f64,
+        y: 0f64,
+        z: 0f64
+    };
+    return make OrbitForecast {
+        epoch: 0f64,
+        targetId: 0u64,
+        departurePosition: v,
+        departureVelocity: v,
+        position: v,
+        velocity: v,
+        targetPosition: v,
+        targetVelocity: v,
+        valid: false,
+        targetValid: false
+    };
+}
+const forecastLimit: f64 = 31536000f64;
+fn forecastCoast(s: mut State, dt: f64) -> bool {
+    var distance: f64 = mag(s.pos);
+    if dt < 0f64 || dt > forecastLimit || distance <= (radius + airTop) as f64 {
+        return false;
+    }
+    var a: Conic = conic(mu(), instant(0u64), s);
+    let value(path) = vacuumPath(read a, 0f64, distance, a.radial > 0f64) else error(e) {
+        return false;
+    }
+    if !path.visible {
+        return false;
+    }
+    var span: f64 = pathSeconds(read path.data.path, 1f64);
+    var f: f64 = pathFraction(read path.data.path, dt, span);
+    if f < 0f64 {
+        return false;
+    }
+    s = pathStateAt(read path.data.path, f);
+    return true;
+}
+fn predictOrbit(sample: read Flight, query: OrbitQuery) -> OrbitForecast {
+    var result: OrbitForecast = blankForecast();
+    result.epoch = query.epoch;
+    result.targetId = sample.targetId;
+    var state: State = motionState(sample.position, sample.velocity);
+    var dt: f64 = query.epoch - sample.time;
+    if sample.targetId != 0u64 {
+        var peer: State = motionState(
+            add(state.pos, sample.relativePosition),
+            add(state.vel, sample.relativeVelocity)
+        );
+        result.targetValid = forecastCoast(mut peer, dt);
+        result.targetPosition = peer.pos;
+        result.targetVelocity = peer.vel;
+    }
+    var coastTime: f64 = 0f64;
+    if query.burn != 0f64 {
+        coastTime = query.burn - sample.time;
+    }
+    if dt > forecastLimit || !forecastCoast(mut state, coastTime) {
+        return result;
+    }
+    result.departurePosition = state.pos;
+    result.departureVelocity = state.vel;
+    state.vel = add(state.vel, query.delta);
+    result.valid = forecastCoast(mut state, dt - coastTime);
+    result.position = state.pos;
+    result.velocity = state.vel;
+    return result;
+}
+fn applyEdit(plan: mut NodePlan, now: f64, edit: NodeEdit) -> Result!(bool, Label) {
+    var index: usize = 0usize;
+    if edit.id == 0u64 {
+        while index < plan.count && nodeAt(read plan, index).epoch < edit.epoch {
+            index = index + 1usize;
+        }
+        let value(added) = insertNode(mut plan, index, edit.epoch, now) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+    } else {
+        index = nodeIndex(read plan, edit.id);
+        if index == plan.count {
+            return err!(bool, Label)(caption("UNKNOWN NODE"));
+        }
+        if edit.epoch == 0f64 {
+            eraseNode(mut plan, index);
+            return ok!(bool, Label)(true);
+        }
+        if !fitsEpoch(read plan, index, index + 1usize, edit.epoch, now) {
+            return err!(bool, Label)(caption("INVALID NODE TIME"));
+        }
+    }
+    reviseNode(mut plan, index, edit.epoch, edit.delta);
+    return ok!(bool, Label)(true);
+}
+fn editedPlan(nodes: read NodePlan, now: f64, request: read Request) -> Result!(NodePlan, Label) {
+    var plan: NodePlan = emptyNodes();
+    var capacity: usize = nodes.count + request.editCount;
+    let value(space) = growTable!(ImpulseNode)(mut plan.items, capacity) else error(e) {
+        return err!(NodePlan, Label)(move e);
+    }
+    let value(reserved) = growTable!(u64)(mut plan.removed, capacity) else error(e) {
+        return err!(NodePlan, Label)(move e);
+    }
+    plan.serial = nodes.serial;
+    while plan.count < nodes.count {
+        putValue!(ImpulseNode)(
+            mut plan.items,
+            plan.count,
+            nodeAt(read nodes, plan.count)
+        );
+        plan.count = plan.count + 1usize;
+    }
+    var j: usize = 0usize;
+    while j < request.editCount {
+        let value(changed) = applyEdit(mut plan, now, request.edits[j]) else error(e) {
+            return err!(NodePlan, Label)(move e);
+        }
+        j = j + 1usize;
+    }
+    return ok!(NodePlan, Label)(move plan);
+}
+fn resolveScriptPlans(w: mut World, auto: mut Autopilot) -> unit {
+    var next: NodePlan = emptyNodes();
+    var writer: usize = auto.count;
+    var i: usize = 0usize;
+    while i < auto.count {
+        if auto.slots[i].status == scriptOn && auto.slots[i].pending.editCount != 0usize {
+            let value(plan) = editedPlan(
+                read w.nodes,
+                flightSeconds(read w),
+                read auto.slots[i].pending
+            ) else error(e) {
+                auto.slots[i].status = scriptFault;
+                setProblem(mut auto.slots[i], move e);
+                i = i + 1usize;
+                continue;
+            }
+            replaceNodePlan(mut next, move plan);
+            writer = i;
+        }
+        i = i + 1usize;
+    }
+    rejectConflicts(mut auto, mut w);
+    if writer < auto.count && auto.slots[writer].status == scriptOn {
+        replaceNodePlan(mut w.nodes, move next);
+        return;
+    }
+}

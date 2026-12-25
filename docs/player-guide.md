@@ -149,6 +149,19 @@ Keep both dots near the center. At large errors, the dot stops at the outer edge
 
 Press **F2** to return to the external view. The camera switch keeps the selected reference and arm state. Capture on the selected port returns you to the external view automatically.
 
+### Plan a rendezvous
+
+Use [rendezvous.crs](../controllers/rendezvous.crs) for two nearby vehicles in vacuum orbits. The script plans a departure burn and an arrival burn. Both burns can change the orbital plane. The target must coast at a constant rotation rate. The script assumes that the path is clear.
+
+1. Cut thrust on both vehicles. Select the chaser. Use **Y** to select the target. For docking, select the ports with **F4** and **F5**.
+2. Remove future nodes. Switch off `maneuver.crs` with its number key if you want to review the plan before execution. An active burn controller follows new nodes automatically.
+3. Press **F7**. Select `rendezvous.crs` and press **Enter**. Close the manager with **Esc**. Check **F3** for **TRANSFER PLANNED** or the reason for a stop.
+4. Press **M**. Check **TOTAL DV M/S**, the distance at final cutoff (**ARRIVE M**) and the relative speed (**ARRIVE M/S**). **MISS M** gives the minimum distance during the closest approach search. It can differ from the distance at cutoff.
+5. Check both nodes with **PgUp** and **PgDn**. The first burn is centered 60 seconds after planning starts. Check fuel, ignition times and clearance. The map uses the actual burn duration. A long burn can cause a large error in the transfer.
+6. To fly the plan, enable or load [maneuver.crs](../controllers/maneuver.crs) before the turn starts. To continue directly to docking, switch on **RCS** with **R**, arm capture with **C** and load `docking.crs` after the nodes appear. It waits until two seconds after the predicted final cutoff. A node edit during this wait cancels the approach.
+
+The aim point is 50 m from the target center in the predicted direction of the port. The chaser matches the velocity of that point. Without a port, the script uses the initial direction from the target to the chaser. If the target maneuvers, stop the burn controller, delete future nodes and restart the planner. Use **X** to stop thrust. Check the [final approach requirements](#fly-the-final-approach-with-a-script) before you arm capture.
+
 ### Fly the final approach with a script
 
 Use [docking.crs](../controllers/docking.crs) after rendezvous. Start in front of the target port, within 100 m. Check that the approach path is clear. The script uses the two port faces for guidance. It cannot plan a route around an obstruction.
@@ -548,7 +561,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS04`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS05`. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

@@ -1,0 +1,207 @@
+// Plan a transfer to a point 50 m in front of the target.
+// Use maneuver.crs to fly the plan. Keep the target spin constant.
+var peer: u64 = flight.targetId;
+var port: i32 = flight.docking.target;
+var depart: f64 = 0f64;
+var arrive: f64 = 0f64;
+var impulse: Vec = make Vec {
+    x: 0f64,
+    y: 0f64,
+    z: 0f64
+};
+var offset: Vec = uninit;
+var drift: Vec = impulse;
+var base: Vec = uninit;
+var miss: Vec = uninit;
+var dx: Vec = uninit;
+var dy: Vec = uninit;
+var axis: i32 = 0i32;
+var iteration: i32 = 0i32;
+var stepSize: f64 = 0.02f64;
+var alarm: u64 = 0u64;
+
+fn cross(out: *Vec, a: *Vec, b: *Vec) -> unit {
+    out -> x = a -> y * b -> z - a -> z * b -> y;
+    out -> y = a -> z * b -> x - a -> x * b -> z;
+    out -> z = a -> x * b -> y - a -> y * b -> x;
+}
+fn stop(reason: *u8) -> unit {
+    logMessage(reason);
+    disengage();
+}
+fn probe() -> unit {
+    var v: Vec = impulse;
+    if axis == 1i32 {
+        v.x = v.x + stepSize;
+    }
+    if axis == 2i32 {
+        v.y = v.y + stepSize;
+    }
+    if axis == 3i32 {
+        v.z = v.z + stepSize;
+    }
+    forecast(arrive, depart, v.x, v.y, v.z);
+}
+fn aimPort() -> unit {
+    var spin: Vec = flight.docking.targetSpin;
+    var face: Vec = flight.docking.targetNormal;
+    var rate: f64 = mag(&spin);
+    var orientation: Vec = face;
+    if rate > 1e-10f64 {
+        var axisVector: Vec = uninit;
+        combine(&axisVector, &spin, 1f64 / rate, &impulse, 0f64);
+        var tangent: Vec = uninit;
+        cross(&tangent, &axisVector, &face);
+        var angle: f64 = rate * (arrive - flight.time);
+        var c: f64 = cos(angle);
+        combine(&orientation, &face, c, &tangent, sin(angle));
+        combine(
+            &orientation,
+            &orientation,
+            1f64,
+            &axisVector,
+            (1f64 - c) * dot(&axisVector, &face)
+        );
+    }
+    combine(&offset, &orientation, 50f64, &impulse, 0f64);
+    cross(&drift, &spin, &offset);
+}
+fn start() -> unit {
+    peer = flight.targetId;
+    port = flight.docking.target;
+    depart = flight.time + 60f64;
+    impulse = make Vec {
+        x: 0f64,
+        y: 0f64,
+        z: 0f64
+    };
+    drift = impulse;
+    axis = 0i32;
+    iteration = 0i32;
+    if peer == 0u64 || mag(&flight.relativePosition) < 1f64 {
+        stop("SELECT A TARGET");
+        return;
+    }
+    if nodeCount() != 0usize {
+        var item: NodeInfo = uninit;
+        if !readNode(nodeId(nodeCount() - 1usize), &item) || item.remaining > 0f64 {
+            stop("CLEAR FUTURE NODES");
+            return;
+        }
+    }
+    if !flight.hasFuel || mag(&flight.velocity) < 1f64 {
+        stop("NEED ORBIT AND ENGINE");
+        return;
+    }
+    arrive = depart + 1.1f64 * mag(&flight.position) / mag(&flight.velocity);
+    if port >= 0i32 {
+        if mag(&flight.docking.targetSpin) > 0.04f64 {
+            stop("TARGET SPIN TOO HIGH");
+            return;
+        }
+        aimPort();
+    } else {
+        combine(
+            &offset,
+            &flight.relativePosition,
+            -50f64 / mag(&flight.relativePosition),
+            &impulse,
+            0f64
+        );
+    }
+    probe();
+}
+fn planBurn(t: f64, pos: *Vec, vel: *Vec, dv: *Vec) -> unit {
+    var n: Vec = uninit;
+    cross(&n, pos, vel);
+    var radial: Vec = uninit;
+    cross(&radial, vel, &n);
+    addNode(
+        t,
+        dot(vel, dv) / mag(vel),
+        dot(&n, dv) / mag(&n),
+        dot(&radial, dv) / mag(&radial)
+    );
+}
+fn publish(q: *OrbitForecast) -> unit {
+    var matchSpeed: Vec = uninit;
+    combine(&matchSpeed, &q -> targetVelocity, 1f64, &q -> velocity, -1f64);
+    combine(&matchSpeed, &matchSpeed, 1f64, &drift, 1f64);
+    planBurn(depart, &q -> departurePosition, &q -> departureVelocity, &impulse);
+    planBurn(arrive, &q -> position, &q -> velocity, &matchSpeed);
+    stop("TRANSFER PLANNED");
+}
+// Solve for the change in all three components of departure velocity.
+fn correct(dz: *Vec) -> bool {
+    var row: Vec = uninit;
+    cross(&row, &dy, dz);
+    var det: f64 = dot(&dx, &row);
+    if det * det < 1e-12f64 {
+        return false;
+    }
+    impulse.x = impulse.x + dot(&miss, &row) / det;
+    cross(&row, dz, &dx);
+    impulse.y = impulse.y + dot(&miss, &row) / det;
+    cross(&row, &dx, &dy);
+    impulse.z = impulse.z + dot(&miss, &row) / det;
+    iteration = iteration + 1i32;
+    return mag(&impulse) < mag(&flight.velocity);
+}
+fn sample(event: *FlightEvent) -> unit {
+    if depart == 0f64 {
+        return;
+    }
+    var q: OrbitForecast = event -> forecast;
+    if flight.targetId != peer || q.targetId != peer || port != flight.docking.target || flight.time >= depart {
+        stop("TRANSFER CANCELED");
+        return;
+    }
+    if !q.valid || !q.targetValid {
+        stop("NO VACUUM PATH");
+        return;
+    }
+    if axis == 0i32 {
+        base = q.position;
+        combine(&miss, &q.targetPosition, 1f64, &base, -1f64);
+        combine(&miss, &miss, 1f64, &offset, 1f64);
+        if mag(&miss) < 0.05f64 {
+            publish(&q);
+            return;
+        }
+        if iteration >= 6i32 {
+            stop("NO CONVERGENCE");
+            return;
+        }
+    } else {
+        var column: Vec = uninit;
+        combine(&column, &q.position, 1f64 / stepSize, &base, -1f64 / stepSize);
+        if axis == 1i32 {
+            dx = column;
+        }
+        if axis == 2i32 {
+            dy = column;
+        }
+        if axis == 3i32 && !correct(&column) {
+            stop("NO TRANSFER SOLUTION");
+            return;
+        }
+    }
+    axis = (axis + 1i32) % 4i32;
+    probe();
+}
+fn retry(event: *FlightEvent) -> unit {
+    depart = 0f64;
+    cancel(alarm);
+    alarm = wakeAfter(1u64, start);
+}
+fn edited(event: *FlightEvent) -> unit {
+    if depart != 0f64 {
+        stop("TRANSFER PLAN CHANGED");
+    }
+}
+onEvent(NODE_ADDED, edited);
+onEvent(NODE_CHANGED, edited);
+onEvent(NODE_REMOVED, edited);
+onEvent(SCRIPT_RESUMED, retry);
+onEvent(FORECAST_READY, sample);
+alarm = wakeAfter(1u64, start);

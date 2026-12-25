@@ -4,12 +4,16 @@ var target: i32 = flight.docking.target;
 var started: u64 = flight.step;
 var brakeUntil: u64 = 0u64;
 
+var waiting: bool = false;
+var alarm: u64 = 0u64;
 fn restart(event: *FlightEvent) -> unit {
     vehicle = flight.targetId;
     source = flight.docking.source;
     target = flight.docking.target;
     started = flight.step;
     brakeUntil = 0u64;
+    cancel(alarm);
+    scheduleApproach();
 }
 
 fn stop(reason: *u8) -> unit {
@@ -51,6 +55,12 @@ fn checkApproach(gap: *DockingInfo) -> bool {
 fn align(gap: *DockingInfo, axis: *Vec) -> unit {
     var turn: Vec = uninit;
     cross(&turn, &gap -> sourceNormal, axis);
+    if dot(&gap -> sourceNormal, axis) < 0f64 && mag(&turn) < 1e-6f64 {
+        cross(&turn, &gap -> sourceNormal, &flight.right);
+        if mag(&turn) < 0.1f64 {
+            cross(&turn, &gap -> sourceNormal, &flight.dorsal);
+        }
+    }
     combine(&turn, &turn, 0.7f64, &gap -> targetSpin, 1f64);
     limit(&turn, 0.16f64);
     var rate: Vec = uninit;
@@ -75,7 +85,9 @@ fn closingRate(depth: f64, offset: f64, facing: f64, acceleration: f64) -> f64 {
     return speed;
 }
 fn unsafeApproach(gap: *DockingInfo, depth: f64, closing: f64, facing: f64) -> bool {
-    if depth <= 0f64 || mag(&gap -> position) > 100f64 || mag(&gap -> targetSpin) > 0.04f64 || facing < 0f64 || flight.step - started > 10800u64 {
+    if depth <= 0f64 || mag(&gap -> position) > 100f64 || mag(&gap -> targetSpin) > 0.04f64 || (
+        facing < 0f64 && depth < 10f64
+    ) || flight.step - started > 10800u64 {
         return true;
     }
     return closing > 0.18f64 && closing * closing > 1.6f64 * gap -> acceleration * depth;
@@ -134,4 +146,43 @@ fn captured(event: *FlightEvent) -> unit {
 }
 onEvent(SCRIPT_RESUMED, restart);
 onEvent(DOCKED, captured);
-eachNthTick(1u32, approach);
+
+fn engage() -> unit {
+    waiting = false;
+    started = flight.step;
+    alarm = eachNthTick(1u32, approach);
+}
+fn changed(event: *FlightEvent) -> unit {
+    if waiting {
+        stop("DOCK PLAN CHANGED");
+    }
+}
+fn scheduleApproach() -> unit {
+    if nodeCount() > 0usize {
+        var item: NodeInfo = uninit;
+        if readNode(nodeId(nodeCount() - 1usize), &item) && item.remaining > 0f64 {
+            waiting = true;
+            if item.burnStatus != BURN_READY {
+                alarm = wakeAfter(1u64, invalidPlan);
+                return;
+            }
+            alarm = wakeAt(item.cutoff + 2f64, arrive);
+            return;
+        }
+    }
+    engage();
+}
+fn arrive() -> unit {
+    if mag(&flight.docking.position) > 100f64 || !flight.docking.available {
+        stop("MISSED DOCK TRANSFER");
+        return;
+    }
+    engage();
+}
+fn invalidPlan() -> unit {
+    stop("NO DOCK TRANSFER");
+}
+onEvent(NODE_ADDED, changed);
+onEvent(NODE_CHANGED, changed);
+onEvent(NODE_REMOVED, changed);
+scheduleApproach();
