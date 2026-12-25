@@ -148,7 +148,7 @@ smoke: all
 	./build/apsides --smoke
 
 clean:
-	rm -f build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
+	rm -f build/aero-bench build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
 	if test -L build/controllers; then unlink build/controllers; fi
 	if test -L build/designs; then unlink build/designs; fi
 	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
@@ -227,12 +227,23 @@ test-terrain: build/lyra
 	./build/lyra --test
 	./build/lyra --single-worker --test
 
-build/vehicle-bench: build/apsides benchmarks/vehicle.crs benchmarks/parts/spacer.crs | build/controllers build/parts
+.PHONY: bench-parts
+bench-parts: | build
 	mkdir -p build/bench-parts
 	ln -sfnT ../../parts/stock build/bench-parts/stock
 	ln -sfnT ../../benchmarks/parts build/bench-parts/custom
+
+build/vehicle-bench: build/apsides benchmarks/vehicle.crs benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
 	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs benchmarks/vehicle.crs
 
 .PHONY: bench-vehicle
 bench-vehicle: build/vehicle-bench
 	./build/vehicle-bench --single-worker --test
+
+AERO := $(filter-out experiments/aero/host.crs,$(wildcard experiments/aero/*.crs))
+build/aero-bench: build/apsides $(AERO) experiments/aero/host.crs benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
+	$(CRUST) --aero -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs $(AERO)
+
+.PHONY: bench-aero
+bench-aero: build/aero-bench
+	./build/aero-bench --test
