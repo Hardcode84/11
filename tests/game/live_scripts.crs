@@ -1,0 +1,197 @@
+fn checkLivePicker(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    dispatch(read jobs, mut game, press(actManual));
+    enterPad(read jobs, mut game);
+    var button: Button = manageScriptsButton(h.area, 0usize);
+    clickAt(
+        read jobs,
+        mut game,
+        mut view,
+        button.bounds.x + 10f32,
+        button.bounds.y + 10f32
+    );
+    expect(
+        game.screen.kind == inPicker && visibleScene(game.screen) == inFlight,
+        "Open the script manager with no scripts on the pad"
+    );
+    clickScript(read jobs, mut game, mut view, scriptName("staging.crs"));
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    clickScript(read jobs, mut game, mut view, scriptName("custom"));
+    clickScript(read jobs, mut game, mut view, scriptName("custom/soft-start.crs"));
+    clickAt(read jobs, mut game, mut view, 873f32, 663f32);
+    expect(
+        game.auto.count == 2usize && game.plan.scripts.count == 0usize && game.w.pilot && game.w.event == evGuidance,
+        "Install both scripts on the current vehicle only"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    handleKey(read jobs, mut game, mut view, read h, keySpace);
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.w.throttle > 0.5f32 && game.w.throttle < 0.6f32 && game.auto.powerOwners == 2u32,
+        "Run a newly loaded controller"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    handleKey(read jobs, mut game, mut view, read h, keyF7);
+    expect(
+        visibleScene(game.screen) == inOrbit && ticksDue(mut game, idlePilot(), 100000u64) == 0i32,
+        "Suspend the clock in the orbital script manager"
+    );
+    checkLiveEdits(read jobs, mut game, mut view);
+}
+fn checkLiveEdits(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    var row: Rect = installedRow(0usize);
+    clickAt(read jobs, mut game, mut view, row.x + 10f32, row.y + 10f32);
+    handleKey(read jobs, mut game, mut view, read h, keyDelete);
+    expect(
+        game.auto.count == 1usize && game.auto.powerOwners == 1u32 && game.w.throttle > 0.5f32,
+        "Compact the main throttle owner on unload"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyOne);
+    handleKey(read jobs, mut game, mut view, read h, keyE);
+    expect(game.screen.kind == inSource, "Open a loaded file in CrVim");
+    sourceText(mut game.picker.source, ":q!\r");
+    finishSource(read jobs, mut game);
+    expect(
+        visibleScene(game.screen) == inOrbit && game.auto.powerOwners == 1u32,
+        "Keep the running script when leaving the editor"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    expect(
+        game.auto.count == 1usize && game.auto.slots[0usize].status == scriptOn && game.w.throttle == 0f32 && eventCount(
+            read game.w.history,
+            logReloaded,
+            0i32
+        ) == 1i32,
+        "Reload unchanged source and release its old throttle command"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyF7);
+    expect(game.screen.kind == inOrbit, "Restore the orbital view after managing scripts");
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(game.w.throttle > 0.5f32, "Resume with the new instance");
+    handleKey(read jobs, mut game, mut view, read h, keyF7);
+    clickAt(read jobs, mut game, mut view, 420f32, 663f32);
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    expect(
+        !game.w.pilot && game.w.throttle == 0f32 && game.auto.count == 0usize && game.w.event == evManual,
+        "Unload the final script and return to manual control"
+    );
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inOrbit, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        game.auto.count == 0usize && eventCount(read game.w.history, logLoaded, 1i32) == 1i32,
+        "Keep the script history after all slots have gone"
+    );
+}
+fn checkLiveRevision(jobs: read Executor) -> unit {
+    var game: Game = scriptedFlight(
+        read jobs,
+        caption(
+            "var n:i32=0i32; fn f()->unit{n=n+1i32; throttle(n as f32 * 0.125f32);} eachNthTick(1u32,f);"
+        )
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 3i32));
+    var name: ScriptName = game.mission.current.plan.scripts.names[0usize];
+    var broken: Label = caption("fn broken(");
+    loadRevision(read jobs, mut game, name, testSource(read broken));
+    expect(
+        game.picker.failure[0usize] != 0u8 && game.auto.powerOwners == 1u32,
+        "Preserve controller and orders on a compile failure"
+    );
+    var bad: Label = caption("fn f()->unit{} eachNthTick(1u32,f);trap;");
+    loadRevision(read jobs, mut game, name, testSource(read bad));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.throttle == 0.5f32 && game.w.ticks == 4u64,
+        "Preserve old globals and callbacks on an initialization trap"
+    );
+    var timer: Label = caption(
+        "var start:u64=flight.step;fn f()->unit{if flight.step!=start+3u64 {trap;}throttle(0.625f32);} wakeAfter(3u64,f);"
+    );
+    loadRevision(read jobs, mut game, name, testSource(read timer));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.w.throttle == 0f32 && game.auto.slots[0usize].status == scriptOn,
+        "Start the new clock at the current vehicle tick"
+    );
+    loadRevision(read jobs, mut game, name, testSource(read timer));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.w.throttle == 0f32 && game.auto.slots[0usize].status == scriptOn,
+        "Discard the old alarm on an unchanged reload"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.throttle == 0.625f32,
+        "Run the alarm relative to the second initialization"
+    );
+}
+fn checkLiveOwners(jobs: read Executor) -> unit {
+    var game: Game = scriptedFlight(read jobs, caption("fn f()->unit{} eachNthTick(1u32,f);"));
+    dispatch(read jobs, mut game, press(actStage));
+    var name: ScriptName = scriptName("servo.crs");
+    var code: Label = caption(
+        "var n:i32=0i32; fn f()->unit{n=n+1i32;if n==1i32 {setGimbal(flight.engine as usize,0.2f64,0f64);setThrottle(flight.engine as usize,0.625f32);} if n==3i32{throttle(0.75f32);}}eachNthTick(1u32,f);"
+    );
+    loadRevision(read jobs, mut game, name, testSource(read code));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var engine: usize = game.w.engine as usize;
+    expect(
+        atRead!(Part)(read game.w.parts, engine).servo.direct == 2u32,
+        "Assign the gimbal to the second script"
+    );
+    unloadFlightScript(mut game, 0usize);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    var servo: Servo = atRead!(Part)(read game.w.parts, engine).servo;
+    expect(
+        servo.direct == 1u32 && servo.individual == 1u32 && game.auto.count == 1usize,
+        "Keep the surviving servo commands across save and load"
+    );
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(game.w.throttle == 0.75f32, "Keep the other controller globals across compaction");
+    unloadFlightScript(mut game, 0usize);
+    expect(
+        atRead!(Part)(read game.w.parts, engine).servo.direct == 0u32 && !game.w.pilot,
+        "Revoke the final direct command"
+    );
+}
+fn checkLiveVehicles(jobs: read Executor) -> unit {
+    var game: Game = scriptedFlight(
+        read jobs,
+        caption("fn f()->unit{trap;} eachNthTick(1u32,f);")
+    );
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(game.auto.slots[0usize].status == scriptTrapped, "Trap the first instance");
+    dispatch(read jobs, mut game, press(actManageScripts));
+    dispatch(read jobs, mut game, loadedChoice(0usize));
+    dispatch(read jobs, mut game, press(actConfirmScript));
+    expect(
+        game.w.pilot && game.auto.slots[0usize].status == scriptOn,
+        "Replace a trapped instance with the file on disk"
+    );
+    dispatch(read jobs, mut game, loadedChoice(7usize));
+    dispatch(read jobs, mut game, press(actUnloadScript));
+    expect(game.auto.count == 1usize, "Clear the selection on an empty slot");
+    dispatch(read jobs, mut game, loadedChoice(0usize));
+    dispatch(read jobs, mut game, press(actUnloadScript));
+    dispatch(read jobs, mut game, press(actCancel));
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    dispatch(read jobs, mut game, press(actGoToPad));
+    expect(
+        game.screen.kind == inFlight && game.auto.count == 1usize && storedFlight(
+            read game.mission.others,
+            0usize
+        ).auto.count == 0usize,
+        "Launch with the bay script and keep the first vehicle manual"
+    );
+}

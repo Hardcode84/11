@@ -1,0 +1,90 @@
+fn removeOwner(owners: u32, bit: u32) -> u32 {
+    var low: u32 = bit - 1u32;
+    return (owners & low) | ((owners >> 1u32) & ~low);
+}
+fn removeScriptOrders(w: mut World, auto: mut Autopilot, index: usize) -> unit {
+    var bit: u32 = 1u32 << index as u32;
+    revokeOwners(mut w, mut auto, bit);
+    auto.powerOwners = removeOwner(auto.powerOwners, bit);
+    if auto.direct {
+        auto.direct = false;
+        var i: usize = 0usize;
+        while i < w.n as usize {
+            var p: mut Part = atMut!(Part)(mut w.parts, i);
+            var s: mut Servo = mut p.servo;
+            s.direct = removeOwner(s.direct, bit);
+            s.individual = removeOwner(s.individual, bit);
+            if (s.individual | s.direct) != 0u32 {
+                auto.direct = true;
+            }
+            i = i + 1usize;
+        }
+    }
+}
+fn unloadFlightScript(game: mut Game, index: usize) -> unit {
+    removeScriptOrders(mut game.w, mut game.auto, index);
+    removeController(mut game.auto.controllers, index, game.auto.count);
+    var i: usize = index;
+    game.auto.count = game.auto.count - 1usize;
+    while i < game.auto.count {
+        game.auto.slots[i] = game.auto.slots[i + 1usize];
+        i = i + 1usize;
+    }
+    clearScriptState(mut game.auto.slots[i]);
+    removeScriptName(mut game.mission.current.plan.scripts, index);
+    scriptChanged(mut game, logUnloaded, index);
+}
+fn installFlightScript(jobs: read Executor, game: mut Game, name: ScriptName) -> unit {
+    let value(file) = controllerFile(read name) else error(e) {
+        game.notice = e;
+        return;
+    }
+    loadRevision(read jobs, mut game, name, move file);
+}
+fn loadRevision(jobs: read Executor, game: mut Game, name: ScriptName, file: Bytes) -> unit {
+    var index: usize = scriptIndex(read game.mission.current.plan.scripts, read name);
+    if index == maxScripts {
+        game.notice = caption("EIGHT SCRIPTS MAXIMUM");
+        return;
+    }
+    var fresh: Autopilot = emptyAutopilot();
+    fresh.count = 1usize;
+    prepareProgram(
+        mut fresh.slots[0usize],
+        prepareController(mut fresh.controllers, 0usize, move file, read name)
+    );
+    compilePrograms(read jobs, mut fresh);
+    var sample: Flight = measurements(read game.w, game.w.ticks);
+    initializeScripts(read jobs, mut fresh, read game.w, read sample);
+    if fresh.slots[0usize].status != scriptOn {
+        if fresh.slots[0usize].status == scriptTrapped {
+            var problem: Label = scriptProblem(read fresh.slots[0usize]);
+            logController(read problem);
+        }
+        game.picker.failure = fresh.slots[0usize].problem;
+        game.notice = caption("LOAD FAILED   /   NO CHANGES");
+        return;
+    }
+    var event: u32 = logLoaded;
+    if index == game.auto.count {
+        game.auto.count = index + 1usize;
+        game.mission.current.plan.scripts.names[index] = name;
+        game.mission.current.plan.scripts.count = game.auto.count;
+        game.notice = caption("SCRIPT LOADED");
+    } else {
+        revokeOwners(mut game.w, mut game.auto, 1u32 << index as u32);
+        event = logReloaded;
+        game.notice = caption("SCRIPT RELOADED");
+    }
+    exchangeController(mut game.auto.controllers, index, mut fresh.controllers);
+    game.auto.slots[index] = fresh.slots[0usize];
+    game.auto.slots[index].skipEvents = game.w.emptyCount != 0usize;
+    game.auto.slots[index].skipNodes = game.w.nodes.dirty;
+    if joined(read game.w) {
+        game.auto.slots[index].status = scriptOff;
+        game.notice = caption("INITIALIZED   /   OFF WHILE DOCKED");
+    } else {
+        game.w.hold = 0i32;
+    }
+    scriptChanged(mut game, event, index);
+}

@@ -15,9 +15,28 @@ Use the mouse wheel to scroll. Use **Up**, **Down**, **Page Up** and **Page Down
 
 Keep the program in `controllers/` or a subdirectory, for example `controllers/custom/soft-start.crs`. Use a relative path of at most 223 printable ASCII characters after `controllers/`. Use `/` between names. Exclude colons, backslashes, empty names, `.` and `..`. Give the file a name and the lowercase extension `.crs`.
 
+## Manage scripts in flight
+
+On the pad, in flight or on the map, press **F7** or click **Scripts**. The simulation pauses for all vehicles. Changes apply immediately to the selected vehicle. The design in the bay and the other vehicles keep their script lists.
+
+| Action | Procedure |
+| --- | --- |
+| Load | Select a file in the tree. Press **Enter**. |
+| Reload | Click a row under **On Vehicle** or press **1** to **8**. Press **Enter**. |
+| Unload | Select a loaded script. Press **Delete**. You can do this even if the file is missing. |
+| Edit | Select a file and press **E**. Save it in CrVim and close the editor. Press **Enter** to apply the change. |
+| Refresh the file tree | Press **R**. |
+| Return to the flight or map | Press **Esc** or **F7**. |
+
+A reload reads the file from disk and starts a new instance, even if the file is unchanged. The new instance runs its top-level statements with the current measurements. It starts with new global data and subscriptions. If the file cannot load, compile or finish initialization, the previous instance keeps its state and commands.
+
+A new instance starts on. If the vehicle is docked, the instance starts off. Enable it after release. To stop callbacks and keep the instance, close the manager and press the script number.
+
+An unload or a successful reload releases the old instance's commands. If it was the only source of main throttle, the game cuts that throttle. After an unload, check the slot numbers. The scripts below the empty slot move up one row. The flight log keeps the slot number at the time of each event.
+
 ## Resume a saved flight
 
-[Save Mission](player-guide.md#save-files) keeps each flight's script source, instance state and callback list. On load, each script continues at its next scheduled callback. Scripts that you disabled stay off. A conflict or trap keeps its effect. **Retry from Pad** runs initialization again with the saved source. To use an edited script, start a new flight from the bay.
+[Save Mission](player-guide.md#save-files) keeps each flight's script source, instance state and callback list. On load, each script continues at its next scheduled callback. Scripts that you disabled stay off. A conflict or trap keeps its effect. **Retry from Pad** runs initialization again with the source of each currently loaded script.
 
 ## Edit a script in the bay
 
@@ -43,7 +62,7 @@ Use **Space** and **Page Up** to change the visible lines. Use **/** and **Enter
 
 The editor can read and write only the selected file. Keep the file smaller than 1 MiB. The display uses printable ASCII characters. A question mark represents each other Unicode character.
 
-When you leave the editor after a save, the game reloads the file if the vehicle uses it. Check the log if the compiler reports an error. To correct the error, press **E** again. If you cancel the draft list, the saved file stays on disk.
+In the bay, the game reloads an assigned file when you leave the editor after a save. Check the log if the compiler reports an error. To correct the error, press **E** again. If you cancel the draft list, the saved file stays on disk.
 
 ## Test a custom program
 
@@ -53,13 +72,13 @@ When you leave the editor after a save, the game reloads the file if the vehicle
 4. Press **Enter** to go to the pad. Press **Space** for the first stage.
 5. Press **M** to see the orbit. Check the periapsis at cutoff.
 
-The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. Each launch has its own instances. They keep their variables, callback schedule and status when you change vehicles or visit the bay. During flight, enabled scripts also run on the other vehicles. Each script controls only its own vehicle. **R** on the pause screen starts a new instance of each loaded revision. Return to the bay to load edits. Manual mode skips initialization.
+The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. Each launch has its own instances. They keep their variables, callback schedule and status when you change vehicles or visit the bay. During flight, enabled scripts also run on the other vehicles. Each script controls only its own vehicle. **R** on the pause screen starts a new instance of each loaded revision. Press **F7** during flight to load edits. Manual mode skips initialization.
 
 Use only local scripts that you trust. The JIT limits access to host data. It cannot guarantee progress or limit the time to compile a program.
 
 ## Start a program
 
-The game writes the pad measurements before it runs the top-level statements. The statements run once in source order. Each instance has its own global variables. Their storage starts at zero. End each top-level statement with a semicolon. Include the semicolon after a block, `if` or `while`.
+The game writes the current vehicle measurements before it runs the top-level statements. The statements run once in source order. Each instance has its own global variables. Their storage starts at zero. End each top-level statement with a semicolon. Include the semicolon after a block, `if` or `while`.
 
 This example counts empty fuel sources. It records the stage number at the time of each event. Use the stage button to control the vehicle. See `controllers/staging.crs` for automatic separation and `controllers/ascent.crs` for automatic flight.
 
@@ -101,7 +120,7 @@ Step 1 starts after the first stage command. Each step takes 1/60 s of simulatio
 
 A handler for step K reads the state at the end of step K − 1. Its controls apply to step K. During a coast, the clock can advance directly to this state. A pending fuel event requires a check at the start of the next step. A steering target requires a control calculation at each step. A script that only observes events can stay on during a long coast.
 
-On the pad, in flight or on the map, click a script row or press its number key (**1** to **8**). You can do this while paused. Move the pointer over a row to see the file path. **Off** stops callbacks. The script keeps its global data and its original tick schedule. When you switch it on again, the game skips missed calls and events.
+On the pad, in flight or on the map, click a script row or press its number key (**1** to **8**). Move the pointer over a row to see the file path. **Off** stops callbacks. The script keeps its global data and its original tick schedule. When you switch it on again, the game skips missed calls and events.
 
 [Docking](player-guide.md#dock-two-vehicles) switches off the scripts on both vehicles. Each script keeps its data and receives no callbacks while the ports are locked. After release, select each vehicle and use the number keys to enable its scripts.
 
@@ -119,7 +138,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `flight.step` | `u64` | Current step. Zero during initialization. |
+| `flight.step` | `u64` | Current vehicle step. Zero at pad entry. A reload keeps the current step. |
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the surface and distance from the planet center in metres. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
@@ -225,9 +244,9 @@ The game applies the accepted stage command first. It then applies steering and 
 
 ## Errors
 
-Move the pointer over a failed script to see its diagnostic. The console gives the full message. A load or compilation error prevents that script from starting. Return to the bay to load a corrected file.
+Move the pointer over a failed script to see its diagnostic. The console gives the full message. A load or compilation error prevents that script from starting. Press **F7** to load a corrected file.
 
-A trap, an invalid command or an exhausted poll allowance gives the script the status **Trapped**. The game discards all its commands for this step before it checks for conflicts. This includes commands from earlier handlers in the step. The game destroys the instance. You cannot switch it on again during this flight. Other scripts and the simulation continue at the selected speed. Retry starts a new flight.
+A trap, an invalid command or an exhausted poll allowance gives the script the status **Trapped**. The game discards all its commands for this step before it checks for conflicts. This includes commands from earlier handlers in the step. The game destroys the instance. Use **Reload** to create a new instance. Other scripts and the simulation continue at the selected speed. Retry starts a new flight.
 
 The instance has a 64 KiB arena and 64 call frames. Initialization has an allowance of 8,192 polls. All handlers of one script share 2,048 polls per step. The JIT polls at function entries, backward branches and after imports. Each turn estimate uses 256 additional polls. The poll allowance gives no time guarantee.
 

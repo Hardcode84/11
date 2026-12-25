@@ -12,6 +12,8 @@ record ScriptTree {
 }
 record ScriptPicker {
     source: ScriptEditor;
+    loaded: i32;
+    failure: [u8; 640];
     tree: ScriptTree;
     draft: ScriptSet;
     cursor: i32;
@@ -19,6 +21,8 @@ record ScriptPicker {
 }
 fn closedPicker() -> ScriptPicker {
     return make ScriptPicker {
+        loaded: -1i32,
+        failure: emptyDiagnostic(),
         source: noSource(),
         tree: emptyTree(),
         draft: blankScripts(),
@@ -33,6 +37,7 @@ fn positionPicker(picker: mut ScriptPicker, index: i32) -> unit {
     if index > picker.tree.count {
         index = picker.tree.count;
     }
+    picker.loaded = -1i32;
     picker.cursor = index;
     if index >= picker.first + pickerLines {
         picker.first = index - pickerLines + 1i32;
@@ -68,19 +73,29 @@ fn containsScript(folder: read ScriptName, path: read ScriptName) -> bool {
     }
     return path.bytes[i] == 47u8;
 }
+fn manageFlightScripts(jobs: read Executor, game: mut Game) -> unit {
+    if activeFlight(game.screen) && !game.w.crashed {
+        openPicker(read jobs, mut game);
+    }
+}
 fn openPicker(jobs: read Executor, game: mut Game) -> unit {
-    var target: ScriptName = game.plan.scripts.names[0usize];
+    var scene: i32 = visibleScene(game.screen);
     var draft: ScriptSet = game.plan.scripts;
+    if scene != inAssembly {
+        draft = game.mission.current.plan.scripts;
+    }
+    var target: ScriptName = draft.names[0usize];
     var expanded: bool = false;
     if game.screen.kind == inPicker {
-        var current: ScriptEntry = scriptEntry(read game.picker.tree, game.picker.cursor);
+        var current: ScriptEntry = selectedEntry(read game.picker);
         draft = game.picker.draft;
         target = current.name;
         expanded = current.expanded;
     }
     closePicker(mut game.picker);
     game.screen = make Screen {
-        kind: inPicker
+        kind: inPicker,
+        pickerScene: scene
     };
     game.picker.draft = draft;
     if !openBranch(mut game, 0i32) || target.bytes[0usize] == 0u8 {
@@ -107,7 +122,7 @@ fn openPicker(jobs: read Executor, game: mut Game) -> unit {
 }
 fn leavePicker(game: mut Game) -> unit {
     closePicker(mut game.picker);
-    game.screen = playScreen(inAssembly);
+    game.screen = playScreen(visibleScene(game.screen));
 }
 fn chooseEntry(jobs: read Executor, game: mut Game) -> unit {
     var index: i32 = game.picker.cursor;
@@ -139,7 +154,15 @@ fn pickerParent(picker: read ScriptPicker) -> i32 {
     return picker.cursor;
 }
 fn pickerCommand(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
-    if cmd.kind == cmdScriptRow {
+    game.picker.failure[0usize] = 0u8;
+    if cmd.kind == cmdLoadedScript {
+        if cmd.loaded < game.auto.count {
+            game.picker.loaded = cmd.loaded as i32;
+        } else {
+            positionPicker(mut game.picker, 0i32);
+            game.notice = caption("EMPTY SCRIPT SLOT");
+        }
+    } else if cmd.kind == cmdScriptRow {
         positionPicker(mut game.picker, cmd.scriptRow);
         var entry: ScriptEntry = scriptEntry(read game.picker.tree, cmd.scriptRow);
         if entry.folder {
@@ -156,6 +179,8 @@ fn pickerAction(jobs: read Executor, game: mut Game, action: u32) -> unit {
         leavePicker(mut game);
     } else if action == actOpenSource {
         editSource(mut game);
+    } else if visibleScene(game.screen) != inAssembly {
+        livePickerAction(read jobs, mut game, action);
     } else if action == actManual {
         leavePicker(mut game);
         setScripts(read jobs, mut game, blankScripts());
@@ -197,15 +222,15 @@ fn scrollScripts(picker: mut ScriptPicker, wheel: i32) -> unit {
     }
 }
 fn canEditSource(picker: read ScriptPicker) -> bool {
-    var entry: ScriptEntry = scriptEntry(read picker.tree, picker.cursor);
-    return picker.cursor != 0i32 && !entry.folder;
+    var entry: ScriptEntry = selectedEntry(read picker);
+    return entry.name.bytes[0usize] != 0u8 && !entry.folder;
 }
 fn editSource(game: mut Game) -> unit {
     if !canEditSource(read game.picker) {
         game.notice = caption("SELECT A SCRIPT TO EDIT");
         return;
     }
-    var entry: ScriptEntry = scriptEntry(read game.picker.tree, game.picker.cursor);
+    var entry: ScriptEntry = selectedEntry(read game.picker);
     let value(source) = openSource(read entry.name) else error(e) {
         diagnose(read e);
         game.notice = caption("CANNOT OPEN SCRIPT IN CRVIM  SEE LOG");
@@ -216,16 +241,24 @@ fn editSource(game: mut Game) -> unit {
 fn enterSource(game: mut Game, source: ScriptEditor) -> unit {
     replaceSource(mut game.picker.source, move source);
     game.screen = make Screen {
-        kind: inSource
+        kind: inSource,
+        editorScene: visibleScene(game.screen)
     };
 }
 fn finishSource(jobs: read Executor, game: mut Game) -> unit {
+    if game.screen.kind != inSource {
+        trap;
+    }
+    var scene: i32 = game.screen.editorScene;
     var saved: u32 = sourceSaved(read game.picker.source);
     replaceSource(mut game.picker.source, noSource());
     game.screen = make Screen {
-        kind: inPicker
+        kind: inPicker,
+        pickerScene: scene
     };
-    if saved != saveFailed {
+    if saved != saveFailed && visibleScene(game.screen) != inAssembly {
+        game.notice = caption("SCRIPT SAVED   /   ENTER TO LOAD FROM DISK");
+    } else if saved != saveFailed {
         var entry: ScriptEntry = scriptEntry(read game.picker.tree, game.picker.cursor);
         var index: usize = scriptIndex(read game.plan.scripts, read entry.name);
         game.notice = caption("SCRIPT SAVED");
@@ -239,4 +272,46 @@ fn finishSource(jobs: read Executor, game: mut Game) -> unit {
     if saved == saveUncertain {
         game.notice = caption("SCRIPT REPLACED  DIRECTORY SYNC FAILED");
     }
+}
+fn selectedEntry(picker: read ScriptPicker) -> ScriptEntry {
+    var entry: ScriptEntry = scriptEntry(read picker.tree, picker.cursor);
+    if picker.loaded >= 0i32 {
+        entry.name = picker.draft.names[picker.loaded as usize];
+        entry.folder = false;
+        entry.expanded = false;
+    }
+    return entry;
+}
+fn livePickerAction(jobs: read Executor, game: mut Game, action: u32) -> unit {
+    if action == actRefreshScripts {
+        openPicker(read jobs, mut game);
+        return;
+    }
+    if action == actFolderLeft || action == actFolderRight {
+        game.picker.loaded = -1i32;
+        navigateFolder(read jobs, mut game, action);
+        return;
+    }
+    var entry: ScriptEntry = selectedEntry(read game.picker);
+    if action == actConfirmScript {
+        if entry.folder {
+            chooseEntry(read jobs, mut game);
+            return;
+        }
+        if entry.name.bytes[0usize] == 0u8 {
+            game.notice = caption("SELECT A SCRIPT");
+            return;
+        }
+        installFlightScript(read jobs, mut game, entry.name);
+    } else if action == actUnloadScript {
+        var index: usize = scriptIndex(read game.picker.draft, read entry.name);
+        if index == game.auto.count {
+            game.notice = caption("SELECT A LOADED SCRIPT");
+            return;
+        }
+        unloadFlightScript(mut game, index);
+        game.picker.loaded = -1i32;
+        game.notice = caption("SCRIPT UNLOADED");
+    }
+    game.picker.draft = game.mission.current.plan.scripts;
 }

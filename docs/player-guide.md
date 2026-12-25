@@ -232,6 +232,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | Hold F | Temporarily reverse the SAS setting during manual flight |
 | Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
 | 1 to 8 | Switch one script on or off |
+| F7 | Open or close the script manager for this vehicle |
 | Alt-click a flight marker | Select that target or clear the same target. |
 | Y | Select the next target or clear the last target. |
 | V | Switch the speed display, velocity ring and prograde and retrograde holds between orbital and target-relative velocity. |
@@ -516,9 +517,11 @@ Put your own `.crs` files in `controllers/` or its subdirectories. Press **G** i
 
 Assign up to eight scripts. On the pad, in flight or on the map, press **1** to **8** or click a script row to switch that script on or off. Each script has private data. The game calls its handlers only while the script is on.
 
-If scripts request different values for one control in the same step, the game rejects all commands from those scripts and shows **Conflict**. You can switch them on again. A trap disables the failed script for the rest of the flight. The other scripts continue.
+If scripts request different values for one control in the same step, the game rejects all commands from those scripts and shows **Conflict**. You can switch them on again. A trap stops the failed instance. Reload the file to start a new instance. The other scripts continue.
 
-The bay reloads an assigned script when you close CrVim after a save. If you use an external editor, return to the bay to load changes. Launch a new vehicle to run the changed scripts. Retry starts fresh instances of the same revisions. See the [flight controller guide](flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
+Press **F7** or click **Scripts** to [manage scripts on this vehicle](flight-controllers.md#manage-scripts-in-flight). The simulation pauses. Select a file or press **1** to **8** to select a loaded script. Press **Enter** to load the file or restart it from disk. Press **Delete** to unload it. Changes take effect immediately. Press **Esc** or **F7** to return to the flight.
+
+Press **E** to edit the selected file. In flight, save the file, close CrVim and press **Enter** to run the new code. In the bay, the game reloads an assigned script when you close CrVim after a save. See the [flight controller guide](flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
 
 ## Add parts
 
@@ -533,7 +536,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script version it used at launch. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 
