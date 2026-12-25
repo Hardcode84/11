@@ -1,10 +1,20 @@
 fn mapPoint(m: read Camera, p: Vec) -> Vec {
-    var v: Vec = mul(local(read m.view, p), m.scale as f64);
+    var v: Vec = mul(local(read m.view, sub(p, m.origin)), m.scale as f64);
     return vec(640f64 + v.x, 400f64 - v.y, v.z);
 }
 const farSide: u32 = 0x30475au32;
-fn mapLine(g: mut Canvas, a: Vec, b: Vec, r: f32, c: u32, behind: u32, thick: f32) -> unit {
-    var hidden: bool = b.z < 0f64 && sq(b.x - 640f64) + sq(b.y - 400f64) < sq(r as f64);
+fn mapLine(
+    g: mut Canvas,
+    a: Vec,
+    b: Vec,
+    m: read Camera,
+    c: u32,
+    behind: u32,
+    thick: f32
+) -> unit {
+    var hidden: bool = b.z < m.z as f64 && sq(b.x - m.x as f64) + sq(b.y - m.y as f64) < sq(
+        worldRadius() * m.scale as f64
+    );
     if hidden {
         c = behind;
         thick = 1f32;
@@ -40,35 +50,11 @@ fn plotOrbit(g: mut Canvas, m: read Camera, path: read LyraPath, style: u32) -> 
     while i <= mapSegments {
         var next: Vec = arcPoint(read m, read path, 1f64, i);
         if style == liveArc {
-            mapLine(
-                mut g,
-                last,
-                next,
-                worldRadius() as f32 * m.scale,
-                aqua,
-                farSide,
-                2f32
-            );
+            mapLine(mut g, last, next, read m, aqua, farSide, 2f32);
         } else if style == targetArc && i % 10usize < 7usize {
-            mapLine(
-                mut g,
-                last,
-                next,
-                worldRadius() as f32 * m.scale,
-                targetTint,
-                0x775684u32,
-                2f32
-            );
+            mapLine(mut g, last, next, read m, targetTint, 0x775684u32, 2f32);
         } else if style == stageArc && i % 6usize < 3usize {
-            mapLine(
-                mut g,
-                last,
-                next,
-                worldRadius() as f32 * m.scale,
-                0x82a1b9u32,
-                farSide,
-                2f32
-            );
+            mapLine(mut g, last, next, read m, 0x82a1b9u32, farSide, 2f32);
         }
         last = next;
         i = i + 1usize;
@@ -165,15 +151,7 @@ fn equator(g: mut Canvas, m: read Camera) -> unit {
         var rot: Rotation = rotation(i as f64 * 0.03490658503988659f64);
         var b: Vec = mapPoint(read m, vec(r * rot.c, r * rot.s, 0f64));
         if i % 2i32 == 0i32 {
-            mapLine(
-                mut g,
-                a,
-                b,
-                worldRadius() as f32 * m.scale,
-                0xa38159u32,
-                farSide,
-                1.3f32
-            );
+            mapLine(mut g, a, b, read m, 0xa38159u32, farSide, 1.3f32);
         }
         a = b;
         i = i + 1i32;
@@ -184,17 +162,24 @@ fn mapCamera(b: read Body, o: read Orbit, view: read ViewState) -> Camera {
     if o.apo > 0f32 {
         far = max(far, min(worldRadius() as f32 + o.apo, far * 3f32));
     }
-    var scale: f32 = 272f32 * view.mapZoom / far;
+    var scale: f32 = view.mapScale;
+    if scale == 0f32 {
+        scale = 272f32 / far;
+    }
     return camera(640f32, 400f32, scale, view.mapYaw, view.mapPitch, 0f32);
 }
 fn editCamera(game: read Game, view: read ViewState) -> Camera {
     var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
-    if systemMap(read game.w) {
-        var v: SolarView = liveChart(read game.w, read view);
-        return localChartCamera(read v, read b);
+    if wideMap(read game, read view) {
+        var plot: SolarPlot = movingMarkers(read game);
+        return liveLens(read game, read view, read plot);
     }
     var o: Orbit = stateElements(orbitalMotion(read game.w, 0usize));
-    return mapCamera(read b, read o, read view);
+    var m: Camera = mapCamera(read b, read o, read view);
+    if view.follow.flight != 0u64 {
+        centreLens(mut m, followedFlight(read game, view.follow.flight));
+    }
+    return m;
 }
 fn chart(
     g: mut Canvas,
@@ -203,65 +188,46 @@ fn chart(
     view: read ViewState,
     prediction: read MapPreview
 ) -> Result!(bool, Problem) {
-    if systemMap(read game.w) {
-        if layer == 0usize {
-            liveMapLayer(mut g, read game, read view);
-        }
+    if layer == 0usize {
+        mapBackdrop(mut g, read game, read view);
+        return ok!(bool, Problem)(true);
+    }
+    if wideMap(read game, read view) {
         return ok!(bool, Problem)(true);
     }
     var w: read World = read game.w;
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     var state: State = orbitalMotion(read w, 0usize);
     var o: Orbit = stateElements(state);
-    var m: Camera = mapCamera(read b, read o, read view);
-    var scale: f32 = m.scale;
-    if layer == 0usize {
-        sky(mut g, 3u32, read m, m.view.z);
-        oval(
-            mut g,
-            640f32,
-            400f32,
-            scale * (atmosphereRadius() as f32),
-            scale * (atmosphereRadius() as f32),
-            1.2f32,
-            0x437090u32
-        );
-        equator(mut g, read m);
-    } else {
-        var i: i32 = w.nb - layer as i32;
-        var body: read Body = atRead!(Body)(read w.bodies, i as usize);
-        if i == 0i32 {
-            if prediction.visible {
-                var last: Vec = plotOrbit(
-                    mut g,
-                    read m,
-                    read prediction.data.path,
-                    liveArc
-                );
-                drawPathEnd(
-                    mut g,
-                    read m,
-                    read prediction.data.path,
-                    read o,
-                    last,
-                    amber,
-                    -5f32
-                );
-            }
-            if hasApproach(read w) {
-                drawApproach(mut g, read m, read w.watch.pass);
-            }
-            drawFlightMarkers(
+    var m: Camera = editCamera(read game, read view);
+    var i: i32 = w.nb - layer as i32;
+    var body: read Body = atRead!(Body)(read w.bodies, i as usize);
+    if i == 0i32 {
+        if prediction.visible {
+            var last: Vec = plotOrbit(mut g, read m, read prediction.data.path, liveArc);
+            drawPathEnd(
                 mut g,
-                read game.mission.others,
-                game.w.tracking.id,
                 read m,
-                mapPoint(read m, state.pos)
+                read prediction.data.path,
+                read o,
+                last,
+                amber,
+                -5f32
             );
-            drawCraft(mut g, read w, read m);
-        } else if !body.grounded {
-            return drawStagePath(mut g, read m, read w, i as usize);
         }
+        if hasApproach(read w) {
+            drawApproach(mut g, read m, read w.watch.pass);
+        }
+        drawFlightMarkers(
+            mut g,
+            read game.mission.others,
+            game.w.tracking.id,
+            read m,
+            mapPoint(read m, state.pos)
+        );
+        drawCraft(mut g, read w, read m);
+    } else if !body.grounded {
+        return drawStagePath(mut g, read m, read w, i as usize);
     }
     return ok!(bool, Problem)(true);
 }

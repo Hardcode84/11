@@ -78,6 +78,17 @@ In flight, **ALT M** gives the altitude of the centre of mass above sea level. I
 
 ## Read the orbital map
 
+Press **M** to open the live map. Scroll out to see the moons and then the full Vesper system. Scroll in to examine a body. Drag with the right mouse button to rotate the view. The mission clock keeps its selected speed.
+
+| Control | Effect |
+| --- | --- |
+| Middle-click a vehicle marker | Follow that flight. Keep control of the current vehicle and keep the current target. |
+| Middle-click a body or click its name | Follow the star, planet or moon as it moves. |
+| **Home** | Release the camera focus and restore the automatic zoom. |
+| **F8** | Pause the mission and open the [transfer preview](#preview-a-transfer). |
+
+The camera keeps the selected object in the centre when you zoom. Flight instruments continue to show data for the vehicle you control. Zoom in near Lyra to edit maneuver nodes.
+
 On the local map of Lyra, the cyan line shows the vacuum coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** at the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. The line disappears at entry.
 
 The blue dashed lines show the coast paths of released stages. A small amber dot marks the first contact with the atmosphere. In the atmosphere, only the stage marker stays on the map. The thin blue circle shows the top of the atmosphere. The map legend gives this altitude in kilometres (**AIR LIMIT KM**). The **PE M** and **AP M** readings are in metres. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
