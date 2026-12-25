@@ -1,0 +1,222 @@
+const depthBlock: usize = 8usize;
+record CapRange {
+    first: usize;
+    end: usize;
+}
+fn retainedCaps(src: read SurfaceSource, ends: ShellEnds) -> CapRange {
+    var first: usize = src.first + ends.first;
+    return make CapRange {
+        first: first,
+        end: first + 2usize * ends.count - src.skip
+    };
+}
+fn depthRun(refs: read InstanceView, i: usize, depths: *f32) -> FaceRun {
+    return make FaceRun {
+        depths: depths,
+        audit: refs.audit,
+        group: refs.groups[i],
+        spans: &refs.spans[i * 2usize],
+        cuts: &refs.cuts[i * phaseStride]
+    };
+}
+fn depthStride(g: read AirGrid) -> usize {
+    return (g.width + depthBlock - 1usize) / depthBlock;
+}
+fn depthArea(s: read SurfaceStore, refs: read InstanceView, i: usize, caps: CapRange) -> f32 {
+    var src: read SurfaceSource = read refs.sources[i];
+    var shapeIndex: usize = refs.copies[i].model;
+    var base: usize = refs.models[shapeIndex].first;
+    var area: f32 = 0f32;
+    var j: usize = caps.first;
+    while j < caps.end {
+        var f: read AirFace = read s.faces.base[instanceIndex(read src, base, j)];
+        if f.high.z > f.low.z {
+            area = area + ab(
+                (f.mid.x - f.low.x) * (f.high.z - f.low.z) - (f.high.x - f.low.x) * (
+                    f.mid.z - f.low.z
+                )
+            );
+        }
+        j = j + 1usize;
+    }
+    return 0.5f32 * area * refs.groups[i].count as f32;
+}
+fn depthPrepare(
+    plan: mut InstancePlan,
+    s: read SurfaceStore,
+    g: read AirGrid,
+    count: usize,
+    refs: mut InstanceView,
+    mode: u32
+) -> unit {
+    ensureTable!(usize)(mut plan.deferred, count);
+    var screen: f32 = (g.extent.hi - g.extent.lo) * (g.extent.top - g.extent.bottom);
+    var area: f32 = 0f32;
+    var n: usize = 0usize;
+    var i: usize = 0usize;
+    while i < count {
+        var src: read SurfaceSource = read refs.sources[i];
+        var caps: CapRange = retainedCaps(read src, s.caps.base[src.mesh]);
+        if caps.first < caps.end {
+            plan.deferred.base[n] = i;
+            n = n + 1usize;
+            if mode == meshDepth && area < screen {
+                area = area + depthArea(read s, read refs, i, caps);
+            }
+        }
+        i = i + refs.groups[i].count;
+    }
+    if n == 0usize || (mode == meshDepth && area < screen) {
+        return;
+    }
+    refs.deferred = plan.deferred.base;
+    refs.caps = s.caps.base;
+    refs.deferredCount = n;
+    if mode != meshLate {
+        expect(
+            g.across == 1usize || g.dx % depthBlock == 0usize,
+            "Give each depth block to one raster task"
+        );
+        ensureTable!(f32)(mut plan.depths, depthStride(read g) * g.rows);
+        refs.depths = plan.depths.base;
+    }
+}
+fn depthBuild(work: read AirWork, bin: AirBin, depths: *f32) -> unit {
+    var g: read AirGrid = read work.raster;
+    var row: usize = bin.low;
+    while row < bin.high {
+        var pixels: *AirPixel = &work.pixels[row * g.width];
+        var blocks: *f32 = &depths[row * depthStride(read g)];
+        var k: usize = bin.first;
+        while k < bin.last {
+            var index: usize = k / depthBlock;
+            var end: usize = airMin(k + depthBlock, bin.last);
+            var d: f32 = pixels[k].depth;
+            k = k + 1usize;
+            while k < end {
+                d = min(d, pixels[k].depth);
+                k = k + 1usize;
+            }
+            blocks[index] = d;
+        }
+        row = row + 1usize;
+    }
+}
+fn depthCovered(
+    g: read AirGrid,
+    run: read FaceRun,
+    pixels: *AirPixel,
+    row: usize,
+    k: usize,
+    end: usize,
+    front: f32,
+    left: f32,
+    slope: f32
+) -> bool {
+    if run.audit != null(*SpanAudit) {
+        run.audit -> samples = run.audit -> samples + (end - k);
+    }
+    if end - k < 4usize {
+        return false;
+    }
+    var near: usize = k;
+    if slope > 0f32 {
+        near = end - 1usize;
+    }
+    var x: f32 = g.extent.lo + (near as f32 + 0.5f32) * g.du;
+    var d: f32 = front + (x - left) * slope;
+    var blocks: *f32 = &run.depths[row * depthStride(read g)];
+    var i: usize = k / depthBlock;
+    while i * depthBlock < end {
+        if!(blocks[i] > d) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    if run.audit != null(*SpanAudit) {
+        run.audit -> rejected = run.audit -> rejected + (end - k);
+        while k < end {
+            var u: f32 = g.extent.lo + (k as f32 + 0.5f32) * g.du;
+            var testDepth: f32 = front + (u - left) * slope;
+            expect(
+                testDepth < pixels[k].depth,
+                "Reject only cap samples behind a nearer surface"
+            );
+            k = k + 1usize;
+        }
+    }
+    return true;
+}
+fn depthPass(work: read AirWork, bin: AirBin, s: read FaceSet, bottom: f32, top: f32) -> unit {
+    var refs: read InstanceView = read s.instances[0usize];
+    if refs.depths != null(*f32) {
+        depthBuild(read work, bin, refs.depths);
+    }
+    var j: usize = 0usize;
+    while j < refs.deferredCount {
+        var i: usize = refs.deferred[j];
+        var b: AirBounds = s.ranges[i].bounds;
+        if b.bottom < top && b.top >= bottom {
+            var src: read SurfaceSource = read refs.sources[i];
+            var caps: CapRange = retainedCaps(read src, refs.caps[src.mesh]);
+            var run: FaceRun = depthRun(read refs, i, refs.depths);
+            instanceFaces(
+                read work,
+                bin,
+                read s,
+                i,
+                bottom,
+                top,
+                &run,
+                caps.first,
+                caps.end
+            );
+        }
+        j = j + 1usize;
+    }
+}
+fn depthLines(
+    g: read AirGrid,
+    bin: AirBin,
+    pixels: *AirPixel,
+    row: usize,
+    run: read FaceRun,
+    offset: usize,
+    a: AirVec,
+    b: AirVec,
+    slope: f32,
+    window: SpanWindow
+) -> unit {
+    var i: usize = window.first;
+    while i < window.end {
+        var shift: SpanCopy = run.spans[i];
+        var span: PixelSpan = instanceClip(read g, bin, a.x, b.x, shift.x);
+        if span.first < span.end {
+            var id: u32 = shift.first + offset as u32;
+            var front: f32 = a.y + shift.y;
+            if !depthCovered(
+                read g,
+                read run,
+                pixels,
+                row,
+                span.first,
+                span.end,
+                front,
+                span.left,
+                slope
+            ) {
+                instanceWrite(
+                    read g,
+                    pixels,
+                    span.first,
+                    span.end,
+                    id,
+                    front,
+                    span.left,
+                    slope
+                );
+            }
+        }
+        i = i + 1usize;
+    }
+}

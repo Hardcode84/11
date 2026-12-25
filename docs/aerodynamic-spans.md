@@ -136,3 +136,6 @@ The retained tank caps accounted for 72.4% of the depth tests
 at 1°. These spans contain samples. A narrower phase range cannot
 remove that work. Any test that skips these samples must preserve
 the [depth order at axial joints](aerodynamic-instances.md#procedure).
+
+See the [depth test on retained tank ends](aerodynamic-depth.md)
+for the cost of skipping covered spans.

@@ -3,6 +3,8 @@ record InstanceCopy {
     shift: AirVec;
 }
 record InstancePlan {
+    deferred: Table!(usize);
+    depths: Table!(f32);
     audit: SpanAudit;
     spans: Table!(SpanCopy);
     groups: Table!(SpanIndex);
@@ -15,6 +17,8 @@ record InstancePlan {
 }
 fn instancePlan() -> InstancePlan {
     return make InstancePlan {
+        deferred: emptyTable!(usize)(),
+        depths: emptyTable!(f32)(),
         audit: spanCounters(),
         spans: emptyTable!(SpanCopy)(),
         groups: emptyTable!(SpanIndex)(),
@@ -27,6 +31,10 @@ fn instancePlan() -> InstancePlan {
     };
 }
 record InstanceView {
+    caps: *ShellEnds;
+    deferred: *usize;
+    deferredCount: usize;
+    depths: *f32;
     audit: *SpanAudit;
     spans: *SpanCopy;
     groups: *SpanIndex;
@@ -39,6 +47,10 @@ record InstanceView {
 opaque;
 fn instanceView(plan: read InstancePlan, s: read SurfaceStore) -> InstanceView {
     return make InstanceView {
+        caps: null(*ShellEnds),
+        deferred: null(*usize),
+        deferredCount: 0usize,
+        depths: null(*f32),
         audit: null(*SpanAudit),
         spans: plan.spans.base,
         groups: plan.groups.base,
@@ -230,10 +242,28 @@ fn faceHit(s: read FaceSet, id: usize) -> FaceHit {
         push: s.faces[index].push
     };
 }
+record PixelSpan {
+    first: usize;
+    end: usize;
+    left: f32;
+}
+fn instanceClip(g: read AirGrid, bin: AirBin, a: f32, b: f32, shift: f32) -> PixelSpan {
+    var left: f32 = a + shift;
+    var k: usize = airColumn(read g, left);
+    if k < bin.first {
+        k = bin.first;
+    }
+    return make PixelSpan {
+        first: k,
+        end: airMin(bin.last, airColumn(read g, b + shift)),
+        left: left
+    };
+}
 fn instanceLines(
     g: read AirGrid,
     bin: AirBin,
     pixels: *AirPixel,
+    row: usize,
     run: read FaceRun,
     offset: usize,
     a: AirVec,
@@ -252,33 +282,51 @@ fn instanceLines(
     if run.audit != null(*SpanAudit) {
         phaseCheck(read g, read run, window, a.x, b.x);
     }
+    if run.depths != null(*f32) {
+        depthLines(read g, bin, pixels, row, read run, offset, a, b, slope, window);
+        return;
+    }
     var i: usize = window.first;
     while i < window.end {
         var shift: SpanCopy = run.spans[i];
-        var left: f32 = a.x + shift.x;
-        var k: usize = airColumn(read g, left);
-        if k < bin.first {
-            k = bin.first;
-        }
-        var end: usize = airMin(bin.last, airColumn(read g, b.x + shift.x));
-        if k < end {
+        var span: PixelSpan = instanceClip(read g, bin, a.x, b.x, shift.x);
+        if span.first < span.end {
             var id: u32 = shift.first + offset as u32;
             var front: f32 = a.y + shift.y;
-            while k < end {
-                var x: f32 = g.extent.lo + (k as f32 + 0.5f32) * g.du;
-                var depth: f32 = front + (x - left) * slope;
-                if depth > pixels[k].depth || (
-                    id < pixels[k].id && depth == pixels[k].depth
-                ) {
-                    pixels[k] = make AirPixel {
-                        id: id,
-                        depth: depth
-                    };
-                }
-                k = k + 1usize;
-            }
+            instanceWrite(
+                read g,
+                pixels,
+                span.first,
+                span.end,
+                id,
+                front,
+                span.left,
+                slope
+            );
         }
         i = i + 1usize;
+    }
+}
+fn instanceWrite(
+    g: read AirGrid,
+    pixels: *AirPixel,
+    k: usize,
+    end: usize,
+    id: u32,
+    front: f32,
+    left: f32,
+    slope: f32
+) -> unit {
+    while k < end {
+        var x: f32 = g.extent.lo + (k as f32 + 0.5f32) * g.du;
+        var depth: f32 = front + (x - left) * slope;
+        if depth > pixels[k].depth || (id < pixels[k].id && depth == pixels[k].depth) {
+            pixels[k] = make AirPixel {
+                id: id,
+                depth: depth
+            };
+        }
+        k = k + 1usize;
     }
 }
 fn instanceRows(
@@ -290,17 +338,55 @@ fn instanceRows(
     top: f32
 ) -> unit {
     var refs: read InstanceView = read s.instances[0usize];
+    var src: read SurfaceSource = read refs.sources[i];
+    var run: FaceRun = depthRun(read refs, i, null(*f32));
+    if refs.caps != null(*ShellEnds) {
+        var caps: CapRange = retainedCaps(read src, refs.caps[src.mesh]);
+        if caps.first < caps.end {
+            instanceFaces(
+                read work,
+                bin,
+                read s,
+                i,
+                bottom,
+                top,
+                &run,
+                src.first,
+                caps.first
+            );
+            instanceFaces(
+                read work,
+                bin,
+                read s,
+                i,
+                bottom,
+                top,
+                &run,
+                caps.end,
+                src.end
+            );
+            return;
+        }
+    }
+    instanceFaces(read work, bin, read s, i, bottom, top, &run, src.first, src.end);
+}
+fn instanceFaces(
+    work: read AirWork,
+    bin: AirBin,
+    s: read FaceSet,
+    i: usize,
+    bottom: f32,
+    top: f32,
+    run: *FaceRun,
+    first: usize,
+    end: usize
+) -> unit {
+    var refs: read InstanceView = read s.instances[0usize];
     var item: InstanceCopy = refs.copies[i];
     var src: read SurfaceSource = read refs.sources[i];
-    var run: FaceRun = make FaceRun {
-        audit: refs.audit,
-        group: refs.groups[i],
-        spans: &refs.spans[i * 2usize],
-        cuts: &refs.cuts[i * phaseStride]
-    };
     var base: usize = refs.models[item.model].first;
-    var j: usize = src.first;
-    while j < src.end {
+    var j: usize = first;
+    while j < end {
         var index: usize = instanceIndex(read src, base, j);
         var f: read AirFace = read s.faces[index];
         if f.low.z + item.shift.z < top && f.high.z + item.shift.z >= bottom {
@@ -308,7 +394,7 @@ fn instanceRows(
             moved.low.z = moved.low.z + item.shift.z;
             moved.mid.z = moved.mid.z + item.shift.z;
             moved.high.z = moved.high.z + item.shift.z;
-            faceRows(read work, bin, read moved, j - src.first, &run);
+            faceRows(read work, bin, read moved, j - src.first, run);
         }
         j = j + 1usize;
     }
@@ -317,7 +403,10 @@ const meshDirect: u32 = 0u32;
 const meshSeparate: u32 = 1u32;
 const meshShared: u32 = 2u32;
 const meshIndexed: u32 = 3u32;
-const meshAudit: u32 = 4u32;
+const meshDepth: u32 = 4u32;
+const meshLate: u32 = 5u32;
+const meshDepthAlways: u32 = 6u32;
+const meshAudit: u32 = 7u32;
 fn instanceRun(
     jobs: read Executor,
     w: read World,
@@ -358,8 +447,11 @@ fn instanceRun(
         view.pitch,
         airMode(side, airBudget, false, parallel)
     );
-    phaseGroups(mut plan, mut s, read g, count, mode == meshIndexed || mode == meshAudit);
+    phaseGroups(mut plan, mut s, read g, count, mode >= meshIndexed);
     var refs: InstanceView = instanceView(read plan, read s);
+    if mode >= meshDepth && s.caps.capacity > 0usize {
+        depthPrepare(mut plan, read s, read g, count, mut refs, mode);
+    }
     if mode == meshAudit {
         expect(!parallel, "Use one writer for the span counters");
         plan.audit = spanCounters();
