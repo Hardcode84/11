@@ -1,5 +1,7 @@
 record RoutePoint {
     pos: Vec;
+    velocity: Vec32;
+    period: f32;
     time: Epoch;
     leg: usize;
     reference: usize;
@@ -33,7 +35,6 @@ record RouteProgress {
     seed: State;
     current: RouteFix;
     deadline: Epoch;
-    frame: usize;
     flight: u64;
     stage: u32;
     individual: bool;
@@ -70,7 +71,6 @@ fn emptyRoute() -> FlightRoute {
             seed: motionState(zero(), zero()),
             current: blankRouteFix(),
             deadline: instant(0u64),
-            frame: noBody,
             flight: 0u64,
             stage: 0u32,
             individual: false,
@@ -82,7 +82,22 @@ fn emptyRoute() -> FlightRoute {
         count: 0usize
     };
 }
-fn retainFix(route: mut FlightRoute, gap: bool) -> Result!(bool, Label) {
+fn plotOffset(cache: read LiveCache, fix: read LiveFix, ref: usize) -> State {
+    if ref == homeBody {
+        return fix.motion;
+    }
+    return relativeState(
+        skyMotion(read cache, skyTarget(ref, 0u32), fix.time.ticks),
+        fix.motion
+    );
+}
+fn appendRoutePoint(
+    cache: read LiveCache,
+    route: mut FlightRoute,
+    ref: usize,
+    gap: bool,
+    crossing: bool
+) -> Result!(bool, Label) {
     var p: read RouteProgress = read route.progress;
     var fix: read RouteFix = read p.current;
     if route.count == tableCapacity!(RoutePoint)(read route.points) {
@@ -93,15 +108,18 @@ fn retainFix(route: mut FlightRoute, gap: bool) -> Result!(bool, Label) {
             return err!(bool, Label)(move e);
         }
     }
+    var offset: State = plotOffset(read cache, read fix.live, ref);
     putValue!(RoutePoint)(
         mut route.points,
         route.count,
         make RoutePoint {
-            pos: fix.position,
+            pos: offset.pos,
+            velocity: narrow(offset.vel),
+            period: fix.period as f32,
             time: fix.live.time,
             leg: p.index,
-            reference: fix.live.reference,
-            crossing: fix.crossing,
+            reference: ref,
+            crossing: crossing,
             gap: gap,
             powered: p.powered
         }
@@ -109,13 +127,27 @@ fn retainFix(route: mut FlightRoute, gap: bool) -> Result!(bool, Label) {
     route.count = route.count + 1usize;
     return ok!(bool, Label)(true);
 }
+fn retainFix(cache: read LiveCache, route: mut FlightRoute, gap: bool) -> Result!(bool, Label) {
+    var ref: usize = route.progress.current.live.reference;
+    if route.count > 0usize {
+        var previous: usize = atRead!(RoutePoint)(read route.points, route.count - 1usize).reference;
+        if previous != ref {
+            let value(end) = appendRoutePoint(read cache, mut route, previous, gap, true) else error(
+                e
+            ) {
+                return err!(bool, Label)(move e);
+            }
+            return appendRoutePoint(read cache, mut route, ref, true, true);
+        }
+    }
+    return appendRoutePoint(read cache, mut route, ref, gap, false);
+}
 fn routeSeed(w: read World) -> RouteStart {
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     return make RouteStart {
         time: liveEpoch(read w),
         initial: orbitalMotion(read w, 0usize),
-        mass: b.mass,
-        focus: referenceId(read b)
+        mass: b.mass
     };
 }
 fn routeLimit(start: Epoch, span: f64) -> Epoch {
@@ -131,7 +163,7 @@ fn prepareLeg(w: read World, route: mut FlightRoute, budget: BurnBudget) -> unit
     p.used = budget.used;
     if p.index == p.count {
         var duration: f64 = p.window;
-        if p.current.period > 0f64 {
+        if p.current.parked {
             duration = lesser64(duration, p.current.period);
         }
         p.window = duration;
@@ -168,7 +200,6 @@ fn startRoute(
     route.count = 0usize;
     var p: mut RouteProgress = mut route.progress;
     p.start = seed.time;
-    p.frame = seed.focus;
     p.mass = seed.mass;
     p.span = span;
     p.window = span;
@@ -238,7 +269,7 @@ fn startPower(cache: read LiveCache, w: read World, route: mut FlightRoute) -> R
         p.complete = true;
         return ok!(bool, Label)(false);
     }
-    n.position = aimFix.position;
+    n.position = plotOffset(read cache, read aimFix.live, aimFix.live.reference).pos;
     n.motion = aimFix.live.motion;
     n.reference = aimFix.live.reference;
     n.visible = true;
@@ -305,7 +336,7 @@ fn routeStep(route: read FlightRoute) -> Epoch {
             dt = span;
         }
     }
-    if !p.powered && p.current.period > 0f64 && p.current.period * 2f64 < (p.until.ticks - at) as f64 / ticksPerSecond as f64 {
+    if !p.powered && p.current.parked && p.current.period * 2f64 < (p.until.ticks - at) as f64 / ticksPerSecond as f64 {
         var period: u64 = (p.current.period * ticksPerSecond as f64 + 0.5f64) as u64;
         return instant(at + ((p.until.ticks - at) / period - 1u64) * period);
     }
@@ -317,7 +348,7 @@ fn routeStep(route: read FlightRoute) -> Epoch {
 // In automatic mode, show one revolution about the same planet or moon
 // after the final maneuver. A change of reference starts a new revolution.
 fn localTurn(w: read World, p: mut RouteProgress, fix: read RouteFix) -> unit {
-    if p.span != 0f64 || p.index != p.count || fix.period > 0f64 || p.until.ticks != p.deadline.ticks {
+    if p.span != 0f64 || p.index != p.count || fix.parked || p.until.ticks != p.deadline.ticks {
         return;
     }
     if fix.live.reference == 0usize || fix.live.reference != p.current.live.reference {
@@ -349,12 +380,10 @@ fn advanceLeg(cache: read LiveCache, w: read World, route: mut FlightRoute, plot
         localTurn(read w, mut route.progress, read fix);
     }
     var prior: read RouteFix = read route.progress.current;
-    var gap: bool = prior.period > 0f64 && (
-        fix.live.time.ticks - prior.live.time.ticks
-    ) as f64 > prior.period * 0.5f64 * ticksPerSecond as f64;
+    var gap: bool = prior.parked && (fix.live.time.ticks - prior.live.time.ticks) as f64 > prior.period * 0.5f64 * ticksPerSecond as f64;
     route.progress.current = fix;
     if plot && moved {
-        let value(saved) = retainFix(mut route, gap) else error(e) {
+        let value(saved) = retainFix(read cache, mut route, gap) else error(e) {
             return err!(bool, Label)(move e);
         }
     }
@@ -364,7 +393,7 @@ fn followTurn(p: mut RouteProgress, now: Epoch) -> unit {
     if !p.complete || p.first != p.count || p.span != 0f64 || p.current.live.contact != 0usize {
         return;
     }
-    if p.swept < 2f32 * pi && p.current.period == 0f64 {
+    if p.swept < 2f32 * pi && !p.current.parked {
         return;
     }
     var end: Epoch = routeLimit(now, p.window);

@@ -1,20 +1,6 @@
-record PlotFrame {
-    member: usize;
-    acceleration: f64;
-}
-fn plotFrame(map: read StarMap, id: usize, at: Epoch) -> PlotFrame {
-    var zone: usize = liveZone(read map, id);
-    var index: usize = id - livePrimary(read map, zone);
-    var path: PathState = primaryPath(systemAt(read map, zone), index, moment(at));
-    return make PlotFrame {
-        member: id,
-        acceleration: path.bound + accelerationBound(regionAt(read map, zone).orbit)
-    };
-}
 record RouteWork {
     plan: FlightPlan;
     cursor: SolarCursor;
-    focus: PlotFrame;
 }
 opaque;
 fn routeClose(raw: *u8) -> unit {
@@ -23,34 +9,21 @@ fn routeClose(raw: *u8) -> unit {
     drop owned;
     freeBodies(raw);
 }
-fn routeFix(map: read StarMap, c: read SolarCursor, focus: PlotFrame, crossing: bool) -> RouteFix {
-    var fix: LiveFix = cursorFix(read map, read c);
-    var offset: State = fix.motion;
-    if focus.member != homeBody {
-        var centre: State = navigationState(
-            read map,
-            skyTarget(focus.member, 0u32),
-            c.through
-        );
-        offset = relativeState(centre, fix.motion);
-    }
+fn routeFix(map: read StarMap, c: read SolarCursor) -> RouteFix {
     var period: f64 = 0f64;
-    if c.parked {
+    if c.parked || (
+        c.zone == 0usize && c.arc.alpha > 0f64 && c.coast.forces.engine.finish.ticks <= c.through.ticks
+    ) {
         period = solarPeriod(
             c.arc.alpha * sqrt64(c.arc.alpha) * c.arc.speed / c.arc.radius
         );
     }
     var step: u64 = orbitStep(read map, read c, 86400u64 * ticksPerSecond);
-    if focus.member != 0usize && focus.member != fix.reference {
-        var localPath: State = fromSI(offset);
-        step = curveInterval(localPath, mag(localPath.pos), focus.acceleration, step);
-    }
     return make RouteFix {
-        live: fix,
-        position: offset.pos,
+        live: cursorFix(read map, read c),
         period: period,
+        parked: c.parked,
         step: step,
-        crossing: crossing,
         evaluations: c.evaluations
     };
 }
@@ -78,12 +51,10 @@ fn routeOpen(pool: *u8, req: *RouteStart, out: *RouteFix, slot: **u8) -> *u8 {
             return e.message;
         }
     }
-    var frame: PlotFrame = plotFrame(read map, req -> focus, req -> time);
-    *out = routeFix(read map, read c, frame, false);
+    * out = routeFix(read map, read c);
     *s = make RouteWork {
         plan: move plan,
-        cursor: c,
-        focus: frame
+        cursor: c
     };
     *slot = s as *u8;
     return null(*u8);
@@ -99,7 +70,7 @@ fn routeNext(pool: *u8, raw: *u8, limit: u64, out: *RouteFix) -> *u8 {
     ) else error(e) {
         return e.message;
     }
-    * out = routeFix(read p -> map, read s -> cursor, s -> focus, event.changes != noChange);
+    * out = routeFix(read p -> map, read s -> cursor);
     return null(*u8);
 }
 fn routePeek(pool: *u8, raw: *u8, limit: u64, out: *RouteFix) -> *u8 {
@@ -113,7 +84,7 @@ fn routePeek(pool: *u8, raw: *u8, limit: u64, out: *RouteFix) -> *u8 {
             return e.message;
         }
     }
-    * out = routeFix(read p -> map, read c, s -> focus, false);
+    * out = routeFix(read p -> map, read c);
     return null(*u8);
 }
 fn routePower(raw: *u8, q: *RouteThrust) -> *u8 {

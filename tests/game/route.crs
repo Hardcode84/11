@@ -82,12 +82,14 @@ fn checkTransferClicks(
     h: mut InputState
 ) -> unit {
     var m: Camera = editCamera(read game, read view);
-    var origin: Vec = routeOrigin(read game, view.route.progress.frame);
     var i: usize = 0usize;
     while i < view.route.count {
         var p: RoutePoint = tableValue!(RoutePoint)(read view.route.points, i);
         if p.reference == 0usize && p.time.ticks > 900000u64 * ticksPerSecond {
-            var pixel: Vec = mapPoint(read m, add(origin, p.pos));
+            var pixel: Vec = mapPoint(
+                read m,
+                add(routeOrigin(read game, p.reference), p.pos)
+            );
             h.mx = pixel.x as f32;
             h.my = pixel.y as f32;
             break;
@@ -126,7 +128,13 @@ fn checkTransferClicks(
         sample.valid && mag(sub(first.motion.pos, sample.position)) < 0.01f64,
         "Map and script use the same stellar coast"
     );
-    var q: Vec = arrowPoint(mapPoint(read m, add(origin, first.position)), firstArrow);
+    var q: Vec = arrowPoint(
+        mapPoint(
+            read m,
+            add(routeOrigin(read game, first.reference), first.position)
+        ),
+        firstArrow
+    );
     clickAt(read jobs, mut game, mut view, q.x as f32, q.y as f32);
     expect(view.tool.handle == firstArrow, "Select prograde on the system map");
     h.alt = true;
@@ -237,42 +245,65 @@ fn checkPlannedEscape(jobs: read Executor) -> unit {
 fn routeError(game: read Game, view: read ViewState, h: read InputState) -> f64 {
     var m: Camera = editCamera(read game, read view);
     var route: read FlightRoute = read view.route;
-    var origin: Vec = routeOrigin(read game, route.progress.frame);
     var cache: LiveCache = emptyLiveCache();
     var seed: RouteStart = routeSeed(read game.w);
     var worst: f64 = 0f64;
     var samples: usize = 0usize;
+    var pen: TrackPen = trackStart(read game, read m);
     var i: usize = 1usize;
     while i < route.count {
         var a: RoutePoint = tableValue!(RoutePoint)(read route.points, i - 1usize);
         var b: RoutePoint = tableValue!(RoutePoint)(read route.points, i);
-        var x: Vec = mapPoint(read m, add(origin, a.pos));
-        var y: Vec = mapPoint(read m, add(origin, b.pos));
-        if !b.gap && ringVisible(h.area, x, y) {
-            var mid: Epoch = instant(
-                a.time.ticks + (b.time.ticks - a.time.ticks) / 2u64
-            );
-            var q: LiveQuery = make LiveQuery {
-                start: seed.time,
-                now: a.time,
-                until: mid,
-                interval: 0u64,
-                initial: seed.initial,
-                localFrame: 0usize
-            };
-            let value(fix) = liveQuery(mut cache, 0usize, q) else error(e) {
-                logController(read e);
-                trap;
+        expect(
+            a.reference == b.reference || (
+                b.gap && a.time.ticks == b.time.ticks && a.crossing && b.crossing
+            ),
+            "Separate the two projections of a gravity crossing"
+        );
+        var curve: MapCurve = trackCurve(read game, read m, mut pen, read b);
+        if !b.gap && curve.extent > 0f64 {
+            var j: usize = 1usize;
+            var x: Vec = curve.a;
+            while j <= curve.pieces {
+                var y: Vec = curveVertex(read curve, j);
+                if ringVisible(h.area, x, y) {
+                    var middle: f64 = curve.extent * (j as f64 - 0.5f64) / curve.pieces as f64;
+                    var mid: Epoch = instant(
+                        a.time.ticks + ((b.time.ticks - a.time.ticks) as f64 * middle) as u64
+                    );
+                    var q: LiveQuery = make LiveQuery {
+                        start: seed.time,
+                        now: a.time,
+                        until: mid,
+                        interval: 0u64,
+                        initial: seed.initial,
+                        localFrame: 0usize
+                    };
+                    let value(fix) = liveQuery(mut cache, 0usize, q) else error(e) {
+                        logController(read e);
+                        trap;
+                    }
+                    var centre: Vec = skyMotion(
+                        read game.planet.ephemeris,
+                        skyTarget(b.reference, 0u32),
+                        mid.ticks
+                    ).pos;
+                    var z: Vec = mapPoint(
+                        read m,
+                        add(
+                            routeOrigin(read game, b.reference),
+                            sub(fix.motion.pos, centre)
+                        )
+                    );
+                    worst = greater64(
+                        worst,
+                        sqrt64(mapDistance(z, mul(add(x, y), 0.5f64)))
+                    );
+                    samples = samples + 1usize;
+                }
+                x = y;
+                j = j + 1usize;
             }
-            var centre: Vec = skyMotion(
-                read game.planet.ephemeris,
-                skyTarget(route.progress.frame, 0u32),
-                mid.ticks
-            ).pos;
-            var z: Vec = mapPoint(read m, add(origin, sub(fix.motion.pos, centre)));
-            var distance: f64 = sqrt64(mapDistance(z, mul(add(x, y), 0.5f64)));
-            worst = greater64(worst, distance);
-            samples = samples + 1usize;
         }
         i = i + 1usize;
     }
@@ -329,6 +360,25 @@ fn checkRouteShape(jobs: read Executor) -> unit {
     );
     checkOuterPick(read jobs, mut game, mut view);
     checkPlotFrames(read jobs);
+    checkEccentricZoom(read jobs);
+}
+fn checkEccentricZoom(jobs: read Executor) -> unit {
+    var h: InputState = newInput();
+    var e: Game = solarVehicle(
+        read jobs,
+        vec(0f64, 10000000f64, 0f64),
+        vec(sqrt64(mu() * (2f64 / 10000000f64 - 1f64 / 5350000f64)), 0f64, 0f64)
+    );
+    e.screen = playScreen(inOrbit);
+    var v: ViewState = startViews();
+    v.follow.flight = e.mission.current.id;
+    v.mapScale = mapZoomLimit(read e, read v);
+    v.routeSpan = 20000f64;
+    finishRoute(read e, mut v, mut h);
+    expect(
+        routeError(read e, read v, read h) < 0.12f64,
+        "Resolve an eccentric orbit at maximum zoom"
+    );
 }
 fn checkOuterPick(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
     var w: read World = read game.w;
@@ -398,11 +448,37 @@ fn checkPlotFrames(jobs: read Executor) -> unit {
         routeError(read transfer, read view, read h) < 0.5f64,
         "Leave a planet without a line to the stellar origin"
     );
+    var end: RoutePoint = tableValue!(RoutePoint)(
+        read view.route.points,
+        view.route.count - 1usize
+    );
+    var finalBody: State = skyMotion(
+        read transfer.planet.ephemeris,
+        skyTarget(end.reference, 0u32),
+        end.time.ticks
+    );
+    expect(
+        end.reference == 0usize && mag(
+            sub(
+                add(end.pos, finalBody.pos),
+                view.route.progress.current.live.motion.pos
+            )
+        ) < 0.001f64,
+        "Keep the stellar arc centred on the star at local zoom"
+    );
     view.mapScale = 3.5e-8f32;
     finishRoute(read transfer, mut view, mut h);
     expect(
         routeError(read transfer, read view, read h) < 0.5f64,
         "Preserve both system exits at stellar scale"
+    );
+    var wide: RoutePoint = tableValue!(RoutePoint)(
+        read view.route.points,
+        view.route.count - 1usize
+    );
+    expect(
+        wide.time.ticks == end.time.ticks && mag(sub(wide.pos, end.pos)) == 0f64,
+        "Zoom without changing the predicted orbit"
     );
     view.follow.body = 4usize;
     view.mapScale = 4e-6f32;
@@ -418,4 +494,92 @@ fn checkPlotFrames(jobs: read Executor) -> unit {
         routeError(read transfer, read view, read h) < 0.5f64,
         "Resolve the motion of the binary primary during the flyby"
     );
+    requireSuccess(insertNode(mut transfer.w.nodes, 0usize, 2600000f64, 0f64));
+    handleKey(read jobs, mut transfer, mut view, read h, keyHome);
+    view.mapScale = 3.5e-8f32;
+    finishRoute(read transfer, mut view, mut h);
+    checkMapDashes(read jobs, read transfer, read view, read h);
+    reviseNode(mut transfer.w.nodes, 0usize, 60f64, zero());
+    view.mapScale = 0.000115f32;
+    finishRoute(read transfer, mut view, mut h);
+    checkMapDashes(read jobs, read transfer, read view, read h);
+}
+fn dashVertex(lists: read DrawLists, layer: usize, i: usize, area: Viewport) -> Vec {
+    var a: Vertex = layerVertex(read lists, layer, i);
+    return vec(
+        (a.x / area.invHalfWidth) as f64,
+        (a.y / area.invHalfHeight) as f64,
+        0f64
+    );
+}
+fn gapClear(lists: read DrawLists, layer: usize, area: Viewport, p: Vec, tint: u32) -> bool {
+    var i: usize = 0usize;
+    while i + 5usize < layerVertices(read lists, layer) {
+        var a: Vertex = layerVertex(read lists, layer, i);
+        if a.z == 0.13f32 && a.color == tint {
+            var start: Vec = dashVertex(read lists, layer, i, area);
+            var end: Vec = dashVertex(read lists, layer, i + 2usize, area);
+            var nearP: Vec = add(
+                start,
+                mul(sub(end, start), closestFraction(start, end, p))
+            );
+            if mapDistance(p, nearP) < 4f64 {
+                return false;
+            }
+        }
+        i = i + 6usize;
+    }
+    return true;
+}
+fn checkMapDashes(
+    jobs: read Executor,
+    game: read Game,
+    view: read ViewState,
+    h: read InputState
+) -> unit {
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    var layer: usize = lists.count - 2usize;
+    var last: Vec = vec(100000f64, 0f64, 0f64);
+    var i: usize = 0usize;
+    var gaps: usize = 0usize;
+    var clearCount: usize = 0usize;
+    var tint: u32 = legColor(1usize);
+    while i + 5usize < layerVertices(read lists, layer) {
+        var a: Vertex = layerVertex(read lists, layer, i);
+        if a.z == 0.13f32 && a.color == tint {
+            var start: Vec = mul(
+                add(
+                    dashVertex(read lists, layer, i, h.area),
+                    dashVertex(read lists, layer, i + 1usize, h.area)
+                ),
+                0.5f64
+            );
+            var end: Vec = mul(
+                add(
+                    dashVertex(read lists, layer, i + 2usize, h.area),
+                    dashVertex(read lists, layer, i + 5usize, h.area)
+                ),
+                0.5f64
+            );
+            expect(mapDistance(start, end) < 101f64, "Limit each dash to ten pixels");
+            var gap: f64 = mapDistance(start, last);
+            if gap > 35f64 && gap < 37f64 {
+                gaps = gaps + 1usize;
+                if gapClear(
+                    read lists,
+                    layer,
+                    h.area,
+                    mul(add(last, start), 0.5f64),
+                    tint
+                ) {
+                    clearCount = clearCount + 1usize;
+                }
+            }
+            last = end;
+        }
+        i = i + 6usize;
+    }
+    expect(gaps > 20usize, "Draw separated dashes across the planned coast");
+    expect(clearCount == gaps, "Keep dash gaps open on repeated stellar orbits");
 }

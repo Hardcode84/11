@@ -164,7 +164,9 @@ Live flight and the chart use the same [Vesper gravity model](forecast.md#use-th
 
 Press **M** to [plan a maneuver](#plan-a-maneuver). You can start in a parking orbit. Add prograde velocity until the path leaves the local gravity region. Scroll out to see the transfer around the star. Click the path to add a correction. Follow the destination body and zoom in to plan a burn on arrival.
 
-The name beside **PATH** identifies the origin of the plot. The axes stay fixed. A change of zoom can change the origin from the local body to the star. An amber ring marks a change of reference body. The map adds the next sections while **PREDICTING** is visible. You can edit the sections already on the map.
+The name beside **PATH** identifies the current reference body. Each section of the path stays with its own reference body when you zoom or move the camera. Two amber rings mark the same crossing, one in each reference frame. They can appear far apart because the bodies move before the vehicle reaches the crossing.
+
+The map adds sections while **PREDICTING** is visible. You can edit the sections already on the map. If a coast repeats the same orbit, the map draws it once. The forecast continues to check for encounters and planned burns.
 
 The map calculates the path through all reachable nodes. The automatic forecast then shows up to 365 days of coast. If the vehicle completes a revolution around a planet or moon, the automatic forecast ends there. If there are no nodes, the interval starts at the current time.
 
@@ -290,7 +292,7 @@ You can use physical time warp and save the mission while docked. Each flight ke
 
 1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the cyan path. A circled plus shows where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
 2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. For fine adjustment, hold **Alt** when you start the drag. Each display unit then changes the velocity by 0.001 m/s. Drag back to decrease it.
-3. Check the solid yellow line. It shows the path from ignition to cutoff. The next coast starts at cutoff. Each coast has a different color. The local map uses dashed lines for these coasts.
+3. Check the solid yellow line. It shows the path from ignition to cutoff. The next coast starts at cutoff. Each planned coast has a different colour. Dashed lines show these coasts at all zoom levels.
 4. Click a coast segment to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
 5. Click a numbered center or use **Page Up** and **Page Down** to select a node. Press **Delete** to remove it. Click empty space to hide the handles.
 

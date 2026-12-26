@@ -26,6 +26,8 @@ At 82 million m from the centre of a planetary system, the spacing of `f32` is 8
 
 Keep the path fraction for a maneuver in `f64` until you have the node time. For a uniform 30-day coast, two adjacent `f32` fractions near 0.75 give times 0.154 s apart. This interval contains more than nine ticks. The [encounter search](../src/sim/encounters.crs) compares chord distances to a tolerance of 1 µm. At a range of 100 m the spacing is 7.63 µm.
 
+At a map scale of 0.001 logical pixels per metre, a position 6.4 billion m from the star gives an offset of 6.4 million pixels. The `f32` spacing is 0.5 pixels. This exceeds the 0.1 pixel limit for [projected curves](../src/ui/map_curve.crs). Use `f64` for the projection, the curve and the distance along a line until you calculate the visible dash ends. Store the display velocity and the period for repeated lines in `f32`. The forecast keeps its own velocity and period in `f64`.
+
 The [orbit solver](../src/sim/orbit.crs) tests the squared residual against 10^-28 times the squared target. The [numerical integrator](../src/forecast/dop853.crs) uses 5×10^-14 + 5×10^-12 times the state scale. At unit scale, both tolerances are smaller than the `f32` rounding error of up to 2^-24. This requirement also applies to the inputs to the solvers. For a nearly circular orbit, the eccentricity calculation subtracts two vectors of approximately unit length. The axis selection uses a threshold of 10^-12.
 
 ### Assembly and contact

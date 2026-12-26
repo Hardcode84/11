@@ -342,7 +342,7 @@ fn transitHandle(
     route: read FlightRoute,
     tool: read NodeTool,
     m: read Camera,
-    origin: Vec,
+    game: read Game,
     cursorPos: Vec
 ) -> NodePick {
     var best: NodePick = emptyNodePick();
@@ -352,7 +352,10 @@ fn transitHandle(
         if !node.visible {
             break;
         }
-        var p: Vec = mapPoint(read m, add(origin, node.position));
+        var p: Vec = mapPoint(
+            read m,
+            add(routeOrigin(read game, node.reference), node.position)
+        );
         var selected: bool = tool.selected == i + 1usize;
         var handle: usize = hitHandle(p, cursorPos, selected, node.burn.fuel > 0f64);
         if handle != 0usize {
@@ -366,62 +369,76 @@ fn transitHandle(
     }
     return best;
 }
-fn segmentPick(
+fn pickCurve(
     best: mut NodePick,
     cursorPos: Vec,
-    last: Vec,
-    next: Vec,
+    c: read MapCurve,
     fromTime: u64,
-    vertexPoint: read RoutePoint,
+    p: read RoutePoint,
     launch: u64
 ) -> unit {
-    var t: f64 = closestFraction(last, next, cursorPos);
-    var p: Vec = add(last, mul(sub(next, last), t));
-    var d: f64 = mapDistance(p, cursorPos);
-    if d < best.distance {
-        best.distance = d;
-        best.position = p;
-        best.index = vertexPoint.leg;
-        best.epoch = (
-            (fromTime - launch) as f64 + (vertexPoint.time.ticks - fromTime) as f64 * t
-        ) / ticksPerSecond as f64;
+    var nearest: Vec = add(
+        c.a,
+        mul(sub(c.b, c.a), closestFraction(c.a, c.b, cursorPos))
+    );
+    if mapDistance(nearest, cursorPos) > sq(sqrt64(best.distance) + c.errorBound) {
+        return;
+    }
+    var last: Vec = c.a;
+    var i: usize = 1usize;
+    while i <= c.pieces {
+        var next: Vec = curveVertex(read c, i);
+        var t: f64 = closestFraction(last, next, cursorPos);
+        var footOnLine: Vec = add(last, mul(sub(next, last), t));
+        var distance: f64 = mapDistance(footOnLine, cursorPos);
+        if distance < best.distance {
+            var fraction: f64 = c.extent * (((i - 1usize) as f64 + t) / c.pieces as f64);
+            best.distance = distance;
+            best.position = footOnLine;
+            best.index = p.leg;
+            best.epoch = (
+                (fromTime - launch) as f64 + (p.time.ticks - fromTime) as f64 * fraction
+            ) / ticksPerSecond as f64;
+        }
+        last = next;
+        i = i + 1usize;
     }
 }
 fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec, drag: usize) -> NodePick {
     var m: Camera = editCamera(read game, read view);
     var route: read FlightRoute = read view.route;
-    var origin: Vec = routeOrigin(read game, route.progress.frame);
     var best: NodePick = emptyNodePick();
     if drag == 0usize {
-        best = transitHandle(read route, read view.tool, read m, origin, cursorPos);
+        best = transitHandle(read route, read view.tool, read m, read game, cursorPos);
         if best.handle != 0usize {
             return best;
         }
     } else {
         best.distance = 1e30f64;
     }
-    var last: Vec = mapPoint(read m, orbitalMotion(read game.w, 0usize).pos);
-    var at: u64 = liveEpoch(read game.w).ticks;
+    var pen: TrackPen = trackStart(read game, read m);
+    var now: u64 = pen.ticks;
     var i: usize = 0usize;
     while i < route.count {
         var vertexPoint: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
-        if vertexPoint.time.ticks > at {
-            var next: Vec = mapPoint(read m, add(origin, vertexPoint.pos));
-            if !vertexPoint.gap && !vertexPoint.powered && (
+        if vertexPoint.time.ticks > now {
+            var at: u64 = pen.ticks;
+            var curve: MapCurve = trackCurve(read game, read m, mut pen, read vertexPoint);
+            if drag != 0usize {
+                curve.extent = 1f64;
+            }
+            if !vertexPoint.gap && !vertexPoint.powered && curve.extent > 0f64 && (
                 drag == 0usize || vertexPoint.leg == drag || vertexPoint.leg + 1usize == drag
             ) {
-                segmentPick(
+                pickCurve(
                     mut best,
                     cursorPos,
-                    last,
-                    next,
+                    read curve,
                     at,
                     read vertexPoint,
                     game.w.launchTick * unitsPerTick()
                 );
             }
-            last = next;
-            at = vertexPoint.time.ticks;
         }
         i = i + 1usize;
     }

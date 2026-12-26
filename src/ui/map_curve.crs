@@ -1,0 +1,173 @@
+record TrackPen {
+    leg: usize;
+    turnEnd: u64;
+    origin: Vec;
+    reference: usize;
+    ticks: u64;
+    pos: Vec;
+    velocity: Vec;
+}
+record MapCurve {
+    extent: f64;
+    a: Vec;
+    b: Vec;
+    u: Vec;
+    v: Vec;
+    errorBound: f64;
+    pieces: usize;
+}
+
+fn mapVelocity(m: read Camera, velocity: Vec) -> Vec {
+    var v: Vec = mul(local(read m.view, velocity), m.scale as f64);
+    return vec(v.x, -v.y, v.z);
+}
+fn trackStart(game: read Game, m: read Camera) -> TrackPen {
+    var ref: usize = referenceId(atRead!(Body)(read game.w.bodies, 0usize));
+    var at: u64 = liveEpoch(read game.w).ticks;
+    var origin: State = skyMotion(read game.planet.ephemeris, skyTarget(ref, 0u32), at);
+    var y: State = orbitalMotion(read game.w, 0usize);
+    return make TrackPen {
+        leg: noBody,
+        turnEnd: 0u64,
+        origin: origin.pos,
+        reference: ref,
+        ticks: at,
+        pos: mapPoint(read m, y.pos),
+        velocity: mapVelocity(read m, sub(y.vel, origin.vel))
+    };
+}
+// Only the first complete turn of each periodic coast is visible.
+fn visibleTurn(pen: mut TrackPen, p: read RoutePoint) -> f64 {
+    if p.gap || p.powered {
+        pen.turnEnd = 0u64;
+        return 1f64;
+    }
+    if pen.leg != p.leg || pen.turnEnd == 0u64 {
+        pen.leg = p.leg;
+        pen.turnEnd = 0u64;
+        if p.period > 0f32 {
+            pen.turnEnd = routeLimit(instant(pen.ticks), p.period as f64).ticks;
+        }
+    }
+    if pen.turnEnd == 0u64 || p.time.ticks <= pen.turnEnd {
+        return 1f64;
+    }
+    if pen.ticks >= pen.turnEnd {
+        return 0f64;
+    }
+    return (pen.turnEnd - pen.ticks) as f64 / (p.time.ticks - pen.ticks) as f64;
+}
+// Keep the projected chord within 0.1 map pixels of the cubic at equal times.
+fn trackCurve(game: read Game, m: read Camera, pen: mut TrackPen, p: read RoutePoint) -> MapCurve {
+    if p.reference != pen.reference {
+        pen.reference = p.reference;
+        pen.origin = routeOrigin(read game, p.reference);
+    }
+    var extent: f64 = visibleTurn(mut pen, read p);
+    var a: Vec = pen.pos;
+    var b: Vec = mapPoint(read m, add(pen.origin, p.pos));
+    var velocity: Vec = mapVelocity(read m, widen(p.velocity));
+    var dt: f64 = (p.time.ticks - pen.ticks) as f64 / ticksPerSecond as f64;
+    var d: Vec = sub(b, a);
+    var u: Vec = sub(mul(pen.velocity, dt), d);
+    var v: Vec = sub(d, mul(velocity, dt));
+    pen.pos = b;
+    pen.velocity = velocity;
+    pen.ticks = p.time.ticks;
+    var left: Vec = sub(v, mul(u, 2f64));
+    var right: Vec = sub(u, mul(v, 2f64));
+    var bound: f64 = 0.25f64 * sqrt64(
+        greater64(mapDistance(left, zero()), mapDistance(right, zero()))
+    );
+    var count: usize = 1usize;
+    if bound > 0.1f64 {
+        count = ceiling(sqrt64(bound * 10f64)) as usize;
+    }
+    return make MapCurve {
+        extent: extent,
+        a: a,
+        b: b,
+        u: u,
+        v: v,
+        errorBound: bound,
+        pieces: count
+    };
+}
+fn curveVertex(c: read MapCurve, i: usize) -> Vec {
+    if i == c.pieces && c.extent == 1f64 {
+        return c.b;
+    }
+    var t: f64 = c.extent * (i as f64 / c.pieces as f64);
+    var correction: Vec = add(mul(c.u, 1f64 - t), mul(c.v, t));
+    return add(
+        add(c.a, mul(sub(c.b, c.a), t)),
+        mul(correction, t * (1f64 - t))
+    );
+}
+fn drawCurve(
+    g: mut Canvas,
+    m: read Camera,
+    c: read MapCurve,
+    tint: u32,
+    dashed: bool,
+    phase: mut f64
+) -> unit {
+    var area: Viewport = g.area;
+    area.extraX = area.extraX + c.errorBound as f32;
+    area.extraY = area.extraY + c.errorBound as f32;
+    if !ringVisible(area, c.a, c.b) {
+        if dashed {
+            mapDash(mut g, read m, c.a, c.b, tint, mut phase);
+        }
+        return;
+    }
+    var i: usize = 1usize;
+    var a: Vec = c.a;
+    while i <= c.pieces {
+        var b: Vec = curveVertex(read c, i);
+        if dashed {
+            mapDash(mut g, read m, a, b, tint, mut phase);
+        } else if ringVisible(g.area, a, b) {
+            mapLine(mut g, a, b, read m, tint, farSide, 2.4f32);
+        }
+        a = b;
+        i = i + 1usize;
+    }
+}
+
+// Keep the dash pattern continuous across projected segments.
+fn mapDash(g: mut Canvas, m: read Camera, a: Vec, b: Vec, tint: u32, phase: mut f64) -> unit {
+    var lengthPx: f64 = sqrt64(mapDistance(a, b));
+    if lengthPx == 0f64 {
+        return;
+    }
+    var start: f64 = -phase;
+    var total: f64 = phase + lengthPx;
+    phase = total - (total / 16f64) as u64 as f64 * 16f64;
+    if !ringVisible(g.area, a, b) {
+        return;
+    }
+    var stop: f64 = lengthPx;
+    var direction: Vec = mul(sub(b, a), 1f64 / lengthPx);
+    if lengthPx > 256f64 {
+        var centre: Vec = vec(640f64, 400f64, 0f64);
+        var half: f64 = norm(
+            642f64 + g.area.extraX as f64,
+            402f64 + g.area.extraY as f64
+        );
+        var mid: f64 = (centre.x - a.x) * direction.x + (centre.y - a.y) * direction.y;
+        if mid > half {
+            start = start + ((mid - half - start) / 16f64) as u64 as f64 * 16f64;
+        }
+        stop = lesser64(stop, mid + half);
+    }
+    while start < stop {
+        var end: f64 = lesser64(start + 10f64, lengthPx);
+        if end > 0f64 {
+            var x: Vec = add(a, mul(direction, greater64(0f64, start)));
+            var y: Vec = add(a, mul(direction, end));
+            mapLine(mut g, x, y, read m, tint, (tint >> 1u32) & 0x7f7f7fu32, 2.6f32);
+        }
+        start = start + 16f64;
+    }
+}
