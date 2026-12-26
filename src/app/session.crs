@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 record Session {
+    audio: AudioOutput;
+    sound: SoundScene;
     host: InputState;
     view: ViewState;
     game: Game;
@@ -45,6 +47,7 @@ fn prepareFrame(
         }
         if state.view.missionLoaded {
             state.view.missionLoaded = false;
+            resetSound(mut state.sound, read state.game);
             state.exhaust.count = 0usize;
             state.last = clockUs();
         }
@@ -56,13 +59,22 @@ fn prepareFrame(
         }
     }
     moveCameras(mut state.view, read state.game, mut state.host);
-    let value(drawn) = display(
+    var shot: FlightCamera = frameCamera(
+        read state.game,
+        read state.view,
+        state.host.area
+    );
+    updateSound(mut state.sound, mut state.game, read shot, read state.view);
+    publishSound(mut state.audio, read state.sound.frame);
+    state.view.audioOnline = audioOnline(read state.audio);
+    let value(drawn) = displayShot(
         read jobs,
         mut lists,
         read state.game,
         read state.view,
         read state.host,
-        read state.exhaust
+        read state.exhaust,
+        read shot
     ) else error(e) {
         return err!(u32, Failure)(move e);
     }
@@ -116,7 +128,12 @@ fn runGame(jobs: read Executor, smoke: bool, arg: Label) -> Result!(i32, Failure
     let value(history) = revisionStore() else error(e) {
         return err!(i32, Failure)(move e);
     }
+    let value(output) = openAudio() else error(e) {
+        return err!(i32, Failure)(move e);
+    }
     var state: Session = make Session {
+        audio: move output,
+        sound: initialSound(),
         host: newInput(),
         view: viewsWithCatalogue(move gpus, move catalogue),
         game: createGame(read jobs, move book, move world, move plan, move history),
@@ -125,6 +142,7 @@ fn runGame(jobs: read Executor, smoke: bool, arg: Label) -> Result!(i32, Failure
         step: 0i32,
         last: clockUs()
     };
+    state.view.volume = initialVolume();
     return runSession(read jobs, read gfx, mut state);
 }
 fn runSession(jobs: read Executor, gfx: read Graphics, state: mut Session) -> Result!(
@@ -158,6 +176,9 @@ fn runSession(jobs: read Executor, gfx: read Graphics, state: mut Session) -> Re
                 break;
             }
             state.last = clockUs();
+            state.sound.frame.world = 0f32;
+            publishSound(mut state.audio, read state.sound.frame);
+            state.view.audioOnline = audioOnline(read state.audio);
             pauseDisplay();
             continue;
         }
@@ -170,6 +191,11 @@ fn runSession(jobs: read Executor, gfx: read Graphics, state: mut Session) -> Re
         if !resize {
             break;
         }
+    }
+    if state.smoke && (requiredPlayback() || audioOnline(read state.audio)) && !playbackStarted(
+        read state.audio
+    ) {
+        return err!(i32, Failure)(failure("No audio callback", 0i32));
     }
     return ok!(i32, Failure)(0i32);
 }

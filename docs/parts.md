@@ -81,6 +81,7 @@ Set the damping ratio to a value greater than zero and at most one. A ratio of o
 | `monopropellantTank(&p, kg)` | Add a tank for the reaction control system (RCS). |
 | `rcsBlock(&p, newtons, exhaustMps)` | Add a side mount with four fixed nozzles. Set the thrust of each nozzle and the exhaust speed. |
 | `liquidEngine(&p, newtons, exhaustMps, gimbalRad)` | Add a throttle control and an ignition action. Set the model to `bellMesh`. |
+| `engineSound(&p, pitch, gain)` | Set the pitch and gain of the engine, booster or RCS jet. Use `f32` values. Both factors start at 1. The pitch range is 0.25 to 4. The gain range is 0 to 2. |
 | `decoupler(&p)` | Add a release action at the upper joint of the part. |
 | `booster(&p, kg, newtons, exhaustMps)` | Add a solid motor with its own fuel and an ignition action. Set the model to `boosterMesh`. |
 | `sideDecoupler(&p)` | Add a side mount with a release action. Set the model to `bracketMesh`. The radius is half the distance between the two mounting faces. |

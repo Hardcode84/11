@@ -59,7 +59,7 @@ ORBIT_CORE := $(wildcard src/forecast/core/*.crs)
 SIMULATION := src/aero/default.crs $(SOLAR_DATA) crust/lib/result.crs $(ORBIT_CORE) $(wildcard src/math/*.crs src/terrain/*.crs src/sim/*.crs)
 GAME := $(SIMULATION) $(wildcard src/game/*.crs)
 RENDER := $(GAME) $(filter-out src/aero/default.crs,$(wildcard src/aero/*.crs)) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs
-SOURCES := $(RENDER) shaders/coverage.crs $(filter-out src/input/events.crs,$(wildcard src/app/*.crs src/input/*.crs src/ui/*.crs tests/game/*.crs))
+SOURCES := $(RENDER) shaders/coverage.crs $(filter-out src/input/events.crs,$(wildcard src/audio/*.crs src/app/*.crs src/input/*.crs src/ui/*.crs tests/game/*.crs))
 SCRIPT_LIBS := crust/$(CRUST_BUILD)/libcrust_script.a crust/$(CRUST_BUILD)/libcrust0.a
 SCRIPT_SOURCES := src/math/vector.crs src/sim/features.crs src/sim/blueprint.crs src/sim/definition.crs $(wildcard src/controller/*.crs src/script/*.crs src/parts/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
 EXPORTS := loadDefinitions ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall ctlResume ctlSnapshotSize ctlSnapshot ctlRestore ctlOrder
@@ -234,6 +234,13 @@ test: all check-ownership check-layers test-tasks test-forecast test-bundle
 	./build/apsides$(EXE) --test
 	./build/apsides$(EXE) --single-worker --test
 
+build/audio-tests$(EXE): build/apsides$(EXE) tests/audio/suite.crs | build/controllers build/parts build/tests/rejected-parts
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) tests/audio/suite.crs
+
+.PHONY: test-audio
+test-audio: build/audio-tests$(EXE)
+	./build/audio-tests$(EXE) --test
+
 FRAMES := $(wildcard experiments/frames/*.crs)
 build/frame-tests: build/apsides$(EXE) $(FRAMES) | build/controllers build/parts
 	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(FRAMES)
@@ -270,10 +277,10 @@ bench-scheduling: build/scheduling-bench
 smoke: all
 	./build/apsides$(EXE) --smoke
 
-PROGRAMS := apsides task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench lyra
+PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench lyra
 clean:
 	rm -f $(addprefix build/,$(addsuffix $(EXE),$(PROGRAMS))) $(RUNTIME)
-	rm -f build/coast-script.o build/coast-interface.crs build/aero-simd.o $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
+	rm -f build/launch.wav build/coast-script.o build/coast-interface.crs build/aero-simd.o $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
 BUNDLE := apsides-$(PLATFORM)-x86_64
 .PHONY: bundle test-bundle

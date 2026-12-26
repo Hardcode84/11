@@ -4,7 +4,7 @@
 
 Apsides is a 3D spaceflight game for Linux and Windows. Build a rocket, launch it from any of 12 solid bodies and track its orbit on the map. Fly by hand or use Crust scripts for guidance and staging. Land on another world with engine thrust or a parachute.
 
-The game and its shaders use [Crust](https://github.com/Hardcode84/9). SDL3 handles the window and input. Vulkan draws the scene.
+The game and its shaders use [Crust](https://github.com/Hardcode84/9). SDL3 handles the window, input and audio output. Vulkan draws the scene.
 
 ## Start the demo
 

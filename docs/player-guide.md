@@ -54,9 +54,22 @@ Select an item with the mouse, or use **Up** and **Down** and press **Enter**.
 - Select **Retry from Pad** to restart only the selected flight with its original design and full tanks. The mission clock keeps its value.
 - To remove the selected flight and its detached stages, select **Discard Flight** on the pause menu. Press **Enter** to confirm or **Esc** to cancel.
 
+### Adjust the sound
+
+Open **Options** with **O** on the main menu, in the VAB or on the pause menu.
+Use **Left** and **Right** or click **−** and **+** to change the master volume in steps of 5%.
+Set the volume to zero to mute the game. The game saves the setting in `volume.bin` in the SDL preferences directory.
+
+In flight, you hear vibration from your vehicle. In an atmosphere, you also hear nearby engines and wind.
+Move the camera to change the direction and level of external sounds. The map reduces the volume.
+Time warp keeps the usual sound pitch. Pause stops the flight sounds.
+
+If you see **AUDIO OFFLINE**, check the default playback device and restart the game.
+The terminal shows the device error.
+
 ### Select a GPU
 
-Select **Options** or press **O** on the main menu, in the VAB or on the pause menu. **Active** shows the GPU in use. Click a GPU name to save it, or use the arrow keys and press **Enter**. Press **Esc** to return to the previous screen. Restart the game to apply the selection.
+Select **Options** or press **O** on the main menu, in the VAB or on the pause menu. **Active** shows the GPU in use. Click a GPU name to save it, or use **Up** and **Down** and press **Enter**. Press **Esc** to return to the previous screen. Restart the game to apply the selection.
 
 **Automatic** gives priority to discrete GPUs, then integrated GPUs. It uses software rendering last. For devices of the same type, it uses the first compatible device in driver order. If the saved GPU is unavailable, the game gives a warning and uses automatic selection for that run.
 

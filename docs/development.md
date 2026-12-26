@@ -40,6 +40,7 @@ Use `f32` by default. For each use of `f64`, give a numerical error bound or a t
 | `src/forecast/` | Calculate drift, transfers, encounters and interplanetary flight for the game and the command line client. |
 | `src/math/` | Supply scalar, vector and rotation functions. |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
+| `src/audio/` | Collect flight sounds and mix stereo samples. |
 | `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |
 | `src/storage/` | Encode, validate, save and load vehicle designs and missions. |
 | `src/native/` | Supply the trusted platform, data and graphics adapters. |
@@ -216,6 +217,27 @@ The terrain shader uses metres for the near distance. The mesh shader and exhaus
 
 The host requests presentation and prepares the next frame. Two frame slots alternate. Each slot has a mapped buffer, command pool, command buffer, acquisition semaphore and fence. Before the upload tasks reuse a slot, the host waits for that slot's fence. It then signals a Crust external event. The tasks write to separate ranges in the buffer. Each swapchain image has its own depth buffer and presentation semaphore.
 
+## Sound
+
+The session owns one playback stream. SDL requests stereo samples at 48 kHz.
+The [audio adapter](../src/native/audio.crs) keeps the callback data at a fixed address until the stream closes.
+The callback reads only sound data. Keep game objects, file access and task waits out of the callback.
+
+The host collects the [sound levels](../src/audio/flight.crs) after each update.
+It groups engines by type and weights their pitch and direction by energy.
+The flight log collects one bit for each event type between updates.
+The host clears these bits after it reads them. Mission files exclude these bits.
+
+Three buffers hold the sound data. The host writes one buffer while the callback reads another.
+Each side uses an atomic exchange to take the third buffer.
+A counter for each short sound lets the callback detect events across skipped frames.
+Multiple events of one type produce one sound per update. A new flight or a mission load resets the counters.
+
+The [mixer](../src/audio/mixer.crs) generates eight continuous sounds and twelve short sounds.
+It processes a maximum of 256 stereo frames per block. The number of parts has no effect on the mixer cost.
+The host adjusts the levels for the camera, the atmosphere and the active screen.
+Time warp changes the rate of simulation updates. The playback clock stays at the device rate.
+
 ## Resource ownership
 
 The game, forecast tools, tests and benchmarks use the [Crust LLVM backend](../tools/llvm/package.crs). Clang compiles the LLVM IR at [level 3](../tools/llvm/options.crs) (`-O3`) with standard floating-point rules. GCC links the executables. The Crust seed and runtime libraries use the Crust build settings. Flight scripts use the Crust JIT.
@@ -239,6 +261,10 @@ See [pressure loads in flight](aerodynamic-flight.md) for the game model and [ai
 Run `make test` without a display. It runs the flight checks with the default pool and with the host alone. The [map replay](flight-design.md#active-vehicle-on-the-map) checks the preset ascent, a 90-day coast, one hour of attitude hold, a retrograde burn and the displayed point of entry. The [stage tests](../tests/game/stage_clock.crs) check two simultaneous orbits, the first entry into air and the effect of a burn on the other stage. The [encounter tests](../tests/game/encounters.crs) check the map marker, the transition to individual ticks and close passes that start and end within one tick. The [impact tests](../tests/game/collisions.crs) check momentum, energy loss, contact after release and mount failure on the ground. The [wreck tests](../tests/game/wreck.crs) check the energy and momentum of the fragments, a save during motion, a collision after a change of focus and time warp after the last fragment stops. The [landing tests](../tests/game/landing.crs) check support loads, sliding, tipping, failure of the engine mount, a strike on a stationary vehicle and a second liftoff. The [leg tests](../tests/game/legs.crs) check symmetry, extension, load distribution, rebound, failure of one leg, retraction and the deployed models.
 
 The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
+
+Run `make test-audio` to check the mixer without an audio device.
+The test writes a six-second flight to `build/launch.wav` and reports the mean time per block with all voices active.
+Use `SDL_AUDIO_DRIVER=dummy make smoke` to check the SDL callback without speakers.
 
 Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. It drives the stock rover, saves the mission twice and loads the replacement file.
 
@@ -276,4 +302,4 @@ pre-commit run --all-files
 
 Run `make check-spdx` to check the license headers. Put `SPDX-License-Identifier: Apache-2.0` in a comment on the first line. Use `//` in Crust, an HTML comment in Markdown and `#` in configuration files and manual pages. For each `.ship`, `.spv` or `.json` file, put the identifier in a separate file with the suffix `.license`. For example, use `designs/Rocket.ship.license` for `designs/Rocket.ship`. Stage both files together.
 
-The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs` and `swap.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.
+The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs`, `swap.crs`, `sort.crs` and `audio.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.
