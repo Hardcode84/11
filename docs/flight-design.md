@@ -156,6 +156,15 @@ The test uses DOP853 for the complete numerical coast, including passages throug
 
 Search the complete curve before the next step. Bound the second derivative of squared distance to each center. Discard clear intervals. Isolate a crossing on a monotone interval. Subdivide the remaining intervals in time order. Report an error if the clock cannot resolve a possible grazing event. The clock interval describes the root on the computed curve. Integration error can move the physical crossing outside that interval.
 
+For an isolated circular pair, let μ be the mass of the moon divided by the total mass of the pair. Show the instability warning at L1, L2 and L3. At L4 and L5, show the warning if 27μ(1 − μ) ≥ 1. See the [linear stability test](https://www-users.cse.umn.edu/~rmoeckel/notes/Math8520Notes.Latest.pdf#page=58). Use this mass test only for circular orbits.
+
+Run the [Vesper checks](../tests/forecast/vesper.crs). Start at each point of the Flint and Lyra pairs. Verify that the exact coast requires no force evaluations. Then move the vehicle 1 m along the rotating x axis. Set the initial velocity in that frame to zero. Set a drift alarm at 1 km. During 4,000,000 s, the alarm must occur at all points except L4 and L5 of Lyra and Loom.
+
+| Pair | Time to the 1 km alarm at L4 | Time to the 1 km alarm at L5 |
+| --- | ---: | ---: |
+| Flint and Pip | 1,629,024 s | 1,634,284 s |
+| Lyra and Loom | No alarm. Final distance 1.28 m. | No alarm. Final distance 0.77 m. |
+
 **Control flights.** Start 1,200 m along the positive x axis from each point with zero rotating velocity. Run for 86,400 s. Compare with the orbital study at revision `342fcfe`, using `experiments/mission/flight.py`, the fine coast calculation and a 60 s step limit. Check the final position within 1 cm and velocity within 0.01 mm/s. L1 required 1,026 accepted steps and 16,416 force evaluations. L4 required 144 accepted steps and 2,304 evaluations.
 
 The [regression tests](../tests/forecast/coast.crs) also include a vertical departure from L4. Its control uses a separate three-dimensional Runge–Kutta calculation with a 50 s step limit. For a shallow pass, start 4 m above the planet with an inward speed of 10 m/s and an inertial tangential speed of 3,500 m/s relative to the planet. The two-body hyperbola crosses the surface at 0.676504 and 0.978644 s. Both ends of the first numerical step are clear. Require the first crossing and repeat 1 m higher to check a clear pass.
@@ -627,7 +636,7 @@ At the outer limit of the atmosphere or terrain, change to a frame with its orig
 
 Run the [surface flight tests](../tests/game/worlds.crs). Check launch and retry at each site. Check the change to physical time steps at Reed, drag in dense air, loss of control at Veld and a landing on Pip. Save the landed vehicle, load the mission, advance the clock and launch again.
 
-Run the [live transfer tests](../tests/game/live_solar.crs). Compare the position at Pip with a script forecast. Compare the position, velocity and gravity region at each stop with a control flight at normal speed. Save the flight during the transfer and repeat the approach after a load. Check the change to local flight before terrain contact. Check the motion of fragments after impact. Fly through the Reed system and check the map, the engine acceleration and the return to stellar space.
+Run the [live transfer tests](../tests/game/live_solar.crs). Compare the position at Loom with a script forecast. Compare the position, velocity and gravity region at each stop with a control flight at normal speed. Save the flight during the transfer and repeat the approach after a load. Check the change to local flight before terrain contact. Check the motion of fragments after impact. Fly through the Reed system and check the map, the engine acceleration and the return to stellar space.
 
 ### Persistent coasts and the flight clock
 

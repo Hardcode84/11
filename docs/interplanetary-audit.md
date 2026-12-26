@@ -4,6 +4,11 @@ This audit compares game revision `d695bc1` with revision `342fcfe` of
 `orbital-analysis`. The study file names below refer to that revision.
 The [flight design](flight-design.md) gives the intended behavior.
 
+The measurements below use the catalogue at the time of the audit.
+To repeat the Pip transfer, use that revision. In the current catalogue,
+Pip orbits Flint. The [live transfer test](../tests/game/live_solar.crs)
+now uses Loom for the flight from Lyra.
+
 ## Results after repair
 
 The gravity law is the same. Run `make test` to check the forecast and
@@ -179,7 +184,7 @@ the mission clock across reload as specified in `requirements.md`.
 
 ### A longer preview can draw a path through Lyra
 
-Use [pipDeparture](../tests/game/live_solar.crs) at time zero. Open
+Use `pipDeparture` from the audit revision at time zero. Open
 F8 and select Pip. Measure the minimum distance from the centre of
 Lyra at the last plotted time to the line segments in the chart data.
 Lyra has a radius of 600 km. This measurement checks the line that

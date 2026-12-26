@@ -79,4 +79,4 @@ These are Crust `sizeof` results in bytes for the Linux x86-64 build. The atlas 
 | GroundPoint | 56 | 48 |
 | Atlas | 12,681,416 | 6,340,708 |
 
-The [mission format](development.md) stores the new part and pilot data in version `APSMIS11`. The [vehicle file format](vehicle-files.md) is unchanged.
+The [mission format](development.md) stores the part and pilot data in version `APSMIS12`. The [vehicle file format](vehicle-files.md) is unchanged.
