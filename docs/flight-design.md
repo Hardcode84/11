@@ -683,9 +683,11 @@ If a plane keeps the shapes apart for the full interval, skip that interval. Als
 
 Search pairs in parallel. Select the earliest hit across all launches. At equal times, give priority to contacts within one launch. Then use launch ID and part order. Each launch has its own part indices.
 
-For parts from different launches that already touch, check the closing speed. If it is at most 0.3 m/s, compare the maximum relative travel with the smaller of the two part radii and half lengths. If the travel is smaller, check the contact again at the end of the interval. Use the full search for larger movements and new contacts.
+Exclude a pair from the impact search if the [support calculation](#ground-contact-and-relaunch) includes that pair. Identify each part by its launch and its part index. Continue to check all other pairs.
 
-Advance the two bodies to contact. Keep each other body on its own step until its next event. Apply [opposite impulses](../src/sim/impact.crs) at the same point along the contact normal. Set the target separation speed to 0.2 times the initial closing speed. If the parts overlap, use a minimum speed that removes 15 percent of the overlap in one tick. Use zero friction between the two parts.
+For other parts from different launches that already touch, check the closing speed. If it is at most 0.3 m/s, compare the maximum relative travel with the smaller of the two part radii and half lengths. If the travel is smaller, check the contact again at the end of the interval. Use the full search for larger movements and new contacts.
+
+Advance the two bodies to contact. Advance the members of each support group that includes more than one launch to the same time. If an impact occurs at the start of the tick, calculate the support loads again for all members of these groups. Keep each independent body on its own step until its next event. Apply [opposite impulses](../src/sim/impact.crs) at the same point along the contact normal. Set the target separation speed to 0.2 times the initial closing speed. If the parts overlap, use a minimum speed that removes 15 percent of the overlap in one tick. Use zero friction between the two parts.
 
 If either body has rigid ground support, solve the impact and the ground reactions together. Include ground friction and rolling resistance. Use the same target separation speed for all passes. Stop when the impulses stabilize or after 512 passes. Report one collision with the total impulse between the two parts. Calculate suspension forces only during steps that advance time.
 
@@ -730,7 +732,11 @@ Use four directions in the local horizontal plane to select the outer [support p
 
 If both bodies have ground support, estimate the relative travel of their surfaces in one tick. Include the rotation of both bodies. If the travel and the gap are each at most 0.5 mm, include the pair in the support calculation. For a gap greater than 1 µm, allow the surfaces to close the gap during the step. Apply a reaction only when the predicted motion would cause overlap.
 
-For parts that stay in contact near the ground, [solve their normal reactions](../src/sim/resting.crs) together with the ground reactions. Follow the contacts from each supported body to the bodies that rest on it. Solve each connected group separately. Use the shortest step in the group to calculate the support forces. Apply rolling resistance in the tangent plane of each contact. Limit the moment to the normal force multiplied by 20 mm.
+For parts that stay in contact near the ground, [calculate the normal reactions](../src/sim/resting.crs) together with the ground reactions. Follow the contacts from each supported body to the bodies that rest on it. Include parts from other launches in the same local frame. Exclude the contact between the main bodies of a docked assembly.
+
+For each [connected group](../src/native/supports.crs), use the shortest step of its members. Apply equal and opposite forces at the contact point. Include the force and moment on each part in the load check for its mounts. If a mount breaks, find the groups again before the next advance. Keep the flight identity of each part.
+
+For ground contact, apply rolling resistance in the tangent plane of each contact. Limit the moment to the normal force multiplied by 20 mm.
 
 If the rotation across the ground moves the hull by at most 0.5 mm per tick, also resist spin about the contact normal. Limit this moment to the static friction limit multiplied by 20 mm. This lets a fragment that turns about one contact come to rest.
 
@@ -738,7 +744,7 @@ For a turn of more than 0.12 rad in one interval, calculate the support impulse 
 
 Keep up to five [contact points](../src/sim/manifold.crs) for each rigid part. For a single supported body, use the previous impulses if the speed at the rim is at most 0.3 m/s. Match each point once. The distance between points must be less than 2 mm. The scalar product of the two unit normals must exceed 0.9999. Decrease each impulse in proportion to a shorter step. Keep the same impulse for a longer step.
 
-Allow up to 32 passes after a match. Allow up to 64 passes for new support, connected bodies and suspension without rigid contact. Stop earlier when the reactions balance. Clear the stored points when the body loses support, wakes or takes an impact. Solve the springs from their current travel and compression.
+Allow up to 32 passes after a match. Allow up to 64 passes for new support, connected bodies and suspension without rigid contact. Allow up to 128 passes if a member has a flexible structure. Stop earlier when the reactions balance. Clear the stored points when the body loses support, wakes or takes an impact. Solve the springs from their current travel and compression.
 
 When a body first gets rigid support, solve the initial velocity change as an impulse. Check this impulse against the shock limits of the mounts. Then calculate the loads for the support interval. A shorter interval must not convert the initial velocity change into a larger sustained load.
 
@@ -770,7 +776,9 @@ In the two-booster recovery, compare each step from the same initial state. At t
 
 Run the [rolling tank test](../tests/game/rolling.crs) from the pose at tick 86,000 of the two-booster flight. Over ten seconds, check that mechanical energy decreases at each tick. Keep the rim within 0.5 mm of the surface. Compare the energy loss, angular speed and tilt with a reference run that limits rim travel to 2.5 mm. Check that the recovered parts in the complete flight go to sleep.
 
-Start the rest timer when the overlap is at most 2 mm. Put a body to sleep after 0.4 s of continuous ground support with no thrust or steering input. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
+Start the rest timer when the overlap is at most 2 mm. Put a body to sleep after 0.4 s of continuous support with no thrust or steering input. An upward reaction from another part can support a body above the ground. Use the shortest rest time of all members of a connected group. Put the members to sleep together. If a member moves, wake the bodies that are still in contact with it. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
+
+Run the [stack tests](../tests/game/traffic.crs) with two launches. Put one tank on the pad and the other on the first tank. Check the load on each tank and the distance between their centers. Check that the stack stays at rest during a 600-tick advance. Save the mission and load it again. Hit the lower tank from the side. Check that both tanks wake. Repeat the support test with a 2 m drop onto the lower tank. Check that both tanks come to rest after the impact.
 
 Set velocity and spin to zero. Keep the pose, spring compression and support loads. Report the landing of the main vehicle once. Skip force, support and motion calculations for each body at rest. The clock can advance directly while the other bodies coast or stay at rest. Keep the scheduled times for script callbacks.
 

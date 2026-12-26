@@ -59,7 +59,10 @@ fn reserveFlight(store: mut FlightStore) -> Result!(bool, Failure) {
     let value(memory) = array(n as u32, sizeof(StoredFlight)) else error(e) {
         return err!(bool, Failure)(move e);
     }
-    let value(traffic) = array((n + 1usize) as u32, sizeof(TrafficLane)) else error(e) {
+    let value(traffic) = array(
+        (n + 1usize) as u32,
+        sizeof(TrafficLane) + sizeof(SupportLane)
+    ) else error(e) {
         return err!(bool, Failure)(move e);
     }
     store.traffic = move traffic;
@@ -148,6 +151,9 @@ record TrafficLane {
     frame: ControlFrame;
 }
 opaque;
+fn fleetSupports(lanes: *TrafficLane, n: usize) -> *SupportLane {
+    return &lanes[n] as *SupportLane;
+}
 fn insertLane(lanes: *TrafficLane, n: usize, w: *World, auto: *Autopilot, id: u64) -> usize {
     var i: usize = n;
     while i > 0usize && lanes[i - 1usize].id > id {
@@ -169,7 +175,7 @@ fn prepareDebris(jobs: read Executor, lane: mut TrafficLane) -> Result!(bool, La
         read w[0usize],
         read step.plan,
         step.first,
-        true
+        step.population == w -> nb
     ) {
         step.population = 0i32;
         return ok!(bool, Label)(false);
@@ -183,6 +189,27 @@ fn prepareDebris(jobs: read Executor, lane: mut TrafficLane) -> Result!(bool, La
         step.population = w -> nb;
     }
     return ok!(bool, Label)(true);
+}
+fn sharedStrike(lane: read TrafficLane, i: usize, best: mut TrafficHit) -> unit {
+    var step: read TrafficStep = read lane.step;
+    var k: usize = step.nextHit;
+    while k < step.available {
+        var hit: Strike = lane.w -> scratch.contacts.hits.base[k];
+        if hit.time > best.hit.time {
+            break;
+        }
+        var a: read VesselStep = read step.plan.spans.base[
+            lane.w -> parts.base[hit.first].body as usize
+        ];
+        var b: read VesselStep = read step.plan.spans.base[
+            lane.w -> parts.base[hit.second].body as usize
+        ];
+        if (a.shared || b.shared) && a.impactPeer < 0i32 && b.impactPeer < 0i32 {
+            chooseTraffic(mut best, i, i, hit);
+            return;
+        }
+        k = k + 1usize;
+    }
 }
 fn queueBefore(lane: mut TrafficLane, deadline: Strike) -> usize {
     var w: *World = lane.w;
@@ -261,6 +288,7 @@ fn findTraffic(
             return err!(TrafficHit, Label)(move e);
         }
         if queued {
+            sharedStrike(read lanes[i], i, mut best);
             i = i + 1usize;
             continue;
         }
@@ -352,6 +380,7 @@ fn moveTraffic(
         i = i + 1usize;
     }
     if !event.hit.hit || event.hit.time > 0f64 {
+        settleGroups(fleetSupports(lanes, n), n);
         projectIntervals(lanes, n);
     }
     if event.hit.hit {
@@ -402,6 +431,7 @@ fn missionMotion(
         }
         lanes[i].w -> scratch.contacts.stats = emptyDebrisStats();
         lanes[i].step = beginTraffic(mut lanes[i].w[0usize]);
+        lanes[i].step.plan.lane = i;
         i = i + 1usize;
     }
     var pending: bool = true;

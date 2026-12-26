@@ -297,6 +297,19 @@ first. Repeat the search between flights after a change of motion.
 Skip contacts for fragments that have used their impact allowance.
 Build a new list if a mount breaks and the body count changes.
 
+Start a new queue only for bodies that can take a full step.
+When you continue a queue, skip bodies that already took an impact.
+If a local impact involves a support group with members from different
+launches, use the time of this impact as a limit for all launches.
+Complete earlier independent impacts first.
+
+The [stack test](../experiments/aero/ground_debris.crs) uses two launches
+with 100 parts each. Put a disc from the second launch on a disc from
+the first launch. Drop a third disc onto the stack. Make two other discs
+collide before the third disc hits the stack. Check that the queue
+processes the independent collision and that the lower disc stays on
+the pad.
+
 The table gives individual tick times in milliseconds with eight
 workers. Each row uses the same pressure mesh. The tests exclude
 rendering. The two columns for a distant launch show the effect

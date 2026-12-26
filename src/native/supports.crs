@@ -1,0 +1,541 @@
+record SupportLane {
+    w: *World;
+    plan: *TickPlan;
+    g: ContactGroup;
+    first: i32;
+    precise: bool;
+    active: bool;
+    wake: bool;
+}
+opaque;
+fn startLoads(
+    land: read Atlas,
+    lane: *SupportLane,
+    w: *World,
+    plan: *TickPlan,
+    first: i32
+) -> bool {
+    lane -> w = w;
+    lane -> plan = plan;
+    lane -> first = first;
+    lane -> precise = refining(read plan[0usize]);
+    lane -> active = nearbyBodies(read land, mut w[0usize], first, mut plan[0usize]);
+    lane -> wake = false;
+    var id: usize = first as usize;
+    while id < w -> nb as usize {
+        if w -> bodies.base[id].grounded {
+            return true;
+        }
+        id = id + 1usize;
+    }
+    return lane -> active;
+}
+fn prepareLoads(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: mut World,
+    first: i32,
+    plan: mut TickPlan
+) -> bool {
+    var lane: SupportLane = uninit;
+    if startLoads(read land, &lane, &w, &plan, first) && solveSupports(
+        read land,
+        mut maps,
+        &lane,
+        1usize
+    ) {
+        discardLoads(mut plan, w.nb, false);
+        return true;
+    }
+    return finishLoads(read land, mut maps, mut w, first, mut plan, lane.precise);
+}
+fn supportId(lane: *SupportLane, part: usize) -> usize {
+    return lane -> w -> parts.base[part].body as usize;
+}
+fn supportSpan(lane: *SupportLane, part: usize) -> *VesselStep {
+    return &lane -> plan -> spans.base[supportId(lane, part)];
+}
+fn wakeSupport(lane: *SupportLane, id: usize, time: f64) -> unit {
+    var w: *World = lane -> w;
+    wakeBody(mut w -> bodies.base[id]);
+    var span: VesselStep = vesselStep(
+        read w -> bodies.base[id],
+        w -> ticks,
+        lane -> plan -> duration - time
+    );
+    span.offset = time;
+    span.active = true;
+    lane -> plan -> spans.base[id] = span;
+    lane -> wake = true;
+}
+fn joinContact(a: *SupportLane, b: *SupportLane, i: usize, k: usize) -> unit {
+    var x: usize = supportId(a, i);
+    var y: usize = supportId(b, k);
+    if x == 0usize && y == 0usize && sameAssembly(read a -> w[0usize], read b -> w[0usize]) {
+        return;
+    }
+    if !pairSpace(read a -> plan[0usize]) {
+        a -> plan -> work = contactBudget;
+        return;
+    }
+    var g: *ContactGroup = &a -> g;
+    var pair: *SupportPair = &g -> pairs.base[g -> count];
+    if !restingContact(
+        read a -> w[0usize],
+        read b -> w[0usize],
+        mut a -> plan[0usize],
+        i,
+        k,
+        mut pair[0usize]
+    ) {
+        return;
+    }
+    if a -> w -> bodies.base[x].grounded {
+        wakeSupport(a, x, b -> plan -> spans.base[y].offset);
+    }
+    if b -> w -> bodies.base[y].grounded {
+        wakeSupport(b, y, a -> plan -> spans.base[x].offset);
+    }
+    pair -> peer = b -> plan -> lane;
+    linkPair(mut a -> plan[0usize], pair -> peer, i, k);
+    g -> count = g -> count + 1usize;
+    a -> active = true;
+    b -> active = true;
+    a -> plan -> spans.base[x].active = true;
+    b -> plan -> spans.base[y].active = true;
+}
+fn contactCandidate(a: *SupportLane, b: *SupportLane, x: usize, y: usize) -> bool {
+    var p: *VesselStep = &a -> plan -> spans.base[x];
+    var q: *VesselStep = &b -> plan -> spans.base[y];
+    if y < b -> first as usize || q -> seen || q -> motion != localMotion || q -> prepared > 0f64 {
+        return false;
+    }
+    if b -> w -> bodies.base[y].grounded {
+        return !a -> w -> bodies.base[x].grounded;
+    }
+    return q -> seconds > 0f64 && (
+        a -> w -> bodies.base[x].grounded || p -> offset == q -> offset
+    );
+}
+fn supportNeighbors(
+    a: *SupportLane,
+    b: *SupportLane,
+    i: usize,
+    node: usize,
+    low: usize,
+    high: usize
+) -> unit {
+    var part: read Part = read a -> w -> parts.base[i];
+    var x: usize = part.body as usize;
+    var bounds: SupportBox = b -> g.index.nodes.base[node];
+    if a == b && bounds.owner == part.body {
+        return;
+    }
+    var pos: Vec = partTravel(read a -> w -> bodies.base[x], read part);
+    if missesSupport(bounds, pos, hullExtent(read part) + supportSkin) {
+        return;
+    }
+    if high - low > 1usize {
+        var mid: usize = (low + high) / 2usize;
+        supportNeighbors(a, b, i, 2usize * node, low, mid);
+        supportNeighbors(a, b, i, 2usize * node + 1usize, mid, high);
+        return;
+    }
+    if contactCandidate(a, b, x, bounds.owner as usize) {
+        if a -> plan -> lane < b -> plan -> lane || (a == b && i < low) {
+            joinContact(a, b, i, low);
+        } else {
+            joinContact(b, a, low, i);
+        }
+    }
+}
+fn visitSupports(lanes: *SupportLane, n: usize, a: *SupportLane, id: usize) -> unit {
+    var i: usize = a -> g.index.first.base[id];
+    while i < a -> w -> n as usize {
+        var j: usize = 0usize;
+        while j < n {
+            supportNeighbors(
+                a,
+                &lanes[j],
+                i,
+                1usize,
+                0usize,
+                lanes[j].w -> n as usize
+            );
+            j = j + 1usize;
+        }
+        i = a -> g.index.next.base[i];
+    }
+}
+fn pairSupports(lanes: *SupportLane, n: usize) -> bool {
+    var pending: bool = true;
+    var retry: bool = false;
+    while pending {
+        pending = false;
+        var i: usize = 0usize;
+        while i < n {
+            var a: *SupportLane = &lanes[i];
+            var id: usize = a -> first as usize;
+            while id < a -> w -> nb as usize {
+                var span: *VesselStep = &a -> plan -> spans.base[id];
+                if !span -> seen && (span -> active || a -> w -> bodies.base[id].grounded) {
+                    span -> seen = true;
+                    visitSupports(lanes, n, a, id);
+                    pending = true;
+                }
+                id = id + 1usize;
+            }
+            retry = retry || a -> wake;
+            i = i + 1usize;
+        }
+    }
+    return retry;
+}
+fn supportRoot(lanes: *SupportLane, span: *VesselStep) -> *VesselStep {
+    var root: *VesselStep = &lanes[span -> rootLane].plan -> spans.base[span -> group];
+    while root != span {
+        span = root;
+        root = &lanes[span -> rootLane].plan -> spans.base[span -> group];
+    }
+    return root;
+}
+fn joinRoots(lanes: *SupportLane, a: *VesselStep, b: *VesselStep) -> unit {
+    a -> coupled = true;
+    b -> coupled = true;
+    var x: *VesselStep = supportRoot(lanes, a);
+    var y: *VesselStep = supportRoot(lanes, b);
+    if x -> rootLane > y -> rootLane || (
+        x -> rootLane == y -> rootLane && x -> group > y -> group
+    ) {
+        var tmp: *VesselStep = x;
+        x = y;
+        y = tmp;
+    }
+    x -> shared = x -> shared || y -> shared || x -> rootLane != y -> rootLane;
+    x -> seconds = lesser64(x -> seconds, y -> seconds);
+    y -> group = x -> group;
+    y -> rootLane = x -> rootLane;
+}
+fn alignSupports(lanes: *SupportLane, n: usize) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        var j: usize = 0usize;
+        while j < lanes[i].g.count {
+            var p: *SupportPair = &lanes[i].g.pairs.base[j];
+            joinRoots(
+                lanes,
+                supportSpan(&lanes[i], p -> first),
+                supportSpan(&lanes[p -> peer], p -> second)
+            );
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        var id: usize = 0usize;
+        while id < lanes[i].w -> nb as usize {
+            var s: *VesselStep = &lanes[i].plan -> spans.base[id];
+            if s -> active && s -> coupled {
+                var root: *VesselStep = supportRoot(lanes, s);
+                s -> group = root -> group;
+                s -> rootLane = root -> rootLane;
+                s -> seconds = root -> seconds;
+                s -> shared = root -> shared;
+            }
+            id = id + 1usize;
+        }
+        i = i + 1usize;
+    }
+}
+fn preparePairs(lanes: *SupportLane, lane: *SupportLane) -> unit {
+    var i: usize = 0usize;
+    while i < lane -> w -> nb as usize {
+        var span: *VesselStep = &lane -> plan -> spans.base[i];
+        if span -> active && lane -> g.motion.base[i].flexible {
+            supportRoot(lanes, span) -> flexible = true;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < lane -> g.count {
+        var p: *SupportPair = &lane -> g.pairs.base[i];
+        var b: *SupportLane = &lanes[p -> peer];
+        var first: usize = supportId(lane, p -> first);
+        var second: usize = supportId(b, p -> second);
+        var extra: f64 = pairFlex(read lane -> g, first, p -> first, p -> armA, p -> axisA) + pairFlex(
+            read b -> g,
+            second,
+            p -> second,
+            p -> armB,
+            p -> axisB
+        );
+        p -> bias = pairTarget(
+            read lane -> w[0usize],
+            read b -> w[0usize],
+            read p[0usize],
+            lane -> plan -> spans.base[first].seconds
+        );
+        p -> mass = p -> mass / (1f64 + p -> mass * extra);
+        i = i + 1usize;
+    }
+}
+fn solveSupportPair(a: *SupportLane, b: *SupportLane, p: *SupportPair) -> f64 {
+    var x: usize = supportId(a, p -> first);
+    var y: usize = supportId(b, p -> second);
+    var j: f64 = pairIncrement(
+        mut p[0usize],
+        read a -> g.motion.base[x],
+        read b -> g.motion.base[y],
+        read a -> g.feet.shape,
+        read b -> g.feet.shape
+    );
+    pushFoot(
+        mut a -> g.motion.base[x],
+        read a -> w -> bodies.base[x],
+        read a -> g.feet.shape.parts.base[p -> first],
+        p -> armA,
+        mul(p -> axisA, j)
+    );
+    pushFoot(
+        mut b -> g.motion.base[y],
+        read b -> w -> bodies.base[y],
+        read b -> g.feet.shape.parts.base[p -> second],
+        p -> armB,
+        mul(p -> axisB, j)
+    );
+    return sq(j);
+}
+fn inGroup(span: *VesselStep, root: *VesselStep) -> bool {
+    return span -> active && span -> rootLane == root -> rootLane && span -> group == root -> group;
+}
+fn groupSweep(lanes: *SupportLane, end: usize, root: *VesselStep) -> f64 {
+    var residual: f64 = 0f64;
+    var i: usize = root -> rootLane;
+    while i < end {
+        var a: *SupportLane = &lanes[i];
+        var k: usize = 0usize;
+        while k < a -> g.count {
+            var p: *SupportPair = &a -> g.pairs.base[k];
+            if inGroup(supportSpan(a, p -> first), root) {
+                residual = residual + solveSupportPair(a, &lanes[p -> peer], p);
+            }
+            k = k + 1usize;
+        }
+        k = 0usize;
+        while k < a -> w -> nb as usize {
+            if inGroup(&a -> plan -> spans.base[k], root) {
+                residual = residual + balanceFeet(read a -> w[0usize], mut a -> g, k);
+            }
+            k = k + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return residual;
+}
+fn balanceSupports(lanes: *SupportLane, n: usize, i: usize) -> unit {
+    var a: *SupportLane = &lanes[i];
+    var id: usize = 0usize;
+    while id < a -> w -> nb as usize {
+        var span: *VesselStep = &a -> plan -> spans.base[id];
+        if span -> active && span -> group == id && span -> rootLane == i {
+            if !span -> coupled {
+                balanceSingle(read a -> w[0usize], mut a -> g, id, span -> warm);
+            } else {
+                var end: usize = i + 1usize;
+                if span -> shared {
+                    end = n;
+                }
+                var pass: usize = 0usize;
+                var budget: usize = 64usize;
+                if span -> flexible {
+                    budget = 128usize;
+                }
+                while pass < budget && groupSweep(lanes, end, span) >= 1e-14f64 {
+                    pass = pass + 1usize;
+                }
+            }
+        }
+        id = id + 1usize;
+    }
+}
+fn applySupportGroup(lanes: *SupportLane, lane: *SupportLane) -> unit {
+    var i: usize = 0usize;
+    while i < lane -> g.count {
+        var p: *SupportPair = &lane -> g.pairs.base[i];
+        var load: f64 = p -> push / supportSpan(lane, p -> first) -> seconds;
+        partSupport(
+            mut lane -> w[0usize],
+            mut lane -> plan[0usize],
+            p -> first,
+            p -> armA,
+            mul(p -> axisA, load)
+        );
+        partSupport(
+            mut lanes[p -> peer].w[0usize],
+            mut lanes[p -> peer].plan[0usize],
+            p -> second,
+            p -> armB,
+            mul(p -> axisB, load)
+        );
+        i = i + 1usize;
+    }
+    applyFeet(mut lane -> w[0usize], read lane -> plan[0usize], read lane -> g);
+}
+fn findSupports(lanes: *SupportLane, n: usize) -> bool {
+    var i: usize = 0usize;
+    while i < n {
+        lanes[i].g = contactWorkspace(read lanes[i].w[0usize]);
+        if n > 1usize || lanes[i].w -> nb > 1i32 {
+            indexSupports(read lanes[i].w[0usize], mut lanes[i].g.index);
+        }
+        i = i + 1usize;
+    }
+    if n > 1usize || lanes[0usize].w -> nb > 1i32 {
+        if pairSupports(lanes, n) {
+            return true;
+        }
+        alignSupports(lanes, n);
+    }
+    return false;
+}
+fn solveSupports(land: read Atlas, maps: mut GroundMaps, lanes: *SupportLane, n: usize) -> bool {
+    if findSupports(lanes, n) {
+        return true;
+    }
+    var i: usize = 0usize;
+    while i < n {
+        if lanes[i].active && prepareFeet(
+            read land,
+            mut maps,
+            mut lanes[i].w[0usize],
+            mut lanes[i].plan[0usize],
+            mut lanes[i].g
+        ) {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        preparePairs(lanes, &lanes[i]);
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        if lanes[i].active {
+            balanceSupports(lanes, n, i);
+            if collapseOverloaded(
+                mut lanes[i].w[0usize],
+                read lanes[i].plan[0usize],
+                read lanes[i].g.feet
+            ) {
+                return true;
+            }
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        if lanes[i].active {
+            applySupportGroup(lanes, &lanes[i]);
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn finishFleetLoads(land: read Atlas, maps: mut GroundMaps, lanes: *SupportLane, n: usize) -> bool {
+    var i: usize = 0usize;
+    var broken: bool = false;
+    while i < n {
+        var a: *SupportLane = &lanes[i];
+        if finishLoads(
+            read land,
+            mut maps,
+            mut a -> w[0usize],
+            a -> first,
+            mut a -> plan[0usize],
+            a -> precise
+        ) {
+            broken = true;
+        }
+        i = i + 1usize;
+    }
+    return broken;
+}
+fn matchSupports(lanes: *SupportLane, n: usize) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        var id: usize = 0usize;
+        while id < lanes[i].w -> nb as usize {
+            var s: *VesselStep = &lanes[i].plan -> spans.base[id];
+            if s -> shared {
+                var root: *VesselStep = supportRoot(lanes, s);
+                root -> seconds = lesser64(root -> seconds, s -> seconds);
+                root -> motionScale = lesser64(root -> motionScale, s -> motionScale);
+            }
+            id = id + 1usize;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        var id: usize = 0usize;
+        while id < lanes[i].w -> nb as usize {
+            var s: *VesselStep = &lanes[i].plan -> spans.base[id];
+            if s -> shared {
+                var root: *VesselStep = supportRoot(lanes, s);
+                s -> seconds = root -> seconds;
+                s -> prepared = s -> seconds;
+                s -> motionScale = root -> motionScale;
+            }
+            id = id + 1usize;
+        }
+        i = i + 1usize;
+    }
+}
+fn settleLocal(w: mut World, plan: mut TickPlan) -> unit {
+    var a: SupportLane = uninit;
+    a.w = &w;
+    a.plan = &plan;
+    settleGroups(&a, 1usize);
+}
+fn settleGroups(lanes: *SupportLane, n: usize) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        var id: usize = 0usize;
+        while id < lanes[i].w -> nb as usize {
+            var s: *VesselStep = &lanes[i].plan -> spans.base[id];
+            if s -> coupled && s -> seconds > 0f64 {
+                var root: *Body = &lanes[s -> rootLane].w -> bodies.base[s -> group];
+                root -> quiet = lesser64(
+                    root -> quiet,
+                    lanes[i].w -> bodies.base[id].quiet
+                );
+            }
+            id = id + 1usize;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        var id: usize = 0usize;
+        while id < lanes[i].w -> nb as usize {
+            var s: *VesselStep = &lanes[i].plan -> spans.base[id];
+            if s -> coupled && s -> seconds > 0f64 {
+                var quiet: f64 = lanes[s -> rootLane].w -> bodies.base[s -> group].quiet;
+                lanes[i].w -> bodies.base[id].quiet = quiet;
+                if quiet >= sleepDelay {
+                    sleepBody(
+                        mut lanes[i].w[0usize],
+                        id as i32,
+                        s -> restPart,
+                        lanes[i].plan -> start + s -> offset + s -> seconds
+                    );
+                }
+            }
+            id = id + 1usize;
+        }
+        i = i + 1usize;
+    }
+}

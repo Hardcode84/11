@@ -189,3 +189,248 @@ fn checkTrafficMiss(jobs: read Executor) -> unit {
         "Keep both original orbits through the pass"
     );
 }
+fn placeTank(w: mut World, orbit: f64, x: f64, floor: f64) -> f64 {
+    atMut!(Part)(mut w.parts, 1usize).fail = true;
+    atMut!(Part)(mut w.parts, 2usize).fail = true;
+    release(mut w, false);
+    circularStage(atMut!(Body)(mut w.bodies, 0usize), orbit);
+    circularStage(
+        atMut!(Body)(
+            mut w.bodies,
+            atRead!(Part)(read w.parts, 2usize).body as usize
+        ),
+        orbit + 1000f64
+    );
+    var p: read Part = atRead!(Part)(read w.parts, 1usize);
+    expect(p.body == 1i32, "Separate the tank");
+    var b: mut Body = atMut!(Body)(mut w.bodies, 1usize);
+    b.pose = identity();
+    b.vel = zero();
+    b.spin = zero();
+    b.pos = vec(x, worldRadius() + floor + p.half, 0f64);
+    b.track.mode = localMotion;
+    return floor + 2f64 * p.half;
+}
+fn baseTank(lower: mut StoredFlight) -> f64 {
+    return placeTank(mut lower.w, 690000f64, 0f64, 0f64);
+}
+fn checkTankLoads(game: read Game, stacked: bool) -> unit {
+    var a: read Body = atRead!(Body)(
+        read storedFlight(read game.mission.others, 0usize).w.bodies,
+        1usize
+    );
+    var b: read Body = atRead!(Body)(read game.w.bodies, 1usize);
+    var base: f64 = a.mass * mu() / inner(a.pos, a.pos);
+    var load: f64 = b.mass * mu() / inner(b.pos, b.pos);
+    if stacked {
+        expect(
+            near(a.support, base + load, 0.1f64) && near(b.support, load, 0.1f64),
+            "Carry both weights on the pad and the top weight on the lower tank"
+        );
+        expect(
+            mag(a.vel) < 1e-6f64 && mag(b.vel) < 1e-6f64 && a.quiet == b.quiet && a.quiet > 0f64,
+            "Balance both launches in the first tick"
+        );
+    } else {
+        expect(
+            near(a.support, base, 0.1f64) && b.support == 0f64 && b.vel.y < 0f64,
+            "Keep the load of the falling tank off the other launch"
+        );
+    }
+}
+fn strikeTank(jobs: read Executor, game: mut Game) -> unit {
+    var base: Body = tableValue!(Body)(
+        read storedFlight(read game.mission.others, 0usize).w.bodies,
+        1usize
+    );
+    var id: usize = atRead!(Part)(read game.w.parts, 2usize).body as usize;
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, id);
+    b.pose = identity();
+    b.vel = vec(-6f64, 0f64, 0f64);
+    b.pos = add(
+        base.pos,
+        vec(
+            atRead!(Part)(read game.w.parts, 1usize).width + atRead!(Part)(
+                read game.w.parts,
+                2usize
+            ).width + 0.03f64,
+            0f64,
+            0f64
+        )
+    );
+    b.track.mode = localMotion;
+    drop b;
+    var i: usize = 0usize;
+    while i < 10usize && game.w.collision.count == 0u64 {
+        expect(
+            scheduledAdvance(read jobs, mut game, 600i32) == 1i32,
+            "Use physical ticks during the new approach"
+        );
+        i = i + 1usize;
+    }
+    var original: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var lower: read World = read original.w;
+    expect(
+        game.w.collision.count > 0u64 && game.w.collision.first == 2usize && game.w.collision.second == 1usize && lower.collision.impulse == game.w.collision.impulse && lower.collision.impulse > 0f64,
+        "Strike the lower tank with a different part from the upper launch"
+    );
+    expect(
+        !atRead!(Body)(read lower.bodies, 1usize).grounded && !atRead!(Body)(
+            read game.w.bodies,
+            1usize
+        ).grounded,
+        "Wake the full stack on impact"
+    );
+}
+fn checkTankSupport(jobs: read Executor, stacked: bool) -> unit {
+    var game: Game = tankLaunches(read jobs);
+    var top: f64 = baseTank(editFlight(mut game.mission.others, 0usize));
+    var x: f64 = 10f64;
+    if stacked {
+        x = 0f64;
+    }
+    placeTank(mut game.w, 710000f64, x, top);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    checkTankLoads(read game, stacked);
+    requireSuccess(simulate(read jobs, mut game, 119i32));
+    var base: Body = tableValue!(Body)(
+        read storedFlight(read game.mission.others, 0usize).w.bodies,
+        1usize
+    );
+    var upper: Body = tableValue!(Body)(read game.w.bodies, 1usize);
+    expect(
+        base.grounded && upper.grounded && game.w.collision.count == 0u64 && storedFlight(
+            read game.mission.others,
+            0usize
+        ).w.collision.count == 0u64,
+        "Let both tanks sleep without a vehicle impact"
+    );
+    if stacked {
+        expect(
+            near(upper.pos.y - base.pos.y, top, 1e-6f64),
+            "Keep the tank faces in contact"
+        );
+    }
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 600i32,
+        "Resume fast warp after both vehicles settle"
+    );
+    if stacked {
+        var files: SaveFixture = saveFixture("/mission.bin");
+        var path: Bytes = fixturePath(read files);
+        requireSuccess(saveMission(mut game, read path, inFlight, true));
+        requireSuccess(loadMission(read jobs, mut game, read path));
+        sameCoast(
+            read base,
+            atRead!(Body)(
+                read storedFlight(read game.mission.others, 0usize).w.bodies,
+                1usize
+            )
+        );
+        sameCoast(read upper, atRead!(Body)(read game.w.bodies, 1usize));
+        strikeTank(read jobs, mut game);
+    }
+}
+fn tankLaunches(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    launchTraffic(read jobs, mut game, 1f64);
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    launchTraffic(read jobs, mut game, -1f64);
+    return move game;
+}
+fn checkSupportFailure(jobs: read Executor) -> unit {
+    var game: Game = tankLaunches(read jobs);
+    var top: f64 = baseTank(editFlight(mut game.mission.others, 0usize));
+    atMut!(Part)(mut game.w.parts, 1usize).fail = true;
+    release(mut game.w, false);
+    circularStage(atMut!(Body)(mut game.w.bodies, 0usize), 710000f64);
+    var tankPart: read Part = atRead!(Part)(read game.w.parts, 1usize);
+    var base: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    var stage: mut Body = atMut!(Body)(mut game.w.bodies, 1usize);
+    stage.pose = identity();
+    stage.vel = zero();
+    stage.spin = zero();
+    stage.pos = vec(
+        0f64,
+        worldRadius() + base.half + stage.center.y - base.pos.y,
+        0f64
+    );
+    var height: f64 = stage.pos.y - worldRadius() + tankPart.pos.y - stage.center.y + tankPart.half;
+    drop stage;
+    atMut!(Part)(mut game.w.parts, 2usize).strength.axial = 60000f64;
+    dispatch(read jobs, mut game, press(actNextFlight));
+    var other: mut Body = atMut!(Body)(mut game.w.bodies, 1usize);
+    other.pos.y = worldRadius() + height + top * 0.5f64;
+    drop other;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var flight: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var mount: read Part = atRead!(Part)(read flight.w.parts, 2usize);
+    expect(
+        flight.w.nb == 3i32 && mount.parent < 0i32 && !mount.failure.impact && mount.failure.load > 60000f64 && flight.w.collision.count == 0u64,
+        "Break the engine mount under the combined static load"
+    );
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    expect(
+        canJump(read game.w) && canJump(
+            read storedFlight(read game.mission.others, 0usize).w
+        ),
+        "Settle a stack that contains a broken mount and a second launch"
+    );
+}
+
+fn checkStackDrop(jobs: read Executor) -> unit {
+    var game: Game = tankLaunches(read jobs);
+    var top: f64 = baseTank(editFlight(mut game.mission.others, 0usize));
+    placeTank(mut game.w, 710000f64, 0f64, top + 2f64);
+    requireSuccess(simulate(read jobs, mut game, 32i32));
+    expect(
+        atRead!(Body)(
+            read storedFlight(read game.mission.others, 0usize).w.bodies,
+            1usize
+        ).grounded && game.w.collision.count == 0u64,
+        "Let the lower tank sleep before the impact"
+    );
+    requireSuccess(simulate(read jobs, mut game, 208i32));
+    var base: Body = tableValue!(Body)(
+        read storedFlight(read game.mission.others, 0usize).w.bodies,
+        1usize
+    );
+    var upper: Body = tableValue!(Body)(read game.w.bodies, 1usize);
+    expect(
+        game.w.collision.count > 0u64 && game.w.collision.count == storedFlight(
+            read game.mission.others,
+            0usize
+        ).w.collision.count && base.grounded && upper.grounded && near(
+            upper.pos.y - base.pos.y,
+            top,
+            supportSkin
+        ),
+        "Settle after a drop onto another launch"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 600i32,
+        "Resume coast after the last bounce"
+    );
+}
+fn checkStackImpulse(jobs: read Executor) -> unit {
+    var game: Game = tankLaunches(read jobs);
+    var top: f64 = baseTank(editFlight(mut game.mission.others, 0usize));
+    var height: f64 = placeTank(mut game.w, 710000f64, 0f64, top);
+    var motorPart: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, motorPart.body as usize);
+    b.pose = identity();
+    b.vel = vec(0f64, -6f64, 0f64);
+    b.pos = vec(0f64, worldRadius() + height + motorPart.half, 0f64);
+    drop b;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var lower: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var base: read Body = atRead!(Body)(read lower.w.bodies, 1usize);
+    var upper: read Body = atRead!(Body)(read game.w.bodies, 1usize);
+    expect(
+        game.w.collision.count == 2u64 && lower.w.collision.count == 1u64 && lower.w.collision.time == 0f64 && upper.pos.y - base.pos.y >= top - supportSkin,
+        "Transfer a strike at the start of the tick through the upper tank to the other launch"
+    );
+}
