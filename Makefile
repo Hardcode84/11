@@ -152,7 +152,7 @@ test-tasks: $(LLVM_INPUTS)
 	crust/build/crust crust/examples/tasks/main.crs --backend ../tools/llvm/package.crs tasks_llvm_build -o build/task-tests crust/tests/tasks/suite.crs
 	./build/task-tests
 
-test: all check-ownership check-layers test-tasks test-forecast
+test: all check-ownership check-layers test-tasks test-forecast test-bundle
 	./build/apsides --test
 	./build/apsides --single-worker --test
 
@@ -198,22 +198,47 @@ clean:
 	if test -L build/designs; then unlink build/designs; fi
 	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
 
-.PHONY: bundle
+BUNDLE := apsides-linux-x86_64
+.PHONY: bundle test-bundle
 bundle: all
-	mkdir -p build/apsides-linux-x86_64/shaders build/apsides-linux-x86_64/sdl build/apsides-linux-x86_64/docs
-	mkdir -p build/apsides-linux-x86_64/controllers build/apsides-linux-x86_64/tests/controllers
-	cp $(FIXTURES) build/apsides-linux-x86_64/tests/controllers/
-	rm -rf build/apsides-linux-x86_64/parts build/apsides-linux-x86_64/designs
-	cp -R parts designs build/apsides-linux-x86_64/
-	rm -rf build/apsides-linux-x86_64/tests/parts
-	cp -RL build/tests/parts tests/rejected-parts build/apsides-linux-x86_64/tests/
-	cp -R controllers/. build/apsides-linux-x86_64/controllers/
-	cp build/apsides README.md build/apsides-linux-x86_64/
-	cp crust/LICENSE build/apsides-linux-x86_64/CRUST-LICENSE
-	cp docs/*.md build/apsides-linux-x86_64/docs/
-	cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt build/apsides-linux-x86_64/sdl/
-	cp $(addprefix shaders/,$(SPV)) build/apsides-linux-x86_64/shaders/
-	tar -czf build/apsides-linux-x86_64.tar.gz -C build apsides-linux-x86_64
+	@set -eu; tmp=$$(mktemp -d build/bundle.XXXXXX); trap 'rm -r -- "$$tmp"' EXIT; \
+		dir="$$tmp/$(BUNDLE)"; \
+		mkdir -p "$$dir/shaders" "$$dir/sdl" "$$dir/docs" "$$dir/tests/controllers" "$$dir/tests/parts/custom"; \
+		cp $(FIXTURES) "$$dir/tests/controllers/"; \
+		cp -R parts designs controllers "$$dir/"; \
+		cp -RL tests/rejected-parts "$$dir/tests/"; \
+		cp -RL parts/stock "$$dir/tests/parts/"; \
+		cp tests/parts/*.crs "$$dir/tests/parts/custom/"; \
+		cp build/apsides README.md "$$dir/"; \
+		cp crust/LICENSE "$$dir/CRUST-LICENSE"; \
+		cp docs/*.md "$$dir/docs/"; \
+		cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt "$$dir/sdl/"; \
+		cp $(addprefix shaders/,$(SPV)) "$$dir/shaders/"; \
+		tar -czf "$$dir.tar.gz" -C "$$tmp" $(BUNDLE); \
+		if test -e build/$(BUNDLE) || test -L build/$(BUNDLE); then mv -T build/$(BUNDLE) "$$tmp/old"; fi; \
+		mv -T "$$dir" build/$(BUNDLE); \
+		mv -T "$$dir.tar.gz" build/$(BUNDLE).tar.gz
+
+test-bundle: all
+	@set -eu; tmp=$$(mktemp -d build/bundle-test.XXXXXX); trap 'rm -r -- "$$tmp"' EXIT; \
+		mkdir -p "$$tmp/build/sdl" "$$tmp/SDL" "$$tmp/crust" "$$tmp/tests"; \
+		cp -RL controllers designs docs parts shaders README.md "$$tmp/"; \
+		cp -RL tests/controllers tests/parts tests/rejected-parts "$$tmp/tests/"; \
+		cp build/apsides "$$tmp/build/"; cp build/sdl/libSDL3.so.0 "$$tmp/build/sdl/"; \
+		cp SDL/LICENSE.txt "$$tmp/SDL/"; cp crust/LICENSE "$$tmp/crust/"; \
+		run_bundle() { \
+			$(MAKE) -C "$$tmp" -f "$(CURDIR)/Makefile" -o all build/tests/parts bundle; \
+			tar -tzf "$$tmp/build/$(BUNDLE).tar.gz" > "$$tmp/list"; \
+			LC_ALL=C sort -o "$$tmp/list" "$$tmp/list"; \
+		}; \
+		files="docs/removed.md controllers/custom/removed.crs tests/controllers/removed.crs tests/parts/removed.crs tests/rejected-parts/removed.crs"; \
+		for file in $$files; do touch "$$tmp/$$file"; done; \
+		run_bundle; \
+		test "$$(grep -c '/removed\.' "$$tmp/list")" = 5; \
+		grep -v '/removed\.' "$$tmp/list" > "$$tmp/expected"; \
+		for file in $$files; do unlink "$$tmp/$$file"; done; \
+		run_bundle; \
+		diff -u "$$tmp/expected" "$$tmp/list"
 
 FORECAST := crust/lib/result.crs $(ORBIT_CORE) $(SOLAR_DATA) $(wildcard src/math/*.crs src/forecast/*.crs)
 FORECAST_DRIVER := compile.crs src/solar/catalogue.crs tools/forecast.crs tools/driver.crs tools/package.crs src/native/jobs.crs $(wildcard crust/lib/tasks/*.crs)
