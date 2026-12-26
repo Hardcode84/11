@@ -24,6 +24,8 @@ At 2.8 billion m, the spacing is 256 m. At this distance an angular error of 10^
 
 At 82 million m from the centre of a planetary system, the spacing of `f32` is 8 m. The [stellar point tests](../tests/forecast/stellar_pair.crs) must distinguish a 1 m displacement from a centred start. At a separation of 6.4 billion m, one step of an `f32` root near 0.013 moves the target by approximately 6 m. Keep the roots and relative states in `f64`. Use `f32` for the distance that controls the visibility of the chart diamonds.
 
+Keep the [burn meter](../src/sim/burn_meter.crs) velocity sums and target vector in `f64`. At 32,768 m/s the next `f32` value is 0.00390625 m/s higher. A correction of 0.001 m/s on each of ten ticks can give zero change in the sum. The lost 0.010 m/s exceeds the burn controller tolerance of 0.005 m/s.
+
 Keep the path fraction for a maneuver in `f64` until you have the node time. For a uniform 30-day coast, two adjacent `f32` fractions near 0.75 give times 0.154 s apart. This interval contains more than nine ticks. The [encounter search](../src/sim/encounters.crs) compares chord distances to a tolerance of 1 µm. At a range of 100 m the spacing is 7.63 µm.
 
 Keep the [node adjustments](../src/game/node_adjust.crs) and their readings in `f64` until you round the displayed digits. At 2,097,152 s the spacing of `f32` is 0.25 s. A time step of 0.1 s can disappear. At 16,384 m/s the spacing is approximately 0.00195 m/s. Two successive velocity steps of 0.001 m/s can give the same reading.

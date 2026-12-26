@@ -49,6 +49,7 @@ fn burnFlight(jobs: read Executor) -> Game {
     return move game;
 }
 fn checkBurn(jobs: read Executor) -> unit {
+    checkManualMeter(read jobs);
     var game: Game = burnFlight(read jobs);
     var leg: PlanLeg = firstPlanLeg(read game);
     var next: PlanLeg = nextPlanLeg(read game, read leg);
@@ -60,10 +61,16 @@ fn checkBurn(jobs: read Executor) -> unit {
         game.w.throttle == 1f32 && game.auto.steering && game.auto.slots[0usize].status == scriptOff,
         "Align and ignite before the planned impulse"
     );
+    var before: BurnMeter = meterAt(read game.w.nodes, 0usize);
+    expect(
+        game.w.nodes.tracking == 1usize && before.spent > 0f64,
+        "Track an active burn before saving"
+    );
     var files: SaveFixture = saveFixture("/mission.bin");
     var path: Bytes = fixturePath(read files);
     requireSuccess(saveMission(mut game, read path, inFlight, false));
     eraseNode(mut game.w.nodes, 0usize);
+    expect(game.w.nodes.tracking == 0usize, "Clear progress on deletion");
     requireSuccess(simulate(read jobs, mut game, 1i32));
     expect(
         !game.auto.steering && game.w.throttle == 0f32 && game.w.pilot,
@@ -71,7 +78,16 @@ fn checkBurn(jobs: read Executor) -> unit {
     );
     requireSuccess(loadMission(read jobs, mut game, read path));
     dispatch(read jobs, mut game, press(actPause));
+    var restored: BurnMeter = meterAt(read game.w.nodes, 0usize);
+    expect(
+        game.w.nodes.tracking == 1usize && restored.spent == before.spent && mag(
+            sub(restored.delivered, before.delivered)
+        ) == 0f64 && mag(sub(restored.goal, before.goal)) == 0f64,
+        "Restore the frozen target and the accumulated thrust"
+    );
     requireSuccess(simulate(read jobs, mut game, 620i32));
+    var finish: BurnMeter = meterAt(read game.w.nodes, 0usize);
+    expect(mag(burnResidual(read finish)) < 0.005f64, "Complete the same burn after load");
     var expected: State = universalSample(
         read next.path.arc,
         (flightSeconds(read game.w) - next.start) * next.path.arc.speed / next.path.arc.radius
@@ -209,7 +225,15 @@ fn checkLongBurn(jobs: read Executor) -> unit {
     );
     requireSuccess(simulate(read jobs, mut game, 1i32));
     expect(game.w.throttle == 1f32, "Start on the predicted tick");
-    requireSuccess(simulate(read jobs, mut game, ticks - 1i32));
+    var middle: i32 = 9000i32 - start;
+    requireSuccess(simulate(read jobs, mut game, middle - 1i32));
+    checkBurnDisplay(read jobs, mut game);
+    requireSuccess(simulate(read jobs, mut game, ticks - middle));
+    var finish: BurnMeter = meterAt(read game.w.nodes, 0usize);
+    expect(
+        near(finish.spent, 478.04288f64, 0.001f64) && mag(burnResidual(read finish)) < 0.005f64,
+        "Count the partial throttle at cutoff"
+    );
     var spent: f64 = initial - atRead!(Body)(read game.w.bodies, 0usize).mass;
     expect(
         near(spent, plan.fuel, 0.01f64) && game.w.throttle > 0f32,

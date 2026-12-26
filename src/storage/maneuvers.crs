@@ -20,7 +20,7 @@ fn saveNodes(io: mut Archive, nodes: mut NodePlan) -> unit {
             rejectSave(mut io, e);
             return;
         }
-        let value(space) = growTable!(ImpulseNode)(mut nodes.items, nodes.count) else error(e) {
+        let value(space) = growTable!(PlanEntry)(mut nodes.items, nodes.count) else error(e) {
             rejectSave(mut io, e);
             return;
         }
@@ -42,7 +42,8 @@ fn saveNodeEntries(io: mut Archive, nodes: mut NodePlan) -> unit {
     i = 0usize;
     var last: f64 = 0f64;
     while i < nodes.count && !io.failed {
-        var item: mut ImpulseNode = atMut!(ImpulseNode)(mut nodes.items, i);
+        var entry: mut PlanEntry = atMut!(PlanEntry)(mut nodes.items, i);
+        var item: mut ImpulseNode = mut entry.spec;
         saveIdentity(mut io, mut item, nodes.serial);
         nodes.dirty = nodes.dirty || item.notified != item.revision;
         saveF64(mut io, mut item.epoch);
@@ -61,5 +62,57 @@ fn saveIdentity(io: mut Archive, item: mut ImpulseNode, serial: u64) -> unit {
     saveU64(mut io, mut item.notified);
     if item.id == 0u64 || item.id > serial || item.revision == 0u64 || item.revision == ~0u64 || item.notified > item.revision {
         rejectSave(mut io, caption("INVALID NODE IDENTITY"));
+    }
+}
+fn hasMeters(nodes: read NodePlan) -> bool {
+    var i: usize = 0usize;
+    while i < nodes.count {
+        if meterAt(read nodes, i).status != burnPending {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn saveBurnMeter(io: mut Archive, m: mut BurnMeter, planned: f64) -> unit {
+    saveSize(mut io, mut m.reference, stockBodyCount - 1usize);
+    saveVector(mut io, mut m.position);
+    saveVector(mut io, mut m.goal);
+    saveVector(mut io, mut m.delivered);
+    saveF64(mut io, mut m.spent);
+    saveF64(mut io, mut m.ignition);
+    saveF64(mut io, mut m.cutoff);
+    if planned <= 0f64 || absolute(mag(m.goal) - planned) > 1e-8f64 * planned || m.spent < 0f64 || m.spent > 1e15f64 || mag(
+        m.delivered
+    ) > m.spent * (1f64 + 1e-8f64) || m.cutoff < m.ignition || m.cutoff > forever as f64 || mag(
+        m.position
+    ) > 1e30f64 {
+        rejectSave(mut io, caption("INVALID MANEUVER PROGRESS"));
+    }
+}
+fn saveMeters(io: mut Archive, nodes: mut NodePlan) -> unit {
+    saveSize(mut io, mut nodes.tracking, nodes.count);
+    var i: usize = 0usize;
+    while i < nodes.count && !io.failed {
+        var entry: mut PlanEntry = atMut!(PlanEntry)(mut nodes.items, i);
+        saveU32(mut io, mut entry.meter.status);
+        if entry.meter.status == burnTracked {
+            saveBurnMeter(mut io, mut entry.meter, mag(entry.spec.delta));
+        } else if entry.meter.status > burnDismissed || nodes.tracking == i + 1usize {
+            rejectSave(mut io, caption("INVALID MANEUVER TRACKING"));
+        }
+        i = i + 1usize;
+    }
+}
+fn savePlanState(io: mut Archive, nodes: mut NodePlan, flags: i32) -> unit {
+    if (flags & savedNodes) != 0i32 {
+        saveNodes(mut io, mut nodes);
+    }
+    if (flags & savedMeters) != 0i32 && !io.failed {
+        if nodes.count == 0usize {
+            rejectSave(mut io, caption("MISSING MANEUVER PLAN"));
+            return;
+        }
+        saveMeters(mut io, mut nodes);
     }
 }

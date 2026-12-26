@@ -100,6 +100,8 @@ omits the log. A script message also contains a terminated ASCII string.
 
 Bit 9 indicates a [maneuver plan](../src/storage/maneuvers.crs). The plan follows the optional flight log and precedes the pilot controls. The plan stores the last assigned ID, the live node count and pending deletions. Each node stores its ID, revision, last reported revision, flight time and three velocity components. The times must increase. Keep the last ID even after deletion of the last node.
 
+Bit 17 indicates [burn measurements](../src/sim/burn_meter.crs). This section follows the plan. The first value is the number of the active node. Zero indicates no active node. Each node has a status of pending, tracked or dismissed. For each tracked node, save the reference body, position relative to that body, planned and delivered velocity vectors, total velocity change, ignition time and cutoff time.
+
 Bit 10 indicates that the pilot armed RCS. Bit 11 indicates a [flight target](../src/game/targeting.crs). The target launch ID and the relative speed display flag follow the phase field. The loader rejects a missing target and a reference to the same launch. Rebuild the relative state from both vehicles after a change of focus or a load. Update the relative state after all vehicles finish the same batch. This gives each controller the same sample time for both vehicles.
 
 Bit 13 indicates fine control. Keep the stick input at full scale for the wheels. Apply the 0.1 factor to manual attitude commands and to manual RCS translation after the limit on vector magnitude.
@@ -113,6 +115,8 @@ The [burn prediction](../src/game/burn_prediction.crs) uses a point mass. It ass
 Calculate the duration first. Center it on the node and round ignition up to a flight tick. Start the powered path at that point on the incoming coast. Update velocity before position. Use the same gravity and 60 Hz clock as flight. Use a partial throttle for the last tick. Start the next conic with the position and velocity at cutoff. Stop the plan if a burn enters air or overlaps an earlier burn.
 
 For a long burn, the predictor can group ticks while more than 8,192 ticks of thrust remain at the current mass and flow. A group lasts at most one second. Use the mean mass at the tick starts. Apply gravity at both ends of a group. Limit each pass to 32,768 steps. Report the step limit to the map and script if the burn needs more work. This limit applies only to prediction.
+
+At the start of [burn measurement](../src/game/burn_tracking.crs), sample the coast at the node time. Keep the planned velocity vector fixed in inertial axes. For each physical interval, sum the thrust vectors of the engines and RCS blocks on the vehicle. Rotate the sum to inertial axes. Multiply by the interval and divide by the vehicle mass at the start of the interval. Add the result to the delivered vector. Add its magnitude to the total spent. The correction is the planned vector minus the delivered vector. Gravity, aerodynamic forces and contact impulses are outside this sum.
 
 The [flight test](../tests/game/burn.crs) launches with both scripts. After ascent, request 475 m/s prograde, 50 m/s normal and 20 m/s radial out. Check both engine times and fuel at cutoff. Compare the position and velocity 45 s after the node. The errors must be less than 2 m and 0.05 m/s. Check the first and last points of the yellow arc in the map output.
 

@@ -1,0 +1,133 @@
+const burnCueLead: f64 = 60f64;
+
+fn captureBurn(cache: read LiveCache, w: mut World, index: usize, plan: read BurnPlan) -> Result!(
+    bool,
+    Label
+) {
+    var item: ImpulseNode = nodeAt(read w.nodes, index);
+    var at: Epoch = burnEpoch(read w, item.epoch);
+    if at.ticks == forever - 1u64 {
+        return ok!(bool, Label)(false);
+    }
+    var cursor: RouteCursor = idleRoute();
+    let value(start) = openRoute(read cache, mut cursor, routeSeed(read w)) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(fix) = sampleRoute(read cache, read cursor, at) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if fix.live.contact != 0usize {
+        return ok!(bool, Label)(false);
+    }
+    let value(goal) = burnVector(fix.live.relative, item.delta) else error(e) {
+        return ok!(bool, Label)(false);
+    }
+    var meter: BurnMeter = blankMeter();
+    meter.status = burnTracked;
+    meter.reference = fix.live.reference;
+    meter.position = plotOffset(read cache, read fix.live, meter.reference).pos;
+    meter.goal = goal;
+    meter.ignition = plan.ignition;
+    meter.cutoff = plan.cutoff;
+    atMut!(PlanEntry)(mut w.nodes.items, index).meter = meter;
+    w.nodes.tracking = index + 1usize;
+    return ok!(bool, Label)(true);
+}
+fn cueTime(nodes: read NodePlan, plan: read BurnPlan) -> f64 {
+    var whenReady: f64 = greater64(0f64, plan.ignition - burnCueLead);
+    if nodes.tracking != 0usize {
+        var current: BurnMeter = meterAt(read nodes, nodes.tracking - 1usize);
+        whenReady = greater64(whenReady, current.cutoff);
+    }
+    return whenReady;
+}
+fn meterDue(w: read World, through: u64) -> bool {
+    return w.nodes.count > 0usize && through > w.nodes.wake && w.phase == flying && !w.crashed && !joined(
+        read w
+    );
+}
+fn prepareMeter(cache: read LiveCache, w: mut World, span: i32) -> Result!(bool, Label) {
+    var through: u64 = w.ticks + span as u64;
+    if !meterDue(read w, through) {
+        return ok!(bool, Label)(false);
+    }
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    if b.localFrame != 0usize || mag(b.pos) <= atmosphereRadius() {
+        return ok!(bool, Label)(false);
+    }
+    var budget: BurnBudget = make BurnBudget {
+        mass: b.mass,
+        used: 0f64
+    };
+    var now: f64 = flightSeconds(read w);
+    var i: usize = w.nodes.tracking;
+    w.nodes.wake = forever;
+    while i < w.nodes.count {
+        var item: ImpulseNode = nodeAt(read w.nodes, i);
+        if item.epoch >= forever as f64 / ticksPerSecond as f64 {
+            break;
+        }
+        if item.epoch >= now && mag(item.delta) > 0f64 && meterAt(read w.nodes, i).status == burnPending {
+            var plan: BurnPlan = timeBurn(read w, item, now, budget);
+            var wake: u64 = ceiling(cueTime(read w.nodes, read plan) * tickRate as f64) as u64;
+            if wake >= through {
+                w.nodes.wake = wake;
+                break;
+            }
+            let value(captured) = captureBurn(read cache, mut w, i, read plan) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+            if !captured {
+                w.nodes.wake = (item.epoch * tickRate as f64) as u64 + 1u64;
+                break;
+            }
+        }
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
+fn prepareStoredMeter(cache: read LiveCache, craft: mut StoredFlight, span: i32) -> Result!(
+    bool,
+    Label
+) {
+    return prepareMeter(read cache, mut craft.w, span);
+}
+fn prepareMeters(game: mut Game, span: i32) -> Result!(bool, Label) {
+    let value(primaryTracked) = prepareMeter(read game.planet.ephemeris, mut game.w, span) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    var i: usize = 0usize;
+    while i < flightCount(read game.mission.others) {
+        let value(other) = prepareStoredMeter(
+            read game.planet.ephemeris,
+            editFlight(mut game.mission.others, i),
+            span
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
+fn dismissBurn(nodes: mut NodePlan) -> unit {
+    var entry: mut PlanEntry = atMut!(PlanEntry)(mut nodes.items, nodes.tracking - 1usize);
+    entry.meter = blankMeter();
+    entry.meter.status = burnDismissed;
+    nodes.tracking = 0usize;
+    nodes.wake = 0u64;
+}
+fn rescheduleBurn(nodes: mut NodePlan, index: usize) -> unit {
+    nodes.wake = 0u64;
+    if index < nodes.tracking {
+        var current: mut PlanEntry = atMut!(PlanEntry)(
+            mut nodes.items,
+            nodes.tracking - 1usize
+        );
+        if current.meter.spent == 0f64 {
+            current.meter = blankMeter();
+            nodes.tracking = 0usize;
+        }
+    }
+}
