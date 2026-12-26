@@ -20,47 +20,39 @@ fn blankForecast() -> OrbitForecast {
     };
 }
 const forecastLimit: f64 = 31536000f64;
-fn forecastCoast(s: mut State, dt: f64, start: Epoch) -> bool {
-    var distance: f64 = mag(s.pos);
-    if dt < 0f64 || dt > forecastLimit || distance <= atmosphereRadius() {
+fn forecastCoast(cache: read LiveCache, s: mut State, dt: f64, start: Epoch) -> bool {
+    if!(dt >= 0f64 && dt <= forecastLimit) {
         return false;
     }
-    var a: Conic = conic(mu(), instant(0u64), s);
-    if solarCoast(read a) {
-        var cache: LiveCache = emptyLiveCache();
-        var delta: u64 = (dt * ticksPerSecond as f64 + 0.5f64) as u64;
-        if delta >= forever - start.ticks {
-            return false;
-        }
-        var q: LiveQuery = make LiveQuery {
-            start: start,
-            now: start,
-            until: instant(start.ticks + delta),
-            interval: 0u64,
-            initial: s,
-            localFrame: 0usize
-        };
-        let value(fix) = liveQuery(mut cache, 0usize, q) else error(e) {
-            return false;
-        }
-        if fix.contact != 0usize {
-            return false;
-        }
-        s = fix.motion;
+    var delta: u64 = (dt * ticksPerSecond as f64 + 0.5f64) as u64;
+    if delta >= forever - start.ticks {
+        return false;
+    }
+    var c: RouteCursor = idleRoute();
+    var seed: RouteStart = make RouteStart {
+        time: start,
+        initial: s,
+        mass: 1f64,
+        focus: homeBody
+    };
+    let value(initial) = openRoute(read cache, mut c, seed) else error(e) {
+        logController(read e);
+        return false;
+    }
+    if initial.live.contact != 0usize {
+        return false;
+    }
+    if delta == 0u64 {
         return true;
     }
-    let value(path) = vacuumPath(read a, 0f64, distance, a.radial > 0f64) else error(e) {
+    let value(fix) = sampleRoute(read cache, read c, instant(start.ticks + delta)) else error(e) {
+        logController(read e);
         return false;
     }
-    if !path.visible {
+    if fix.live.contact != 0usize {
         return false;
     }
-    var span: f64 = pathSeconds(read path.data.path, 1f64);
-    var f: f64 = pathFraction(read path.data.path, dt, span);
-    if f < 0f64 {
-        return false;
-    }
-    s = pathStateAt(read path.data.path, f);
+    s = fix.live.motion;
     return true;
 }
 fn predictSkyTarget(
@@ -98,7 +90,7 @@ fn predictOrbit(cache: read LiveCache, sample: read Flight, query: OrbitQuery) -
             add(state.pos, sample.relativePosition),
             add(state.vel, sample.relativeVelocity)
         );
-        result.targetValid = forecastCoast(mut peer, dt, start);
+        result.targetValid = forecastCoast(read cache, mut peer, dt, start);
         result.targetPosition = peer.pos;
         result.targetVelocity = peer.vel;
     }
@@ -106,13 +98,14 @@ fn predictOrbit(cache: read LiveCache, sample: read Flight, query: OrbitQuery) -
     if query.burn != 0f64 {
         coastTime = query.burn - sample.time;
     }
-    if dt > forecastLimit || !forecastCoast(mut state, coastTime, start) {
+    if dt > forecastLimit || !forecastCoast(read cache, mut state, coastTime, start) {
         return result;
     }
     result.departurePosition = state.pos;
     result.departureVelocity = state.vel;
     state.vel = add(state.vel, query.delta);
     result.valid = forecastCoast(
+        read cache,
         mut state,
         dt - coastTime,
         instant(start.ticks + (coastTime * ticksPerSecond as f64 + 0.5f64) as u64)
@@ -122,6 +115,9 @@ fn predictOrbit(cache: read LiveCache, sample: read Flight, query: OrbitQuery) -
     return result;
 }
 fn applyEdit(plan: mut NodePlan, now: f64, edit: NodeEdit) -> Result!(bool, Label) {
+    if edit.epoch >= forever as f64 / ticksPerSecond as f64 {
+        return err!(bool, Label)(caption("NODE BEYOND FORECAST CLOCK"));
+    }
     var index: usize = 0usize;
     if edit.id == 0u64 {
         while index < plan.count && nodeAt(read plan, index).epoch < edit.epoch {

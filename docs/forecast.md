@@ -2,7 +2,7 @@
 
 Use a source checkout. Run the commands from the repository root. See the [interplanetary flight audit](interplanetary-audit.md) for additional tests and results.
 
-Run `make forecast` to build the Crust command line client and run the [two-vessel mission](flight-design.md#reference-mission). The client and the local map share the two-body forecast code. The client and the solar chart share the system forecast. The client requires the Crust toolchain. It runs without a display, SDL or Vulkan. Run `make test-forecast` to check the simulation with one and two workers.
+Run `make forecast` to build the Crust command line client and run the [two-vessel mission](flight-design.md#reference-mission). The client, live flight, the maneuver map and the solar chart share the system forecast. The local map uses the same two-body solution for an orbit inside one gravity region. The client requires the Crust toolchain. It runs without a display, SDL or Vulkan. Run `make test-forecast` to check the simulation with one and two workers.
 
 ```sh
 ./build/forecast 1570 1571 2000

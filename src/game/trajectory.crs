@@ -2,10 +2,11 @@ const airEntry: u32 = 1u32;
 const mapExtent: u32 = 2u32;
 const timeExtent: u32 = 3u32;
 
-// Use nonrotating axes at the center of Lyra. Use metres and seconds.
+// Use nonrotating axes at the center of the reference body. Use metres and seconds.
 // The arc starts at cutoff. The visible interval starts at origin.
 // The end time is relative to the flight snapshot.
-record LyraPath {
+record ConicPath {
+    domain: ConicDomain;
     arc: Conic;
     origin: f64;
     outward: bool;
@@ -18,17 +19,17 @@ union PreviewData!(A, B) {
 }
 record MapPreview {
     visible: bool;
-    data: PreviewData!(LyraPath when visible, Label when !visible);
+    data: PreviewData!(ConicPath when visible, Label when !visible);
 }
 fn hiddenPath(status: Label) -> MapPreview {
     return make MapPreview {
         visible: false,
-        data: make PreviewData!(LyraPath, Label) {
+        data: make PreviewData!(ConicPath, Label) {
             status: status
         }
     };
 }
-fn mapPreview(w: read World, id: usize) -> Result!(MapPreview, Problem) {
+fn conicPreview(domain: ConicDomain, w: read World, id: usize) -> Result!(MapPreview, Problem) {
     var b: read Body = atRead!(Body)(read w.bodies, id);
     if w.phase != flying {
         return ok!(MapPreview, Problem)(hiddenPath(caption("ON PAD")));
@@ -36,42 +37,46 @@ fn mapPreview(w: read World, id: usize) -> Result!(MapPreview, Problem) {
     if b.localFrame != 0usize {
         return ok!(MapPreview, Problem)(hiddenPath(caption("LOCAL FLIGHT")));
     }
-    var air: f64 = atmosphereRadius();
+    var air: f64 = domain.limit;
     var state: State = orbitalMotion(read w, id);
     if mag(state.pos) <= air {
         return ok!(MapPreview, Problem)(hiddenPath(caption("ATMOSPHERE")));
     }
     var a: Conic = uninit;
     var origin: f64 = 0f64;
-    if mag(state.pos) >= lyra().inner {
-        return ok!(MapPreview, Problem)(hiddenPath(caption("F8  SOLAR PATH")));
+    if mag(state.pos) >= domain.body.inner {
+        return ok!(MapPreview, Problem)(hiddenPath(caption("SYSTEM PATH")));
     }
     if b.track.mode != localMotion && !b.track.solar {
         a = b.track.arc;
         a.start = instant(0u64);
         origin = coastRoot(read a, w.ticks - b.track.epoch, 0f64).anomaly;
     } else {
-        a = conic(mu(), instant(0u64), state);
+        a = conic(domain.body.mu, instant(0u64), state);
     }
     return vacuumPath(
+        domain,
         read a,
         origin,
         mag(state.pos),
         inner(state.pos, state.vel) > 0f64
     );
 }
-fn vacuumPath(a: read Conic, origin: f64, distance: f64, outward: bool) -> Result!(
-    MapPreview,
-    Problem
-) {
-    if distance >= lyra().inner {
-        return ok!(MapPreview, Problem)(hiddenPath(caption("F8  SOLAR PATH")));
+fn vacuumPath(
+    domain: ConicDomain,
+    a: read Conic,
+    origin: f64,
+    distance: f64,
+    outward: bool
+) -> Result!(MapPreview, Problem) {
+    if distance >= domain.body.inner {
+        return ok!(MapPreview, Problem)(hiddenPath(caption("SYSTEM PATH")));
     }
-    var air: f64 = atmosphereRadius();
+    var air: f64 = domain.limit;
     let value(pass) = passageFrom(
         read a,
         air,
-        lyra().inner,
+        domain.body.inner,
         airEntry,
         mapExtent,
         1f64,
@@ -94,8 +99,9 @@ fn vacuumPath(a: read Conic, origin: f64, distance: f64, outward: bool) -> Resul
     return ok!(MapPreview, Problem)(
         make MapPreview {
             visible: true,
-            data: make PreviewData!(LyraPath, Label) {
-                path: make LyraPath {
+            data: make PreviewData!(ConicPath, Label) {
+                path: make ConicPath {
+                    domain: domain,
                     arc: a,
                     origin: origin,
                     outward: outward,
@@ -107,7 +113,7 @@ fn vacuumPath(a: read Conic, origin: f64, distance: f64, outward: bool) -> Resul
     );
 }
 // Supply a fraction from zero through one. One gives the exact end of the arc.
-fn pathPoint(path: read LyraPath, fraction: f64) -> Vec {
+fn pathPoint(path: read ConicPath, fraction: f64) -> Vec {
     return conicPosition(
         read path.arc,
         conicTerms(path.arc.alpha, path.origin + path.sweep * fraction)

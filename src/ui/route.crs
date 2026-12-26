@@ -1,0 +1,353 @@
+fn systemTrajectory(game: read Game) -> bool {
+    var w: read World = read game.w;
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var domain: ConicDomain = game.planet.origin;
+    if mag(b.pos) >= domain.body.inner {
+        return true;
+    }
+    let value(prediction) = conicPreview(domain, read w, 0usize) else error(e) {
+        var issue: Label = encounterError(read e);
+        logController(read issue);
+        return true;
+    }
+    if !prediction.visible {
+        return false;
+    }
+    var path: ConicPath = prediction.data.path;
+    if path.end.kind == mapExtent {
+        return true;
+    }
+    if w.nodes.count == 0usize {
+        return false;
+    }
+    var trace: BurnTrace = blankTrace();
+    var leg: PlanLeg = planLeg(read game.planet.ephemeris, read w, read path, mut trace);
+    while leg.next && leg.burn.status == BURN_READY {
+        if mag(leg.burn.finish.pos) >= domain.body.inner {
+            return true;
+        }
+        let value(next) = afterNode(
+            read game.planet.ephemeris,
+            read w,
+            read leg,
+            mut trace
+        ) else error(e) {
+            logController(read e);
+            return true;
+        }
+        leg = next;
+        if leg.path.end.kind == mapExtent {
+            return true;
+        }
+    }
+    return false;
+}
+fn routeFrame(game: read Game, view: read ViewState) -> usize {
+    if view.follow.body != noBody {
+        return view.follow.body;
+    }
+    var ref: usize = referenceId(atRead!(Body)(read game.w.bodies, 0usize));
+    var m: Camera = editCamera(read game, read view);
+    var plot: SolarPlot = movingMarkers(read game);
+    var marker: SolarMarker = markerAt(read plot, ref);
+    if mag(marker.group) * m.scale as f64 < 900f64 {
+        return 0usize;
+    }
+    return ref;
+}
+fn routeOrigin(game: read Game, frame: usize) -> Vec {
+    return skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(frame, 0u32),
+        liveEpoch(read game.w).ticks
+    ).pos;
+}
+fn individualPower(w: read World) -> bool {
+    if w.nodes.count == 0usize {
+        return false;
+    }
+    var i: i32 = 0i32;
+    while i < w.n {
+        var part: read Part = atRead!(Part)(read w.parts, i as usize);
+        if part.body == 0i32 && part.lit && liquid(part.features) && part.servo.individual != 0u32 {
+            return true;
+        }
+        i = i + 1i32;
+    }
+    return false;
+}
+fn sameNodes(route: read FlightRoute, w: read World) -> bool {
+    var p: read RouteProgress = read route.progress;
+    if w.nodes.count != p.count || p.stage != w.completed || p.individual != individualPower(
+        read w
+    ) {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < p.count {
+        var item: ImpulseNode = nodeAt(read w.nodes, i);
+        var saved: ImpulseNode = atRead!(RouteNode)(read route.nodes, i).item;
+        if item.id != saved.id || item.revision != saved.revision || item.epoch != saved.epoch || mag(
+            sub(item.delta, saved.delta)
+        ) != 0f64 {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    if p.first < p.count {
+        var n: read RouteNode = atRead!(RouteNode)(read route.nodes, p.first);
+        var now: f64 = flightSeconds(read w);
+        if n.item.epoch <= now || (n.burn.status == BURN_READY && n.burn.ignition < now) {
+            return false;
+        }
+    }
+    return true;
+}
+fn currentRoute(route: read FlightRoute, game: read Game, frame: usize) -> bool {
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var p: read RouteProgress = read route.progress;
+    if b.mass != p.mass || !sameNodes(read route, read game.w) {
+        return false;
+    }
+    var now: Epoch = liveEpoch(read game.w);
+    if p.flight != game.mission.current.id || frame != p.frame || now.ticks < p.start.ticks || now.ticks >= p.deadline.ticks {
+        return false;
+    }
+    if b.track.mode == localMotion {
+        return now.ticks == p.start.ticks && mag(sub(b.pos, p.seed.pos)) == 0f64 && mag(
+            sub(b.vel, p.seed.vel)
+        ) == 0f64;
+    }
+    return b.track.arc.start.ticks == p.anchor.ticks && mag(
+        sub(b.track.arc.initial.pos, p.seed.pos)
+    ) == 0f64 && mag(sub(b.track.arc.initial.vel, p.seed.vel)) == 0f64;
+}
+fn updateRoute(game: read Game, view: mut ViewState) -> unit {
+    if game.w.phase != flying || joined(read game.w) {
+        view.route.active = false;
+        return;
+    }
+    var craft: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    if craft.localFrame != 0usize || mag(craft.pos) <= game.planet.origin.limit {
+        view.route.active = false;
+        return;
+    }
+    var frame: usize = routeFrame(read game, read view);
+    var route: mut FlightRoute = mut view.route;
+    if !route.active || route.progress.span != view.routeSpan || !currentRoute(
+        read route,
+        read game,
+        frame
+    ) {
+        if !systemTrajectory(read game) {
+            route.active = false;
+            return;
+        }
+        var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+        var seed: RouteStart = routeSeed(read game.w);
+        seed.focus = frame;
+        route.progress.flight = game.mission.current.id;
+        route.progress.stage = game.w.completed;
+        route.progress.individual = individualPower(read game.w);
+        route.progress.anchor = seed.time;
+        route.progress.seed = seed.initial;
+        if b.track.mode != localMotion {
+            route.progress.anchor = b.track.arc.start;
+            route.progress.seed = b.track.arc.initial;
+        }
+        let value(started) = startRoute(
+            read game.planet.ephemeris,
+            read game.w,
+            mut route,
+            seed,
+            view.routeSpan
+        ) else error(e) {
+            route.issue = e;
+            route.progress.complete = true;
+            return;
+        }
+        if started {
+            let value(saved) = retainFix(mut route, false) else error(e) {
+                route.issue = e;
+                route.progress.complete = true;
+                return;
+            }
+        }
+    }
+    if !route.progress.complete {
+        let value(progressed) = extendRoute(
+            read game.planet.ephemeris,
+            read game.w,
+            mut route
+        ) else error(e) {
+            route.issue = e;
+            route.progress.complete = true;
+            return;
+        }
+    }
+}
+fn drawTrack(
+    g: mut Canvas,
+    game: read Game,
+    view: read ViewState,
+    m: read Camera,
+    origin: Vec
+) -> unit {
+    var route: read FlightRoute = read view.route;
+    var last: Vec = mapPoint(read m, orbitalMotion(read game.w, 0usize).pos);
+    var now: Epoch = liveEpoch(read game.w);
+    var i: usize = 0usize;
+    var labelAt: Vec = vec(-1000f64, -1000f64, 0f64);
+    var ref: usize = route.progress.current.live.reference;
+    g.layer = 0.13f32;
+    while i < route.count {
+        var vertexPoint: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+        if vertexPoint.time.ticks > now.ticks {
+            var next: Vec = mapPoint(read m, add(origin, vertexPoint.pos));
+            if !vertexPoint.gap && ringVisible(g.area, last, next) {
+                var tint: u32 = legColor(vertexPoint.leg);
+                if vertexPoint.leg == route.progress.first {
+                    tint = aqua;
+                }
+                if vertexPoint.powered {
+                    tint = burnTint;
+                }
+                mapLine(mut g, last, next, read m, tint, farSide, 2.4f32);
+                if vertexPoint.crossing && vertexPoint.reference != ref {
+                    oval(mut g, next.x as f32, next.y as f32, 4f32, 4f32, 1.5f32, amber);
+                    if mapDistance(next, labelAt) > 4900f64 {
+                        var body: SolarMember = solarMember(
+                            read view.solar.data,
+                            vertexPoint.reference
+                        );
+                        text(
+                            mut g,
+                            next.x as f32 + 7f32,
+                            next.y as f32 + 8f32,
+                            1.35f32,
+                            amber,
+                            chartLabel(body.name)
+                        );
+                        labelAt = next;
+                    }
+                }
+            }
+            last = next;
+        }
+        ref = vertexPoint.reference;
+        i = i + 1usize;
+    }
+    if route.progress.current.live.contact != 0usize {
+        oval(mut g, last.x as f32, last.y as f32, 5f32, 5f32, 0f32, amber);
+        text(
+            mut g,
+            last.x as f32 + 7f32,
+            last.y as f32 - 18f32,
+            1.4f32,
+            amber,
+            caption("LOCAL FLIGHT")
+        );
+    }
+}
+fn transitPanel(g: mut Canvas, game: read Game, view: read ViewState) -> unit {
+    var route: read FlightRoute = read view.route;
+    var p: read RouteProgress = read route.progress;
+    var now: f64 = flightSeconds(read game.w);
+    var i: usize = view.tool.selected;
+    if !nodeHeader(mut g, read game.w.nodes, i, now) {
+        return;
+    }
+    var selected: read RouteNode = atRead!(RouteNode)(read route.nodes, i - 1usize);
+    if selected.visible && selected.burn.status == BURN_READY {
+        burnReadings(mut g, read selected.burn, now);
+        text(mut g, 1036f32, 249f32, 1.5f32, amber, caption("REFERENCE"));
+        text(
+            mut g,
+            1150f32,
+            249f32,
+            1.5f32,
+            paper,
+            chartLabel(solarMember(read view.solar.data, selected.reference).name)
+        );
+    }
+    if p.complete && p.index < p.count && length(read route.issue) == 0f32 {
+        var status: u32 = BURN_UNREACHABLE_NODE;
+        if p.current.live.contact == 0usize || p.powered {
+            status = atRead!(RouteNode)(read route.nodes, p.index).burn.status;
+        }
+        text(mut g, 1036f32, 267f32, 1.22f32, red, burnStatus(status));
+        num(mut g, 1249f32, 267f32, 1.35f32, red, (p.index + 1usize) as f32, 0i32);
+    }
+}
+fn drawTransit(g: mut Canvas, game: read Game, view: read ViewState, h: read InputState) -> unit {
+    var route: read FlightRoute = read view.route;
+    var m: Camera = editCamera(read game, read view);
+    var origin: Vec = routeOrigin(read game, route.progress.frame);
+    drawTrack(mut g, read game, read view, read m, origin);
+    var i: usize = route.progress.first;
+    while i < route.progress.count {
+        var node: read RouteNode = atRead!(RouteNode)(read route.nodes, i);
+        if !node.visible {
+            break;
+        }
+        var p: Vec = mapPoint(read m, add(origin, node.position));
+        var selected: bool = view.tool.selected == i + 1usize;
+        if selected {
+            g.layer = 0.10f32;
+            drawHandles(mut g, p, view.tool.handle);
+        }
+        markNode(mut g, p, i + 1usize, selected, node.burn.fuel > 0f64);
+        i = i + 1usize;
+    }
+    if view.tool.handle == 0usize && canEditNodes(
+        read game,
+        read view,
+        pilotClick(read game, read view, read h)
+    ) {
+        var best: NodePick = pickTransit(
+            read game,
+            read view,
+            vec(h.mx as f64, h.my as f64, 0f64),
+            0usize
+        );
+        hoverInsertion(
+            mut g,
+            read game.w.nodes,
+            read best,
+            route.progress.first,
+            flightSeconds(read game.w)
+        );
+    }
+    g.layer = 0.08f32;
+    if length(read route.issue) > 0f32 {
+        center(mut g, 640f32, 122f32, 1.5f32, red, route.issue);
+    } else if !route.progress.complete {
+        center(mut g, 640f32, 122f32, 1.4f32, muted, caption("PREDICTING"));
+    }
+    if !h.details && !view.logView.open && length(read route.issue) == 0f32 {
+        routeScale(mut g, read view);
+        transitPanel(mut g, read game, read view);
+    }
+}
+fn routeScale(g: mut Canvas, view: read ViewState) -> unit {
+    var route: read FlightRoute = read view.route;
+    g.origin = topCenter(g.area);
+    var ref: SolarMember = solarMember(read view.solar.data, route.progress.frame);
+    text(mut g, 501f32, 106f32, 1.3f32, ref.tint, chartLabel(ref.name));
+    text(mut g, 589f32, 106f32, 1.3f32, muted, caption("PATH   <             >"));
+    if view.routeSpan >= 86400f64 {
+        num(
+            mut g,
+            714f32,
+            106f32,
+            1.3f32,
+            paper,
+            (view.routeSpan / 86400f64) as f32,
+            1i32
+        );
+        text(mut g, 719f32, 106f32, 1.3f32, muted, caption("D"));
+    } else {
+        num(mut g, 714f32, 106f32, 1.3f32, paper, view.routeSpan as f32, 0i32);
+        text(mut g, 719f32, 106f32, 1.3f32, muted, caption("S"));
+    }
+}

@@ -87,8 +87,9 @@ for each failure. The code links open the current files.
   [live flight](../src/forecast/live.crs), the
   [F8 chart](../src/forecast/vesper.crs) and
   [script queries](../src/game/script_plan.crs). The chart and script can
-  apply impulses. The [local maneuver predictor](../src/game/burn_prediction.crs)
-  uses finite thrust and Lyra gravity. The
+  apply impulses. The [maneuver planner](../src/game/route.crs) and
+  [node queries](../src/game/node_events.crs) use the same forecast with
+  [finite thrust](../src/game/burn_prediction.crs). The
   [standalone fleet search](../src/forecast/host/fleet.crs) and the
   [live mission scheduler](../src/game/scheduler.crs) use different checks
   for encounters. Test both paths.

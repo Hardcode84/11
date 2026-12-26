@@ -1,0 +1,234 @@
+fn reedDeparture(jobs: read Executor) -> Game {
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(426743.8243586f64, -529423.9401197f64, 0f64),
+        vec(-2381.6925948f64, -1919.7707722f64, 14.2013126f64)
+    );
+    game.screen = playScreen(inOrbit);
+    return move game;
+}
+fn finishRoute(game: read Game, view: mut ViewState, h: mut InputState) -> unit {
+    var steps: usize = 0usize;
+    while steps < 256usize {
+        moveCameras(mut view, read game, mut h);
+        expect(view.route.active, "Request the flight route");
+        if length(read view.route.issue) > 0f32 {
+            logController(read view.route.issue);
+            trap;
+        }
+        if view.route.progress.complete {
+            return;
+        }
+        steps = steps + 1usize;
+    }
+    expect(false, "Complete the incremental transfer");
+}
+fn checkInterplanetaryMap(jobs: read Executor) -> unit {
+    var game: Game = reedDeparture(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    view.mapScale = 3.5e-8f32;
+    var start: u64 = clockUs();
+    finishRoute(read game, mut view, mut h);
+    report("Transfer preview us", (clockUs() - start) as f32, 0i32);
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    var seen: bool = false;
+    var j: usize = 0usize;
+    while j < layerVertices(read lists, lists.count - 2usize) {
+        if layerVertex(read lists, lists.count - 2usize, j).color == aqua {
+            seen = true;
+        }
+        j = j + 1usize;
+    }
+    expect(seen, "Draw the transfer on the live map");
+    var i: usize = 0usize;
+    var reed: bool = false;
+    while i < view.route.count {
+        var p: RoutePoint = tableValue!(RoutePoint)(read view.route.points, i);
+        if p.reference == 5usize && p.crossing {
+            expect(
+                absolute(p.time.ticks as f64 / ticksPerSecond as f64 - 2185899.912752f64) < 0.001f64,
+                "Reach Reed at the forecast crossing"
+            );
+            reed = true;
+            break;
+        }
+        i = i + 1usize;
+    }
+    expect(reed, "Retain the interplanetary crossing in the live route");
+    handleKey(read jobs, mut game, mut view, read h, keyLeft);
+    finishRoute(read game, mut view, mut h);
+    expect(
+        view.route.progress.current.live.time.ticks == 15768000u64 * ticksPerSecond,
+        "Shorten the transfer horizon from the map"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyRight);
+    finishRoute(read game, mut view, mut h);
+    checkTransferClicks(read jobs, mut game, mut view, mut h);
+    checkTransferContact(read jobs);
+    checkPlannedEscape(read jobs);
+}
+fn routeReading(game: mut Game, index: usize) -> NodeInfo {
+    var info: NodeInfo = nodeReading(read game.w, index);
+    predictNode(read game.planet.ephemeris, read game.w, mut info);
+    return info;
+}
+fn checkTransferClicks(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: mut InputState
+) -> unit {
+    var m: Camera = editCamera(read game, read view);
+    var origin: Vec = routeOrigin(read game, view.route.progress.frame);
+    var i: usize = 0usize;
+    while i < view.route.count {
+        var p: RoutePoint = tableValue!(RoutePoint)(read view.route.points, i);
+        if p.reference == 0usize && p.time.ticks > 900000u64 * ticksPerSecond {
+            var pixel: Vec = mapPoint(read m, add(origin, p.pos));
+            h.mx = pixel.x as f32;
+            h.my = pixel.y as f32;
+            break;
+        }
+        i = i + 1usize;
+    }
+    expect(i < view.route.count, "Find the stellar segment before the flyby");
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        insertionAt(read lists, h.area, vec(h.mx as f64, h.my as f64, 0f64)),
+        "Show where the stellar node will go"
+    );
+    clickAt(read jobs, mut game, mut view, h.mx, h.my);
+    expect(
+        game.w.nodes.count == 1usize && view.tool.handle == timeHandle,
+        "Insert a stellar node on the system map"
+    );
+    finishRoute(read game, mut view, mut h);
+    var first: RouteNode = tableValue!(RouteNode)(read view.route.nodes, 0usize);
+    expect(
+        first.visible && first.reference == 0usize && first.item.epoch > 899000f64,
+        "Resolve the node in stellar axes"
+    );
+    var input: Flight = measurements(read game.w, 1u64);
+    var sample: OrbitForecast = predictOrbit(
+        read game.planet.ephemeris,
+        read input,
+        make OrbitQuery {
+            epoch: first.item.epoch,
+            burn: 0f64,
+            delta: zero()
+        }
+    );
+    expect(
+        sample.valid && mag(sub(first.motion.pos, sample.position)) < 0.01f64,
+        "Map and script use the same stellar coast"
+    );
+    var q: Vec = arrowPoint(mapPoint(read m, add(origin, first.position)), firstArrow);
+    clickAt(read jobs, mut game, mut view, q.x as f32, q.y as f32);
+    expect(view.tool.handle == firstArrow, "Select prograde on the system map");
+    h.alt = true;
+    h.mx = q.x as f32 + 15f32;
+    h.my = q.y as f32;
+    dragNode(mut game, mut view, read h);
+    h.alt = false;
+    finishRoute(read game, mut view, mut h);
+    first = tableValue!(RouteNode)(read view.route.nodes, 0usize);
+    expect(
+        first.burn.status == BURN_READY && first.burn.fuel > 0f64 && first.item.delta.x > 0.014f64,
+        "Schedule a finite stellar burn"
+    );
+    checkArrivalBurn(read jobs, mut game, mut view, mut h);
+}
+fn checkArrivalBurn(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: mut InputState
+) -> unit {
+    requireSuccess(insertNode(mut game.w.nodes, 1usize, 2600000f64, 0f64));
+    reviseNode(mut game.w.nodes, 1usize, 2600000f64, vec(0f64, 2f64, 0f64));
+    finishRoute(read game, mut view, mut h);
+    var second: RouteNode = tableValue!(RouteNode)(read view.route.nodes, 1usize);
+    var info: NodeInfo = routeReading(mut game, 1usize);
+    expect(
+        second.visible && second.burn.status == BURN_READY && info.reachable && info.burnStatus == BURN_READY,
+        "Plan the second burn after the flyby"
+    );
+    expect(
+        mag(sub(info.position, second.motion.pos)) < 0.1f64 && mag(
+            sub(info.inertialDeltaV, second.direction)
+        ) < 1e-6f64 && info.cutoff == second.burn.cutoff,
+        "Use the plotted finite burns in the controller"
+    );
+    expect(
+        mag(sub(second.motion.pos, second.burn.finish.pos)) > 10f64,
+        "Advance through the second powered segment"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyDelete);
+    expect(
+        game.w.nodes.count == 1usize && nodeAt(read game.w.nodes, 0usize).id == second.item.id,
+        "Delete the selected system node"
+    );
+}
+fn checkTransferContact(jobs: read Executor) -> unit {
+    var game: Game = loomDeparture(read jobs);
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 9900f64, 0f64));
+    requireSuccess(insertNode(mut game.w.nodes, 1usize, 11000f64, 0f64));
+    finishRoute(read game, mut view, mut h);
+    var info: NodeInfo = routeReading(mut game, 0usize);
+    var blocked: NodeInfo = routeReading(mut game, 1usize);
+    var last: LiveFix = view.route.progress.current.live;
+    expect(
+        last.contact == 5usize && info.reachable && !blocked.reachable,
+        "End at the terrain envelope before the next node"
+    );
+    reachSolarTick(read jobs, mut game, 594000u64, 1000000i32);
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        b.sky.reference == 4usize && mag(sub(info.position, b.pos)) < 0.001f64,
+        "Match live flight after the moon crossing"
+    );
+    finishRoute(read game, mut view, mut h);
+    expect(
+        view.route.progress.current.live.contact == last.contact,
+        "Plot from the current moon until terrain entry"
+    );
+}
+fn checkPlannedEscape(jobs: read Executor) -> unit {
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(0f64, 700000f64, 0f64),
+        vec(sqrt64(mu() / 700000f64), 0f64, 0f64)
+    );
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var departure: f64 = 2592000f64;
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, departure, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, departure, vec(1120f64, 0f64, 0f64));
+    requireSuccess(insertNode(mut game.w.nodes, 1usize, departure + 900000f64, 0f64));
+    finishRoute(read game, mut view, mut h);
+    var first: RouteNode = tableValue!(RouteNode)(read view.route.nodes, 0usize);
+    var next: RouteNode = tableValue!(RouteNode)(read view.route.nodes, 1usize);
+    expect(
+        first.visible && first.burn.status == BURN_READY && next.visible && next.reference == 0usize,
+        "Escape from parking orbit and plan a correction in stellar space"
+    );
+    expect(
+        view.route.count < 10000usize,
+        "Skip repeated parking revolutions before departure"
+    );
+    var info: NodeInfo = routeReading(mut game, 1usize);
+    expect(
+        info.reachable && mag(sub(info.position, next.motion.pos)) < 0.1f64,
+        "Keep the stellar node after a month in parking orbit"
+    );
+    reviseNode(mut game.w.nodes, 0usize, departure, zero());
+    moveCameras(mut view, read game, mut h);
+    expect(!view.route.active, "Replace the transfer after canceling the departure burn");
+}

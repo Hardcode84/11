@@ -18,7 +18,7 @@ fn burnStatus(code: u32) -> Label {
         return caption("BURN STEP LIMIT");
     }
     if code == BURN_ENTERS_AIR {
-        return caption("BURN ENTERS AIR");
+        return caption("BURN REACHES AIR OR GROUND");
     }
     if code == BURN_BOOSTERS_FIRING {
         return caption("BOOSTERS FIRING");
@@ -28,6 +28,9 @@ fn burnStatus(code: u32) -> Label {
     }
     if code == BURN_OVERLAP {
         return caption("BURNS OVERLAP");
+    }
+    if code == BURN_FORECAST_FAILED {
+        return caption("FORECAST FAILED");
     }
     if code == BURN_NO_ORBIT_PLANE {
         return caption("NO ORBIT PLANE");
@@ -101,19 +104,9 @@ fn burnDrive(w: read World, used: f64) -> Result!(BurnDrive, u32) {
     }
     return ok!(BurnDrive, u32)(drive);
 }
-fn pathStateAt(path: read LyraPath, f: f64) -> State {
+fn pathStateAt(path: read ConicPath, f: f64) -> State {
     var x: f64 = path.origin + path.sweep * f;
     return stateAtTerms(read path.arc, conicTerms(path.arc.alpha, x));
-}
-fn burnMotion(s: mut State, direction: Vec, dv: f64, dt: f64) -> unit {
-    var kick: Vec = mul(direction, dv);
-    var g: Vec = planetGravity(s.pos, mag(s.pos));
-    var half: f64 = 0.5f64 * greater64(0f64, dt - 1f64 / tickRate as f64);
-    s.vel = add(s.vel, add(kick, mul(g, dt - half)));
-    s.pos = add(s.pos, sub(mul(s.vel, dt), mul(kick, half)));
-    if half > 0f64 {
-        s.vel = add(s.vel, mul(planetGravity(s.pos, mag(s.pos)), half));
-    }
 }
 record BurnStep {
     seconds: f64;
@@ -148,20 +141,8 @@ fn advanceBurn(budget: mut BurnBudget, drive: BurnDrive, requested: f64, left: f
         delta: dv
     };
 }
-fn saveBurnPoint(trace: mut BurnTrace, plan: read BurnPlan, elapsed: f64, finished: bool) -> unit {
-    if finished || trace.count < 32usize && elapsed * 32f64 >= (plan.cutoff - plan.ignition) * trace.count as f64 {
-        trace.points[trace.count] = plan.finish.pos;
-        trace.count = trace.count + 1usize;
-    }
-}
-fn traceBurn(
-    w: read World,
-    plan: mut BurnPlan,
-    direction: Vec,
-    requested: f64,
-    propagate: bool,
-    trace: mut BurnTrace
-) -> Result!(f64, u32) {
+
+fn burnDuration(w: read World, plan: mut BurnPlan, requested: f64) -> Result!(f64, u32) {
     var dt: f64 = 1f64 / tickRate as f64;
     var elapsed: f64 = 0f64;
     var budget: BurnBudget = plan.budget;
@@ -190,78 +171,209 @@ fn traceBurn(
         if untilTick <= 0f64 {
             untilTick = dt;
         }
-        if propagate {
-            var prior: State = plan.finish;
-            burnMotion(mut plan.finish, direction, portion.delta, portion.seconds);
-            if trace.search.active {
-                var t: f64 = plan.ignition - trace.search.now + (elapsed - portion.seconds);
-                searchPowered(mut trace.search, prior, plan.finish, t, portion.seconds);
-            }
-            if mag(plan.finish.pos) <= atmosphereRadius() {
-                return err!(f64, u32)(BURN_ENTERS_AIR);
-            }
-            saveBurnPoint(mut trace, read plan, elapsed, requested == 0f64);
-        }
+
     }
-    if propagate {
-        plan.fuel = plan.budget.mass - budget.mass;
-        plan.budget = budget;
-    }
+    plan.fuel = plan.budget.mass - budget.mass;
+    plan.budget = budget;
     return ok!(f64, u32)(ceiling(elapsed * tickRate as f64 - 0.5f64));
 }
-fn predictBurn(
-    w: read World,
-    leg: mut PlanLeg,
-    item: ImpulseNode,
-    span: f64,
-    trace: mut BurnTrace
-) -> Result!(bool, u32) {
-    if item.epoch < leg.start {
-        return err!(bool, u32)(BURN_OVERLAP);
+fn timeBurn(w: read World, item: ImpulseNode, start: f64, budget: BurnBudget) -> BurnPlan {
+    var plan: BurnPlan = make BurnPlan {
+        ignition: item.epoch,
+        cutoff: item.epoch,
+        budget: budget,
+        fuel: 0f64,
+        finish: motionState(zero(), zero()),
+        status: BURN_READY
+    };
+    if item.epoch < start {
+        plan.status = BURN_OVERLAP;
+        return plan;
     }
-    var before: State = pathStateAt(read leg.path, leg.fraction);
-    let value(direction) = burnVector(before, item.delta) else error(e) {
-        return err!(bool, u32)(e);
-    }
-    var requested: f64 = mag(direction);
-    var plan: mut BurnPlan = mut leg.burn;
-    plan.finish = before;
-    plan.ignition = item.epoch;
-    plan.cutoff = item.epoch;
+    var requested: f64 = mag(item.delta);
     if requested == 0f64 {
-        return ok!(bool, u32)(true);
+        return plan;
     }
     if boostersBurning(read w) {
-        return err!(bool, u32)(BURN_BOOSTERS_FIRING);
+        plan.status = BURN_BOOSTERS_FIRING;
+        return plan;
     }
-    direction = mul(direction, 1f64 / requested);
-    let value(ticks) = traceBurn(read w, mut plan, direction, requested, false, mut trace) else error(
-        e
-    ) {
-        return err!(bool, u32)(e);
+    let value(ticks) = burnDuration(read w, mut plan, requested) else error(e) {
+        plan.status = e;
+        return plan;
     }
     var rate: f64 = tickRate as f64;
     var startTick: f64 = ceiling(item.epoch * rate - 0.5f64 * ticks);
     plan.ignition = startTick / rate;
     plan.cutoff = (startTick + ticks) / rate;
-    if plan.ignition < leg.start {
-        if leg.start == flightSeconds(read w) {
-            return err!(bool, u32)(BURN_IGNITION_PASSED);
+    if plan.ignition < start {
+        plan.status = BURN_OVERLAP;
+        if start == flightSeconds(read w) {
+            plan.status = BURN_IGNITION_PASSED;
         }
-        return err!(bool, u32)(BURN_OVERLAP);
     }
-    var wait: f64 = plan.ignition - leg.start;
-    var f: f64 = pathFraction(read leg.path, wait, span);
-    plan.finish = pathStateAt(read leg.path, f);
+    return plan;
+}
+fn burnEpoch(w: read World, seconds: f64) -> Epoch {
+    return routeLimit(instant(w.launchTick * unitsPerTick()), seconds);
+}
+fn queueBurn(
+    w: read World,
+    c: mut RouteCursor,
+    plan: read BurnPlan,
+    used: f64,
+    direction: Vec,
+    gravity: Vec
+) -> Result!(bool, Label) {
+    var at: Epoch = burnEpoch(read w, plan.ignition);
+    var finish: Epoch = burnEpoch(read w, plan.cutoff);
+    var mass: f64 = plan.budget.mass + plan.fuel;
+    while used < plan.budget.used {
+        let value(drive) = burnDrive(read w, used) else error(e) {
+            return err!(bool, Label)(burnStatus(e));
+        }
+        var end: f64 = lesser64(drive.empty, plan.budget.used);
+        var until: Epoch = routeLimit(at, end - used);
+        if end == plan.budget.used && (
+            until.ticks > finish.ticks || until.ticks == at.ticks
+        ) {
+            until = finish;
+        }
+        if until.ticks <= at.ticks || until.ticks > finish.ticks {
+            return err!(bool, Label)(caption("BURN CLOCK LIMIT"));
+        }
+        var duration: f64 = (until.ticks - at.ticks) as f64 / ticksPerSecond as f64;
+        var fuel: f64 = (end - used) * drive.flow;
+        var midpoint: f64 = mass - 0.5f64 * fuel;
+        var halfTick: f64 = 0.5f64 / tickRate as f64;
+        var exhaust: f64 = drive.thrust / (
+            drive.flow * (1f64 + halfTick * drive.flow / midpoint)
+        );
+        var force: Vec = mul(direction, exhaust * fuel / duration);
+        var thrust: RouteThrust = make RouteThrust {
+            start: at,
+            finish: until,
+            force: force,
+            exhaust: exhaust,
+            offset: mul(add(gravity, mul(force, 1f64 / midpoint)), halfTick)
+        };
+        let value(added) = powerRoute(mut c, thrust) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        mass = mass - fuel;
+        used = end;
+        at = until;
+    }
+    return ok!(bool, Label)(true);
+}
+fn sampleBurn(
+    cache: read LiveCache,
+    w: read World,
+    leg: mut PlanLeg,
+    direction: Vec,
+    budget: BurnBudget,
+    trace: mut BurnTrace
+) -> Result!(bool, Label) {
+    var plan: mut BurnPlan = mut leg.burn;
+    var cursor: RouteCursor = idleRoute();
+    var start: Epoch = burnEpoch(read w, plan.ignition);
+    var finish: Epoch = burnEpoch(read w, plan.cutoff);
+    var request: RouteStart = make RouteStart {
+        time: start,
+        initial: plan.finish,
+        mass: budget.mass,
+        focus: homeBody
+    };
+    let value(fix) = openRoute(read cache, mut cursor, request) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if fix.live.contact != 0usize {
+        plan.status = BURN_ENTERS_AIR;
+        return ok!(bool, Label)(false);
+    }
+    let value(added) = queueBurn(
+        read w,
+        mut cursor,
+        read plan,
+        budget.used,
+        direction,
+        fix.live.gravity
+    ) else error(e) {
+        return err!(bool, Label)(move e);
+    }
     trace.points[0usize] = plan.finish.pos;
     trace.count = 1usize;
-    let value(end) = traceBurn(read w, mut plan, direction, requested, true, mut trace) else error(
-        e
-    ) {
-        return err!(bool, u32)(e);
+    while trace.count <= 32usize {
+        var limit: Epoch = instant(
+            start.ticks + (finish.ticks - start.ticks) * trace.count as u64 / 32u64
+        );
+        while fix.live.time.ticks < limit.ticks {
+            var prior: LiveFix = fix.live;
+            let value(next) = advanceRoute(read cache, mut cursor, limit) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+            fix = next;
+            if fix.live.contact != 0usize {
+                plan.status = BURN_ENTERS_AIR;
+                return ok!(bool, Label)(false);
+            }
+            if trace.search.active && prior.time.ticks < fix.live.time.ticks {
+                var t: f64 = plan.ignition - trace.search.now + (
+                    prior.time.ticks - start.ticks
+                ) as f64 / ticksPerSecond as f64;
+                searchPowered(
+                    mut trace.search,
+                    prior.motion,
+                    fix.live.motion,
+                    t,
+                    (fix.live.time.ticks - prior.time.ticks) as f64 / ticksPerSecond as f64
+                );
+            }
+        }
+        trace.points[trace.count] = fix.live.motion.pos;
+        trace.count = trace.count + 1usize;
+    }
+    plan.finish = fix.live.motion;
+    return ok!(bool, Label)(true);
+}
+fn predictBurn(
+    cache: read LiveCache,
+    w: read World,
+    leg: mut PlanLeg,
+    item: ImpulseNode,
+    span: f64,
+    trace: mut BurnTrace
+) -> unit {
+    var before: State = pathStateAt(read leg.path, leg.fraction);
+    var budget: BurnBudget = leg.burn.budget;
+    leg.burn = timeBurn(read w, item, leg.start, budget);
+    leg.burn.finish = before;
+    if leg.burn.status != BURN_READY {
+        return;
+    }
+    let value(direction) = burnVector(before, item.delta) else error(e) {
+        leg.burn.status = e;
+        return;
+    }
+    if mag(direction) == 0f64 {
+        return;
+    }
+    var wait: f64 = leg.burn.ignition - leg.start;
+    var f: f64 = pathFraction(read leg.path, wait, span);
+    leg.burn.finish = pathStateAt(read leg.path, f);
+    let value(valid) = sampleBurn(
+        read cache,
+        read w,
+        mut leg,
+        normal(direction),
+        budget,
+        mut trace
+    ) else error(e) {
+        logController(read e);
+        leg.burn.status = BURN_FORECAST_FAILED;
+        return;
     }
     if wait < span {
         leg.stop = f;
     }
-    return ok!(bool, u32)(true);
 }

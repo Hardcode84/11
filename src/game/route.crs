@@ -1,0 +1,344 @@
+record RoutePoint {
+    pos: Vec;
+    time: Epoch;
+    leg: usize;
+    reference: usize;
+    crossing: bool;
+    powered: bool;
+    gap: bool;
+}
+record RouteNode {
+    item: ImpulseNode;
+    burn: BurnPlan;
+    position: Vec;
+    motion: State;
+    direction: Vec;
+    reference: usize;
+    visible: bool;
+}
+record RouteProgress {
+    first: usize;
+    count: usize;
+    powered: bool;
+    until: Epoch;
+    mass: f64;
+    used: f64;
+    through: f64;
+    span: f64;
+
+    start: Epoch;
+    anchor: Epoch;
+    seed: State;
+    current: RouteFix;
+    deadline: Epoch;
+    frame: usize;
+    flight: u64;
+    stage: u32;
+    individual: bool;
+    index: usize;
+    complete: bool;
+}
+record FlightRoute {
+    active: bool;
+    issue: Label;
+    cursor: RouteCursor;
+    progress: RouteProgress;
+    nodes: Table!(RouteNode);
+    points: Table!(RoutePoint);
+    count: usize;
+}
+fn emptyRoute() -> FlightRoute {
+    return make FlightRoute {
+        active: false,
+        issue: caption(""),
+        cursor: idleRoute(),
+        progress: make RouteProgress {
+            first: 0usize,
+            count: 0usize,
+            powered: false,
+            until: instant(0u64),
+            mass: 0f64,
+            used: 0f64,
+            through: 0f64,
+            span: 0f64,
+            start: instant(0u64),
+            anchor: instant(0u64),
+            seed: motionState(zero(), zero()),
+            current: blankRouteFix(),
+            deadline: instant(0u64),
+            frame: noBody,
+            flight: 0u64,
+            stage: 0u32,
+            individual: false,
+            index: 0usize,
+            complete: false
+        },
+        nodes: emptyTable!(RouteNode)(),
+        points: emptyTable!(RoutePoint)(),
+        count: 0usize
+    };
+}
+fn retainFix(route: mut FlightRoute, gap: bool) -> Result!(bool, Label) {
+    var p: read RouteProgress = read route.progress;
+    var fix: read RouteFix = read p.current;
+    if route.count == tableCapacity!(RoutePoint)(read route.points) {
+        let value(grown) = growTable!(RoutePoint)(
+            mut route.points,
+            2usize * route.count + 128usize
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+    }
+    putValue!(RoutePoint)(
+        mut route.points,
+        route.count,
+        make RoutePoint {
+            pos: fix.position,
+            time: fix.live.time,
+            leg: p.index,
+            reference: fix.live.reference,
+            crossing: fix.crossing,
+            gap: gap,
+            powered: p.powered
+        }
+    );
+    route.count = route.count + 1usize;
+    return ok!(bool, Label)(true);
+}
+fn routeSeed(w: read World) -> RouteStart {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    return make RouteStart {
+        time: liveEpoch(read w),
+        initial: orbitalMotion(read w, 0usize),
+        mass: b.mass,
+        focus: referenceId(read b)
+    };
+}
+fn routeLimit(start: Epoch, span: f64) -> Epoch {
+    var left: u64 = forever - 1u64 - start.ticks;
+    if span >= left as f64 / ticksPerSecond as f64 {
+        return instant(forever - 1u64);
+    }
+    return instant(start.ticks + (span * ticksPerSecond as f64 + 0.5f64) as u64);
+}
+fn prepareLeg(w: read World, route: mut FlightRoute, budget: BurnBudget) -> unit {
+    var p: mut RouteProgress = mut route.progress;
+    p.powered = false;
+    p.used = budget.used;
+    if p.index == p.count {
+        var duration: f64 = p.span;
+        if p.current.period > 0f64 {
+            duration = lesser64(duration, p.current.period);
+        }
+        p.deadline = routeLimit(p.current.live.time, duration);
+        p.until = p.deadline;
+        return;
+    }
+    var n: mut RouteNode = atMut!(RouteNode)(mut route.nodes, p.index);
+    n.burn = timeBurn(read w, n.item, p.through, budget);
+    var at: f64 = n.item.epoch;
+    if n.burn.status == BURN_READY {
+        at = lesser64(at, n.burn.ignition);
+    }
+    if at < p.through {
+        p.complete = true;
+        return;
+    }
+    p.until = burnEpoch(read w, at);
+    if p.until.ticks == forever - 1u64 {
+        n.burn.status = BURN_UNREACHABLE_NODE;
+        p.complete = true;
+    }
+}
+fn startRoute(
+    cache: read LiveCache,
+    w: read World,
+    route: mut FlightRoute,
+    seed: RouteStart,
+    span: f64
+) -> Result!(bool, Label) {
+    route.issue = caption("");
+    route.active = true;
+    route.count = 0usize;
+    var p: mut RouteProgress = mut route.progress;
+    p.start = seed.time;
+    p.frame = seed.focus;
+    p.mass = seed.mass;
+    p.span = span;
+    p.count = 0usize;
+    p.first = 0usize;
+    p.index = 0usize;
+    p.through = flightSeconds(read w);
+    p.complete = false;
+    p.deadline = instant(forever);
+    let value(fix) = openRoute(read cache, mut route.cursor, seed) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    p.current = fix;
+    let value(grown) = growTable!(RouteNode)(mut route.nodes, w.nodes.count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    p.count = w.nodes.count;
+    var i: usize = 0usize;
+    while i < p.count {
+        var n: mut RouteNode = atMut!(RouteNode)(mut route.nodes, i);
+        n.item = nodeAt(read w.nodes, i);
+        n.visible = false;
+        if n.item.epoch <= p.through {
+            p.index = i + 1usize;
+        }
+        i = i + 1usize;
+    }
+    p.first = p.index;
+    if fix.live.contact != 0usize {
+        p.complete = true;
+        return ok!(bool, Label)(false);
+    }
+    prepareLeg(
+        read w,
+        mut route,
+        make BurnBudget {
+            mass: seed.mass,
+            used: 0f64
+        }
+    );
+    return ok!(bool, Label)(true);
+}
+fn finishLeg(w: read World, route: mut FlightRoute) -> unit {
+    var p: mut RouteProgress = mut route.progress;
+    var n: mut RouteNode = atMut!(RouteNode)(mut route.nodes, p.index);
+    n.burn.finish = p.current.live.motion;
+    var next: BurnBudget = n.burn.budget;
+    p.through = n.burn.cutoff;
+    p.index = p.index + 1usize;
+    prepareLeg(read w, mut route, next);
+}
+fn startPower(cache: read LiveCache, w: read World, route: mut FlightRoute) -> Result!(
+    bool,
+    Label
+) {
+    var p: mut RouteProgress = mut route.progress;
+    var n: mut RouteNode = atMut!(RouteNode)(mut route.nodes, p.index);
+    var at: Epoch = burnEpoch(read w, n.item.epoch);
+    let value(aimFix) = sampleRoute(read cache, read route.cursor, at) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if aimFix.live.contact != 0usize {
+        n.burn.status = BURN_UNREACHABLE_NODE;
+        p.complete = true;
+        return ok!(bool, Label)(false);
+    }
+    n.position = aimFix.position;
+    n.motion = aimFix.live.motion;
+    n.reference = aimFix.live.reference;
+    n.visible = true;
+    n.direction = zero();
+    let value(delta) = burnVector(aimFix.live.relative, n.item.delta) else error(e) {
+        n.burn.status = e;
+        p.complete = true;
+        return ok!(bool, Label)(false);
+    }
+    n.direction = delta;
+    if n.burn.status != BURN_READY {
+        p.complete = true;
+        return ok!(bool, Label)(false);
+    }
+    if mag(n.item.delta) == 0f64 {
+        finishLeg(read w, mut route);
+        return ok!(bool, Label)(true);
+    }
+    let value(added) = queueBurn(
+        read w,
+        mut route.cursor,
+        read n.burn,
+        p.used,
+        normal(delta),
+        p.current.live.gravity
+    ) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    p.powered = true;
+    p.until = burnEpoch(read w, n.burn.cutoff);
+    return ok!(bool, Label)(true);
+}
+fn routeEvent(cache: read LiveCache, w: read World, route: mut FlightRoute) -> Result!(
+    bool,
+    Label
+) {
+    var p: mut RouteProgress = mut route.progress;
+    if p.current.live.contact != 0usize {
+        if p.powered {
+            atMut!(RouteNode)(mut route.nodes, p.index).burn.status = BURN_ENTERS_AIR;
+        }
+        p.complete = true;
+    } else if p.current.live.time.ticks == p.until.ticks {
+        if p.index == p.count {
+            p.complete = true;
+        } else if p.powered {
+            finishLeg(read w, mut route);
+        } else {
+            return startPower(read cache, read w, mut route);
+        }
+    }
+    return ok!(bool, Label)(true);
+}
+fn routeStep(route: read FlightRoute) -> Epoch {
+    var p: read RouteProgress = read route.progress;
+    var at: u64 = p.current.live.time.ticks;
+    var dt: u64 = p.current.step;
+    if p.powered {
+        var n: read RouteNode = atRead!(RouteNode)(read route.nodes, p.index);
+        var span: u64 = (
+            (n.burn.cutoff - n.burn.ignition) * ticksPerSecond as f64 / 32f64
+        ) as u64 + 1u64;
+        if span < dt {
+            dt = span;
+        }
+    }
+    if !p.powered && p.current.period > 0f64 && p.current.period * 2f64 < (p.until.ticks - at) as f64 / ticksPerSecond as f64 {
+        var period: u64 = (p.current.period * ticksPerSecond as f64 + 0.5f64) as u64;
+        return instant(at + ((p.until.ticks - at) / period - 1u64) * period);
+    }
+    if p.until.ticks - at > dt {
+        return instant(at + dt);
+    }
+    return p.until;
+}
+fn advanceLeg(cache: read LiveCache, w: read World, route: mut FlightRoute, plot: bool) -> Result!(
+    bool,
+    Label
+) {
+    var end: Epoch = route.progress.until;
+    if plot {
+        end = routeStep(read route);
+    }
+    let value(fix) = advanceRoute(read cache, mut route.cursor, end) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var moved: bool = fix.live.time.ticks > route.progress.current.live.time.ticks;
+    var prior: read RouteFix = read route.progress.current;
+    var gap: bool = prior.period > 0f64 && (
+        fix.live.time.ticks - prior.live.time.ticks
+    ) as f64 > prior.period * 0.5f64 * ticksPerSecond as f64;
+    route.progress.current = fix;
+    if plot && moved {
+        let value(saved) = retainFix(mut route, gap) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+    }
+    return routeEvent(read cache, read w, mut route);
+}
+fn extendRoute(cache: read LiveCache, w: read World, route: mut FlightRoute) -> Result!(
+    bool,
+    Label
+) {
+    var calls: usize = 0usize;
+    var work: u64 = route.progress.current.evaluations;
+    while !route.progress.complete && calls < 128usize && route.progress.current.evaluations - work < 2048u64 {
+        let value(advanced) = advanceLeg(read cache, read w, mut route, true) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        calls = calls + 1usize;
+    }
+    return ok!(bool, Label)(route.progress.complete);
+}

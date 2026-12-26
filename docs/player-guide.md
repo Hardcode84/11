@@ -93,11 +93,12 @@ Press **M** to open the live map. Scroll out to see the moons and then the full 
 | **Alt** + click a body | Select the body as the target. Click it again with **Alt** to clear the target. |
 | **F9** | Show or hide nominal points in systems with several moons. |
 | **Home** | Release the camera focus and restore the automatic zoom. |
+| **Left / Right** | Halve or double the time to show after the last node on a system path. |
 | **F8** | Pause the mission and open the [transfer preview](#preview-a-transfer). |
 
-The camera keeps the selected object in the centre when you zoom. Flight instruments continue to show data for the vehicle you control. Zoom in near Lyra to edit maneuver nodes.
+The camera keeps the selected object in the centre when you zoom. Flight instruments continue to show data for the vehicle you control. To edit a transfer, click its path at the applicable scale.
 
-On the local map of Lyra, the cyan line shows the vacuum coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The line ends at **AIR** at the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. The line disappears at entry.
+The cyan line shows the vacuum coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. On a local orbit, **AIR** marks the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. On a transfer, **LOCAL FLIGHT** marks entry into an atmosphere or the terrain region. Prediction stops there.
 
 The blue dashed lines show the coast paths of released stages. A small amber dot marks the first contact with the atmosphere. In the atmosphere, only the stage marker stays on the map. The thin blue circle shows the top of the atmosphere. The map legend gives this altitude in kilometres (**AIR LIMIT KM**). The **PE M** and **AP M** readings are in metres. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
@@ -145,7 +146,7 @@ Use **END KM** and **REL M/S** to check the distance and relative speed at the e
 
 ### Preview a transfer
 
-Above the atmosphere, the chart starts with the position and velocity of the active vehicle. Each leg starts with an optional instantaneous burn. The vehicle then coasts. The preview ignores fuel limits, flight scripts and maneuver nodes on the local map.
+Above the atmosphere, the chart starts with the position and velocity of the active vehicle. Each leg starts with an optional instantaneous burn. The vehicle then coasts. The preview ignores fuel limits, flight scripts and maneuver nodes on the live map.
 
 | Control | Effect |
 | --- | --- |
@@ -161,9 +162,13 @@ Live flight and the chart use the same [Vesper gravity model](forecast.md#use-th
 
 ### Fly a transfer
 
-Use the local map to place a maneuver node before you leave the inner gravity region of Lyra. The local path ends at the edge of this region. Press **F8** to check the rest of the transfer. Return to the live map to fly the vehicle.
+Press **M** to [plan a maneuver](#plan-a-maneuver). You can start in a parking orbit. Add prograde velocity until the path leaves the local gravity region. Scroll out to see the transfer around the star. Click the path to add a correction. Follow the destination body and zoom in to plan a burn on arrival.
 
-Outside this region, the live map shows the current planetary system or the orbits around Vesper. The flight display identifies the reference body. It shows altitude in kilometres and speed in metres per second. The horizon and the prograde and retrograde holds use this body as their reference. Use the engine or a flight script to correct the path. Open **F8** again after cutoff to check the result.
+The name beside **PATH** identifies the origin of the plot. The axes stay fixed. A change of zoom can change the origin from the local body to the star. An amber ring marks a change of reference body. The map adds the next sections while **PREDICTING** is visible. You can edit the sections already on the map.
+
+The initial prediction extends 365 days beyond the last burn or the current time. Use **Left** and **Right** to change this interval. **D** indicates days and **S** indicates seconds. **Home** resets the interval and the camera. The forecast stops at the clock limit. For a stable orbit, the map shows up to one revolution after the last burn.
+
+The flight display shows the present reference body, altitude in kilometres and speed in metres per second. The horizon and the prograde and retrograde holds use this body as their reference.
 
 ### Land on another body
 
@@ -283,8 +288,8 @@ You can use physical time warp and save the mission while docked. Each flight ke
 
 1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the cyan path. A circled plus shows where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
 2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. For fine adjustment, hold **Alt** when you start the drag. Each display unit then changes the velocity by 0.001 m/s. Drag back to decrease it.
-3. Check the solid yellow line. It shows the path from ignition to cutoff. The dashed path starts at cutoff. The first dashed path is orange. Each subsequent path has a different color. The final apsides and the entry marker have the color of the last path.
-4. Click a dashed path to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
+3. Check the solid yellow line. It shows the path from ignition to cutoff. The next coast starts at cutoff. Each coast has a different color. The local map uses dashed lines for these coasts.
+4. Click a coast segment to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
 5. Click a numbered center or use **Page Up** and **Page Down** to select a node. Press **Delete** to remove it. Click empty space to hide the handles.
 
 | Handle | Direction at the node |
@@ -292,6 +297,8 @@ You can use physical time warp and save the mission while docked. Each flight ke
 | P+ / P- | Along the velocity / against the velocity |
 | N+ / N- | Orbit normal / opposite orbit normal |
 | R+ / R- | Outward / inward in the orbital plane, perpendicular to the velocity |
+
+On a system path, **REFERENCE** identifies the body that determines the handle directions at the selected node. This body can change when you move a node across a gravity boundary.
 
 Read the values for the selected node.
 
@@ -318,7 +325,7 @@ You can fly manually or use a script. The map uses the actual vehicle state afte
 
 Allow time to turn and stop the rotation between burns. The script cuts liquid thrust for the turn. It checks the direction and rotation rate before it starts the engine. **NO TURN SOLUTION** indicates that the script cannot calculate the turn or that ignition time has passed. **ALIGNMENT ERROR** indicates too much rotation at ignition or a pointing error during the maneuver. Move the node to a later time and check the new plan. It can execute subsequent nodes. It keeps the same stage.
 
-**BLOCKED AT NODE** gives the first node with no solution. For **INSUFFICIENT FUEL**, decrease the velocity change. For **BURNS OVERLAP** or **IGNITION PASSED**, move the node to a later time. The path ends at atmospheric entry or at the map limit. If a node is beyond that point, change the previous maneuver or delete the node.
+**BLOCKED AT NODE** gives the first node with no solution. For **INSUFFICIENT FUEL**, decrease the velocity change. For **BURNS OVERLAP** or **IGNITION PASSED**, move the node to a later time. The path ends at atmospheric entry, the terrain limit or the forecast clock limit. The calculation excludes collisions with other vehicles. If a node is beyond that point, change the previous maneuver or delete the node.
 
 Each flight keeps its plan in the mission save. Retry clears the plan for that flight.
 

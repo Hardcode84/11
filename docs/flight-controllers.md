@@ -235,7 +235,7 @@ fn checkPath() -> unit {
 wakeAfter(1u64, checkPath);
 ```
 
-The forecast uses the [Vesper gravity model](forecast.md#use-the-vesper-system) for vacuum flight. Positions and velocities stay relative to Lyra through a change of gravity region. A crossing of the terrain limit or an entry into an atmosphere ends the forecast. The calculation excludes planned nodes, pending controls and collisions between vehicles. The impulse applies only to the requesting vehicle.
+The forecast uses the [Vesper gravity model](forecast.md#use-the-vesper-system) for vacuum flight. Positions and velocities stay relative to the mission origin through a change of gravity region. A crossing of the terrain limit or an entry into an atmosphere ends the forecast. The calculation excludes planned nodes, pending controls and collisions between vehicles. The impulse applies only to the requesting vehicle.
 
 Read these fields from the `OrbitForecast` result.
 
@@ -265,7 +265,7 @@ Use `readNodeSpec(index, &spec)` to scan nodes without a trajectory prediction. 
 
 Call `nodeCount()` to get the number of nodes, including past nodes. Use `nodeId(index)` with a zero-based `usize`. Zero indicates an absent node. Each flight assigns a stable `u64` ID. Adding a node earlier on the path changes later indices. The IDs stay the same.
 
-Declare `var n: NodeInfo = uninit;` and call `readNode(id, &n)`. Check the Boolean result before you use the output. A false result indicates an absent ID. Read `id`, `index`, `revision`, `epoch`, `remaining` and `deltaV`. The two times are in seconds. The velocity components are prograde, normal and radial out in m/s. If `reachable` is true, the prediction also supplies `position`, `velocity` and `inertialDeltaV` in the planet frame. The first two values give the state at the node time if the vehicle coasts through this node. Use that state to get the reference axes.
+Declare `var n: NodeInfo = uninit;` and call `readNode(id, &n)`. Check the Boolean result before you use the output. A false result indicates an absent ID. Read `id`, `index`, `revision`, `epoch`, `remaining` and `deltaV`. The two times are in seconds. The velocity components are prograde, normal and radial out in m/s. If `reachable` is true, the prediction also supplies `position`, `velocity` and `inertialDeltaV` in the mission frame. The first two values give the state at the node time if the vehicle coasts through this node. The forecast includes all earlier burns. The game uses velocity and position relative to the reference body at the node to calculate the three burn axes. Use `inertialDeltaV` for steering across a change of reference body.
 
 Check `burnStatus` separately. A vehicle can reach the node and have insufficient fuel for the burn. Use `ignition`, `cutoff` and `fuel` only for `BURN_READY`. The two times are absolute flight times in seconds. Subtract `flight.time` from `ignition` to get the time to ignition. Subtract `ignition` from `cutoff` to get the duration. The fuel quantity is in kg.
 
@@ -276,8 +276,9 @@ Check `burnStatus` separately. A vehicle can reach the node and have insufficien
 | `BURN_NO_ACTIVE_ENGINE`, `BURN_INSUFFICIENT_FUEL` | No active liquid engine or insufficient fuel in the connected tanks. |
 | `BURN_INDIVIDUAL_THROTTLES`, `BURN_BOOSTERS_FIRING` | The common throttle cannot control all the engines. |
 | `BURN_IGNITION_PASSED`, `BURN_OVERLAP` | Ignition would occur in the past or before the previous cutoff. |
-| `BURN_ENTERS_AIR`, `BURN_NO_ORBIT_PLANE` | The burn enters the atmosphere or the coast has no orbital plane. |
-| `BURN_STEP_LIMIT` | The burn requires more than 32,768 integration steps. |
+| `BURN_ENTERS_AIR`, `BURN_NO_ORBIT_PLANE` | The burn reaches the atmosphere or terrain limit, or the coast has no orbital plane. |
+| `BURN_STEP_LIMIT` | The burn requires more than 32,768 fuel calculation steps. |
+| `BURN_FORECAST_FAILED` | The forecast could not calculate the trajectory. Check the controller log for the error. |
 
 An event supplies `subscription`, `nodeId` and the current `index`. For a deletion, use only the ID and token. Moving a node changes the time of its pending alarms. Deletion cancels its pending alarms. An alarm that has fired stays inactive until the script registers a new alarm.
 

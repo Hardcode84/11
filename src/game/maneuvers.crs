@@ -65,7 +65,7 @@ fn eraseNode(nodes: mut NodePlan, index: usize) -> unit {
 fn flightSeconds(w: read World) -> f64 {
     return w.ticks as f64 / tickRate as f64;
 }
-fn pathSeconds(path: read LyraPath, f: f64) -> f64 {
+fn pathSeconds(path: read ConicPath, f: f64) -> f64 {
     var a: read Conic = read path.arc;
     var x: f64 = path.origin + path.sweep * f;
     return (
@@ -76,7 +76,7 @@ fn pathSeconds(path: read LyraPath, f: f64) -> f64 {
         )
     ) * a.radius / a.speed;
 }
-fn pathFraction(path: read LyraPath, dt: f64, span: f64) -> f64 {
+fn pathFraction(path: read ConicPath, dt: f64, span: f64) -> f64 {
     if dt >= span {
         if path.end.kind != noChange {
             return -1f64;
@@ -93,7 +93,7 @@ fn pathFraction(path: read LyraPath, dt: f64, span: f64) -> f64 {
     return (root.anomaly - path.origin) / path.sweep;
 }
 record PlanLeg {
-    path: LyraPath;
+    path: ConicPath;
     start: f64;
     index: usize;
     fraction: f64;
@@ -101,7 +101,12 @@ record PlanLeg {
     stop: f64;
     burn: BurnPlan;
 }
-fn planLeg(w: read World, path: read LyraPath, trace: mut BurnTrace) -> PlanLeg {
+fn planLeg(
+    cache: read LiveCache,
+    w: read World,
+    path: read ConicPath,
+    trace: mut BurnTrace
+) -> PlanLeg {
     var start: f64 = flightSeconds(read w);
     var index: usize = 0usize;
     while index < w.nodes.count && nodeAt(read w.nodes, index).epoch <= start {
@@ -109,6 +114,7 @@ fn planLeg(w: read World, path: read LyraPath, trace: mut BurnTrace) -> PlanLeg 
     }
     var mass: f64 = atRead!(Body)(read w.bodies, 0usize).mass;
     return transferLeg(
+        read cache,
         read w,
         read path,
         start,
@@ -121,8 +127,9 @@ fn planLeg(w: read World, path: read LyraPath, trace: mut BurnTrace) -> PlanLeg 
     );
 }
 fn transferLeg(
+    cache: read LiveCache,
     w: read World,
-    path: read LyraPath,
+    path: read ConicPath,
     start: f64,
     index: usize,
     budget: BurnBudget,
@@ -159,17 +166,17 @@ fn transferLeg(
         burn: burn
     };
     if leg.next {
-        let value(valid) = predictBurn(
+        predictBurn(
+            read cache,
             read w,
             mut leg,
             nodeAt(read nodes, index),
             span,
             mut trace
-        ) else error(e) {
-            leg.burn.status = e;
+        );
+        if leg.burn.status != BURN_READY {
             return leg;
         }
-        leg.burn.status = BURN_READY;
     }
     if trace.search.active {
         searchCoast(mut trace.search, read leg);
@@ -188,14 +195,25 @@ fn burnVector(s: State, delta: Vec) -> Result!(Vec, u32) {
         add(mul(p, delta.x), add(mul(n, delta.y), mul(r, delta.z)))
     );
 }
-fn afterNode(w: read World, leg: read PlanLeg, trace: mut BurnTrace) -> Result!(PlanLeg, Label) {
+fn afterNode(cache: read LiveCache, w: read World, leg: read PlanLeg, trace: mut BurnTrace) -> Result!(
+    PlanLeg,
+    Label
+) {
     if leg.burn.status != BURN_READY {
         return err!(PlanLeg, Label)(burnStatus(leg.burn.status));
     }
-    var arc: Conic = conic(mu(), instant(0u64), leg.burn.finish);
-    let value(projection) = vacuumPath(read arc, 0f64, arc.radius, arc.radial > 0f64) else error(
-        e
-    ) {
+    var arc: Conic = conic(
+        leg.path.domain.body.mu,
+        instant(0u64),
+        leg.burn.finish
+    );
+    let value(projection) = vacuumPath(
+        leg.path.domain,
+        read arc,
+        0f64,
+        arc.radius,
+        arc.radial > 0f64
+    ) else error(e) {
         return err!(PlanLeg, Label)(encounterError(read e));
     }
     if !projection.visible {
@@ -203,6 +221,7 @@ fn afterNode(w: read World, leg: read PlanLeg, trace: mut BurnTrace) -> Result!(
     }
     return ok!(PlanLeg, Label)(
         transferLeg(
+            read cache,
             read w,
             read projection.data.path,
             leg.burn.cutoff,

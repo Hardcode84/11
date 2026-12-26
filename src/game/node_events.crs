@@ -5,68 +5,89 @@ fn nodeIndex(nodes: read NodePlan, key: u64) -> usize {
     }
     return i;
 }
-fn nodeReading(w: read World, index: usize, out: mut NodeInfo) -> unit {
+fn nodeReading(w: read World, index: usize) -> NodeInfo {
     var item: ImpulseNode = nodeAt(read w.nodes, index);
-    out.burnStatus = BURN_UNREACHABLE_NODE;
-    out.id = item.id;
-    out.index = index;
-    out.revision = item.revision;
-    out.deltaV = item.delta;
-    out.epoch = item.epoch;
-    out.remaining = item.epoch - flightSeconds(read w);
+    return make NodeInfo {
+        id: item.id,
+        index: index,
+        revision: item.revision,
+        epoch: item.epoch,
+        remaining: item.epoch - flightSeconds(read w),
+        deltaV: item.delta,
+        inertialDeltaV: zero(),
+        position: zero(),
+        velocity: zero(),
+        ignition: 0f64,
+        cutoff: 0f64,
+        fuel: 0f64,
+        burnStatus: BURN_UNREACHABLE_NODE,
+        reachable: false
+    };
 }
-fn predictNode(w: read World, out: mut NodeInfo) -> unit {
-    var index: usize = out.index;
-    let value(prediction) = mapPreview(read w, 0usize) else error(e) {
-        return;
-    }
-    if !prediction.visible {
-        return;
-    }
-    if out.remaining == 0f64 {
-        var b: read Body = atRead!(Body)(read w.bodies, 0usize);
-        setNodeState(mut out, motionState(b.pos, b.vel));
-        if out.reachable {
-            out.burnStatus = BURN_IGNITION_PASSED;
-            if mag(out.deltaV) == 0f64 {
-                out.burnStatus = BURN_READY;
-                out.ignition = out.epoch;
-                out.cutoff = out.epoch;
-            }
-        }
-        return;
-    }
-    var trace: BurnTrace = blankTrace();
-    var leg: PlanLeg = planLeg(read w, read prediction.data.path, mut trace);
-    while leg.next && leg.index < index {
-        let value(next) = afterNode(read w, read leg, mut trace) else error(e) {
-            return;
-        }
-        leg = next;
-    }
-    if !leg.next || leg.index != index {
-        return;
-    }
-    out.burnStatus = leg.burn.status;
-    if out.epoch < leg.start {
-        return;
-    }
-    setNodeState(mut out, pathStateAt(read leg.path, leg.fraction));
-    if out.burnStatus == BURN_READY {
-        out.ignition = leg.burn.ignition;
-        out.cutoff = leg.burn.cutoff;
-        out.fuel = leg.burn.fuel;
-    }
-}
-fn setNodeState(out: mut NodeInfo, before: State) -> unit {
-    let value(delta) = burnVector(before, out.deltaV) else error(e) {
+fn currentNode(fix: read LiveFix, initial: State, out: mut NodeInfo) -> unit {
+    let value(delta) = burnVector(fix.relative, out.deltaV) else error(e) {
         out.burnStatus = e;
         return;
     }
-    out.position = before.pos;
-    out.velocity = before.vel;
+    out.position = initial.pos;
+    out.velocity = initial.vel;
     out.inertialDeltaV = delta;
     out.reachable = true;
+    out.burnStatus = BURN_IGNITION_PASSED;
+    if mag(out.deltaV) == 0f64 {
+        out.burnStatus = BURN_READY;
+        out.ignition = out.epoch;
+        out.cutoff = out.epoch;
+    }
+}
+fn predictNode(cache: read LiveCache, w: read World, out: mut NodeInfo) -> unit {
+    var index: usize = out.index;
+    if w.phase != flying || out.remaining < 0f64 {
+        return;
+    }
+    var seed: RouteStart = routeSeed(read w);
+    var route: FlightRoute = emptyRoute();
+    let value(started) = startRoute(read cache, read w, mut route, seed, forecastLimit) else error(
+        e
+    ) {
+        logController(read e);
+        out.burnStatus = BURN_FORECAST_FAILED;
+        return;
+    }
+    if route.progress.current.live.contact != 0usize {
+        return;
+    }
+    if out.remaining == 0f64 {
+        currentNode(read route.progress.current.live, seed.initial, mut out);
+        return;
+    }
+    while !route.progress.complete && route.progress.index <= index {
+        let value(advanced) = advanceLeg(read cache, read w, mut route, false) else error(e) {
+            logController(read e);
+            out.burnStatus = BURN_FORECAST_FAILED;
+            return;
+        }
+    }
+    var n: read RouteNode = atRead!(RouteNode)(read route.nodes, index);
+    if !n.visible {
+        if route.progress.index == index && n.burn.status != BURN_READY {
+            out.burnStatus = n.burn.status;
+        }
+        return;
+    }
+    out.burnStatus = n.burn.status;
+    if n.burn.status == BURN_NO_ORBIT_PLANE {
+        return;
+    }
+    out.position = n.motion.pos;
+    out.velocity = n.motion.vel;
+    out.inertialDeltaV = n.direction;
+    out.reachable = true;
+    if out.burnStatus == BURN_READY {
+        out.ignition = n.burn.ignition;
+        out.cutoff = n.burn.cutoff;
+        out.fuel = n.burn.fuel;
+    }
 }
 fn acknowledgeNodes(nodes: mut NodePlan) -> unit {
     if !nodes.dirty {

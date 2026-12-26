@@ -76,17 +76,13 @@ fn pickArc(
     }
     finishArcPick(read m, read leg, stop, hit, mut best);
 }
-fn localMapControls(game: read Game, view: read ViewState) -> bool {
-    return game.screen.kind == inOrbit && !view.logView.open && !joined(read game.w) && !wideMap(
-        read game,
-        read view
+fn mapControls(game: read Game, view: read ViewState) -> bool {
+    return game.screen.kind == inOrbit && !view.logView.open && !joined(read game.w) && (
+        view.route.active || !wideMap(read game, read view)
     );
 }
 fn canEditNodes(game: read Game, view: read ViewState, cmd: Command) -> bool {
-    return cmd.kind == cmdAction && cmd.action == actNone && localMapControls(
-        read game,
-        read view
-    ) && game.w.phase == flying;
+    return cmd.kind == cmdAction && cmd.action == actNone && mapControls(read game, read view) && game.w.phase == flying;
 }
 fn nodeNumberPosition(p: Vec) -> Vec {
     return add(p, vec(17f64, -10f64, 0f64));
@@ -110,6 +106,7 @@ fn hitHandle(centerPoint: Vec, cursorPos: Vec, selected: bool, powered: bool) ->
     return 0usize;
 }
 fn pickRoute(
+    cache: read LiveCache,
     w: read World,
     tool: read NodeTool,
     m: read Camera,
@@ -137,7 +134,7 @@ fn pickRoute(
         if !leg.next {
             break;
         }
-        let value(next) = afterNode(read w, read leg, mut trace) else error(e) {
+        let value(next) = afterNode(read cache, read w, read leg, mut trace) else error(e) {
             if best.handle != 0usize || best.epoch > 0f64 {
                 break;
             }
@@ -149,30 +146,52 @@ fn pickRoute(
 }
 fn startLeg(game: read Game) -> Result!(PlanLeg, Label) {
     var trace: BurnTrace = blankTrace();
-    let value(prediction) = mapPreview(read game.w, 0usize) else error(e) {
+    let value(prediction) = conicPreview(game.planet.origin, read game.w, 0usize) else error(e) {
         return err!(PlanLeg, Label)(encounterError(read e));
     }
     if !prediction.visible {
         return err!(PlanLeg, Label)(prediction.data.status);
     }
     return ok!(PlanLeg, Label)(
-        planLeg(read game.w, read prediction.data.path, mut trace)
+        planLeg(
+            read game.planet.ephemeris,
+            read game.w,
+            read prediction.data.path,
+            mut trace
+        )
     );
 }
 fn nodeClick(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
     var cursorPos: Vec = vec(h.mx as f64, h.my as f64, 0f64);
+    if view.route.active {
+        var pick: NodePick = pickTransit(read game, read view, cursorPos, 0usize);
+        acceptPick(mut game, mut view, cursorPos, pick);
+        return;
+    }
     var m: Camera = editCamera(read game, read view);
     let value(leg) = startLeg(read game) else error(e) {
         game.notice = e;
         return;
     }
-    var now: f64 = flightSeconds(read game.w);
-    let value(chosen) = pickRoute(read game.w, read view.tool, read m, cursorPos, leg) else error(
-        e
-    ) {
+    let value(chosen) = pickRoute(
+        read game.planet.ephemeris,
+        read game.w,
+        read view.tool,
+        read m,
+        cursorPos,
+        leg
+    ) else error(e) {
         game.notice = e;
         return;
     }
+    acceptPick(mut game, mut view, cursorPos, chosen);
+}
+fn acceptPick(game: mut Game, view: mut ViewState, cursorPos: Vec, chosen: NodePick) -> unit {
+    if view.route.active && !sameNodes(read view.route, read game.w) {
+        game.notice = caption("PLAN CHANGED");
+        return;
+    }
+    var now: f64 = flightSeconds(read game.w);
     var nodes: mut NodePlan = mut game.w.nodes;
     game.notice = caption("");
     view.tool = closedTool();
@@ -203,7 +222,12 @@ fn dragEpoch(game: mut Game, view: read ViewState, cursorPos: Vec, index: usize)
     var m: Camera = editCamera(read game, read view);
     var now: f64 = flightSeconds(read game.w);
     while leg.index < index && leg.next {
-        let value(next) = afterNode(read game.w, read leg, mut trace) else error(e) {
+        let value(next) = afterNode(
+            read game.planet.ephemeris,
+            read game.w,
+            read leg,
+            mut trace
+        ) else error(e) {
             game.notice = e;
             return;
         }
@@ -225,7 +249,7 @@ fn dragNode(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
     if view.tool.handle == 0usize {
         return;
     }
-    if !localMapControls(read game, read view) || view.tool.selected > game.w.nodes.count {
+    if !mapControls(read game, read view) || view.tool.selected > game.w.nodes.count {
         view.tool = closedTool();
         return;
     }
@@ -236,7 +260,20 @@ fn dragNode(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
     view.tool.last = cursorPos;
     var index: usize = view.tool.selected - 1usize;
     if view.tool.handle == timeHandle {
-        dragEpoch(mut game, read view, cursorPos, index);
+        if view.route.active {
+            var picked: NodePick = pickTransit(read game, read view, cursorPos, index + 1usize);
+            if fitsEpoch(
+                read game.w.nodes,
+                index,
+                index + 1usize,
+                picked.epoch,
+                flightSeconds(read game.w)
+            ) {
+                reviseNode(mut game.w.nodes, index, picked.epoch, view.tool.initial);
+            }
+        } else {
+            dragEpoch(mut game, read view, cursorPos, index);
+        }
         return;
     }
     var offset: f64 = inner(
@@ -300,4 +337,107 @@ fn followNode(nodes: read NodePlan, tool: mut NodeTool, old: ImpulseNode) -> uni
     if nodeAt(read nodes, tool.selected - 1usize).revision != old.revision {
         tool.handle = 0usize;
     }
+}
+fn transitHandle(
+    route: read FlightRoute,
+    tool: read NodeTool,
+    m: read Camera,
+    origin: Vec,
+    cursorPos: Vec
+) -> NodePick {
+    var best: NodePick = emptyNodePick();
+    var i: usize = route.progress.first;
+    while i < route.progress.count {
+        var node: read RouteNode = atRead!(RouteNode)(read route.nodes, i);
+        if !node.visible {
+            break;
+        }
+        var p: Vec = mapPoint(read m, add(origin, node.position));
+        var selected: bool = tool.selected == i + 1usize;
+        var handle: usize = hitHandle(p, cursorPos, selected, node.burn.fuel > 0f64);
+        if handle != 0usize {
+            best.index = i;
+            best.handle = handle;
+            if selected {
+                break;
+            }
+        }
+        i = i + 1usize;
+    }
+    return best;
+}
+fn segmentPick(
+    best: mut NodePick,
+    cursorPos: Vec,
+    last: Vec,
+    next: Vec,
+    fromTime: u64,
+    vertexPoint: read RoutePoint,
+    launch: u64
+) -> unit {
+    var t: f64 = closestFraction(last, next, cursorPos);
+    var p: Vec = add(last, mul(sub(next, last), t));
+    var d: f64 = mapDistance(p, cursorPos);
+    if d < best.distance {
+        best.distance = d;
+        best.position = p;
+        best.index = vertexPoint.leg;
+        best.epoch = (
+            (fromTime - launch) as f64 + (vertexPoint.time.ticks - fromTime) as f64 * t
+        ) / ticksPerSecond as f64;
+    }
+}
+fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec, drag: usize) -> NodePick {
+    var m: Camera = editCamera(read game, read view);
+    var route: read FlightRoute = read view.route;
+    var origin: Vec = routeOrigin(read game, route.progress.frame);
+    var best: NodePick = emptyNodePick();
+    if drag == 0usize {
+        best = transitHandle(read route, read view.tool, read m, origin, cursorPos);
+        if best.handle != 0usize {
+            return best;
+        }
+    } else {
+        best.distance = 1e30f64;
+    }
+    var last: Vec = mapPoint(read m, orbitalMotion(read game.w, 0usize).pos);
+    var at: u64 = liveEpoch(read game.w).ticks;
+    var i: usize = 0usize;
+    while i < route.count {
+        var vertexPoint: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+        if vertexPoint.time.ticks > at {
+            var next: Vec = mapPoint(read m, add(origin, vertexPoint.pos));
+            if !vertexPoint.gap && !vertexPoint.powered && (
+                drag == 0usize || vertexPoint.leg == drag || vertexPoint.leg + 1usize == drag
+            ) {
+                segmentPick(
+                    mut best,
+                    cursorPos,
+                    last,
+                    next,
+                    at,
+                    read vertexPoint,
+                    game.w.launchTick * unitsPerTick()
+                );
+            }
+            last = next;
+            at = vertexPoint.time.ticks;
+        }
+        i = i + 1usize;
+    }
+    return best;
+}
+
+fn changeRouteSpan(view: mut ViewState, key: i32) -> bool {
+    if key == keyLeft {
+        view.routeSpan = greater64(1f64, 0.5f64 * view.routeSpan);
+    } else if key == keyRight {
+        view.routeSpan = lesser64(
+            forever as f64 / ticksPerSecond as f64,
+            2f64 * view.routeSpan
+        );
+    } else {
+        return false;
+    }
+    return true;
 }
