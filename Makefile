@@ -248,7 +248,7 @@ test-forecast: build/forecast build/forecast-tests
 	./build/forecast-tests
 	./build/forecast-tests --single-worker
 
-.PHONY: bench-forecast bench-planning
+.PHONY: bench-forecast bench-planning bench-stellar
 FLEET := $(filter-out benchmarks/fleet/storage.crs,$(wildcard benchmarks/fleet/*.crs))
 
 build/fleet-bench: $(FORECAST) $(FORECAST_DRIVER) $(FLEET) benchmarks/fleet/storage.crs Makefile | crust-toolchain
@@ -256,6 +256,9 @@ build/fleet-bench: $(FORECAST) $(FORECAST_DRIVER) $(FLEET) benchmarks/fleet/stor
 
 bench-forecast: build/fleet-bench
 	./build/fleet-bench --single-worker
+
+bench-stellar: build/fleet-bench
+	./build/fleet-bench --single-worker --stellar
 
 bench-planning: build/fleet-bench
 	./build/fleet-bench --single-worker --planning

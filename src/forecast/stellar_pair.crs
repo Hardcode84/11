@@ -1,0 +1,142 @@
+record StellarPair {
+    inner: f64;
+    outer: f64;
+    fraction: f64;
+    l1: f64;
+    l2: f64;
+}
+fn noStellarPair() -> StellarPair {
+    return make StellarPair {
+        inner: 0f64,
+        outer: 0f64,
+        fraction: 0f64,
+        l1: 0f64,
+        l2: 0f64
+    };
+}
+fn stellarEdge(o: KeplerOrbit, l2: f64) -> f64 {
+    return 1.35f64 * l2 * orbitMax(o);
+}
+fn stellarPair(w: read PlanetarySystem, zone: read Region, room: f64) -> StellarPair {
+    var fraction: f64 = systemMass(read w) / (zone.mu + systemMass(read w));
+    if!(fraction > 0f64 && fraction < 1f64) {
+        return noStellarPair();
+    }
+    var l1: f64 = collinearRoot(fraction, 1u32) - (1f64 - fraction);
+    var l2: f64 = collinearRoot(fraction, 2u32) - (1f64 - fraction);
+    var nearest: f64 = -l1 * orbitMin(zone.orbit);
+    var farthest: f64 = l2 * orbitMax(zone.orbit);
+    if nearest <= 1.5f64 * systemExtent(read w) || stellarEdge(zone.orbit, l2) >= room {
+        return noStellarPair();
+    }
+    return make StellarPair {
+        inner: 0.8f64 * nearest,
+        outer: 1.1f64 * farthest,
+        fraction: fraction,
+        l1: l1,
+        l2: l2
+    };
+}
+fn stellarOffset(pair: StellarPair, point: u32) -> f64 {
+    if pair.inner == 0f64 {
+        trap;
+    }
+    if point == 1u32 {
+        return pair.l1;
+    }
+    if point == 2u32 {
+        return pair.l2;
+    }
+    trap;
+}
+fn stellarTarget(zone: read Region, point: u32, centre: State) -> State {
+    var scale: f64 = stellarOffset(zone.pair, point);
+    return motionState(
+        mul(local(read zone.axes, centre.pos), scale),
+        mul(local(read zone.axes, centre.vel), scale)
+    );
+}
+fn tidePotential(u: Vec, distance: f64, p: Vec, mu: f64) -> f64 {
+    var radial: f64 = inner(u, p) / sq(distance);
+    var length2: f64 = inner(p, p) / sq(distance);
+    var h: f64 = 2f64 * radial + length2;
+    var q: f64 = sqrt64(1f64 + h);
+    var delta: f64 = h / (1f64 + q);
+    return mu / distance * (0.5f64 * (sq(delta) - length2) + sq(delta) / q);
+}
+fn pairGravity(
+    w: read PlanetarySystem,
+    zone: read Region,
+    t: Moment,
+    p: Vec,
+    r: f64,
+    u: Vec,
+    distance: f64,
+    tide: Vec
+) -> Vec {
+    var pair: StellarPair = zone.pair;
+    var monopole: Vec = attraction(p, r, systemMass(read w));
+    var pairForce: Vec = mul(add(monopole, tide), 1f64 - pair.fraction);
+    if r < pair.inner {
+        var weight: Ramp = taper(r, systemExtent(read w), pair.inner);
+        var delta: Vec = sub(localGravity(read w, t, p), pairForce);
+        var peak: f64 = zone.mu * sq(r / distance) / (distance - r);
+        var slope: f64 = weight.slope * (
+            multipole(read w, t, p, r) + (1f64 - pair.fraction) * (
+                peak - tidePotential(u, distance, p, zone.mu)
+            )
+        );
+        return add(add(pairForce, mul(delta, weight.value)), mul(p, slope / r));
+    }
+    if r > pair.outer {
+        var weight: Ramp = taper(r, pair.outer, zone.edge);
+        var slope: f64 = -weight.slope * pair.fraction * tidePotential(
+            u,
+            distance,
+            p,
+            zone.mu
+        );
+        return add(
+            add(tide, mul(sub(pairForce, tide), weight.value)),
+            mul(p, slope / r)
+        );
+    }
+    return pairForce;
+}
+
+fn fitStellarPairs(map: mut StarMap) -> unit {
+    var i: usize = 1usize;
+    while i < regionCount(read map) {
+        var zone: Region = regionAt(read map, i);
+        var room: f64 = orbitMin(zone.orbit) - regionAt(read map, 0usize).edge;
+        var j: usize = 1usize;
+        while j < regionCount(read map) {
+            if i != j {
+                var other: Region = regionAt(read map, j);
+                var gap: f64 = orbitMin(zone.orbit) - regionHigh(read other);
+                if gap < 0f64 {
+                    gap = regionLow(read other) - orbitMax(zone.orbit);
+                }
+                var shared: f64 = zone.edge + (gap - zone.edge) * 0.5f64;
+                if shared < room {
+                    room = shared;
+                }
+            }
+            j = j + 1usize;
+        }
+        var pair: StellarPair = stellarPair(systemAt(read map, i), read zone, room);
+        zone.pair = pair;
+        setRegion(mut map, i, zone);
+        i = i + 1usize;
+    }
+    i = 1usize;
+    while i < regionCount(read map) {
+        var r: Region = regionAt(read map, i);
+        var edge: f64 = stellarEdge(r.orbit, r.pair.l2);
+        if edge > r.edge {
+            r.edge = edge;
+            setRegion(mut map, i, r);
+        }
+        i = i + 1usize;
+    }
+}

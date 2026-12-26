@@ -174,7 +174,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.lateral` | `f32` | Speed across the selected course in m/s. The positive direction is the cross product of `up` and `courseDirection`. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
 | `flight.targetId` | `u64` | Launch ID of the selected vehicle. Zero for all other targets. |
-| `flight.targetBody` | `usize` | Body number in catalogue order, starting at 1 for the star. For a Lagrange point, this is the moon number. Zero for a vehicle or no target. |
+| `flight.targetBody` | `usize` | Body number in catalogue order, starting at 1 for the star. For a stellar L1 or L2 target, use the planet number. For a lunar point, use the moon number. Zero for a vehicle or no target. |
 | `flight.targetPoint` | `u32` | Lagrange point number from 1 to 5. Zero for all other targets. |
 | `flight.relativePosition` | `Vec` | Target position minus own position in metres. |
 | `flight.relativeVelocity` | `Vec` | Target velocity minus own velocity in m/s. |

@@ -1,0 +1,132 @@
+fn checkStellarCoast(map: read StarMap, i: usize, n: u32, offset: f64) -> unit {
+    var r: Region = regionAt(read map, i);
+    var start: Epoch = atSecond(0u64);
+    var state: State = asSI(
+        stellarTarget(read r, n, planetCenter(read r, moment(start)))
+    );
+    var scale: f64 = 1f64 + offset / mag(state.pos);
+    var ship: State = motionState(mul(state.pos, scale), mul(state.vel, scale));
+    var plan: FlightPlan = flightPlan(planSeed(read map, start, i, ship, 1000f64));
+    var c: SolarCursor = startFlight(read map, read plan);
+    var end: Epoch = atSecond(86400u64);
+    if offset > 0f64 {
+        end = atSecond((0.4f64 * solarPeriod(r.orbit.rate)) as u64);
+    }
+    var event: Batch = solarTo(read map, read plan, mut c, end);
+    expect(
+        event.status == reached && c.zone == i,
+        "Stay in the planetary region during a stellar point coast"
+    );
+    var target: State = stellarTarget(read r, n, planetCenter(read r, moment(end)));
+    var miss: f64 = mag(sub(c.relative.pos, target.pos)) * lengthUnit;
+    if offset == 0f64 {
+        expect(
+            miss < 0.001f64 && mag(sub(c.relative.vel, target.vel)) * velocityUnit() < 1e-7f64,
+            "Follow the stellar point for a day within a millimetre"
+        );
+    } else {
+        expect(miss > 10f64, "A one metre error grows at an unstable stellar point");
+    }
+}
+fn checkPairTransition(w: read PlanetarySystem, r: read Region, sign: f64, t: Moment) -> unit {
+    var path: PathState = orbitPath(r.orbit, t);
+    var pos: Vec = local(read r.axes, path.pos);
+    var acc: Vec = local(read r.axes, path.acc);
+    var scale: f64 = r.pair.l1;
+    if sign > 0f64 {
+        scale = r.pair.l2;
+    }
+    var g: Vec = regionGravity(read w, read r, t, mul(pos, scale));
+    expect(
+        mag(sub(g, mul(acc, scale))) < 1e-10f64 * mag(acc),
+        "Match the acceleration of each moving stellar point"
+    );
+    var k: usize = 0usize;
+    while k <= 64usize {
+        var f: f64 = k as f64 / 64f64;
+        var a: f64 = systemExtent(read w);
+        var innerPos: Vec = mul(pos, sign * (a + (r.pair.inner - a) * f) / mag(pos));
+        var outerPos: Vec = mul(
+            pos,
+            sign * (r.pair.outer + (r.edge - r.pair.outer) * f) / mag(pos)
+        );
+        var innerForce: Vec = sub(
+            regionGravity(read w, read r, t, innerPos),
+            mul(acc, sign * mag(innerPos) / mag(pos))
+        );
+        var outerForce: Vec = sub(
+            regionGravity(read w, read r, t, outerPos),
+            mul(acc, sign * mag(outerPos) / mag(pos))
+        );
+        expect(
+            inner(innerForce, innerPos) < 0f64 && inner(outerForce, outerPos) > 0f64,
+            "Keep the radial force sign across both stellar transitions"
+        );
+        k = k + 1usize;
+    }
+}
+fn checkConfiguredPair(map: read StarMap, i: usize) -> unit {
+    var r: Region = regionAt(read map, i);
+    expect(
+        r.pair.inner > 0f64 && r.pair.outer < r.edge,
+        "Fit both stellar points inside the region"
+    );
+    var w: read PlanetarySystem = systemAt(read map, i);
+    var n: u32 = 1u32;
+    while n <= 2u32 {
+        checkStellarCoast(read map, i, n, 0f64);
+        checkStellarCoast(read map, i, n, 1f64);
+        var k: usize = 0usize;
+        while k < 8usize {
+            r.orbit.phase = fullCircle * k as f64 / 8f64;
+            checkPairTransition(
+                read w,
+                read r,
+                2f64 * n as f64 - 3f64,
+                moment(atSecond(0u64))
+            );
+            k = k + 1usize;
+        }
+        n = n + 1u32;
+    }
+}
+fn checkStellarPairs(map: read StarMap) -> unit {
+    var i: usize = 1usize;
+    while i < regionCount(read map) {
+        checkConfiguredPair(read map, i);
+        i = i + 1usize;
+    }
+    var data: SolarCatalogue = newCatalogue(4usize);
+    var sun: SolarMember = worldMember(0usize);
+    sun.body.mu = 3.1e17f64;
+    putMember(mut data, 0usize, sun);
+    var body: SolarMember = worldMember(homeBody);
+    body.body.mu = 7e12f64;
+    body.semimajor = 11e9f64;
+    body.tilt = 0.8f64;
+    body.eccentricity = 0.31f64;
+    putMember(mut data, 1usize, body);
+    body.eccentricity = 0f64;
+    body.semimajor = 6e9f64;
+    putMember(mut data, 2usize, body);
+    body.semimajor = 6.14e9f64;
+    putMember(mut data, 3usize, body);
+    var custom: StarMap = emptyMap();
+    accepted(buildStarMap(mut custom, read data));
+    checkConfiguredPair(read custom, 1usize);
+    var small: SolarCatalogue = newCatalogue(2usize);
+    putMember(mut small, 0usize, sun);
+    body.semimajor = 3e8f64;
+    body.body.outer = 6e6f64;
+    putMember(mut small, 1usize, body);
+    var tight: StarMap = emptyMap();
+    accepted(buildStarMap(mut tight, read small));
+    expect(
+        regionAt(read tight, 1usize).pair.inner == 0f64,
+        "Exclude stellar points inside the protected local field"
+    );
+    expect(
+        regionAt(read custom, 2usize).pair.inner == 0f64 && regionAt(read custom, 3usize).pair.inner == 0f64,
+        "Exclude stellar points when the neighbouring orbits leave too little room"
+    );
+}

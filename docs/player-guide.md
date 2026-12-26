@@ -129,15 +129,17 @@ The arrows show the direction of motion. The chart enlarges small bodies so you 
 
 ### Target a Lagrange point
 
-Open **F8** and select a moon. Move the pointer over a diamond to see its number. Zoom in if the markers are close together.
+Open **F8** and select a planet to see L1 and L2 for the star and the planetary system. L1 is between the star and the system. L2 is on the far side of the system. Both points are unstable. Use small burns to correct drift.
+
+Select a moon to see its points with the bodies inside its orbit. Move the pointer over a diamond to see its number. Zoom in if the markers are close together.
 
 - Cyan diamonds show exact solutions of the local gravity model. If the chart shows **UNSTABLE**, a small error can cause the vehicle to move away from the point.
 - Press **F9** to show amber diamonds. These are nominal positions for the moon and the combined mass inside its orbit. Other moons can cause drift at these positions.
-- The chart omits a point if its path can enter a gravity correction region or leave the local gravity field. The model has no Lagrange points between a star and a planet.
+- The chart omits a point if its path can enter a gravity correction region or leave the local gravity field. For a planet, both points and their gravity transitions must fit between the local field and the neighbouring systems.
 
-For a first flight, select **Loom**. Try L4 or L5. Small errors in position and velocity can cause the vehicle to move around these points. At L1, L2 and L3, check for drift and correct the flight path. For a more difficult flight, select **Pip**. All five points in the Flint system are unstable.
+For a first flight, select **Loom**. Try L4 or L5. Small errors in position and velocity can cause the vehicle to move around these points. At L1, L2 and L3, check for drift and correct the flight path. For a more difficult flight, select **Pip**. All five points of the Flint and Pip pair are unstable.
 
-Click a diamond to select it. Press **R** to turn the chart axes with the selected moon. The positive X axis points towards the moon. The vehicle path uses the direction of this axis at each time on the path. On an elliptical orbit, the distance between the bodies changes. The points move along with the bodies. Press **R** again to return to inertial axes.
+Click a diamond to select it. Press **R** to turn the chart axes with the selected planet or moon. For a planet, the positive X axis points away from the star. For a moon, it points towards the moon. The vehicle path uses the direction of this axis at each time on the path. On an elliptical orbit, the distance between the bodies changes. The points move along with the bodies. Press **R** again to return to inertial axes.
 
 Use **END KM** and **REL M/S** to check the distance and relative speed at the end of a transfer. The target stays active when you close the preview. The live instruments use the current mission time. Press **O** to point at the target. Press **V** to change the velocity reference.
 
@@ -650,7 +652,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS12`. Earlier missions use different body numbers or orbits. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS13`. Earlier missions can use different gravity regions, orbits or body numbers. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

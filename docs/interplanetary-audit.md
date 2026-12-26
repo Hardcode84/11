@@ -9,9 +9,22 @@ To repeat the Pip transfer, use that revision. In the current catalogue,
 Pip orbits Flint. The [live transfer test](../tests/game/live_solar.crs)
 now uses Loom for the flight from Lyra.
 
-## Results after repair
+## Stellar L1 and L2
 
-The gravity law is the same. Run `make test` to check the forecast and
+The [catalogue forecast](flight-design.md#stellar-l1-and-l2) now has two stellar points for each of the five planetary systems. Use `make bench-stellar` to repeat the parking and transfer tests. The table gives median CPU times for seven runs on one core of a Threadripper PRO 7995WX. Each run includes 512 independent 90-day parking forecasts and 20 repetitions of the [Reed transfer](../tests/forecast/vesper.crs). The transfer column gives the mean per flight in each run. Both versions used zero force evaluations for parking. The test excludes encounter searches and rendering.
+
+| Gravity law | 512 parking forecasts | One transfer | Transfer force evaluations |
+| --- | ---: | ---: | ---: |
+| Single transition at `2622394` | 0.513 ms | 3.141 ms | 7,776 |
+| Stellar L1 and L2 | 0.516 ms | 3.395 ms | 10,496 |
+
+At Lyra L1, the separation from the predicted point after one day decreased from 1,703 km to less than 1 mm. With a 600 s limit on all integration steps, the same new gravity law gave the same three system crossing times within 1 µs. The final positions agreed within 1 mm.
+
+For a check on the region size, use the same 2,600,000 s trajectory. It spends 384,531 s inside planetary regions. Replace each moving sphere with a complete radial band of the same half-width for this count. The path leaves the Lyra band at 797,018 s. It enters the Reed band at 2,161,395 s and leaves at 2,480,051 s. This increases the time inside the regions from 14.8% to 42.9% of the flight. The count uses the original path. A change to the gravity law in those bands would require a new flight calculation.
+
+## Results after repair at the time of the audit
+
+The original repairs kept the gravity law of the audit. Run `make test` to check the forecast and
 the game with one worker and with two workers. Use `make bench-planning`
 to measure the cost of a new forecast and the cost to extend it.
 

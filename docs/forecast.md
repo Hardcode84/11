@@ -70,9 +70,13 @@ The first flight hits planet 2. One more tick of thrust at 60 Hz gives a flyby. 
 
 Run `make bench-forecast` to repeat the [fleet experiment](flight-design.md#fleet-experiment). It compares independent forecasts with the extra cost of encounter searches. Run `make bench-planning` for the [1, 7, 30 and 90 day forecasts](flight-design.md#maneuver-planning-over-days-and-months).
 
+Run `make bench-stellar` to measure the CPU time for 512 independent 90-day parking forecasts and one 2,600,000 s transfer. The last column gives the number of force evaluations for the transfer. The test excludes encounter searches.
+
 ## Use the Vesper system
 
 Use `--vesper` in place of the star, planet and moon definitions. The [body catalogue](../src/solar/catalogue.crs) gives the system order, physical data and initial orbits. The [solar chart](player-guide.md#explore-vesper) uses the same catalogue.
+
+The catalogue sets the minimum region radius for each planet. The [stellar point calculation](flight-design.md#stellar-l1-and-l2) can increase this radius to include L1 and L2. The game and `--vesper` use the same gravity field. To test a specified transition with a fixed radius, use `--star` and `--planet`.
 
 For a single ship or a fleet, put the uppercase body name in the frame field of `--ship`. For example, use `LYRA` for a state relative to the centre of Lyra. Use `BELL` for a state relative to the moving binary companion. Give position and velocity in nonrotating axes. A numeric planetary frame refers to the centre of mass of the full planetary system.
 

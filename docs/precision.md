@@ -22,6 +22,8 @@ At 1,048,576 s, the next `f32` value is 0.125 s later. Two successive 60 Hz tick
 
 At 2.8 billion m, the spacing is 256 m. At this distance an angular error of 10^-8 rad gives a position error of approximately 28 m. The lateral limit for docking is 0.08 m. Keep orbital elements, gravitational parameters, reference frames, region boundaries, trajectories and relative states in `f64`. At 2,100 m/s the spacing is 0.000244 m/s. An error of half this size gives 10.5 m of displacement in one day at constant velocity. Subtract the two velocities before you round a closing speed for display.
 
+At 82 million m from the centre of a planetary system, the spacing of `f32` is 8 m. The [stellar point tests](../tests/forecast/stellar_pair.crs) must distinguish a 1 m displacement from a centred start. At a separation of 6.4 billion m, one step of an `f32` root near 0.013 moves the target by approximately 6 m. Keep the roots and relative states in `f64`. Use `f32` for the distance that controls the visibility of the chart diamonds.
+
 Keep the path fraction for a maneuver in `f64` until you have the node time. For a uniform 30-day coast, two adjacent `f32` fractions near 0.75 give times 0.154 s apart. This interval contains more than nine ticks. The [encounter search](../src/sim/encounters.crs) compares chord distances to a tolerance of 1 µm. At a range of 100 m the spacing is 7.63 µm.
 
 The [orbit solver](../src/sim/orbit.crs) tests the squared residual against 10^-28 times the squared target. The [numerical integrator](../src/forecast/dop853.crs) uses 5×10^-14 + 5×10^-12 times the state scale. At unit scale, both tolerances are smaller than the `f32` rounding error of up to 2^-24. This requirement also applies to the inputs to the solvers. For a nearly circular orbit, the eccentricity calculation subtracts two vectors of approximately unit length. The axis selection uses a threshold of 10^-12.
@@ -79,4 +81,4 @@ These are Crust `sizeof` results in bytes for the Linux x86-64 build. The atlas 
 | GroundPoint | 56 | 48 |
 | Atlas | 12,681,416 | 6,340,708 |
 
-The [mission format](development.md) stores the part and pilot data in version `APSMIS12`. The [vehicle file format](vehicle-files.md) is unchanged.
+The [mission format](development.md) stores the part and pilot data in version `APSMIS13`. The [vehicle file format](vehicle-files.md) is unchanged.

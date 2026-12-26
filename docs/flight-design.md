@@ -269,6 +269,36 @@ Use the same field for prediction, thrust and warp. For the nominal flight, the 
 
 **Cost of the trial gravity.** Start from the same home exit state. With point gravity from all seven bodies, the closest distance to the destination center through day 41.256 is 147,482 km. With the trial gravity, the ship enters the destination region on day 27.271. The trial also removes the isolated stellar L4 and L5 points. Reject this law if the game requires Newtonian transfer windows or those stellar points. Compare with numerical integration of the same trial field to measure solver error.
 
+#### Stellar L1 and L2
+
+The game and the `--vesper` forecast use the [catalogue](../src/solar/catalogue.crs). For each planet, include all its moons in the mass and use the centre of mass of the group. Calculate the [two collinear roots](../src/forecast/stellar_pair.crs) with the mass fraction `f = μgroup / (μstar + μgroup)`. Subtract `1 − f` from each root to get the signed offset `k` from the group. Let `U` be the vector from the star to the group. The target position and velocity relative to the group are `k U` and `k U′`. Use the full velocity on an ellipse.
+
+1. Find the minimum distance to L1 at periapsis and the maximum distance to L2 at apoapsis. Call these distances A and B. Let D be the outer limit of the local field.
+2. Require `A > 1.5 D`. Keep the local field through D. End the inner transition at `0.8 A`. Start the outer transition at `1.1 B`. Use the larger of the configured radius and `1.35 B` for the region boundary.
+3. Divide each free radial gap equally between its two neighbours. Calculate all gaps before changing any region. Keep clearance from the stellar surface. If either check fails, keep the configured region and its single transition. Omit both stellar targets for that group.
+
+In the interval between the transitions, let `g` be the stellar acceleration and `p` the vessel position relative to the group. Use the following relative acceleration.
+
+```text
+p″ = (1 − f) [g(U + p) − g(U) − μgroup p / |p|³]
+```
+
+The catalogue uses only the stellar mass for the orbit rate. The factor `1 − f` keeps the effective sum of the two gravitational parameters equal to `μstar`. Substitution of either root gives `p″ = k U″`. This relation also applies on inclined and eccentric orbits. Integrate the actual vessel state. A displacement can grow at either point.
+
+Use a smooth radial weight w that decreases from 1 to 0 in each transition. Interpolate the radial monopole force directly. For the other terms, include the radial force from the derivative of w. Let T be the stellar potential after subtraction of its constant and linear terms at U. Let M be the local potential minus the group monopole potential. For `r = |p|` and `d = |U|`, use the following radial terms.
+
+```text
+Tmax  = μstar (r/d)² / (d − r)
+inner = w′ [M + (1 − f) (Tmax − T)]
+outer = −w′ f T
+```
+
+Tmax is the maximum of T at radius r. The radial correction from Tmax prevents an outward force peak on the line towards the star. Limit the step by the distance to both transitions. Outside the inner transition, a coast step can exceed 600 s if it stays clear of the inner transition. Limit this step to `0.02 / jerkRate` in simulation time units. Keep the 600 s limit during thrust.
+
+Run the [stellar tests](../tests/forecast/stellar_pair.crs). Check both transitions at eight orbital phases. Require less than 1 mm of position error after one day at each point. Repeat with a 1 m error. Require more than 10 m of drift after 0.4 orbital periods. Check the [chart and controller](../tests/game/lagrange.crs) against the same target.
+
+L4 and L5 lie one orbital separation from the group. L3 is on the opposite side of the star. These locations are outside the group region. The stellar conic there has no restoring force towards a selected orbital longitude. A model for these points must also specify where a vessel leaves the stellar conic and how it returns to that conic.
+
 #### Continuous flight from ignition
 
 Use [the transfer command](forecast.md#fly-between-planets). The [study configuration](../src/forecast/study.crs) defines the star, the planetary orbits and the orientation of each system. Each system uses the same moon catalogue. The outermost orbit sets the scale of the stellar transition.

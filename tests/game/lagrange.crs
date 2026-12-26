@@ -195,7 +195,7 @@ fn checkSkyFlight(jobs: read Executor) -> unit {
     ref = skyTarget(4usize, 4u32);
     handleKey(read jobs, mut game, mut view, read h, keyR);
     expect(
-        view.solar.request.rotating == 1usize && !view.solar.nominal,
+        view.solar.request.rotating == ref.member && !view.solar.nominal,
         "Select the rotating frame of Loom"
     );
     var m: Camera = chartCamera(read view.solar);
@@ -207,6 +207,19 @@ fn checkSkyFlight(jobs: read Executor) -> unit {
         sameSky(game.w.tracking.sky, ref),
         "Target an exact reference in a rotating chart"
     );
+    checkChartPrediction(read jobs, mut game, mut view, ref);
+    handleKey(read jobs, mut game, mut view, read h, keyF8);
+    checkSkyFollow(read jobs, mut game, mut view, ref);
+    checkSavedPoint(read jobs, mut game, ref);
+    checkStellarChart(read jobs);
+}
+fn checkChartPrediction(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    ref: SkyTarget
+) -> unit {
+    var h: InputState = newInput();
     var input: Flight = measurements(read game.w, 1u64);
     var result: OrbitForecast = predictOrbit(
         read game.planet.ephemeris,
@@ -218,7 +231,7 @@ fn checkSkyFlight(jobs: read Executor) -> unit {
         }
     );
     expect(
-        result.targetValid && result.valid && result.targetBody == 5usize && result.targetPoint == 4u32 && result.targetId == 0u64,
+        result.targetValid && result.valid && result.targetBody == skyMemberId(ref) && result.targetPoint == ref.point && result.targetId == 0u64,
         "Report the celestial identity to a controller"
     );
     handleKey(read jobs, mut game, mut view, read h, keyRight);
@@ -236,8 +249,8 @@ fn checkSkyFlight(jobs: read Executor) -> unit {
         near(mag(sub(target, last)), mag(delta.pos), 0.0001f64),
         "The rotating trail and reference use the same frame at arrival"
     );
-    handleKey(read jobs, mut game, mut view, read h, keyF8);
-    checkSkyFollow(read jobs, mut game, mut view, ref);
+}
+fn checkSavedPoint(jobs: read Executor, game: mut Game, ref: SkyTarget) -> unit {
     guidanceInput(mut game.w, actPoint);
     var files: SaveFixture = saveFixture("/mission.bin");
     var path: Bytes = fixturePath(read files);
@@ -253,7 +266,7 @@ fn checkSkyFlight(jobs: read Executor) -> unit {
 }
 fn checkSkyFollow(jobs: read Executor, game: mut Game, view: mut ViewState, ref: SkyTarget) -> unit {
     var h: InputState = newInput();
-    view.mapScale = 0.000032f32;
+    view.mapScale = 280f32 / markerAt(read view.solar.plot, ref.member).pointScale;
     var m: Camera = editCamera(read game, read view);
     var plot: SolarPlot = movingMarkers(read game);
     var p: Vec = mapPoint(read m, skyPosition(read plot, ref, true));
@@ -271,14 +284,25 @@ fn checkSkyFollow(jobs: read Executor, game: mut Game, view: mut ViewState, ref:
         view.follow.body == ref.member && view.follow.point == ref.point,
         "Follow a point in the live map"
     );
+    moveLiveMap(read game, mut view, 20i32);
+    m = editCamera(read game, read view);
+    expect(
+        mag(sub(m.origin, skyPosition(read plot, ref, true))) < 0.0001f64,
+        "Keep the selected point at the centre when zooming in"
+    );
+    reachSolarTick(read jobs, mut game, 216000u64, 1000000i32);
+    var motion: State = orbitalMotion(read game.w, 0usize);
+    var now: SolarPlot = movingMarkers(read game);
+    m = editCamera(read game, read view);
+    expect(
+        mag(sub(m.origin, skyPosition(read now, ref, true))) < 0.0001f64,
+        "Follow the selected point through warp"
+    );
     handleKey(read jobs, mut game, mut view, read h, keyHome);
     expect(
         sameSky(game.w.tracking.sky, ref),
         "Reset the camera with the target intact"
     );
-    reachSolarTick(read jobs, mut game, 216000u64, 1000000i32);
-    var motion: State = orbitalMotion(read game.w, 0usize);
-    var now: SolarPlot = movingMarkers(read game);
     expect(
         mag(
             sub(
@@ -302,4 +326,70 @@ fn checkSkyScript(jobs: read Executor) -> unit {
         eventCount(read game.w.history, logMessage, 0i32) == 1i32,
         "Resume a Crust controller with an analytic celestial forecast"
     );
+}
+
+fn checkStellarChart(jobs: read Executor) -> unit {
+    var game: Game = loomDeparture(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    openChart(mut game, mut view);
+    var i: usize = 1usize;
+    while i < catalogueSize(read view.solar.data) {
+        if solarMember(read view.solar.data, i).edge > 0f64 {
+            chartSelect(mut view.solar, i);
+            handleKey(read jobs, mut game, mut view, read h, keyR);
+            expect(
+                view.solar.request.rotating == i,
+                "Use the star and the selected planetary system as the rotating frame"
+            );
+            var m: Camera = chartCamera(read view.solar);
+            var n: u32 = 1u32;
+            while n <= 2u32 {
+                var ref: SkyTarget = skyTarget(i, n);
+                var item: PointMarker = pointAt(read view.solar.plot, ref);
+                expect(
+                    item.kind == exactPoint && item.warnUnstable,
+                    "Mark both stellar points as unstable"
+                );
+                var pos: Vec = skyPosition(read view.solar.plot, ref, false);
+                expect(
+                    (pos.x < 0f64) == (n == 1u32) && absolute(pos.y) + absolute(pos.z) < 0.0001f64,
+                    "Place L1 towards the star and L2 away from it"
+                );
+                var p: Vec = mapPoint(read m, pos);
+                h.mx = p.x as f32;
+                h.my = p.y as f32;
+                handleClick(read jobs, mut game, mut view, read h);
+                expect(
+                    sameSky(game.w.tracking.sky, ref),
+                    "Pick the stellar point without nominal markers"
+                );
+                var state: State = orbitalMotion(read game.w, 0usize);
+                expect(
+                    mag(
+                        sub(
+                            add(state.pos, game.w.tracking.delta.pos),
+                            skyPosition(read view.solar.plot, ref, true)
+                        )
+                    ) < 0.0001f64,
+                    "Guide the vehicle to the selected stellar point"
+                );
+                n = n + 1u32;
+            }
+            expect(
+                pointAt(read view.solar.plot, skyTarget(i, 3u32)).kind == hiddenPoint,
+                "Leave distant stellar points outside the chart"
+            );
+        }
+        i = i + 1usize;
+    }
+    var selected: SkyTarget = game.w.tracking.sky;
+    checkChartPrediction(read jobs, mut game, mut view, selected);
+    handleKey(read jobs, mut game, mut view, read h, keyF8);
+    checkSavedPoint(read jobs, mut game, selected);
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    expect(game.screen.kind == inOrbit, "Return to the live map after a mission load");
+    var nearPoint: SkyTarget = skyTarget(homeBody, 1u32);
+    selectSkyTarget(mut game, nearPoint);
+    checkSkyFollow(read jobs, mut game, mut view, nearPoint);
 }
