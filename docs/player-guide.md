@@ -302,7 +302,9 @@ You can use physical time warp and save the mission while docked. Each flight ke
 | N+ / N- | Orbit normal / opposite orbit normal |
 | R+ / R- | Outward / inward in the orbital plane, perpendicular to the velocity |
 
-On a system path, **REFERENCE** identifies the body that determines the handle directions at the selected node. This body can change when you move a node across a gravity boundary.
+Drag the centre or the number of a node along the incoming coast. The node stays on that section when two paths cross. On a closed local orbit, drag past the start of the orbit to move to the next revolution. Drag back to return to the previous revolution.
+
+On a system path, **REFERENCE** identifies the body that determines the handle directions at the selected node. A drag stops at a break between reference frames. To plan a burn on the other side of a crossing, select that section of the path.
 
 Read the values for the selected node.
 

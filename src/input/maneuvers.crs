@@ -121,6 +121,7 @@ fn pickRoute(
             var selected: bool = leg.index + 1usize == tool.selected;
             var handle: usize = hitHandle(p, cursorPos, selected, leg.burn.fuel > 0f64);
             if handle != 0usize {
+                best.position = p;
                 best.index = leg.index;
                 best.handle = handle;
                 if selected {
@@ -164,7 +165,7 @@ fn startLeg(game: read Game) -> Result!(PlanLeg, Label) {
 fn nodeClick(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
     var cursorPos: Vec = vec(h.mx as f64, h.my as f64, 0f64);
     if view.route.active {
-        var pick: NodePick = pickTransit(read game, read view, cursorPos, 0usize);
+        var pick: NodePick = pickTransit(read game, read view, cursorPos);
         acceptPick(mut game, mut view, cursorPos, pick);
         return;
     }
@@ -192,13 +193,28 @@ fn acceptPick(game: mut Game, view: mut ViewState, cursorPos: Vec, chosen: NodeP
         return;
     }
     var now: f64 = flightSeconds(read game.w);
-    var nodes: mut NodePlan = mut game.w.nodes;
     game.notice = caption("");
     view.tool = closedTool();
-    if chosen.handle == 0usize {
-        if chosen.epoch == 0f64 {
+    clearGuide(mut view.guide);
+    if chosen.handle == 0usize && chosen.epoch == 0f64 {
+        return;
+    }
+    var start: Vec = cursorPos;
+    if chosen.handle == timeHandle {
+        chosen.epoch = nodeAt(read game.w.nodes, chosen.index).epoch;
+        start = sub(cursorPos, chosen.position);
+    }
+    if view.route.active && chosen.handle <= timeHandle {
+        let value(ready) = grabCoast(read game, read view.route, chosen, mut view.guide) else error(
+            e
+        ) {
+            game.notice = e;
             return;
         }
+    }
+    var nodes: mut NodePlan = mut game.w.nodes;
+    if chosen.handle == 0usize {
+        start = zero();
         let value(added) = insertNode(mut nodes, chosen.index, chosen.epoch, now) else error(e) {
             game.notice = e;
             return;
@@ -208,7 +224,7 @@ fn acceptPick(game: mut Game, view: mut ViewState, cursorPos: Vec, chosen: NodeP
     view.tool = make NodeTool {
         selected: chosen.index + 1usize,
         handle: chosen.handle,
-        start: cursorPos,
+        start: start,
         last: cursorPos,
         initial: nodeAt(read nodes, chosen.index).delta
     };
@@ -233,16 +249,14 @@ fn dragEpoch(game: mut Game, view: read ViewState, cursorPos: Vec, index: usize)
         }
         leg = next;
     }
-    if leg.index != index {
+    if leg.index != index || !leg.next {
         return;
     }
-    var chosen: NodePick = emptyNodePick();
-    chosen.distance = 1e30f64;
-    pickArc(read m, cursorPos, read leg, 1f64, mut chosen);
     var nodes: mut NodePlan = mut game.w.nodes;
-    if fitsEpoch(read nodes, index, index + 1usize, chosen.epoch, now) {
-        var delta: Vec = nodeAt(read nodes, index).delta;
-        reviseNode(mut nodes, index, chosen.epoch, delta);
+    var node: ImpulseNode = nodeAt(read nodes, index);
+    var epoch: f64 = slideArc(read m, read leg, cursorPos, node.epoch);
+    if fitsEpoch(read nodes, index, index + 1usize, epoch, now) {
+        reviseNode(mut nodes, index, epoch, node.delta);
     }
 }
 fn dragNode(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
@@ -260,8 +274,16 @@ fn dragNode(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
     view.tool.last = cursorPos;
     var index: usize = view.tool.selected - 1usize;
     if view.tool.handle == timeHandle {
-        if view.route.active {
-            var picked: NodePick = pickTransit(read game, read view, cursorPos, index + 1usize);
+        cursorPos = sub(cursorPos, view.tool.start);
+        if view.guide.count > 0usize {
+            var m: Camera = editCamera(read game, read view);
+            let value(picked) = slideCoast(read game, read m, mut view.guide, cursorPos) else error(
+                e
+            ) {
+                game.notice = e;
+                view.tool.handle = 0usize;
+                return;
+            }
             if fitsEpoch(
                 read game.w.nodes,
                 index,
@@ -269,6 +291,7 @@ fn dragNode(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
                 picked.epoch,
                 flightSeconds(read game.w)
             ) {
+                view.guide.marker = picked.position;
                 reviseNode(mut game.w.nodes, index, picked.epoch, view.tool.initial);
             }
         } else {
@@ -359,6 +382,7 @@ fn transitHandle(
         var selected: bool = tool.selected == i + 1usize;
         var handle: usize = hitHandle(p, cursorPos, selected, node.burn.fuel > 0f64);
         if handle != 0usize {
+            best.position = p;
             best.index = i;
             best.handle = handle;
             if selected {
@@ -404,17 +428,18 @@ fn pickCurve(
         i = i + 1usize;
     }
 }
-fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec, drag: usize) -> NodePick {
+fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec) -> NodePick {
     var m: Camera = editCamera(read game, read view);
     var route: read FlightRoute = read view.route;
-    var best: NodePick = emptyNodePick();
-    if drag == 0usize {
-        best = transitHandle(read route, read view.tool, read m, read game, cursorPos);
-        if best.handle != 0usize {
-            return best;
-        }
-    } else {
-        best.distance = 1e30f64;
+    var best: NodePick = transitHandle(
+        read route,
+        read view.tool,
+        read m,
+        read game,
+        cursorPos
+    );
+    if best.handle != 0usize {
+        return best;
     }
     var pen: TrackPen = trackStart(read game, read m);
     var now: u64 = pen.ticks;
@@ -424,12 +449,7 @@ fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec, drag: usiz
         if vertexPoint.time.ticks > now {
             var at: u64 = pen.ticks;
             var curve: MapCurve = trackCurve(read game, read m, mut pen, read vertexPoint);
-            if drag != 0usize {
-                curve.extent = 1f64;
-            }
-            if !vertexPoint.gap && !vertexPoint.powered && curve.extent > 0f64 && (
-                drag == 0usize || vertexPoint.leg == drag || vertexPoint.leg + 1usize == drag
-            ) {
+            if !vertexPoint.gap && !vertexPoint.powered && curve.extent > 0f64 {
                 pickCurve(
                     mut best,
                     cursorPos,

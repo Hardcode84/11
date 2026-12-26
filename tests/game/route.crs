@@ -24,6 +24,7 @@ fn finishRoute(game: read Game, view: mut ViewState, h: mut InputState) -> unit 
     expect(false, "Complete the incremental transfer");
 }
 fn checkInterplanetaryMap(jobs: read Executor) -> unit {
+    checkDragMotion(read jobs);
     checkRouteShape(read jobs);
     var game: Game = reedDeparture(read jobs);
     var view: ViewState = startViews();
@@ -411,7 +412,7 @@ fn checkOuterPick(jobs: read Executor, game: mut Game, view: mut ViewState) -> u
     var h: InputState = newInput();
     h.mx = pixel.x as f32;
     h.my = pixel.y as f32;
-    var picked: NodePick = pickTransit(read game, read view, pixel, 0usize);
+    var picked: NodePick = pickTransit(read game, read view, pixel);
     expect(
         mapDistance(picked.position, pixel) < 0.25f64,
         "Snap the predicted point within half a pixel of live flight"
@@ -428,6 +429,20 @@ fn checkOuterPick(jobs: read Executor, game: mut Game, view: mut ViewState) -> u
             nodeAt(read game.w.nodes, 0usize).epoch - 4930f64
         ) < 1f64,
         "Insert at the time of the curved path near apoapsis"
+    );
+    q.until = instant(5010u64 * ticksPerSecond);
+    let value(laterFix) = liveQuery(mut cache, 0usize, q) else error(e) {
+        logController(read e);
+        trap;
+    }
+    var laterPixel: Vec = mapPoint(read m, laterFix.motion.pos);
+    moveCameras(mut view, read game, mut h);
+    h.mx = laterPixel.x as f32;
+    h.my = laterPixel.y as f32;
+    dragNode(mut game, mut view, read h);
+    expect(
+        absolute(nodeAt(read game.w.nodes, 0usize).epoch - 5010f64) < 1f64,
+        "Drag a newly inserted node before the new forecast is ready"
     );
     reviseNode(mut game.w.nodes, 0usize, 4930f64, vec(5f64, 0f64, 0f64));
     var now: f64 = flightSeconds(read game.w);
@@ -582,4 +597,96 @@ fn checkMapDashes(
     }
     expect(gaps > 20usize, "Draw separated dashes across the planned coast");
     expect(clearCount == gaps, "Keep dash gaps open on repeated stellar orbits");
+}
+fn checkDragMotion(jobs: read Executor) -> unit {
+    testTransitDrag(read jobs, zero());
+    testTransitDrag(read jobs, vec(5f64, 0f64, 0f64));
+}
+fn testTransitDrag(jobs: read Executor, delta: Vec) -> unit {
+    var game: Game = reedDeparture(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    view.mapScale = 3.5e-8f32;
+    var at: f64 = 2600000f64;
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, at, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, at, delta);
+    finishRoute(read game, mut view, mut h);
+    var n: RouteNode = tableValue!(RouteNode)(read view.route.nodes, 0usize);
+    var m: Camera = editCamera(read game, read view);
+    var pos: Vec = mapPoint(
+        read m,
+        add(routeOrigin(read game, n.reference), n.position)
+    );
+    var centre: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(n.reference, 0u32),
+        burnEpoch(read game.w, at).ticks
+    );
+    var v: Vec = mapVelocity(read m, sub(n.motion.vel, centre.vel));
+    var pxSpeed: f64 = norm(v.x, v.y);
+    if mag(delta) > 0f64 {
+        expect(n.burn.fuel > 0f64, "Grab a finite burn by its number");
+        pos = nodeNumberPosition(pos);
+    }
+    clickAt(read jobs, mut game, mut view, pos.x as f32, pos.y as f32);
+    expect(view.tool.handle == timeHandle, "Grab the node after the encounter");
+    var i: usize = 1usize;
+    while i <= 32usize {
+        var offset: f64 = i as f64;
+        if i > 12usize {
+            offset = 24f64 - offset;
+        }
+        var next: Vec = add(pos, mul(v, offset / pxSpeed));
+        h.mx = next.x as f32;
+        h.my = next.y as f32;
+        dragNode(mut game, mut view, read h);
+        var epoch: f64 = nodeAt(read game.w.nodes, 0usize).epoch;
+        expect(
+            absolute((epoch - at) * pxSpeed - offset) < 0.15f64,
+            "Follow each pixel on the incoming stellar coast while the forecast restarts"
+        );
+        expect(
+            mag(sub(nodeAt(read game.w.nodes, 0usize).delta, delta)) == 0f64,
+            "Retain the burn vector during a time drag"
+        );
+        moveCameras(mut view, read game, mut h);
+        if i == 4usize {
+            expect(
+                !atRead!(RouteNode)(read view.route.nodes, 0usize).visible,
+                "Drag during partial route prediction"
+            );
+            var lists: DrawLists = newDrawLists();
+            renderMap(read jobs, mut lists, read game, read view, read h);
+            expect(
+                dragMarkerAt(read lists, h.area, next),
+                "Keep the selected node under the pointer while predicting"
+            );
+        }
+        i = i + 1usize;
+    }
+    finishRoute(read game, mut view, mut h);
+    var finalNode: RouteNode = tableValue!(RouteNode)(read view.route.nodes, 0usize);
+    var finalPoint: Vec = mapPoint(
+        read m,
+        add(routeOrigin(read game, finalNode.reference), finalNode.position)
+    );
+    expect(
+        finalNode.visible && mapDistance(finalPoint, view.guide.marker) < 0.04f64,
+        "Keep the marker in place after the forecast finishes"
+    );
+}
+
+fn dragMarkerAt(lists: read DrawLists, area: Viewport, p: Vec) -> bool {
+    var layer: usize = lists.count - 2usize;
+    var x: f32 = clipX(area, centered(), p.x as f32);
+    var y: f32 = clipY(area, centered(), p.y as f32);
+    var i: usize = 0usize;
+    while i < layerVertices(read lists, layer) {
+        var v: Vertex = layerVertex(read lists, layer, i);
+        if v.z == 0.09f32 && v.color == ink && ab(v.x - x) < area.invHalfWidth && ab(v.y - y) < area.invHalfHeight {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
 }
