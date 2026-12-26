@@ -135,7 +135,7 @@ check-spdx:
 			*.crs) header="// $$tag" ;; \
 			*.md) header="<!-- $$tag -->" ;; \
 			Makefile|.gitignore|.gitmodules|*.yaml|*.txt|shaders/manifest) header="# $$tag" ;; \
-			*.ship|*.spv|*.json) \
+			*.ship|*.spv|*.json|*.opus) \
 				git --literal-pathspecs ls-files --error-unmatch -- "$$file.license" >/dev/null; continue ;; \
 			*.license) \
 				git --literal-pathspecs ls-files --error-unmatch -- "$${file%.license}" >/dev/null; header="$$tag" ;; \
@@ -353,3 +353,51 @@ build/aero-bench: build/aero-simd.o build/apsides $(AERO) $(AERO_HOST) benchmark
 .PHONY: bench-aero
 bench-aero: build/aero-bench
 	./build/aero-bench --test
+
+LAVAPIPE ?= $(firstword $(wildcard /usr/share/vulkan/icd.d/lvp_icd*.json))
+.PHONY: trailer trailer-capture
+build/recorder: build/apsides trailer/recorder.crs trailer/shots.crs | all
+	$(CRUST) --trailer -o $@ $(LIBS) --ldflag=-l:libX11.so.6 $(filter-out tests/game/suite.crs,$(SOURCES)) trailer/shots.crs
+
+trailer-capture: build/recorder
+	@set -eu; test -f "$(LAVAPIPE)" || { echo "Set LAVAPIPE to the Mesa lavapipe ICD file" >&2; exit 1; }; \
+		mkdir -p build/trailer/frames; \
+		if test -f build/trailer/complete; then unlink build/trailer/complete; fi; \
+		dir=$$(mktemp -d build/trailer/session.XXXXXX); \
+		Xvfb -displayfd 3 -screen 0 1920x1080x24 -nolisten tcp 3>"$$dir/display" & pid=$$!; \
+		trap 'kill "$$pid"; wait "$$pid" || true; rm -r -- "$$dir"' EXIT; \
+		until test -s "$$dir/display"; do kill -0 "$$pid"; sleep 0.05; done; \
+		export DISPLAY=:$$(cat "$$dir/display") XDG_DATA_HOME="$(CURDIR)/$$dir" SDL_VIDEO_DRIVER=x11; \
+		VK_DRIVER_FILES="$(LAVAPIPE)" ./build/recorder --test; touch build/trailer/complete
+
+build/trailer-edit: trailer/art.crs trailer/edit.crs trailer/titles.crs trailer/search.crs | bootstrap
+	$(CRUST) --raw -o $@ --ldflag=-l:libcairo.so.2 --ldflag=-lm $^
+
+TRAILER_MIX := [1:a]asplit=3[theme][repeat][hit]; \
+ [theme]atrim=end=22,afade=t=out:st=21.93:d=0.07[intro]; \
+ [repeat]atrim=start=0.075:end=12.135,asetpts=PTS-STARTPTS[flight]; \
+ [hit]atrim=start=30.07,asetpts=PTS-STARTPTS,afade=t=out:st=5.8:d=1.1[final]; \
+ [flight][final]acrossfade=d=0.06[reprise]; [intro][reprise]concat=n=2:v=0:a=1,volume=0.76[score]; \
+ [2:a]asplit=9[click][snap][build][ignition][release][vim][lock][typing][enter]; \
+ [snap]atrim=start=8.05:end=8.43,asetpts=PTS-STARTPTS,adelay=950:all=1[a]; \
+ [build]atrim=start=13.22:end=13.8,asetpts=PTS-STARTPTS,adelay=1940:all=1[b]; \
+ [ignition]atrim=end=5.7,volume=1.35,adelay=4370:all=1[d]; \
+ [release]atrim=end=5.6,asetrate=60000,aresample=48000,volume=0.85,adelay=9890:all=1[e]; \
+ [vim]atrim=start=7.8:end=13.26,asetpts=PTS-STARTPTS,adelay=16180:all=1[f]; \
+ [lock]atrim=start=7.8:end=8.4,asetpts=PTS-STARTPTS,asetrate=32000,aresample=48000,adelay=33950:all=1[g]; \
+ [typing]atrim=start=9.8:end=12.9,asetpts=PTS-STARTPTS,atempo=1.84,adelay=41310:all=1[h]; \
+ [enter]atrim=start=13.22,asetpts=PTS-STARTPTS,adelay=43760:all=1[j]; \
+ [click]atrim=start=8.05:end=8.43,asetpts=PTS-STARTPTS,volume=0.75,adelay=46070:all=1[k]; \
+ [score][a][b][d][e][f][g][h][j][k]amix=inputs=10:normalize=0,alimiter=limit=0.94:level=0:latency=1,apad=whole_dur=46.5,atrim=end=46.5[mix]
+
+trailer: trailer-capture
+	$(MAKE) trailer-edit
+
+.PHONY: trailer-edit
+trailer-edit: SHELL := /bin/bash
+trailer-edit: build/trailer-edit trailer/score.opus trailer/effects.opus
+	@set -eo pipefail; test -f build/trailer/complete || { echo "Run make trailer-capture first" >&2; exit 1; }; \
+		build/trailer-edit | ffmpeg -y -v error -f rawvideo -video_size 1920x1080 -framerate 30 -pixel_format bgr0 -i - \
+		-i trailer/score.opus -i trailer/effects.opus -filter_complex '$(TRAILER_MIX)' -map 0:v -map '[mix]' \
+		-c:v libx264 -threads 12 -crf 16 -preset fast -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart build/trailer/cut.mp4; \
+		mv build/trailer/cut.mp4 build/Apsides.mp4

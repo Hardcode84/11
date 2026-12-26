@@ -255,6 +255,16 @@ make smoke
 
 The shader build runs the Vulkan 1.2 validator on all nine modules.
 
+## Game trailer
+
+Run `make trailer` to record the game and write `build/Apsides.mp4`. The video has 1,395 frames at 30 frames per second. The frame size is 1920 × 1080 pixels. Allow 11 GB of free space for the recording.
+
+Install the game build tools, Bash, Xvfb, libX11, Mesa lavapipe, Cairo, DejaVu Sans, DejaVu Sans Mono and Liberation Sans. Use FFmpeg with Opus input, libx264 and AAC output. If Make cannot find the Vulkan driver, set `LAVAPIPE` to the path of its ICD JSON file.
+
+The recorder uses a separate display and a temporary data directory. [The shot script](../trailer/shots.crs) sets the camera and advances the game by a specified number of ticks. It checks the ascent, the orbit and the docking latch. The Vim scene uses the game editor. The recorder discards the edits when it closes the buffer.
+
+Run `make trailer-capture` to replace the frames in `build/trailer/frames`. Run `make trailer-edit` to use these frames again after you change the [titles](../trailer/titles.crs), the [search scene](../trailer/search.crs) or the sound mix. The search scene is a local animation. Its visit count is fictional. The editor uses the two included Opus files for the score and sound effects. Use the same fonts, graphics driver and encoder versions to compare renders.
+
 ## Commit checks
 
 Install pre-commit 4 or later. Run these commands once in each checkout.
@@ -265,6 +275,6 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-Run `make check-spdx` to check the license headers. Put `SPDX-License-Identifier: Apache-2.0` in a comment on the first line. Use `//` in Crust, an HTML comment in Markdown and `#` in configuration files and manual pages. For each `.ship`, `.spv` or `.json` file, put the identifier in a separate file with the suffix `.license`. For example, use `designs/Rocket.ship.license` for `designs/Rocket.ship`. Stage both files together.
+Run `make check-spdx` to check the license headers. Put `SPDX-License-Identifier: Apache-2.0` in a comment on the first line. Use `//` in Crust, an HTML comment in Markdown and `#` in configuration files and manual pages. For each `.ship`, `.spv`, `.opus` or `.json` file, put the identifier in a separate file with the suffix `.license`. For example, use `designs/Rocket.ship.license` for `designs/Rocket.ship`. Stage both files together.
 
 The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs` and `swap.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.
