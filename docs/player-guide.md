@@ -98,7 +98,7 @@ Press **M** to open the live map. Scroll out to see the moons and then the full 
 
 The camera keeps the selected object in the centre when you zoom. Flight instruments continue to show data for the vehicle you control. To edit a transfer, click its path at the applicable scale.
 
-The cyan line shows the vacuum coast from the current position and velocity. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. On a local orbit, **AIR** marks the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. On a transfer, **LOCAL FLIGHT** marks entry into an atmosphere or the terrain region. Prediction stops there.
+The solid line shows the vacuum coast from the current position and velocity. It starts in cyan and changes colour at each change of reference body. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. On a local orbit, **AIR** marks the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. On a transfer, **LOCAL FLIGHT** marks entry into an atmosphere or the terrain region. Prediction stops there.
 
 The blue dashed lines show the coast paths of released stages. A small amber dot marks the first contact with the atmosphere. In the atmosphere, only the stage marker stays on the map. The thin blue circle shows the top of the atmosphere. The map legend gives this altitude in kilometres (**AIR LIMIT KM**). The **PE M** and **AP M** readings are in metres. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
 
@@ -156,7 +156,7 @@ Above the atmosphere, the chart starts with the position and velocity of the act
 | **Enter** | Use the predicted position, velocity and time to start the next leg. |
 | **F8**, **M** or **Esc** | Discard the preview and return to the live map. |
 
-The cross marks the vehicle at the end of the cyan path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. The preview ends at the atmosphere, the terrain limit or the surface of the star.
+The chart starts the path in cyan. The colour changes when the vehicle enters or leaves the sphere of influence of a body. The cross marks the vehicle at the end of the path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. The preview ends at the atmosphere, the terrain limit or the surface of the star.
 
 Live flight and the chart use the same [Vesper gravity model](forecast.md#use-the-vesper-system). Preview burns and elapsed time apply only to the chart.
 
@@ -290,7 +290,7 @@ You can use physical time warp and save the mission while docked. Each flight ke
 
 ## Plan a maneuver
 
-1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the cyan path. A circled plus shows where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
+1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the path. A ring in the colour of the path surrounds a plus sign where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
 2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. For fine adjustment, hold **Alt** when you start the drag. Each display unit then changes the velocity by 0.001 m/s. Drag back to decrease it.
 3. Check the solid yellow line. It shows the path from ignition to cutoff. The next coast starts at cutoff. Each planned coast has a different colour. Dashed lines show these coasts at all zoom levels.
 4. Click a coast segment to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
