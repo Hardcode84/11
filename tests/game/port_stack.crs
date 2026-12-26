@@ -6,6 +6,7 @@ fn stockPort(game: read Game, radialFace: bool) -> i32 {
     return findPart(read game.catalog, read name);
 }
 fn checkBayPorts(jobs: read Executor) -> unit {
+    checkSplitSaveFailure(read jobs);
     var game: Game = newGame(read jobs);
     dispatch(read jobs, mut game, press(actNew));
     quickAdd(mut game, tank);
@@ -278,5 +279,74 @@ fn checkStageBeforeRelease(jobs: read Executor) -> unit {
     expect(
         game.w.phase == padReady && game.w.n == 3i32 && game.w.nb == 1i32,
         "Exclude spent hardware whose original parent belongs to the other flight on retry"
+    );
+}
+
+fn checkSplitSaveFailure(jobs: read Executor) -> unit {
+    var game: Game = jetDesign(read jobs, 4i32);
+    game.ed.count = 1i32;
+    game.ed.selected = 2i32;
+    var port: i32 = stockPort(read game, true);
+    quickAdd(mut game, port);
+    quickAdd(mut game, port);
+    quickAdd(mut game, tank);
+    expect(game.launch.ok, "Build a detachable section on the RCS vehicle");
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actDock));
+    dispatch(read jobs, mut game, press(actRcs));
+    dispatch(read jobs, mut game, press(actFineControl));
+    var original: usize = vehicleSize(read game.mission.current.plan);
+    expect(
+        game.w.n as usize < original && game.w.phase == flying && game.w.fineControl && game.w.rcs.enabled,
+        "Arm RCS and fine control after separating the side section"
+    );
+    var files: SaveFixture = saveFixture("/split.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    var prior: u64 = fixtureIdentity(read files);
+    var capacity: usize = 0usize;
+    while capacity <= 12usize + 4usize * game.w.n as usize {
+        var io: Archive = fixedArchive(capacity);
+        saveFlightState(mut io, mut game.w, original);
+        var reason: Label = caption("MISSION ALLOCATION FAILED");
+        expect(
+            io.failed && io.pos == capacity && hasReason(read io.reason, read reason),
+            "Report allocation failure at the next section field"
+        );
+        var written: Result!(bool, Label) = writeMissionFile(read path, mut io, true);
+        expect(
+            !written.ok && fixtureIdentity(read files) == prior,
+            "Keep the last mission file after allocation failure"
+        );
+        expect(
+            game.w.phase == flying && game.w.fineControl && game.w.rcs.enabled,
+            "Preserve the live flight phase and controls after a failed section save"
+        );
+        if capacity == 4usize {
+            capacity = 12usize;
+        } else {
+            capacity = capacity + 4usize;
+        }
+    }
+    var input: PilotInput = idlePilot();
+    input.translation.x = 1f32;
+    var propellant: f64 = game.w.rcs.propellant;
+    applyPilotInput(mut game, input, 16667u64);
+    expect(
+        near(game.w.rcs.translation.x, 0.1f64, 1e-6f64),
+        "Accept fine translation immediately after the failed save"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.rcs.propellant < propellant,
+        "Fire the translation jets after the failed save"
+    );
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        game.w.phase == flying && game.w.fineControl && game.w.rcs.enabled,
+        "Restore the split flight after a successful retry"
     );
 }
