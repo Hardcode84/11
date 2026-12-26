@@ -124,7 +124,7 @@ One run on an AMD Ryzen Threadripper PRO 7995WX gave these results at 1280 by 80
 | Mean for repeated frames | 0.277 ms | 0.595 ms |
 | New tiles per second during the route | 140,749 | 26,563 |
 
-The route generated 7,602 tiles. At most 1,212 tiles were active at one time. The planet grid, the 4,096 cache slots and the active tile list use 31,531,240 bytes. Drainage uses a further 3,235,888 bytes during generation. These counts exclude the draw lists, display buffers and task pool. The host also reserves 30.375 MiB for terrain vertex transfers and separate storage for the block lists. The game also reserves 1,024 blocks for each of the 48 body slots. The physical caches use 30.75 MiB in total.
+The original route generated 7,602 tiles. At most 1,212 tiles were active at one time. The planet grid, the 4,096 cache slots and the active tile list used 31,531,240 bytes. With the [current data types](precision.md), `make test-terrain` reports 22,536,324 bytes. Drainage uses a further 3,235,888 bytes during generation. These counts exclude the draw lists, display buffers and task pool. The host also reserves 30.375 MiB for terrain vertex transfers and separate storage for the block lists. The game also reserves 1,024 blocks for each of the 48 body slots. The physical caches use 30.75 MiB in total.
 
 With one worker, a large change of site can exceed the 16.67 ms available at 60 frames per second. The viewer waits for all required tiles. The table gives the times for the viewer. A flight frame also includes vehicle simulation, drawing and presentation.
 

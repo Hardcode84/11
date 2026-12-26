@@ -1,0 +1,80 @@
+# Simulation precision
+
+Use `f32` for a new quantity. Before you select `f64`, identify the required difference at the largest applicable magnitude. Give a numerical example or a test that fails with `f32`. Apply this rule to intermediate results and to stored values.
+
+For a positive normal value in the interval from 2^e to 2^(e+1), the spacing of `f32` is 2^(e−23). A change of less than half this distance can disappear. Conversion to `f64` after rounding cannot restore the change.
+
+## Data boundaries
+
+- Store dry mass, tank capacity, engine ratings, servo speed, spring rates, load limits, leg data and wheel data in `f32`. Use the exceptions in [Add a part](parts.md) for dimensions, gimbal limits and beam damping.
+- Store pilot input and throttle in `f32`. Use `Vec32` for three components. Convert the pilot input before you apply the fine control factor.
+- Subtract the origin and rotate into the vehicle frame before you convert the air velocity to `Vec32`. Use `f32` for air speed, spin in the air model, density at the mesh, geometry, pressure and load reduction. Convert the result for each part before you add it to the other forces.
+- Store atmospheric depth, scale height and terrain relief scale in `f32`. Use `f32` for the terrain atlas, drainage, surface colors and height for shading. Calculate the position of a surface vertex before you round its height for shading.
+- Use integer ticks for the simulation clock. Keep each event time in the same units and precision as its source. Use `f32` for instrument readings after you calculate the difference from the reference value.
+
+## Where the calculation needs more precision
+
+### Time, gravity and prediction
+
+At 1,048,576 s, the next `f32` value is 0.125 s later. Two successive 60 Hz ticks give the same value. [checkFlightPrecision](../tests/game/precision.crs) puts a maneuver on the second tick. Keep elapsed time, event offsets, script alarms, burn intervals and the times in the flight log in `f64` when you use seconds. The forecast clock has 3,000,000,000 units per second. Rounding 1/60 s to `f32` adds 0.869 ns, more than two clock units. Keep the time of a contact and any cache key that identifies its substep at the precision of the step.
+
+At 2.8 billion m, the spacing is 256 m. At this distance an angular error of 10^-8 rad gives a position error of approximately 28 m. The lateral limit for docking is 0.08 m. Keep orbital elements, gravitational parameters, reference frames, region boundaries, trajectories and relative states in `f64`. At 2,100 m/s the spacing is 0.000244 m/s. An error of half this size gives 10.5 m of displacement in one day at constant velocity. Subtract the two velocities before you round a closing speed for display.
+
+Keep the path fraction for a maneuver in `f64` until you have the node time. For a uniform 30-day coast, two adjacent `f32` fractions near 0.75 give times 0.154 s apart. This interval contains more than nine ticks. The [encounter search](../src/sim/encounters.crs) compares chord distances to a tolerance of 1 µm. At a range of 100 m the spacing is 7.63 µm.
+
+The [orbit solver](../src/sim/orbit.crs) tests the squared residual against 10^-28 times the squared target. The [numerical integrator](../src/forecast/dop853.crs) uses 5×10^-14 + 5×10^-12 times the state scale. At unit scale, both tolerances are smaller than the `f32` rounding error of up to 2^-24. This requirement also applies to the inputs to the solvers. For a nearly circular orbit, the eccentricity calculation subtracts two vectors of approximately unit length. The axis selection uses a threshold of 10^-12.
+
+### Assembly and contact
+
+At 600,000 m, the spacing is 62.5 mm. The support layer is 0.5 mm. [checkFlightPrecision](../tests/game/precision.crs) lifts the vehicle 1 mm and measures the gap at the engine. The two rounded positions are equal. After subtraction in the local frame, a gap of 0.5 mm has an `f32` spacing below 0.0001 µm. Use `f32` for this gap in `Contact`.
+
+At 16 m in vehicle coordinates, the spacing is 1.91 µm. The contact tolerance is 1 µm and the terrain strike tolerance is 0.2 µm. Keep cylinder dimensions, attachment points, hulls, sweep bounds, poses, surface planes and contact arms in `f64`. At a radius of 1.15 m, rounding changes the radius by 23.8 nm. Half that error exceeds the 10 nm tolerance in the [cone tests](../tests/game/noses.crs). Rounding the cylinder dimensions also failed both [release tests](../tests/game/physics.crs).
+
+Keep terrain coordinates, noise interpolation and the final height calculation in `f64`. The noise function adds an offset above 2^21. The spacing there is 0.25 of a lattice cell. At a height of 4,096 m, rounding the interpolated result can move the surface by 0.244 mm. The stored atlas defines the control points. Use the same control points for the collision surface and the visible surface. The change to `f32` atlas cells moved the surface in [checkSlidingMotor](../tests/game/terrain.crs) by 0.125 mm. The test checks the initial gap against the support layer. It then places the motor on the surface and checks the strike tolerance before the first step.
+
+### Mass, motion and loads
+
+A 190,000 N engine at a throttle fraction of 0.00001 and an exhaust speed of 2,600 m/s uses 0.00001218 kg in one tick. At 4,000 kg, the spacing is 0.000244 kg. [checkSmallBurn](../tests/game/precision.crs) checks this loss in a running engine. Keep fuel, flow, mass, effective exhaust speed and burn prediction in `f64`. A thrust sum of 100,000,000 N has a spacing of 8 N. A 1 N engine can disappear from that sum. The [fuel test](../tests/game/physics.crs) requires the split at 1350/23 s within 10^-9 s.
+
+Keep mass moments, forces, torques, accelerations and integrated state in `f64`. For example, at 100 m from the origin, the parallel axis term per unit mass is 10,000 m². Its spacing is 0.000977 m². A cylinder with radius 0.05 m has axial inertia per unit mass of 0.00125 m². Subtraction of the parallel axis term can lose a large fraction of that inertia. The release tests require relative linear and angular momentum errors below 10^-10.
+
+Keep the forces and moments on a docked structure in `f64`. The [loop solver](../src/native/dock_loops.crs) uses a relative limit of 10^-20 on the squared residual. For unit input, this requires a residual of at most 10^-10. Two opposing unit loads with a difference of 10^-9 can cancel completely in `f32`.
+
+Keep joint motion and contact impulses in `f64`. An angle of 1 rad has a spacing of 1.19×10^-7 rad. The elastic solver tests corrections against 10^-8 rad. The support solver tests the impulse error against mass times 10^-10 m/s. This test includes tire slip and brake reaction. At an accumulated wheel angle of 2^20 rad, a step of 1/60 rad can disappear.
+
+Compare the calculated load with the declared `f32` rating in `f64`. At 500,000 N, an overload of 0.001 N rounds to the rating. [checkFlightPrecision](../tests/game/precision.crs) requires the mount to break. At the part API, multiply the rating by ten in `f64` before you compare it with the spring rate. The [excess strain fixture](../tests/rejected-parts/strain/excess.crs) gives a rating of `0.1f32` and a spring rate of one. Their exact ratio exceeds 0.1. Multiplication in `f32` rounds the product to one.
+
+### Attitude and control
+
+Rounding the fine control fraction of 0.1 changes it by 1.49×10^-9. The [control test](../tests/game/precision.crs) permits 10^-10. Keep the scaled command, attitude basis, angular rates and servo state in `f64`. The [actuator tests](../tests/game/actuators.crs) check the normalized servo command to 10^-12. The [jet mixer](../src/sim/jet_mix.crs) tests the determinant relative to the cube of the force scale at 10^-10. In a matrix with two nearly parallel columns, rounding 1 + 10^-9 to one can change a nonzero determinant to zero.
+
+[checkMeeting](../tests/game/rendezvous.crs) launches two Surveyors one orbital period and one tick apart. The required initial range is 17.750198 m within 0.01 m. With one worker, the range was 17.753722 m. In `pointNose`, conversion of the local direction and transverse length to `f32` gave 36.325516 m. Use of `f32` for only the angle calculation gave 46.445460 m. Both changes together gave 21.296226 m. Keep the local direction, transverse length and angle calculation in `f64`. Convert the resulting angle to `f32` for the steering gain.
+
+### Stock ascent replay
+
+Use [checkPresetSteps](../tests/game/controllers.crs) with the stock controller and the flight raster. Check separation and cutoff on the specified ticks. Measure the apsides 460 ticks after cutoff. Use the same input sequence for each run. The tolerance is 1 m. The table gives results from one worker. Each row changes one input or calculation from the reference run. For an input, round it to `f32` and convert it back before use.
+
+| Change | Core separation tick | Cutoff tick | Apoapsis (m) |
+| --- | ---: | ---: | ---: |
+| Reference | 6039 | 14178 | 92627.672 |
+| Gimbal limit, 0.085 rad | 6037 | 14177 | 92650.640 |
+| Beam damping ratio, 0.1 | 6032 | 14175 | 92681.488 |
+| Servo speed, 1.8 rad/s | 6039 | 14178 | 92627.672 |
+| Sea level density, 1.2 kg/m³ | 6032 | 14175 | 92681.448 |
+| Exponential in the density calculation | 6031 | 14175 | 92683.288 |
+| Complete density calculation | 6036 | 14176 | 92664.024 |
+
+These results measure sensitivity to rounding in this replay. Keep the gimbal limit, beam damping ratio, sea level density and density calculation in `f64`. Use `f32` for servo speed and the final density sample.
+
+## Storage measurements
+
+These are Crust `sizeof` results in bytes for the Linux x86-64 build. The atlas has 396,294 cells.
+
+| Record | Before | After |
+| --- | ---: | ---: |
+| Part | 856 | 736 |
+| Blueprint | 272 | 168 |
+| GroundPoint | 56 | 48 |
+| Atlas | 12,681,416 | 6,340,708 |
+
+The [mission format](development.md) stores the new part and pilot data in version `APSMIS11`. The [vehicle file format](vehicle-files.md) is unchanged.

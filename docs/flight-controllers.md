@@ -207,7 +207,7 @@ The `activation` field gives the ignition stage for a fuel source or engine. For
 
 Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. For automatic staging, ignore events from `storesMono` tanks. Check the remaining liquid and solid fuel in the release group.
 
-For an engine, `PartInfo.thrust` gives the rated thrust. `power` gives the last power fraction. Read `exhaust` in m/s, `gimbalLimit` in radians and `slewRate` in rad/s. The `x` and `z` components of `gimbal` and `gimbalTarget` give actual and requested angles as fractions of the limit. The `position` and `axis` fields give the offset from the mass center and the thrust direction in body axes.
+For an engine, read `PartInfo.gimbalLimit` in radians as `f64`. Read `thrust` in N, `exhaust` in m/s, `slewRate` in rad/s and the last power fraction `power` as `f32`. The remaining `fuel` in kg and the vehicle totals `flight.mass`, `flight.thrust` and `flight.exhaust` use `f64`. The `x` and `z` components of `gimbal` and `gimbalTarget` give actual and requested angles as fractions of the limit. The `position` and `axis` fields give the offset from the mass center and the thrust direction in body axes.
 
 ## Script queries
 

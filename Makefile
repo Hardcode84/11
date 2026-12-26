@@ -257,7 +257,7 @@ bench-vehicle: build/vehicle-bench
 
 AERO_HOST := experiments/aero/loose.crs experiments/aero/debris_host.crs experiments/aero/flight_host.crs experiments/aero/host.crs experiments/aero/sweep.crs experiments/aero/flow.crs experiments/aero/coverage.crs experiments/aero/shadow.crs experiments/aero/reduction.crs experiments/aero/adaptive.crs experiments/aero/sections.crs experiments/aero/facets.crs experiments/aero/catalog.crs experiments/aero/instances.crs
 AERO := benchmarks/stack.crs $(filter-out $(AERO_HOST),$(wildcard experiments/aero/*.crs))
-AERO_SIMD := src/aero/layout.crs $(wildcard src/aero/simd/*.crs)
+AERO_SIMD := src/math/float3.crs src/aero/layout.crs $(wildcard src/aero/simd/*.crs)
 build/aero-simd.o: $(AERO_SIMD) $(wildcard tools/simd/*.crs crust/lib/simd/*.crs crust/stages/llvm/simd/*.crs) $(LLVM_INPUTS) crust/build/crust Makefile
 	crust/build/crust tools/simd/build.crs ../../$@ $(addprefix ../../,$(AERO_SIMD))
 

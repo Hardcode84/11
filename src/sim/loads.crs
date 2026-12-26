@@ -19,32 +19,38 @@ record MountFailure {
     component: u32;
     impact: bool;
     load: f64;
-    limit: f64;
+    limit: f32;
 }
-fn overload(f: mut MountFailure, component: u32, load: f64, limit: f64) -> unit {
-    if load > limit && load * f.limit > f.load * limit {
+fn overload(f: mut MountFailure, component: u32, load: f64, limit: f32) -> unit {
+    if load > limit as f64 && load * f.limit as f64 > f.load * limit as f64 {
         f.component = component;
         f.load = load;
         f.limit = limit;
     }
 }
-fn mountDemand(axis: Vec, reaction: Vec, bend: Vec, elasticMoment: f64) -> MountLimits {
+record MountDemand {
+    axial: f64;
+    shear: f64;
+    bending: f64;
+    torsion: f64;
+}
+fn mountDemand(axis: Vec, reaction: Vec, bend: Vec, elasticMoment: f64) -> MountDemand {
     var along: f64 = inner(axis, reaction);
     var shear: f64 = mag(sub(reaction, mul(axis, along)));
     var twist: f64 = inner(axis, bend);
-    return make MountLimits {
+    return make MountDemand {
         axial: absolute(along),
         shear: shear,
         bending: greater64(mag(sub(bend, mul(axis, twist))), elasticMoment),
         torsion: absolute(twist)
     };
 }
-fn mountFailure(demand: MountLimits, limits: MountLimits, impact: bool) -> MountFailure {
+fn mountFailure(demand: MountDemand, limits: MountLimits, impact: bool) -> MountFailure {
     var overstress: MountFailure = make MountFailure {
         component: 0u32,
         impact: impact,
         load: 0f64,
-        limit: 1f64
+        limit: 1f32
     };
     overload(mut overstress, 1u32, demand.axial, limits.axial);
     overload(mut overstress, 2u32, demand.shear, limits.shear);
@@ -58,7 +64,7 @@ fn checkMount(p: mut Part, axis: Vec, bend: Vec, impact: bool, elasticMoment: f6
         limits = p.shock;
     }
     var reaction: Vec = p.residual;
-    var demand: MountLimits = mountDemand(axis, reaction, bend, elasticMoment);
+    var demand: MountDemand = mountDemand(axis, reaction, bend, elasticMoment);
     var overstress: MountFailure = mountFailure(demand, limits, impact);
     if !impact {
         p.load = max(demand.axial as f32, demand.shear as f32);
@@ -129,14 +135,14 @@ fn impulseResiduals(w: mut World, id: i32, dv: Vec, dw: Vec) -> unit {
 }
 fn bendingMoment(w: read World, i: usize, axis: Vec, impact: bool) -> f64 {
     var p: read Part = atRead!(Part)(read w.parts, i);
-    if impact || p.beam.bending == 0f64 {
+    if impact || p.beam.bending == 0f32 {
         return 0f64;
     }
     var angle: Vec = sub(
         p.flex.turn,
         atRead!(Part)(read w.parts, p.parent as usize).flex.turn
     );
-    return p.beam.bending * mag(wedge(axis, angle));
+    return p.beam.bending as f64 * mag(wedge(axis, angle));
 }
 fn mountReactions(w: mut World, id: i32, impact: bool) -> bool {
     return sumReactions(mut w, id, impact, true);
@@ -190,8 +196,8 @@ fn safeRotation(w: read World, id: usize) -> bool {
     var momentum: Vec = global(read b.inertia, b.spin);
     var alpha: Vec = global(read b.inv, wedge(b.spin, momentum));
     var extent: f64 = 0f64;
-    var limit: f64 = 1e300f64;
-    var moment: f64 = 1e300f64;
+    var limit: f32 = 3.40282346e38f32;
+    var moment: f32 = 3.40282346e38f32;
     var remaining: MemberRange = atRead!(Body)(read w.bodies, id as usize).members;
     while remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
@@ -201,20 +207,10 @@ fn safeRotation(w: read World, id: usize) -> bool {
             extent = reach;
         }
         if p.parent >= 0i32 {
-            if p.strength.axial < limit {
-                limit = p.strength.axial;
-            }
-            if p.strength.shear < limit {
-                limit = p.strength.shear;
-            }
-            if p.strength.bending < moment {
-                moment = p.strength.bending;
-            }
-            if p.strength.torsion < moment {
-                moment = p.strength.torsion;
-            }
+            limit = min(limit, min(p.strength.axial, p.strength.shear));
+            moment = min(moment, min(p.strength.bending, p.strength.torsion));
         }
     }
     var load: f64 = b.mass * extent * (rate + mag(alpha));
-    return load < limit && 2f64 * extent * load < moment;
+    return load < limit as f64 && 2f64 * extent * load < moment as f64;
 }

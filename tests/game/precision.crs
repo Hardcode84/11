@@ -7,7 +7,7 @@ fn checkFineControls(jobs: read Executor) -> unit {
     expect(game.w.fineControl, "Toggle precision before arming the jets");
     handleKey(read jobs, mut game, mut view, read h, keyR);
     var pilot: PilotInput = idlePilot();
-    pilot.translation.x = 1f64;
+    pilot.translation.x = 1f32;
     var before: Body = tableValue!(Body)(read game.w.bodies, 0usize);
     applyPilotInput(mut game, pilot, 16667u64);
     requireSuccess(simulate(read jobs, mut game, 1i32));
@@ -20,14 +20,14 @@ fn checkFineControls(jobs: read Executor) -> unit {
         near(before.mass * dv.x, 4f64, 0.001f64),
         "Deliver one tenth of the normal 40 N s lateral pulse"
     );
-    pilot.translation = vec(-1f64, 1f64, 1f64);
-    pilot.stick = vec(-1f64, 1f64, -1f64);
+    pilot.translation = vec32(-1f32, 1f32, 1f32);
+    pilot.stick = vec32(-1f32, 1f32, -1f32);
     pilot.throttle = 1f32;
     applyPilotInput(mut game, pilot, 100000u64);
     attitudeCommand(mut game.w);
     expect(
         near(mag(game.w.rcs.translation), 0.1f64, 1e-10f64) && mag(
-            sub(game.w.command, mul(pilot.stick, 0.1f64))
+            sub(game.w.command, mul(widen(pilot.stick), 0.1f64))
         ) < 1e-10f64,
         "Limit diagonal translation and scale each rotation axis"
     );
@@ -40,7 +40,7 @@ fn checkFineControls(jobs: read Executor) -> unit {
     applyPilotInput(mut game, pilot, 16667u64);
     attitudeCommand(mut game.w);
     expect(
-        mag(sub(game.w.command, pilot.stick)) < 1e-10f64 && near(
+        mag(sub(game.w.command, widen(pilot.stick))) < 1e-10f64 && near(
             mag(game.w.rcs.translation),
             1f64,
             1e-10f64
@@ -59,7 +59,7 @@ fn rollResponse(jobs: read Executor, fine: bool, automatic: bool) -> f64 {
         dispatch(read jobs, mut game, press(actSas));
         atMut!(Body)(mut game.w.bodies, 0usize).spin.y = -0.1f64;
     } else {
-        pilot.stick.y = 1f64;
+        pilot.stick.y = 1f32;
     }
     var initial: f64 = atRead!(Body)(read game.w.bodies, 0usize).spin.y;
     applyPilotInput(mut game, pilot, 16667u64);
@@ -79,5 +79,69 @@ fn checkFineRotation(jobs: read Executor) -> unit {
     expect(
         sas > 0f64 && near(rollResponse(read jobs, true, true), sas, 1e-10f64),
         "Keep full SAS damping"
+    );
+}
+fn checkFlightPrecision(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var w: mut World = mut game.w;
+    var core: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    var y: f64 = core.pos.y;
+    core.pos.y = y + 2f64 * supportSkin;
+    expect(
+        core.pos.y as f32 == y as f32,
+        "The support layer fits inside one rounded position"
+    );
+    drop core;
+    var gap: Contact = ground(
+        planetData(read game.planet.atlas),
+        bodyCache(mut game.planet.maps, 0usize),
+        read w,
+        0i32
+    );
+    expect(
+        near(gap.gap as f64, 2f64 * supportSkin, strikeSkin),
+        "Resolve the lifted engine above the pad"
+    );
+
+    w.ticks = 1048576u64 * tickRate as u64;
+    var start: f64 = flightSeconds(read w);
+    w.ticks = w.ticks + 1u64;
+    var end: f64 = flightSeconds(read w);
+    expect(
+        start as f32 == end as f32 && end > start,
+        "Resolve consecutive flight ticks after twelve days"
+    );
+    requireSuccess(insertNode(mut w.nodes, 0usize, end, start));
+    var part: mut Part = atMut!(Part)(mut w.parts, 1usize);
+    var rating: f64 = part.strength.axial as f64;
+    var demand: f64 = rating + 0.001f64;
+    part.residual = vec(0f64, demand, 0f64);
+    expect(
+        demand as f32 == part.strength.axial && checkMount(
+            mut part,
+            vec(0f64, 1f64, 0f64),
+            zero(),
+            false,
+            0f64
+        ),
+        "Detect overload before rounding the load for display"
+    );
+}
+fn checkSmallBurn(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    game.w.throttle = 0.00001f32;
+    var before: f64 = atRead!(Part)(read game.w.parts, 1usize).fuel;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var after: f64 = atRead!(Part)(read game.w.parts, 1usize).fuel;
+    var engine: EngineSpec = atRead!(Part)(read game.w.parts, 2usize).engine;
+    var burn: f64 = game.w.throttle as f64 * engine.thrust as f64 / engine.exhaust as f64 / tickRate as f64;
+    expect(
+        before as f32 == after as f32 && before > after && near(before - after, burn, 1e-10f64),
+        "Charge a small throttle pulse to the fuel tank"
     );
 }

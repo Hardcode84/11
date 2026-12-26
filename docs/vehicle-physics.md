@@ -66,7 +66,7 @@ The example shows why a check of total momentum alone can miss a large error in 
 
 ## 2. Build the flight model
 
-Use SI units and double precision. Give each part and each attachment a stable identifier. Keep the body frame fixed to the structure. Its origin stays at the same material point as fuel drains.
+Use SI units. Select the type for each quantity from the [precision requirements](precision.md). Give each part and each attachment a stable identifier. Keep the body frame fixed to the structure. Its origin stays at the same material point as fuel drains.
 
 At assembly time, validate the part definitions and the attachment graph. Check the units, finite values, mass properties, endpoints and allowed motions. Require a positive mass and a positive definite inertia tensor for each free body. Report the affected part or assembly if a check fails.
 

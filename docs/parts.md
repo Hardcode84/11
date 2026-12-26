@@ -10,14 +10,22 @@ Use this example to add a tank. All lengths are in meters. All masses are in kil
 
 ```rust
 var body: Blueprint = uninit;
-var sections: f64 = 2f64;
-cylinder(&body, 350f64, 1.5f64 * sections, 0.9f64);
-fuelTank(&body, 1600f64 * sections);
+var sections: f32 = 2f32;
+cylinder(&body, 350f32, 1.5f64 * sections as f64, 0.9f64);
+fuelTank(&body, 1600f32 * sections);
 body.paint = 0x7d94d6u32;
-body.strength.shear = 320000f64;
-body.shock.torsion = 48000f64;
+body.strength.shear = 320000f32;
+body.shock.torsion = 48000f32;
 registerPart("example.tank", "DELTA TANK", &body);
 ```
+
+Use `f32` for part data with a decimal point, with these exceptions.
+
+- Use `f64` for the height and radius in `cylinder`.
+- Use `f64` for the gimbal angle in `liquidEngine`.
+- Use `f64` for the damping ratio in `Beam`.
+
+Use `f32` for the wheel radius, leg damping and engine slew rate. See [Simulation precision](precision.md) for the test results.
 
 The game compiles each file with the Crust script JIT. Each file has private memory. It can contain functions, calculations and up to 64 part registrations. Each call to `registerPart` copies the current data. You can then use the same variable for a different part. Start each definition with `cylinder` to reset all fields.
 
@@ -50,10 +58,10 @@ By default, `cylinder` sets all five fields of `beam` to zero. This gives a rigi
 
 ```rust
 body.beam = make Beam {
-    axial: 2e9f64,
-    shear: 5e8f64,
-    bending: 1.6e7f64,
-    torsion: 2e7f64,
+    axial: 2e9f32,
+    shear: 5e8f32,
+    bending: 1.6e7f32,
+    torsion: 2e7f32,
     damping: 0.1f64
 };
 ```

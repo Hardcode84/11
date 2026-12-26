@@ -47,8 +47,9 @@ The upper and lower areas are 0.724614 m² and 1.540789 m².
    surface. Include body rotation, the linear velocity of the flexible
    mount and its angular velocity about the displaced part center.
    Use the [four-lane mesh pass](aerodynamic-simd.md) and single precision
-   for the air calculation. Convert the result to the precision of the
-   flight solver at the part boundary.
+   for the air calculation. Calculate [atmospheric density](precision.md)
+   in `f64` and convert it to `f32` before the mesh pass. Convert part
+   forces and moments to `f64` for the flight solver.
 4. Let V be the speed of the center of mass, v the local velocity,
    n the unit normal toward the upstream side and A the projected
    span area. Use the following force in the [trial](../src/aero/wind.crs).
