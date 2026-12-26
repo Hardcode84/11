@@ -196,6 +196,10 @@ If the path stops at the atmosphere or terrain limit of the target, **ENTRY** gi
 
 **REL INC DEG** gives the angle between the two orbital planes. For a Lagrange point, use the plane of its pair. The map shows this angle when the two orbits have a common reference body. A value of 0° means that the orbits have the same plane and direction. A value of 180° means that the directions are opposite.
 
+The violet **AN** and **DN** diamonds show where a coast crosses the target plane. **AN** is the ascending node. **DN** is the descending node. The map shows these marks only if the two orbits have different planes and a common reference body.
+
+Click a diamond or its **AN** or **DN** label to add a maneuver at the crossing time. To decrease the inclination, start with **N-** at **AN** or **N+** at **DN**. When you change a burn, the map updates the crossings on the subsequent path.
+
 The name beside **PATH** identifies the current reference body. In **ORBIT**, each section of the path stays with its own reference body when you zoom or move the camera. Two amber rings mark the same crossing, one in each reference frame. They can appear far apart because the bodies move before the vehicle reaches the crossing.
 
 The map adds sections while **PREDICTING** is visible. You can edit the sections already on the map. If a coast repeats the same orbit, the map draws it once. The forecast continues to check for encounters and planned burns.
@@ -223,7 +227,7 @@ On an airless body, **Terrain Limit** marks the maximum terrain height. The sola
 
 1. Launch two vehicles. Use **BAY** to keep the first flight when you prepare the second vehicle.
 2. In the orbital map, hold **Alt** and click the other flight marker. A normal click transfers control to that flight. If markers overlap, press **Y** to go through the flights in launch order. After the last flight, **Y** clears the target. Each flight keeps its target when you switch vehicles or load a saved mission.
-3. Find the violet dashed orbit. **REL INC DEG** gives the angle between the two orbit planes. **AN** and **DN** show where your current orbit crosses the target plane in the ascending and descending directions. If the planes coincide, the map omits both marks. To decrease the angle, plan a normal or opposite normal burn at a crossing.
+3. Find the violet dashed orbit. Read the angle between the two orbital planes in **REL INC DEG**. To decrease the angle, [plan a burn at a crossing](#plan-an-approach).
 4. Adjust your [maneuvers](#plan-a-maneuver). The violet **CA** ring and diamond show your position and the target position at the predicted closest approach. Read the time from now in **CA IN S**, the distance between the centers of mass in **MISS M** or **MISS KM**, and the relative speed at that time in **CA M/S**. Decrease both the distance and the speed.
 5. For the final approach, press **/** for 1×. Check **REL M/S**. A positive **CLOSING M/S** means the range decreases. Press **O** to point the nose at the target. This switches off the flight scripts. The violet diamond on the attitude indicator gives the target direction. A bar across the diamond means the target is behind you.
 6. Arm [RCS](#use-the-reaction-control-system) with **R**. Use short pulses to bring the cyan velocity ring toward the target diamond. Use **N** to brake when the nose points at the target. Reduce relative speed before the vehicles touch. A small closing speed can occur with a large sideways speed.

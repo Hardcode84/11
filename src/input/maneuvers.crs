@@ -112,6 +112,7 @@ fn hitHandle(centerPoint: Vec, cursorPos: Vec, selected: bool, powered: bool) ->
     return 0usize;
 }
 fn pickRoute(
+    search: read Rendezvous,
     cache: read LiveCache,
     w: read World,
     tool: read NodeTool,
@@ -121,6 +122,7 @@ fn pickRoute(
 ) -> Result!(NodePick, Label) {
     var trace: BurnTrace = blankTrace();
     var best: NodePick = emptyNodePick();
+    var snap: NodePick = emptyNodePick();
     while true {
         if leg.next {
             var p: Vec = mapPoint(read m, pathPoint(read leg.path, leg.fraction));
@@ -137,6 +139,9 @@ fn pickRoute(
         }
         if best.handle == 0usize {
             pickArc(read m, cursorPos, read leg, leg.stop, mut best);
+            if search.active {
+                pickLegPlane(read m, read leg, read search, cursorPos, mut snap);
+            }
         }
         if !leg.next {
             break;
@@ -149,6 +154,7 @@ fn pickRoute(
         }
         leg = next;
     }
+    preferPlane(mut best, read snap);
     return ok!(NodePick, Label)(best);
 }
 fn startLeg(game: read Game) -> Result!(PlanLeg, Label) {
@@ -171,7 +177,12 @@ fn startLeg(game: read Game) -> Result!(PlanLeg, Label) {
 fn nodeClick(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
     var cursorPos: Vec = vec(h.mx as f64, h.my as f64, 0f64);
     if view.route.active {
-        var pick: NodePick = pickTransit(read game, read view, cursorPos);
+        var pick: NodePick = pickTransit(
+            showPlaneNodes(read game, read view, read h),
+            read game,
+            read view,
+            cursorPos
+        );
         acceptPick(mut game, mut view, cursorPos, pick);
         return;
     }
@@ -180,7 +191,22 @@ fn nodeClick(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
         game.notice = e;
         return;
     }
+    var search: Rendezvous = blankTrace().search;
+    if game.w.tracking.id != 0u64 && routeInfo(read game.w, read view, read h) {
+        let value(peer) = conicPreview(
+            game.planet.origin,
+            read storedFlight(read game.mission.others, game.w.tracking.slot).w,
+            0usize
+        ) else error(e) {
+            game.notice = encounterError(read e);
+            return;
+        }
+        if peer.visible {
+            search = beginRendezvous(read game.w, read peer.data.path);
+        }
+    }
     let value(chosen) = pickRoute(
+        read search,
         read game.planet.ephemeris,
         read game.w,
         read view.tool,
@@ -440,7 +466,7 @@ fn pickCurve(
         i = i + 1usize;
     }
 }
-fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec) -> NodePick {
+fn pickTransit(showPlane: bool, game: read Game, view: read ViewState, cursorPos: Vec) -> NodePick {
     var m: Camera = editCamera(read game, read view);
     var route: read FlightRoute = read view.route;
     var best: NodePick = transitHandle(read view, read m, read game, cursorPos);
@@ -448,6 +474,7 @@ fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec) -> NodePic
         return best;
     }
     var frame: PlotFrame = plotFrame(read game, read view);
+    var snap: NodePick = emptyNodePick();
     var pen: TrackPen = framedStart(read game, read m, read frame);
     var now: u64 = pen.ticks;
     var i: usize = 0usize;
@@ -467,6 +494,22 @@ fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec) -> NodePic
                 i
             );
             if !vertexPoint.gap && !vertexPoint.powered && curve.extent > 0f64 {
+                if showPlane {
+                    var mark: PlaneMarker = routePlaneMarker(
+                        read route,
+                        i,
+                        read curve,
+                        at,
+                        game.w.launchTick * unitsPerTick()
+                    );
+                    snapPlaneNode(
+                        mut snap,
+                        cursorPos,
+                        mark,
+                        vertexPoint.leg,
+                        vertexPoint.section as usize
+                    );
+                }
                 pickCurve(
                     mut best,
                     cursorPos,
@@ -479,6 +522,7 @@ fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec) -> NodePic
         }
         i = i + 1usize;
     }
+    preferPlane(mut best, read snap);
     return best;
 }
 

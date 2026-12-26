@@ -656,6 +656,10 @@ Search each continuous interval for a change from negative to positive radial ve
 
 Measure relative inclination at the last available sample in the parent frame before the encounter. Compare the vehicle plane with the orbital plane of the other vehicle or the plane of the selected pair. Show the angle only when both planes have a common reference. For a local ship encounter, use the two local orbits.
 
+Mark the [plane crossings](../src/game/plane_nodes.crs) on each visible coast. For a local conic, find the two directions along the intersection of the planes. Use only directions that the vehicle reaches before the end of the coast. For a system path, calculate the signed distance and normal velocity relative to the target plane at each sample. When the sign changes, find the zero of the cubic Hermite curve for the distance. Omit crossings during thrust, across a break in the path or between coincident planes.
+
+Use **AN** for an increase in signed distance and **DN** for a decrease. Use the crossing time to position the [marker](../src/ui/plane_nodes.crs) on the displayed curve. Use the same time for a maneuver when the player selects the marker or its label.
+
 In the target frame, subtract the target state at each sample. In the rotating frame, use the pair axes at each sample and subtract the velocity from rotation of the axes. Use these velocities for the tangents of the displayed path. Keep the physical relative speed for the approach reading. Use the same frame for the path, node handles, pointer tests and time adjustments.
 
 Use the same projected segments for drawing and for node selection. Draw a repeating orbit once per coast. Continue to search for encounters on subsequent revolutions. In a stable parking orbit, skip repeated complete revolutions before a distant node. Leave a break between samples across the skipped time. Apply the automatic time limit only to the coast after the last node. End this coast after one revolution around the same planet or moon, or after 365 days, whichever occurs first.

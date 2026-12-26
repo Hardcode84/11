@@ -86,13 +86,16 @@ fn checkBodyTarget(jobs: read Executor, game: mut Game, view: mut ViewState) -> 
     expect(bodyTarget(read game.w) == noBody, "Clear a map body target");
 }
 fn passRingAt(lists: read DrawLists, area: Viewport, spot: Vec) -> bool {
+    return targetMarkAt(read lists, area, spot, 0.08f32);
+}
+fn targetMarkAt(lists: read DrawLists, area: Viewport, spot: Vec, depth: f32) -> bool {
     var layer: usize = lists.count - 2usize;
     var x: f32 = clipX(area, centered(), spot.x as f32);
     var y: f32 = clipY(area, centered(), spot.y as f32);
     var i: usize = 0usize;
     while i < layerVertices(read lists, layer) {
         var v: Vertex = layerVertex(read lists, layer, i);
-        if v.z == 0.08f32 && v.color == targetTint && ab(v.x - x) < 9f32 * area.invHalfWidth && ab(
+        if v.z == depth && v.color == targetTint && ab(v.x - x) < 9f32 * area.invHalfWidth && ab(
             v.y - y
         ) < 9f32 * area.invHalfHeight {
             return true;
@@ -192,6 +195,7 @@ fn checkRevisedPass(jobs: read Executor) -> unit {
     checkPointApproach(read jobs, mut game, mut view);
     checkDistantPass(read jobs);
     checkLoomApproach(read jobs);
+    checkPlaneMarkers(read jobs);
 }
 fn checkPointApproach(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
     var h: InputState = newInput();
@@ -329,4 +333,162 @@ fn checkLoomApproach(jobs: read Executor) -> unit {
         pass.kind == pathEnd && pass.time.ticks == routeLimit(now, 30f64).ticks,
         "Label a still closing transfer at its forecast limit"
     );
+}
+
+fn checkPlaneMarkers(jobs: read Executor) -> unit {
+    var r: f64 = 700000f64;
+    var v: f64 = sqrt64(mu() / r);
+    var period: f64 = fullCircle * r / v;
+    var game: Game = solarVehicle(read jobs, vec(0f64, r, 0f64), vec(-v, 0f64, 0f64));
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var lists: DrawLists = newDrawLists();
+    var start: f64 = flightSeconds(read game.w);
+    selectSkyTarget(mut game, skyTarget(4usize, 0u32));
+    finishRoute(read game, mut view, mut h);
+    var m: Camera = editCamera(read game, read view);
+    var up: Vec = mapPoint(read m, vec(-r, 0f64, 0f64));
+    var down: Vec = mapPoint(read m, vec(r, 0f64, 0f64));
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        targetMarkAt(read lists, h.area, up, 0.115f32) && targetMarkAt(
+            read lists,
+            h.area,
+            down,
+            0.115f32
+        ),
+        "Mark both crossings of the tilted moon orbit"
+    );
+    h.details = true;
+    var hidden: NodePick = pickTransit(
+        showPlaneNodes(read game, read view, read h),
+        read game,
+        read view,
+        add(up, vec(16f64, -12f64, 0f64))
+    );
+    expect(hidden.epoch == 0f64, "Ignore the label when the plane marker is hidden");
+    h.details = false;
+    clickAt(read jobs, mut game, mut view, up.x as f32, up.y as f32 + 5f32);
+    expect(
+        game.w.nodes.count == 1usize && near(
+            nodeAt(read game.w.nodes, 0usize).epoch,
+            start + 0.25f64 * period,
+            0.001f64
+        ),
+        "Snap a maneuver to the ascending crossing time"
+    );
+    view.tool = closedTool();
+    clearGuide(mut view.guide);
+    reviseNode(
+        mut game.w.nodes,
+        0usize,
+        start + period * 0.1f64,
+        vec(0f64, 0f64, 1f64)
+    );
+    selectSkyTarget(mut game, skyTarget(4usize, 4u32));
+    finishRoute(read game, mut view, mut h);
+    var picked: NodePick = pickTransit(
+        showPlaneNodes(read game, read view, read h),
+        read game,
+        read view,
+        add(down, vec(16f64, -12f64, 0f64))
+    );
+    var n: RouteNode = tableValue!(RouteNode)(read view.route.nodes, 0usize);
+    expect(
+        n.burn.status == BURN_READY && n.burn.fuel > 0f64 && picked.index == 1usize,
+        "Pick the coast after a finite burn"
+    );
+    var arc: Conic = conic(mu(), instant(0u64), n.burn.finish);
+    var expected: State = rendezvousSample(read arc, picked.epoch - n.burn.cutoff);
+    var spin: PairRotation = mapSpin(
+        read game.planet.ephemeris,
+        4usize,
+        burnEpoch(read game.w, picked.epoch).ticks
+    );
+    expect(
+        absolute(inner(expected.pos, spin.basis.z)) < 1f64 && inner(
+            expected.vel,
+            spin.basis.z
+        ) < 0f64,
+        "Find the L4 descending node after a finite burn"
+    );
+    checkMovingPlane(read jobs, read game, mut view, read picked, expected.pos);
+    selectSkyTarget(mut game, skyTarget(5usize, 0u32));
+    handleKey(read jobs, mut game, mut view, read h, keyHome);
+    finishRoute(read game, mut view, mut h);
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        !targetMarkAt(read lists, h.area, up, 0.115f32) && !targetMarkAt(
+            read lists,
+            h.area,
+            down,
+            0.115f32
+        ),
+        "Hide planet plane markers in an orbit around another planet"
+    );
+    eraseNode(mut game.w.nodes, 0usize);
+    var ship: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    ship.pos = mul(spin.basis.y, r);
+    ship.vel = mul(spin.basis.x, v);
+    drop ship;
+    selectSkyTarget(mut game, skyTarget(4usize, 0u32));
+    finishRoute(read game, mut view, mut h);
+    checkCoplanarRoute(read view.route);
+}
+fn checkMovingPlane(
+    jobs: read Executor,
+    game: read Game,
+    view: mut ViewState,
+    pick: read NodePick,
+    position: Vec
+) -> unit {
+    var h: InputState = newInput();
+    var lists: DrawLists = newDrawLists();
+    var t: Epoch = burnEpoch(read game.w, pick.epoch);
+    var target: State = skyMotion(
+        read game.planet.ephemeris,
+        game.w.tracking.sky,
+        t.ticks
+    );
+    var miss: State = motionState(sub(position, target.pos), zero());
+    followTarget(read game, mut view, mapRelative);
+    view.mapScale = 0.000023f32;
+    var i: usize = 0usize;
+    while i < 2usize {
+        var frame: PlotFrame = plotFrame(read game, read view);
+        var m: Camera = editCamera(read game, read view);
+        var offset: State = frameOffset(read game.planet.ephemeris, read frame, t, miss);
+        var p: Vec = mapPoint(read m, add(frame.origin, offset.pos));
+        renderMap(read jobs, mut lists, read game, read view, read h);
+        expect(
+            targetMarkAt(read lists, h.area, p, 0.115f32),
+            "Project the crossing onto the displayed coast"
+        );
+        var snapped: NodePick = pickTransit(
+            showPlaneNodes(read game, read view, read h),
+            read game,
+            read view,
+            add(p, vec(4f64, 2f64, 0f64))
+        );
+        expect(
+            snapped.epoch == pick.epoch,
+            "Preserve the plane change time in moving frames"
+        );
+        nextMapFrame(read game, mut view);
+        i = i + 1usize;
+    }
+}
+
+fn checkCoplanarRoute(route: read FlightRoute) -> unit {
+    var i: usize = 0usize;
+    expect(route.count > 1usize, "Trace the retrograde orbit");
+    while i < route.count {
+        var plane: PlaneSample = atRead!(PassSample)(read route.aim.offsets, i).plane;
+        expect(
+            plane.inclination > 3.14f32 && plane.height == 0f32 && plane.rate == 0f32,
+            "Omit crossings for coplanar motion in opposite directions"
+        );
+        i = i + 1usize;
+    }
 }

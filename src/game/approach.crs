@@ -4,12 +4,20 @@ const mapInertial: u32 = 0u32;
 const mapRelative: u32 = 1u32;
 const mapRotating: u32 = 2u32;
 
+record EncounterOffset {
+    offset: State;
+    reference: usize;
+}
 record PassSample {
+    plane: PlaneSample;
     offset: State;
     rotating: State;
 }
 fn pairOffset(cache: read LiveCache, member: usize, at: Epoch, y: State) -> State {
     var spin: PairRotation = mapSpin(read cache, member, at.ticks);
+    return rotatingOffset(read spin, y);
+}
+fn rotatingOffset(spin: read PairRotation, y: State) -> State {
     var p: Vec = local(read spin.basis, y.pos);
     return motionState(
         p,
@@ -52,26 +60,38 @@ fn clearPassTrack(track: mut PassTrack) -> unit {
     track.step = forever;
 }
 fn encounterOffset(cache: read LiveCache, track: read PassTrack, at: Epoch, ship: State) -> Result!(
-    State,
+    EncounterOffset,
     Label
 ) {
     if track.flight == 0u64 {
-        return ok!(State, Label)(
-            relativeState(skyMotion(read cache, track.sky, at.ticks), ship)
+        return ok!(EncounterOffset, Label)(
+            make EncounterOffset {
+                offset: relativeState(skyMotion(read cache, track.sky, at.ticks), ship),
+                reference: track.parent
+            }
         );
     }
     let value(fix) = sampleRoute(read cache, read track.peer, at) else error(e) {
-        return err!(State, Label)(move e);
+        return err!(EncounterOffset, Label)(move e);
     }
     if fix.live.time.ticks != at.ticks {
-        return err!(State, Label)(caption("TARGET LEFT VACUUM"));
+        return err!(EncounterOffset, Label)(caption("TARGET LEFT VACUUM"));
     }
-    return ok!(State, Label)(relativeState(fix.live.motion, ship));
+    return ok!(EncounterOffset, Label)(
+        make EncounterOffset {
+            offset: relativeState(fix.live.motion, ship),
+            reference: fix.live.reference
+        }
+    );
 }
-fn retainOffset(cache: read LiveCache, track: mut PassTrack, i: usize, fix: read LiveFix) -> Result!(
-    bool,
-    Label
-) {
+fn retainOffset(
+    cache: read LiveCache,
+    track: mut PassTrack,
+    i: usize,
+    fix: read LiveFix,
+    ref: usize,
+    ship: State
+) -> Result!(bool, Label) {
     if i == tableCapacity!(PassSample)(read track.offsets) {
         let value(grown) = growTable!(PassSample)(mut track.offsets, 2usize * i + 128usize) else error(
             e
@@ -82,15 +102,24 @@ fn retainOffset(cache: read LiveCache, track: mut PassTrack, i: usize, fix: read
     let value(y) = encounterOffset(read cache, read track, fix.time, fix.motion) else error(e) {
         return err!(bool, Label)(move e);
     }
-    var pair: State = y;
+    var pair: State = y.offset;
+    var plane: PlaneSample = noPlaneSample();
     if track.sky.member != noBody && track.sky.member != 0usize {
-        pair = pairOffset(read cache, track.sky.member, fix.time, y);
+        var spin: PairRotation = mapSpin(read cache, track.sky.member, fix.time.ticks);
+        pair = rotatingOffset(read spin, y.offset);
+        if ref == y.reference {
+            plane = samplePlane(ship, spin.basis.z);
+        }
+    } else if ref == y.reference {
+        var target: State = relativeState(y.offset, ship);
+        plane = samplePlane(ship, wedge(target.pos, target.vel));
     }
     putValue!(PassSample)(
         mut track.offsets,
         i,
         make PassSample {
-            offset: y,
+            plane: plane,
+            offset: y.offset,
             rotating: pair
         }
     );
