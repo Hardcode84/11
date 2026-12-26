@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Live map forecast time at 60 FPS
 
 The [live map](../src/ui/route.crs) now uses an 8 ms budget per frame for

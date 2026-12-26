@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Apsides
 
 Apsides is a 3D spaceflight game for Linux. Build a rocket, launch it from any of 12 solid bodies and track its orbit on the map. Fly by hand or use Crust scripts for guidance and staging. Land on another world with engine thrust or a parachute.
@@ -17,3 +19,7 @@ For your first flight, select **Vehicle Assembly** and keep the preset rocket on
 - [Add custom parts](docs/parts.md)
 - [Forecast orbits from the command line](docs/forecast.md)
 - [Development guide and tests](docs/development.md)
+
+## License
+
+Apsides uses the [Apache License 2.0](LICENSE).

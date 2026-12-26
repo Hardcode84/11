@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Apsides player guide
 
 [First flight](#first-flight) · [Rover](#drive-a-rover) · [Multiple flights](#operate-several-vehicles) · [Flight controls](#fly-the-vehicle) · [RCS](#use-the-reaction-control-system) · [Orbital map](#read-the-orbital-map) · [Solar chart](#explore-vesper) · [Rendezvous](#rendezvous) · [Docking](#dock-two-vehicles) · [Maneuvers](#plan-a-maneuver) · [Time warp](#time-warp) · [Assembly](#assemble-a-vehicle) · [Stages](#set-the-stages) · [Scripts](#assign-flight-scripts) · [Parts](#add-parts) · [Saves](#save-files)

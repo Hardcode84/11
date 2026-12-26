@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 JOBS ?= 8
 .PHONY: all bootstrap run test clean
 FIXTURES := $(wildcard tests/controllers/*.crs)
@@ -55,7 +57,7 @@ build:
 shaders: bootstrap | build
 	crust/build/crust shaders/build.crs "$(SHADER_LLVM)" "$(SPIRV_VAL)" build
 	cp $(addprefix build/,$(SPV)) shaders/
-	sha256sum shaders/*.crs shaders/*.spv > shaders/manifest
+	@{ echo '# SPDX-License-Identifier: Apache-2.0'; echo; sha256sum shaders/*.crs shaders/*.spv; } > shaders/manifest
 
 build/shaders/%.spv: shaders/%.spv | build
 	mkdir -p build/shaders
@@ -119,6 +121,30 @@ build/apsides: build/aero-simd.o $(wildcard src/aero/native/*.crs) build/solar.o
 
 run: all
 	./build/apsides $(if $(strip $(GPU)),--gpu "$$GPU")
+
+.PHONY: check-spdx
+check-spdx: SHELL := /bin/bash
+check-spdx: .SHELLFLAGS := -eu -o pipefail -c
+check-spdx:
+	@git ls-files --error-unmatch LICENSE >/dev/null
+	@echo 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30  LICENSE' | sha256sum --quiet -c -
+	@tag='SPDX-License-Identifier: Apache-2.0'; \
+	git ls-files -z | while IFS= read -r -d '' file; do \
+		case "$$file" in \
+			LICENSE|SDL|crust) continue ;; \
+			*.crs) header="// $$tag" ;; \
+			*.md) header="<!-- $$tag -->" ;; \
+			Makefile|.gitignore|.gitmodules|*.yaml|*.txt|shaders/manifest) header="# $$tag" ;; \
+			*.ship|*.spv|*.json) \
+				git --literal-pathspecs ls-files --error-unmatch -- "$$file.license" >/dev/null; continue ;; \
+			*.license) \
+				git --literal-pathspecs ls-files --error-unmatch -- "$${file%.license}" >/dev/null; header="$$tag" ;; \
+			*) echo "$$file: specify an SPDX header format" >&2; exit 1 ;; \
+		esac; \
+		if ! IFS= read -r line < "$$file" || [[ $$line != "$$header" ]]; then \
+			echo "$$file: expected first line '$$header'" >&2; exit 1; \
+		fi; \
+	done
 
 # Each fixture must fail at the expected ownership rule.
 .PHONY: check-ownership
@@ -209,11 +235,11 @@ bundle: all
 		cp -RL tests/rejected-parts "$$dir/tests/"; \
 		cp -RL parts/stock "$$dir/tests/parts/"; \
 		cp tests/parts/*.crs "$$dir/tests/parts/custom/"; \
-		cp build/apsides README.md "$$dir/"; \
+		cp build/apsides LICENSE README.md "$$dir/"; \
 		cp crust/LICENSE "$$dir/CRUST-LICENSE"; \
 		cp docs/*.md "$$dir/docs/"; \
 		cp build/sdl/libSDL3.so.0 SDL/LICENSE.txt "$$dir/sdl/"; \
-		cp $(addprefix shaders/,$(SPV)) "$$dir/shaders/"; \
+		cp $(addprefix shaders/,$(SPV) $(addsuffix .license,$(SPV))) "$$dir/shaders/"; \
 		tar -czf "$$dir.tar.gz" -C "$$tmp" $(BUNDLE); \
 		if test -e build/$(BUNDLE) || test -L build/$(BUNDLE); then mv -T build/$(BUNDLE) "$$tmp/old"; fi; \
 		mv -T "$$dir" build/$(BUNDLE); \
@@ -222,13 +248,15 @@ bundle: all
 test-bundle: all
 	@set -eu; tmp=$$(mktemp -d build/bundle-test.XXXXXX); trap 'rm -r -- "$$tmp"' EXIT; \
 		mkdir -p "$$tmp/build/sdl" "$$tmp/SDL" "$$tmp/crust" "$$tmp/tests"; \
-		cp -RL controllers designs docs parts shaders README.md "$$tmp/"; \
+		cp -RL controllers designs docs parts shaders LICENSE README.md "$$tmp/"; \
 		cp -RL tests/controllers tests/parts tests/rejected-parts "$$tmp/tests/"; \
 		cp build/apsides "$$tmp/build/"; cp build/sdl/libSDL3.so.0 "$$tmp/build/sdl/"; \
 		cp SDL/LICENSE.txt "$$tmp/SDL/"; cp crust/LICENSE "$$tmp/crust/"; \
 		run_bundle() { \
 			$(MAKE) -C "$$tmp" -f "$(CURDIR)/Makefile" -o all build/tests/parts bundle; \
 			tar -tzf "$$tmp/build/$(BUNDLE).tar.gz" > "$$tmp/list"; \
+			tar -xOzf "$$tmp/build/$(BUNDLE).tar.gz" "$(BUNDLE)/LICENSE" | cmp LICENSE -; \
+			for file in designs/*.ship $(addprefix shaders/,$(SPV)); do grep -Fxq "$(BUNDLE)/$$file.license" "$$tmp/list"; done; \
 			LC_ALL=C sort -o "$$tmp/list" "$$tmp/list"; \
 		}; \
 		files="docs/removed.md controllers/custom/removed.crs tests/controllers/removed.crs tests/parts/removed.crs tests/rejected-parts/removed.crs"; \

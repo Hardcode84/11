@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Flight simulation design
 
 **Proposal for review.** The [requirements](flight-requirements.md) give the player goals. The [vehicle model](vehicle-physics.md) gives the equations for an assembly. This proposal connects that model to the clock, gravity, encounters and flight plan. The [demo](development.md#simulation) implements only part of the vehicle model.

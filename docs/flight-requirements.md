@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Flight and mission requirements
 
 **Status — Draft for review.** The [simulation summary](development.md#simulation) describes the current game. The [vehicle physics design](vehicle-physics.md) gives possible methods. This document specifies the results that a player can observe.

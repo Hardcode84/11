@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Four-lane SIMD for the pressure mesh
 
 See the [powered flight test](aerodynamic-flight.md) for complete tick times and damage results.

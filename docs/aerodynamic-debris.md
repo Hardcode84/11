@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Air loads after separation
 
 Run `make bench-aero`. Read the output between "Wind trials" and

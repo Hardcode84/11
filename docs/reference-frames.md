@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Local reference frames
 
 The [frame experiment](../experiments/frames/) tests whether the choice of origin changes the precision necessary for contact and docking. Run `make test-frames` to repeat the measurements with one worker and with the default pool.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Task size for direct pressure
 
 Use one Crust task per tile. The [direct pressure test](aerodynamic-pixels.md)

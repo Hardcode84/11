@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Flight task measurements
 
 Use `make bench-scheduling` on Linux x86-64. Use the supplied ascent controller. The command builds a separate executable. It runs the same test with the default pool and with the host alone.

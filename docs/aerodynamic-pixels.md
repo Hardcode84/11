@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Direct pressure from a high resolution raster
 
 **Decision.** Use approximately 512² pixels for the next direct pressure

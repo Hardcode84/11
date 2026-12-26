@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Flight calibration and the cost of exposure
 
 This report describes an earlier experiment. Its reference is the

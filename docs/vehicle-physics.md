@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Vehicle physics for modular spacecraft
 
 Section 1 gives the result of a one-dimensional experiment. [Section 7](#elastic-response-in-flight) describes the flexible mounts in the game. Section 8 gives the acceptance tests for the full design.

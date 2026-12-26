@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Standalone orbit forecast
 
 Use a source checkout. Run the commands from the repository root. See the [interplanetary flight audit](interplanetary-audit.md) for additional tests and results.

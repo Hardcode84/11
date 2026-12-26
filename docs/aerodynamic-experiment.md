@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # CPU test of aerodynamic exposure
 
 This report describes an earlier experiment. Its reference is the

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Pressure geometry for repeated parts
 
 Keep the exterior detail for the [mesh experiment](aerodynamic-facets.md).

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Planetary terrain
 
 The flight view and the contact solver use the same surface on each solid body. The [catalogue](../src/solar/catalogue.crs) specifies the radius, terrain type, seed and maximum relief of each body. The launch site selection has no effect on the terrain.

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Empty spans in the pressure raster
 
 The [shared projection test](aerodynamic-instances.md#raster-work)

@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Interplanetary flight audit
 
 This audit compares game revision `d695bc1` with revision `342fcfe` of

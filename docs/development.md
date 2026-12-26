@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Apsides development guide
 
 Use the source checkout for the tests and source links in this guide. See the [build instructions](player-guide.md#build-from-source) for the required tools and libraries. Run the commands in this guide from the repository root.
@@ -262,5 +264,7 @@ make bootstrap
 pre-commit install
 pre-commit run --all-files
 ```
+
+Run `make check-spdx` to check the license headers. Put `SPDX-License-Identifier: Apache-2.0` in a comment on the first line. Use `//` in Crust, an HTML comment in Markdown and `#` in configuration files and manual pages. For each `.ship`, `.spv` or `.json` file, put the identifier in a separate file with the suffix `.license`. For example, use `designs/Rocket.ship.license` for `designs/Rocket.ship`. Stage both files together.
 
 The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs` and `swap.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.

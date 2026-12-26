@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Direct pressure on part meshes
 
 Use `make bench-aero`. Find "Mesh preparation" and "Mesh complete".

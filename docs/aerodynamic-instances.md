@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Shared pressure mesh projections
 
 Use the [cap removal test](aerodynamic-shells.md) as the control.

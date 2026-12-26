@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Simulation precision
 
 Use `f32` for a new quantity. Before you select `f64`, identify the required difference at the largest applicable magnitude. Give a numerical example or a test that fails with `f32`. Apply this rule to intermediate results and to stored values.

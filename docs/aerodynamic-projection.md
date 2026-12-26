@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Parallel geometry for direct pressure
 
 See the [mesh test](aerodynamic-facets.md) for arbitrary part shapes

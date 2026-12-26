@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Aerodynamic accuracy for flight
 
 This report describes an earlier experiment. Its reference is the

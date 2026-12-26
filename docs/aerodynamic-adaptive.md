@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Adaptive sampling for direct pressure
 
 Keep [uniform strips](aerodynamic-tiles.md) as the control for direct

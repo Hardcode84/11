@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Depth tests on retained tank ends
 
 The [empty span test](aerodynamic-spans.md#remaining-depth-tests)

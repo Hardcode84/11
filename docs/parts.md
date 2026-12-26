@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Add a part
 
 1. Make a file with the extension `.crs` in `parts/custom/` or a subdirectory.

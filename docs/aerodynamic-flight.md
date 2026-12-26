@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 # Flight test of the pressure mesh
 
 Run `make bench-aero`. Read the results from "Wind trials" through
