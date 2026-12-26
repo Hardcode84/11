@@ -640,13 +640,17 @@ For a local coast, the [map adapter](../src/game/trajectory.crs) takes the gravi
 
 If the current coast or a planned burn takes the vehicle outside this region, start a [system route](../src/game/route.crs) at the flight snapshot. The route and each script query own their [forecast cursor and flight plan](../src/forecast/host/route.crs). They share the catalogue with the flight. Use [`nextSolar`](../src/forecast/transfer.crs) through each change of gravity region. End the calculation at the atmosphere or terrain limit. Omit collision checks with other vehicles.
 
-Use absolute forecast times for the samples. For each sample, subtract the position of the plot origin at the sample time. Draw the result at the current position of that origin. Keep the time of each crossing. Use the same projected segments for drawing and for node selection. Skip repeated complete revolutions in a parking orbit before a distant node. Leave a break between samples across the skipped time.
+Use absolute forecast times for the samples. At system exit, the crossing event keeps the position and velocity relative to the departure system. Use `zoneMotion` to get the state in the new gravity region. For each sample, subtract the position of the plot origin at the sample time. Draw the result at the current position of that origin. Keep the time of each crossing.
+
+Set the sample interval from the distance, relative speed and gravitational acceleration at the vehicle. In a region with several gravity sources, use the shortest interval for all the bodies in that region. If the plot follows a different body, also use the relative motion and the acceleration bound of that body to limit the interval.
+
+Use the same projected segments for drawing and for node selection. Skip repeated complete revolutions in a parking orbit before a distant node. Leave a break between samples across the skipped time. Apply the automatic time limit only to the coast after the last node. End this coast after one revolution around the same planet or moon, or after 365 days, whichever occurs first.
 
 Use the [fuel calculation](../src/game/burn_prediction.crs) to find ignition and cutoff on the flight clock. Sample the coast at the node time on a copy of the cursor. Resolve the requested velocity change relative to the body at that time. Schedule each interval of constant engine output from ignition. A change in the set of supplied engines starts another interval.
 
 The flight step uses the initial mass for the velocity change and the new velocity for displacement. The continuous burn uses mass throughout the interval. Use half a tick of mass flow to correct the effective exhaust speed at the mean mass. Keep the fuel flow unchanged. Add half a tick of acceleration to the velocity at the start of the interval. Subtract the same amount at its end. These two changes correct displacement to first order. Check the approximation against the [scripted flight](../tests/game/burn.crs).
 
-Run the [map transfer checks](../tests/game/route.crs). Compare the time of entry into a planetary system, the result of a burn in stellar space and the time of the next cutoff. Check the selected node against the script query. Compare a moon approach with live flight.
+Run the [map transfer checks](../tests/game/route.crs). Compare the time of entry into a planetary system, the result of a burn in stellar space and the time of the next cutoff. Check the selected node against the script query. Compare a moon approach with live flight. For each visible segment in the coast tests, compare its midpoint with a separate flight forecast at the middle of the time interval. Require a difference of less than half a pixel on the map.
 
 Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Check both worker settings.
 

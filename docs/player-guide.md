@@ -92,7 +92,7 @@ Press **M** to open the live map. Scroll out to see the moons and then the full 
 | Middle-click a diamond | Follow the point with the camera. |
 | **Alt** + click a body | Select the body as the target. Click it again with **Alt** to clear the target. |
 | **F9** | Show or hide nominal points in systems with several moons. |
-| **Home** | Release the camera focus and restore the automatic zoom. |
+| **Home** | Release the camera focus. Restore automatic zoom and the automatic forecast interval. |
 | **Left / Right** | Halve or double the time to show after the last node on a system path. |
 | **F8** | Pause the mission and open the [transfer preview](#preview-a-transfer). |
 
@@ -166,7 +166,9 @@ Press **M** to [plan a maneuver](#plan-a-maneuver). You can start in a parking o
 
 The name beside **PATH** identifies the origin of the plot. The axes stay fixed. A change of zoom can change the origin from the local body to the star. An amber ring marks a change of reference body. The map adds the next sections while **PREDICTING** is visible. You can edit the sections already on the map.
 
-The initial prediction extends 365 days beyond the last burn or the current time. Use **Left** and **Right** to change this interval. **D** indicates days and **S** indicates seconds. **Home** resets the interval and the camera. The forecast stops at the clock limit. For a stable orbit, the map shows up to one revolution after the last burn.
+The map calculates the path through all reachable nodes. The automatic forecast then shows up to 365 days of coast. If the vehicle completes a revolution around a planet or moon, the automatic forecast ends there. If there are no nodes, the interval starts at the current time.
+
+Press **Left** to halve the displayed interval or **Right** to double it. Use a longer interval to see more revolutions in a region where several bodies affect the flight. For a stable parking orbit, the map shows up to one revolution after the last burn. **D** indicates days and **S** indicates seconds. **Home** restores the automatic interval and resets the camera. The forecast stops at the clock limit.
 
 The flight display shows the present reference body, altitude in kilometres and speed in metres per second. The horizon and the prograde and retrograde holds use this body as their reference.
 

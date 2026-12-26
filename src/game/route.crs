@@ -25,6 +25,8 @@ record RouteProgress {
     used: f64;
     through: f64;
     span: f64;
+    window: f64;
+    swept: f32;
 
     start: Epoch;
     anchor: Epoch;
@@ -61,6 +63,8 @@ fn emptyRoute() -> FlightRoute {
             used: 0f64,
             through: 0f64,
             span: 0f64,
+            window: forecastLimit,
+            swept: 0f32,
             start: instant(0u64),
             anchor: instant(0u64),
             seed: motionState(zero(), zero()),
@@ -126,10 +130,12 @@ fn prepareLeg(w: read World, route: mut FlightRoute, budget: BurnBudget) -> unit
     p.powered = false;
     p.used = budget.used;
     if p.index == p.count {
-        var duration: f64 = p.span;
+        var duration: f64 = p.window;
         if p.current.period > 0f64 {
             duration = lesser64(duration, p.current.period);
         }
+        p.window = duration;
+        p.swept = 0f32;
         p.deadline = routeLimit(p.current.live.time, duration);
         p.until = p.deadline;
         return;
@@ -165,6 +171,10 @@ fn startRoute(
     p.frame = seed.focus;
     p.mass = seed.mass;
     p.span = span;
+    p.window = span;
+    if span == 0f64 {
+        p.window = forecastLimit;
+    }
     p.count = 0usize;
     p.first = 0usize;
     p.index = 0usize;
@@ -304,6 +314,25 @@ fn routeStep(route: read FlightRoute) -> Epoch {
     }
     return p.until;
 }
+// In automatic mode, show one revolution about the same planet or moon
+// after the final maneuver. A change of reference starts a new revolution.
+fn localTurn(w: read World, p: mut RouteProgress, fix: read RouteFix) -> unit {
+    if p.span != 0f64 || p.index != p.count || fix.period > 0f64 || p.until.ticks != p.deadline.ticks {
+        return;
+    }
+    if fix.live.reference == 0usize || fix.live.reference != p.current.live.reference {
+        p.swept = 0f32;
+        return;
+    }
+    var a: Vec = p.current.live.relative.pos;
+    var b: Vec = fix.live.relative.pos;
+    p.swept = p.swept + atan2(mag(wedge(a, b)) as f32, inner(a, b) as f32);
+    if p.swept >= 2f32 * pi {
+        p.deadline = fix.live.time;
+        p.until = p.deadline;
+        p.window = (p.deadline.ticks - burnEpoch(read w, p.through).ticks) as f64 / ticksPerSecond as f64;
+    }
+}
 fn advanceLeg(cache: read LiveCache, w: read World, route: mut FlightRoute, plot: bool) -> Result!(
     bool,
     Label
@@ -316,6 +345,9 @@ fn advanceLeg(cache: read LiveCache, w: read World, route: mut FlightRoute, plot
         return err!(bool, Label)(move e);
     }
     var moved: bool = fix.live.time.ticks > route.progress.current.live.time.ticks;
+    if plot && moved {
+        localTurn(read w, mut route.progress, read fix);
+    }
     var prior: read RouteFix = read route.progress.current;
     var gap: bool = prior.period > 0f64 && (
         fix.live.time.ticks - prior.live.time.ticks
@@ -327,6 +359,20 @@ fn advanceLeg(cache: read LiveCache, w: read World, route: mut FlightRoute, plot
         }
     }
     return routeEvent(read cache, read w, mut route);
+}
+fn followTurn(p: mut RouteProgress, now: Epoch) -> unit {
+    if !p.complete || p.first != p.count || p.span != 0f64 || p.current.live.contact != 0usize {
+        return;
+    }
+    if p.swept < 2f32 * pi && p.current.period == 0f64 {
+        return;
+    }
+    var end: Epoch = routeLimit(now, p.window);
+    var at: u64 = p.current.live.time.ticks;
+    if end.ticks > at && end.ticks - at >= p.current.step {
+        p.until = end;
+        p.complete = false;
+    }
 }
 fn extendRoute(cache: read LiveCache, w: read World, route: mut FlightRoute) -> Result!(
     bool,

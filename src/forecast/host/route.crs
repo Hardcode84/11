@@ -1,7 +1,20 @@
+record PlotFrame {
+    member: usize;
+    acceleration: f64;
+}
+fn plotFrame(map: read StarMap, id: usize, at: Epoch) -> PlotFrame {
+    var zone: usize = liveZone(read map, id);
+    var index: usize = id - livePrimary(read map, zone);
+    var path: PathState = primaryPath(systemAt(read map, zone), index, moment(at));
+    return make PlotFrame {
+        member: id,
+        acceleration: path.bound + accelerationBound(regionAt(read map, zone).orbit)
+    };
+}
 record RouteWork {
     plan: FlightPlan;
     cursor: SolarCursor;
-    focus: usize;
+    focus: PlotFrame;
 }
 opaque;
 fn routeClose(raw: *u8) -> unit {
@@ -10,14 +23,16 @@ fn routeClose(raw: *u8) -> unit {
     drop owned;
     freeBodies(raw);
 }
-fn routeFix(map: read StarMap, c: read SolarCursor, focus: usize, crossing: bool) -> RouteFix {
+fn routeFix(map: read StarMap, c: read SolarCursor, focus: PlotFrame, crossing: bool) -> RouteFix {
     var fix: LiveFix = cursorFix(read map, read c);
-    var position: Vec = fix.motion.pos;
-    if focus != homeBody {
-        position = sub(
-            position,
-            navigationState(read map, skyTarget(focus, 0u32), c.through).pos
+    var offset: State = fix.motion;
+    if focus.member != homeBody {
+        var centre: State = navigationState(
+            read map,
+            skyTarget(focus.member, 0u32),
+            c.through
         );
+        offset = relativeState(centre, fix.motion);
     }
     var period: f64 = 0f64;
     if c.parked {
@@ -26,9 +41,13 @@ fn routeFix(map: read StarMap, c: read SolarCursor, focus: usize, crossing: bool
         );
     }
     var step: u64 = orbitStep(read map, read c, 86400u64 * ticksPerSecond);
+    if focus.member != 0usize && focus.member != fix.reference {
+        var localPath: State = fromSI(offset);
+        step = curveInterval(localPath, mag(localPath.pos), focus.acceleration, step);
+    }
     return make RouteFix {
         live: fix,
-        position: position,
+        position: offset.pos,
         period: period,
         step: step,
         crossing: crossing,
@@ -59,11 +78,12 @@ fn routeOpen(pool: *u8, req: *RouteStart, out: *RouteFix, slot: **u8) -> *u8 {
             return e.message;
         }
     }
-    * out = routeFix(read map, read c, req -> focus, false);
+    var frame: PlotFrame = plotFrame(read map, req -> focus, req -> time);
+    *out = routeFix(read map, read c, frame, false);
     *s = make RouteWork {
         plan: move plan,
         cursor: c,
-        focus: req -> focus
+        focus: frame
     };
     *slot = s as *u8;
     return null(*u8);

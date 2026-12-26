@@ -24,6 +24,7 @@ fn finishRoute(game: read Game, view: mut ViewState, h: mut InputState) -> unit 
     expect(false, "Complete the incremental transfer");
 }
 fn checkInterplanetaryMap(jobs: read Executor) -> unit {
+    checkRouteShape(read jobs);
     var game: Game = reedDeparture(read jobs);
     var view: ViewState = startViews();
     var h: InputState = newInput();
@@ -231,4 +232,190 @@ fn checkPlannedEscape(jobs: read Executor) -> unit {
     reviseNode(mut game.w.nodes, 0usize, departure, zero());
     moveCameras(mut view, read game, mut h);
     expect(!view.route.active, "Replace the transfer after canceling the departure burn");
+}
+
+fn routeError(game: read Game, view: read ViewState, h: read InputState) -> f64 {
+    var m: Camera = editCamera(read game, read view);
+    var route: read FlightRoute = read view.route;
+    var origin: Vec = routeOrigin(read game, route.progress.frame);
+    var cache: LiveCache = emptyLiveCache();
+    var seed: RouteStart = routeSeed(read game.w);
+    var worst: f64 = 0f64;
+    var samples: usize = 0usize;
+    var i: usize = 1usize;
+    while i < route.count {
+        var a: RoutePoint = tableValue!(RoutePoint)(read route.points, i - 1usize);
+        var b: RoutePoint = tableValue!(RoutePoint)(read route.points, i);
+        var x: Vec = mapPoint(read m, add(origin, a.pos));
+        var y: Vec = mapPoint(read m, add(origin, b.pos));
+        if !b.gap && ringVisible(h.area, x, y) {
+            var mid: Epoch = instant(
+                a.time.ticks + (b.time.ticks - a.time.ticks) / 2u64
+            );
+            var q: LiveQuery = make LiveQuery {
+                start: seed.time,
+                now: a.time,
+                until: mid,
+                interval: 0u64,
+                initial: seed.initial,
+                localFrame: 0usize
+            };
+            let value(fix) = liveQuery(mut cache, 0usize, q) else error(e) {
+                logController(read e);
+                trap;
+            }
+            var centre: Vec = skyMotion(
+                read game.planet.ephemeris,
+                skyTarget(route.progress.frame, 0u32),
+                mid.ticks
+            ).pos;
+            var z: Vec = mapPoint(read m, add(origin, sub(fix.motion.pos, centre)));
+            var distance: f64 = sqrt64(mapDistance(z, mul(add(x, y), 0.5f64)));
+            worst = greater64(worst, distance);
+            samples = samples + 1usize;
+        }
+        i = i + 1usize;
+    }
+    expect(samples > 0usize, "Compare visible map segments with independent live samples");
+    return worst;
+}
+fn checkRouteShape(jobs: read Executor) -> unit {
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(0f64, 700000f64, 0f64),
+        vec(sqrt64(mu() * (2f64 / 700000f64 - 1f64 / 1950000f64)), 0f64, 0f64)
+    );
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    view.routeSpan = 30000f64;
+    view.mapScale = 0.000115f32;
+    finishRoute(read game, mut view, mut h);
+    expect(
+        routeError(read game, read view, read h) < 0.5f64 && view.route.progress.current.live.time.ticks == 30000u64 * ticksPerSecond,
+        "Follow the curved outer arc on every revolution of an explicit forecast"
+    );
+    reachSolarTick(read jobs, mut game, 90000u64, 200000000i32);
+    expect(systemMap(read game.w), "Start a new forecast beyond the inner gravity boundary");
+    handleKey(read jobs, mut game, mut view, read h, keyHome);
+    view.mapScale = 0.000115f32;
+    finishRoute(read game, mut view, mut h);
+    var span: f64 = view.route.progress.window;
+    expect(
+        span > 9700f64 && span < 10100f64 && view.route.count < 500usize,
+        "Show one local turn by default in mixed gravity"
+    );
+    expect(
+        routeError(read game, read view, read h) < 0.5f64,
+        "Resolve curvature after entering mixed gravity"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyRight);
+    finishRoute(read game, mut view, mut h);
+    expect(
+        view.route.progress.window == 2f64 * span && view.route.progress.current.live.time.ticks == routeLimit(
+            liveEpoch(read game.w),
+            2f64 * span
+        ).ticks,
+        "Extend the displayed local turn with the map time control"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyHome);
+    view.mapScale = 0.000115f32;
+    finishRoute(read game, mut view, mut h);
+    reachSolarTick(read jobs, mut game, 120000u64, 200000000i32);
+    finishRoute(read game, mut view, mut h);
+    expect(
+        view.route.progress.current.live.time.ticks >= liveEpoch(read game.w).ticks + 9700u64 * ticksPerSecond,
+        "Keep the full local turn ahead of the live vehicle"
+    );
+    checkOuterPick(read jobs, mut game, mut view);
+    checkPlotFrames(read jobs);
+}
+fn checkOuterPick(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var w: read World = read game.w;
+    var cache: LiveCache = emptyLiveCache();
+    var seed: RouteStart = routeSeed(read w);
+    var q: LiveQuery = make LiveQuery {
+        start: seed.time,
+        now: seed.time,
+        until: instant(4930u64 * ticksPerSecond),
+        interval: 0u64,
+        initial: seed.initial,
+        localFrame: 0usize
+    };
+    let value(fix) = liveQuery(mut cache, 0usize, q) else error(e) {
+        logController(read e);
+        trap;
+    }
+    var m: Camera = editCamera(read game, read view);
+    var pixel: Vec = mapPoint(read m, fix.motion.pos);
+    q.until = instant(3000u64 * ticksPerSecond);
+    let value(earlierFix) = liveQuery(mut cache, 0usize, q) else error(e) {
+        logController(read e);
+        trap;
+    }
+    expect(
+        earlierFix.time.ticks == q.until.ticks && earlierFix.reference == homeBody,
+        "Rewind a live query to its departure when no warp interval was saved"
+    );
+    drop w;
+    var h: InputState = newInput();
+    h.mx = pixel.x as f32;
+    h.my = pixel.y as f32;
+    var picked: NodePick = pickTransit(read game, read view, pixel, 0usize);
+    expect(
+        mapDistance(picked.position, pixel) < 0.25f64,
+        "Snap the predicted point within half a pixel of live flight"
+    );
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        insertionAt(read lists, h.area, picked.position),
+        "Offer insertion at the true apoapsis outside the inner region"
+    );
+    clickAt(read jobs, mut game, mut view, h.mx, h.my);
+    expect(
+        game.w.nodes.count == 1usize && absolute(
+            nodeAt(read game.w.nodes, 0usize).epoch - 4930f64
+        ) < 1f64,
+        "Insert at the time of the curved path near apoapsis"
+    );
+    reviseNode(mut game.w.nodes, 0usize, 4930f64, vec(5f64, 0f64, 0f64));
+    var now: f64 = flightSeconds(read game.w);
+    requireSuccess(insertNode(mut game.w.nodes, 1usize, 25000f64, now));
+    finishRoute(read game, mut view, mut h);
+    expect(
+        atRead!(RouteNode)(read view.route.nodes, 1usize).visible,
+        "Forecast through all requested nodes before limiting the final coast"
+    );
+}
+fn checkPlotFrames(jobs: read Executor) -> unit {
+    var transfer: Game = reedDeparture(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    view.mapScale = 4e-6f32;
+    finishRoute(read transfer, mut view, mut h);
+    expect(
+        routeError(read transfer, read view, read h) < 0.5f64,
+        "Leave a planet without a line to the stellar origin"
+    );
+    view.mapScale = 3.5e-8f32;
+    finishRoute(read transfer, mut view, mut h);
+    expect(
+        routeError(read transfer, read view, read h) < 0.5f64,
+        "Preserve both system exits at stellar scale"
+    );
+    view.follow.body = 4usize;
+    view.mapScale = 4e-6f32;
+    finishRoute(read transfer, mut view, mut h);
+    expect(
+        routeError(read transfer, read view, read h) < 0.5f64,
+        "Resolve the motion of the moon at plot origin"
+    );
+    view.follow.body = 5usize;
+    view.mapScale = 6e-6f32;
+    finishRoute(read transfer, mut view, mut h);
+    expect(
+        routeError(read transfer, read view, read h) < 0.5f64,
+        "Resolve the motion of the binary primary during the flyby"
+    );
 }
