@@ -26,6 +26,8 @@ At 82 million m from the centre of a planetary system, the spacing of `f32` is 8
 
 Keep the path fraction for a maneuver in `f64` until you have the node time. For a uniform 30-day coast, two adjacent `f32` fractions near 0.75 give times 0.154 s apart. This interval contains more than nine ticks. The [encounter search](../src/sim/encounters.crs) compares chord distances to a tolerance of 1 µm. At a range of 100 m the spacing is 7.63 µm.
 
+Keep the [node adjustments](../src/game/node_adjust.crs) and their readings in `f64` until you round the displayed digits. At 2,097,152 s the spacing of `f32` is 0.25 s. A time step of 0.1 s can disappear. At 16,384 m/s the spacing is approximately 0.00195 m/s. Two successive velocity steps of 0.001 m/s can give the same reading.
+
 At a map scale of 0.001 logical pixels per metre, a position 6.4 billion m from the star gives an offset of 6.4 million pixels. The `f32` spacing is 0.5 pixels. This exceeds the 0.1 pixel limit for [projected curves](../src/ui/map_curve.crs). Use `f64` for the projection, the curve and the distance along a line until you calculate the visible dash ends. Store the display velocity and the period for repeated lines in `f32`. The forecast keeps its own velocity and period in `f64`.
 
 The [flyby check](../tests/game/body_pass.crs) requires a distance error below 1 m at a range of approximately 43.5 million m. At this range the spacing of `f32` is 4 m. Keep the curve and the distance in `f64` during the search for closest approach. Round the result for the display.

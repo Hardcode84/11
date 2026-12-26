@@ -317,6 +317,14 @@ You can use physical time warp and save the mission while docked. Each flight ke
 | N+ / N- | Orbit normal / opposite orbit normal |
 | R+ / R- | Outward / inward in the orbital plane, perpendicular to the velocity |
 
+For precise changes, select a node and use the panel at the top right of the map. Use the **<** and **>** buttons at the bottom of the panel to set the velocity step on the left and the time step on the right.
+
+- Use **−** or **+** on **PROGRADE**, **NORMAL** or **RADIAL OUT**. Each click moves that component to the next multiple of the step. For example, with a step of 0.1 m/s, **−** changes 0.035 m/s to zero. A second click gives −0.1 m/s. Click **0** to clear only that component.
+- Use **−** or **+** on **TIME T+ S** to move the node earlier or later by the selected time step. The other node times stay fixed. Keep the node in the future and between its neighbours.
+- You can also turn the mouse wheel over a row. Scroll up to increase the value or down to decrease it.
+
+The initial steps are 0.1 m/s and 1 s. The velocity steps range from 0.001 to 100 m/s. The time steps range from 0.1 s to one day.
+
 Drag the centre or the number of a node along the incoming coast. The node stays on that section when two paths cross. On a closed local orbit, drag past the start of the orbit to move to the next revolution. Drag back to return to the previous revolution.
 
 On a system path, **REFERENCE** identifies the body that determines the handle directions at the selected node. A drag stops at a break between reference frames. To plan a burn on the other side of a crossing, select that section of the path.
@@ -326,6 +334,7 @@ Read the values for the selected node.
 | Label | Value |
 | --- | --- |
 | IN S | Seconds to the center of the burn |
+| TIME T+ S | Time of the burn centre in seconds after launch |
 | DV M/S | Requested velocity change in m/s |
 | IGN IN S | Seconds to ignition |
 | BURN S | Time from ignition to cutoff in seconds |
