@@ -304,6 +304,7 @@ bundle: all
 		mv -T "$$dir" build/$(BUNDLE); \
 		mv -T "$$dir.$(ARCHIVE)" build/$(BUNDLE).$(ARCHIVE)
 
+# Use grep -U to preserve the ZIP listing's line endings on MSYS2.
 test-bundle: all
 	@set -eu; tmp=$$(mktemp -d build/bundle-test.XXXXXX); trap 'rm -r -- "$$tmp"' EXIT; \
 		mkdir -p "$$tmp/build/sdl" "$$tmp/SDL" "$$tmp/crust" "$$tmp/tests"; \
@@ -324,7 +325,7 @@ test-bundle: all
 		for file in $$files; do touch "$$tmp/$$file"; done; \
 		run_bundle; \
 		test "$$(grep -c '/removed\.' "$$tmp/list")" = 5; \
-		grep -v '/removed\.' "$$tmp/list" > "$$tmp/expected"; \
+		grep -Uv '/removed\.' "$$tmp/list" > "$$tmp/expected"; \
 		for file in $$files; do unlink "$$tmp/$$file"; done; \
 		run_bundle; \
 		diff -u "$$tmp/expected" "$$tmp/list"
