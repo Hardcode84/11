@@ -72,6 +72,8 @@ Run `make bench-forecast` to repeat the [fleet experiment](flight-design.md#flee
 
 Run `make bench-stellar` to measure the CPU time for 512 independent 90-day parking forecasts and one 2,600,000 s transfer. The last column gives the number of force evaluations for the transfer. The test excludes encounter searches.
 
+See [live map forecast time at 60 FPS](map-forecast-timing.md) for measurements that include flight and rendering.
+
 ## Use the Vesper system
 
 Use `--vesper` in place of the star, planet and moon definitions. The [body catalogue](../src/solar/catalogue.crs) gives the system order, physical data and initial orbits. The [solar chart](player-guide.md#explore-vesper) uses the same catalogue.
