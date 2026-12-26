@@ -10,7 +10,7 @@ SHADER_LLVM ?= $(abspath build/spirv-llvm)
 SPIRV_VAL ?= $(or $(abspath $(wildcard $(SDK)/bin/spirv-val)),$(shell command -v spirv-val))
 CRUST := crust/build/crust compile.crs
 LLVM_DIR := build/toolchains/llvm
-LLVM_INPUTS := tools/llvm/release.json $(wildcard tools/llvm/*.crs crust/stages/llvm/*.crs) build/llvm-directory.crs
+LLVM_INPUTS := tools/llvm/release.json $(wildcard tools/llvm/*.crs crust/stages/llvm/*.crs crust/lib/syscall/*.crs crust/lib/tasks/register.crs crust/lib/tasks/llvm.crs) build/llvm-directory.crs
 SOLAR_DATA := src/solar/api.crs
 ORBIT_CORE := $(wildcard src/forecast/core/*.crs)
 SIMULATION := src/aero/default.crs $(SOLAR_DATA) crust/lib/result.crs $(ORBIT_CORE) $(wildcard src/math/*.crs src/terrain/*.crs src/sim/*.crs)
@@ -146,7 +146,13 @@ check-layers: | bootstrap
 	$(CRUST) --game --check $(GAME)
 	$(CRUST) --render --check $(RENDER)
 
-test: all check-ownership check-layers test-forecast
+# Run the Crust task suite with the same LLVM adapter and optimization level as the game.
+.PHONY: test-tasks
+test-tasks: $(LLVM_INPUTS)
+	crust/build/crust crust/examples/tasks/main.crs --backend ../tools/llvm/package.crs tasks_llvm_build -o build/task-tests crust/tests/tasks/suite.crs
+	./build/task-tests
+
+test: all check-ownership check-layers test-tasks test-forecast
 	./build/apsides --test
 	./build/apsides --single-worker --test
 
@@ -187,7 +193,7 @@ smoke: all
 	./build/apsides --smoke
 
 clean:
-	rm -f build/frame-tests build/frame-control build/frame-local build/aero-bench build/aero-simd.o build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
+	rm -f build/task-tests build/frame-tests build/frame-control build/frame-local build/aero-bench build/aero-simd.o build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
 	if test -L build/controllers; then unlink build/controllers; fi
 	if test -L build/designs; then unlink build/designs; fi
 	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))

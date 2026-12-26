@@ -6,7 +6,70 @@ Each flight uses the preset vehicle and 18,000 ticks. The first test uses one sc
 
 The test checks the number of bodies, the tick count, the mount condition, both apsides and the state of each observer. It discards one flight and measures five more flights for each case. The clock starts after ignition and stops before the orbit checks. For complete flights, the test reports the minimum, median and maximum times.
 
-All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. The measurements below used 7,500 ticks before the change in planet size. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
+All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. Earlier tests used 7,500 ticks before the change in planet size. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
+
+## Crust 43985ee
+
+The [game build](../compile.crs) uses the Crust LLVM task adapter at
+`-O3`. The adapter supplies the atomic operations for the task pool.
+The raw library builds use the standard LLVM entry point.
+
+The [executor](../src/native/jobs.crs) submits one batch for each
+independent group. Each index keeps its own task and can yield.
+If the pool rejects the batch, no task in that batch starts.
+The [upload tasks](../src/native/draw.crs) wait for the GPU event.
+They report completion through their scope. The
+[pressure calculation](../src/aero/native/reduction.crs) keeps a
+completion event for each input to a reduction.
+
+### Cost of a synchronous group
+
+This test used eight physical cores on one L3 cache of a Threadripper
+PRO 7995WX. Each call to `runBatch` included scope creation, submission,
+execution and the join. Each task incremented a separate counter on
+its own cache line. For each group size N, the test ran
+`floor(131072 / N)` groups and checked each counter. The test reversed
+the order of the four builds after each run.
+
+Each cell gives the median of ten process means in microseconds per group.
+
+| Tasks | c67f293 with handles | 43985ee with handles | 43985ee detached | 43985ee batch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.390 | 0.226 | 0.183 | 0.182 |
+| 8 | 2.856 | 1.048 | 0.854 | 0.927 |
+| 52 | 15.422 | 9.835 | 8.406 | 6.286 |
+| 128 | 36.071 | 26.054 | 22.886 | 12.913 |
+
+### Flight at 18,000 ticks
+
+The control used game revision `52c3653`. Both builds used the same
+vehicle, scripts and flight checks. The two processes ran at the same
+time. The [Crust affinity helper](../crust/benchmarks/tasks/affinity.py)
+assigned one physical core to each thread. The control used CPUs 0 to 7.
+The updated game used CPUs 16 to 23. Each group shared one L3 cache.
+Use a timeout of at least 300 seconds on this system. The default
+120-second timeout in the Crust flight driver stops the test too early.
+
+The first three rows give median flight times. The next two rows give
+means for 450 updates at 200×. The last three rows include all warm-up
+flights and setup time.
+
+| Measurement | c67f293 | 43985ee with batches |
+| --- | ---: | ---: |
+| Ascent only, ms | 7293.32 | 7108.30 |
+| Ascent and seven counters, ms | 7442.34 | 7067.33 |
+| Ascent and seven long callbacks, ms | 7583.16 | 7302.10 |
+| 200 ticks with one script, ms | 79.77 | 78.36 |
+| 200 ticks with eight scripts, ms | 80.79 | 77.48 |
+| Elapsed time, s | 220.97 | 213.51 |
+| CPU time, s | 1152.36 | 1177.22 |
+| Voluntary context switches | 13,015,077 | 9,699,108 |
+
+The new build used more CPU time and had fewer voluntary context
+switches. Crust polls for ready work before it puts a thread to sleep.
+In both builds, all 900 updates at 200× exceeded the 16.67 ms frame
+budget. The game must still reduce the effective warp rate during
+powered flight.
 
 ## Task storage during powered flight
 

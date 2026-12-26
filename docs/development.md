@@ -224,6 +224,8 @@ Crust generates resource cleanup for the trusted adapters. The adapters must kee
 
 ### Tests and measurements
 
+Run `make test-tasks` to check the Crust task library with the LLVM adapter and optimization level that the game uses. The `make test` command includes this check.
+
 Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](task-scheduling.md) for the test conditions and results.
 
 See [pressure loads in flight](aerodynamic-flight.md) for the game model and [air loads after separation](aerodynamic-debris.md) for the contact tests. Run `make bench-aero` to compare [CPU methods for aerodynamic exposure](aerodynamic-experiment.md). See the [flight accuracy audit](aerodynamic-audit.md) for effects on fuel, mount failure and tick time.
