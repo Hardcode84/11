@@ -164,6 +164,21 @@ Live flight and the chart use the same [Vesper gravity model](forecast.md#use-th
 
 Press **M** to [plan a maneuver](#plan-a-maneuver). You can start in a parking orbit. Add prograde velocity until the path leaves the local gravity region. Scroll out to see the transfer around the star. Click the path to add a correction. Follow the destination body and zoom in to plan a burn on arrival.
 
+Hold **Alt** and click a planet or moon to select it as the target. Repeat this action to clear the target. Use the middle mouse button to follow a body without changing the target.
+
+If the planned path enters the sphere of influence (SOI) of the target, look for the violet **CA** ring. It marks the closest approach on the predicted path. The readings above the target name change when you edit a maneuver.
+
+| Reading | Meaning |
+| --- | --- |
+| **CA IN D** or **CA IN S** | Time to closest approach in days or seconds |
+| **DIST KM** | Distance from the centre of the target |
+| **ALT KM** | Height above the nominal radius of the target |
+| **CA M/S** | Speed relative to the target at closest approach |
+
+If the path stops at the atmosphere or the terrain limit, **ENTRY** gives the time and speed at that limit. The distance and height also apply at entry. **NO SOI ENTRY** means that the forecast stays outside the target SOI. **NO CA IN PATH** means that the forecast includes part of the flight inside the SOI but no closest approach. Press **Right** to extend the forecast.
+
+**REL INC DEG** gives the angle between the two orbital planes. The name beside the angle identifies the common reference body. For a planet, use the orbit around the star. For a moon, use the orbit around its planet. A value of 0° means that the orbits have the same plane and direction. A value of 180° means that the directions are opposite. The map shows this angle only when it can compare both orbits about the same body.
+
 The name beside **PATH** identifies the current reference body. Each section of the path stays with its own reference body when you zoom or move the camera. Two amber rings mark the same crossing, one in each reference frame. They can appear far apart because the bodies move before the vehicle reaches the crossing.
 
 The map adds sections while **PREDICTING** is visible. You can edit the sections already on the map. If a coast repeats the same orbit, the map draws it once. The forecast continues to check for encounters and planned burns.

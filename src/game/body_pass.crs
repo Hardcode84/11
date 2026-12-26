@@ -1,0 +1,139 @@
+const outsideTarget: u32 = 0u32;
+const insideTarget: u32 = 1u32;
+const closestTarget: u32 = 2u32;
+const targetContact: u32 = 3u32;
+
+record BodyPass {
+    kind: u32;
+    time: Epoch;
+    offset: State;
+    planeIndex: usize;
+}
+
+fn orbitalParent(data: read SolarCatalogue, member: usize) -> usize {
+    if member == 0usize {
+        return noBody;
+    }
+    if solarMember(read data, member).edge > 0f64 {
+        return 0usize;
+    }
+    var i: usize = member - 1usize;
+    while i > 0usize && solarMember(read data, i).edge == 0f64 {
+        i = i - 1usize;
+    }
+    return i;
+}
+
+fn targetInclination(
+    cache: read LiveCache,
+    member: usize,
+    parent: usize,
+    time: Epoch,
+    ship: State
+) -> f64 {
+    var centre: State = skyMotion(read cache, skyTarget(parent, 0u32), time.ticks);
+    var target: State = skyMotion(read cache, skyTarget(member, 0u32), time.ticks);
+    return orbitPlane(ship, relativeState(centre, target)).angle;
+}
+
+fn samplePass(a: read RoutePoint, b: read RoutePoint, f: f64) -> State {
+    var dt: f64 = (b.time.ticks - a.time.ticks) as f64 / ticksPerSecond as f64;
+    var d: Vec = sub(b.pos, a.pos);
+    var u: Vec = sub(mul(widen(a.velocity), dt), d);
+    var v: Vec = sub(d, mul(widen(b.velocity), dt));
+    var blend: Vec = add(mul(u, 1f64 - f), mul(v, f));
+    var weight: f64 = f * (1f64 - f);
+    var position: Vec = add(add(a.pos, mul(d, f)), mul(blend, weight));
+    var tangent: Vec = add(
+        add(d, mul(blend, 1f64 - 2f64 * f)),
+        mul(sub(v, u), weight)
+    );
+    return motionState(position, mul(tangent, 1f64 / dt));
+}
+
+fn refineBodyPass(a: read RoutePoint, b: read RoutePoint, plane: usize) -> BodyPass {
+    var lo: f64 = 0f64;
+    var hi: f64 = 1f64;
+    while hi - lo > 1e-10f64 {
+        var t: f64 = (lo + hi) * 0.5f64;
+        var y: State = samplePass(read a, read b, t);
+        if inner(y.pos, y.vel) < 0f64 {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    var f: f64 = (lo + hi) * 0.5f64;
+    return make BodyPass {
+        kind: closestTarget,
+        time: instant(
+            a.time.ticks + ((b.time.ticks - a.time.ticks) as f64 * f) as u64
+        ),
+        offset: samplePass(read a, read b, f),
+        planeIndex: plane
+    };
+}
+
+fn considerBodyPass(
+    best: mut BodyPass,
+    a: read RoutePoint,
+    b: read RoutePoint,
+    now: Epoch,
+    plane: usize
+) -> unit {
+    if b.gap || inner(a.pos, widen(a.velocity)) >= 0f64 || inner(b.pos, widen(b.velocity)) < 0f64 {
+        return;
+    }
+    var p: BodyPass = refineBodyPass(read a, read b, plane);
+    if p.time.ticks >= now.ticks && (
+        best.kind != closestTarget || mag(p.offset.pos) < mag(best.offset.pos)
+    ) {
+        best = p;
+    }
+}
+
+fn plannedBodyPass(route: read FlightRoute, member: usize, parent: usize, now: Epoch) -> BodyPass {
+    var best: BodyPass = make BodyPass {
+        kind: outsideTarget,
+        time: instant(0u64),
+        offset: motionState(zero(), zero()),
+        planeIndex: noBody
+    };
+    var plane: usize = noBody;
+    var i: usize = 0usize;
+    while i < route.count {
+        var p: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+        if p.time.ticks >= now.ticks {
+            if p.reference == parent {
+                plane = i;
+            } else if p.reference == member {
+                if best.kind == outsideTarget {
+                    best.kind = insideTarget;
+                }
+                if i > 0usize {
+                    considerBodyPass(
+                        mut best,
+                        atRead!(RoutePoint)(read route.points, i - 1usize),
+                        read p,
+                        now,
+                        plane
+                    );
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+    var end: read LiveFix = read route.progress.current.live;
+    if end.contact == member + 1usize && end.time.ticks >= now.ticks {
+        return make BodyPass {
+            kind: targetContact,
+            time: end.time,
+            offset: end.relative,
+            planeIndex: plane
+        };
+    }
+    if best.kind != closestTarget {
+        best.planeIndex = plane;
+    }
+    return best;
+}

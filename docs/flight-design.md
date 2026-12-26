@@ -648,6 +648,10 @@ Start the path in cyan on the live map and the solar chart. Use the next colour 
 
 Set the sample interval from the distance, relative speed and gravitational acceleration at the vehicle. In a region with several gravity sources, use the shortest interval for all the bodies in that region. Use the positions and velocities at the ends of each interval to make a [cubic Hermite curve](../src/ui/map_curve.crs). Limit the difference between the curve and each straight segment to 0.1 logical pixels. Measure each dash along the projected path.
 
+For a [target body](../src/game/body_pass.crs), search the future path in the reference frame of that body. Find intervals where the radial velocity changes from negative to positive. Skip breaks in the path. Find zero radial velocity on the three-dimensional Hermite curve. Select the smallest distance and use the velocity at the same time. If the forecast ends at the atmosphere or terrain limit of the target, show the entry state.
+
+Measure relative inclination at the last sample in the parent frame before the encounter. If there is no encounter, use the last available sample in that frame. For a local orbit, use the start of the final planned coast. Calculate both angular momentum vectors at the same time about the same parent. Show the angle between the vectors only if both define an orbital plane.
+
 Use the same projected segments for drawing and for node selection. Draw a repeating orbit once per coast. Continue to search for encounters on subsequent revolutions. In a stable parking orbit, skip repeated complete revolutions before a distant node. Leave a break between samples across the skipped time. Apply the automatic time limit only to the coast after the last node. End this coast after one revolution around the same planet or moon, or after 365 days, whichever occurs first.
 
 During a [node time drag](../src/input/node_drag.crs), keep the incoming coast available while the map calculates the new forecast. For a later time, continue the coast from the state before the selected burn. Search adjacent segments from the last position of the node. Stop when the distance to the pointer starts to increase or the path has a break. Keep the offset between the pointer and the node centre. On a closed local orbit, keep the revolution count when the node passes the start of the plotted orbit.
@@ -657,6 +661,8 @@ Use the [fuel calculation](../src/game/burn_prediction.crs) to find ignition and
 The flight step uses the initial mass for the velocity change and the new velocity for displacement. The continuous burn uses mass throughout the interval. Use half a tick of mass flow to correct the effective exhaust speed at the mean mass. Keep the fuel flow unchanged. Add half a tick of acceleration to the velocity at the start of the interval. Subtract the same amount at its end. These two changes correct displacement to first order. Check the approximation against the [scripted flight](../tests/game/burn.crs).
 
 Run the [map transfer checks](../tests/game/route.crs). Compare the time of entry into a planetary system, the result of a burn in stellar space and the time of the next cutoff. Check the selected node against the script query. Compare a moon approach with live flight. For each visible segment in the coast tests, compare its midpoint with a separate flight forecast at the middle of the time interval. Require a difference of less than half a pixel on the map.
+
+Run the [target checks](../tests/game/body_pass.crs). Compare a planetary flyby with a separate flight forecast at closest approach. Require less than 1 m of distance error and less than 0.01 m/s of speed error. Check that the radial speed is less than 0.01 m/s. Check the map marker after a burn change and a target change.
 
 Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Check both worker settings.
 
