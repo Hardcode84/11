@@ -161,6 +161,81 @@ fn insertLane(lanes: *TrafficLane, n: usize, w: *World, auto: *Autopilot, id: u6
     lanes[i].id = id;
     return n + 1usize;
 }
+fn prepareDebris(jobs: read Executor, lane: mut TrafficLane) -> Result!(bool, Label) {
+    var w: *World = lane.w;
+    var step: mut TrafficStep = mut lane.step;
+    step.queued = 0usize;
+    if joined(read w[0usize]) || !debrisInterval(
+        read w[0usize],
+        read step.plan,
+        step.first,
+        true
+    ) {
+        step.population = 0i32;
+        return ok!(bool, Label)(false);
+    }
+    if step.population != w -> nb {
+        let value(n) = queueDebris(read jobs, mut w[0usize], mut step.plan) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        step.nextHit = 0usize;
+        step.available = n;
+        step.population = w -> nb;
+    }
+    return ok!(bool, Label)(true);
+}
+fn queueBefore(lane: mut TrafficLane, deadline: Strike) -> usize {
+    var w: *World = lane.w;
+    var hits: *Strike = w -> scratch.contacts.hits.base;
+    var step: mut TrafficStep = mut lane.step;
+    var i: usize = step.nextHit;
+    var count: usize = 0usize;
+    while i < step.available {
+        var hit: Strike = hits[i];
+        if hit.time > deadline.time || (deadline.hit && hit.time == deadline.time) {
+            break;
+        }
+        var a: usize = w -> parts.base[hit.first].body as usize;
+        var b: usize = w -> parts.base[hit.second].body as usize;
+        if step.plan.spans.base[a].impactPeer < 0i32 && step.plan.spans.base[b].impactPeer < 0i32 {
+            hits[count] = hit;
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    step.nextHit = i;
+    return count;
+}
+fn localDebris(lanes: *TrafficLane, n: usize, best: TrafficHit) -> TrafficHit {
+    var i: usize = 0usize;
+    var earlier: bool = false;
+    while i < n {
+        if lanes[i].step.population > 0i32 {
+            lanes[i].step.queued = queueBefore(mut lanes[i], best.hit);
+            earlier = earlier || lanes[i].step.queued > 0usize;
+        }
+        i = i + 1usize;
+    }
+    if earlier {
+        best.hit.hit = false;
+    }
+    return best;
+}
+fn stopLane(lane: mut TrafficLane, event: TrafficHit, i: usize) -> unit {
+    var w: *World = lane.w;
+    stopTraffic(read w[0usize], mut lane.step.plan, event, i);
+    if lane.step.queued > 0usize {
+        var queue: mut DebrisQueue = mut w -> scratch.contacts;
+        lane.step.queued = debrisSelect(
+            read w[0usize],
+            mut lane.step.plan,
+            queue.hits.base,
+            lane.step.queued
+        );
+        queue.stats.selected = lane.step.queued;
+        lane.step.plan.cursor = event.hit.time;
+    }
+}
 fn findTraffic(
     jobs: read Executor,
     land: read Atlas,
@@ -182,6 +257,13 @@ fn findTraffic(
     var i: usize = 0usize;
     while i < n {
         var a: *World = lanes[i].w;
+        let value(queued) = prepareDebris(read jobs, mut lanes[i]) else error(e) {
+            return err!(TrafficHit, Label)(move e);
+        }
+        if queued {
+            i = i + 1usize;
+            continue;
+        }
         let value(localHit) = searchLocal(
             read jobs,
             read a[0usize],
@@ -213,7 +295,7 @@ fn findTraffic(
         }
         i = i + 1usize;
     }
-    return ok!(TrafficHit, Label)(best);
+    return ok!(TrafficHit, Label)(localDebris(lanes, n, best));
 }
 fn resolveTraffic(
     land: read Atlas,
@@ -253,7 +335,7 @@ fn moveTraffic(
     var i: usize = 0usize;
     while i < n {
         var a: *World = lanes[i].w;
-        stopTraffic(read a[0usize], mut lanes[i].step.plan, event, i);
+        stopLane(mut lanes[i], event, i);
         if !event.hit.hit || event.hit.time > 0f64 {
             let value(broken) = moveInterval(
                 read land,
@@ -279,6 +361,15 @@ fn moveTraffic(
     i = 0usize;
     while i < n {
         var w: *World = lanes[i].w;
+        if resolveDebris(
+            read land,
+            mut maps,
+            mut w[0usize],
+            read lanes[i].step.plan,
+            lanes[i].step.queued
+        ) {
+            lanes[i].step.broken = true;
+        }
         if finishTraffic(mut w[0usize], mut lanes[i].step, event, i) {
             pending = true;
         }
@@ -309,6 +400,7 @@ fn missionMotion(
         let value(aligned) = alignSolar(mut lanes[i].w[0usize], 1i32) else error(e) {
             return err!(bool, Label)(move e);
         }
+        lanes[i].w -> scratch.contacts.stats = emptyDebrisStats();
         lanes[i].step = beginTraffic(mut lanes[i].w[0usize]);
         i = i + 1usize;
     }

@@ -1,0 +1,424 @@
+fn stepBodies(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    plan: mut TickPlan
+) -> Result!(bool, Label) {
+    if plan.work == 0usize && w.scratch.side > 0usize {
+        w.scratch.contacts.stats = emptyDebrisStats();
+    }
+    let value(first) = prepareInterval(read land, mut maps, read jobs, mut w, mut plan) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    if debrisInterval(read w, read plan, first, false) {
+        return moveDebris(read land, mut maps, read jobs, mut w, mut plan);
+    }
+    return advanceInterval(read land, mut maps, read jobs, mut w, first, mut plan);
+}
+fn debrisInterval(w: read World, plan: read TickPlan, first: i32, traffic: bool) -> bool {
+    if w.scratch.side == 0usize || first != 0i32 || refining(read plan) || w.phase != flying || w.nb < 2i32 {
+        return false;
+    }
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        var span: read VesselStep = read plan.spans.base[id];
+        if traffic && span.impactPeer >= 0i32 {
+            id = id + 1usize;
+            continue;
+        }
+        if !fullDebrisStep(
+            read w.bodies.base[id],
+            w.bodies.base[0usize].localFrame,
+            read span,
+            plan.duration
+        ) {
+            return false;
+        }
+        id = id + 1usize;
+    }
+    return true;
+}
+fn fullDebrisStep(b: read Body, frame: usize, span: read VesselStep, dt: f64) -> bool {
+    return b.localFrame == frame && span.impactPeer < 0i32 && (
+        b.grounded || (span.motion == localMotion && span.seconds == dt && !b.orbitJetStep)
+    );
+}
+record DebrisSweep {
+    plan: *TickPlan;
+    w: *World;
+    bounds: *SweepBound;
+    pairs: *DebrisPair;
+    hits: *Strike;
+    duration: f64;
+}
+opaque;
+record DebrisPair {
+    a: usize;
+    b: usize;
+}
+fn debrisCandidate(
+    w: read World,
+    plan: read TickPlan,
+    x: ShapeMotion,
+    y: ShapeMotion,
+    dt: f64
+) -> Strike {
+    var hit: Strike = clearInterval(dt);
+    if plan.spans.base[x.body].active || plan.spans.base[y.body].active {
+        if !linkedPair(read plan, x.part, y.part) {
+            scanContact(read w, read w, x, y, 0f64, dt, mut hit);
+        }
+        return hit;
+    }
+    var travel: f64 = relativeTravel(
+        read w.bodies.base[x.body],
+        read w.bodies.base[y.body],
+        x,
+        y,
+        0f64,
+        dt
+    );
+    var limit: f64 = lesser64(
+        overlapLimit(read w.parts.base[x.part]),
+        overlapLimit(read w.parts.base[y.part])
+    );
+    if travel <= limit || (x.motionScale < 1f64 && y.motionScale < 1f64) {
+        contactAt(read w, read w, x, y, dt, mut hit);
+    } else {
+        scanTraffic(read w, read w, x, y, 0f64, dt, mut hit);
+    }
+    return hit;
+}
+fn debrisTask(data: *u8, k: usize) -> unit {
+    var batch: read DebrisSweep = read(data as *DebrisSweep)[0usize];
+    var pair: DebrisPair = batch.pairs[k];
+    var a: ShapeMotion = batch.bounds[pair.a].path;
+    var b: ShapeMotion = batch.bounds[pair.b].path;
+    if a.part > b.part {
+        var tmp: ShapeMotion = a;
+        a = b;
+        b = tmp;
+    }
+    batch.hits[k] = debrisCandidate(
+        read batch.w[0usize],
+        read batch.plan[0usize],
+        a,
+        b,
+        batch.duration
+    );
+}
+fn debrisOrder(a: *u8, b: *u8) -> i32 {
+    var x: Strike = (a as *Strike)[0usize];
+    var y: Strike = (b as *Strike)[0usize];
+    if earlierContact(x, y) {
+        return -1i32;
+    }
+    if earlierContact(y, x) {
+        return 1i32;
+    }
+    return 0i32;
+}
+const debrisSweepVisits: usize = 16usize;
+const debrisSlots: usize = 4usize;
+fn debrisCapacity(n: usize) -> usize {
+    if n * debrisSlots < 1024usize {
+        return 1024usize;
+    }
+    return n * debrisSlots;
+}
+record DebrisStats {
+    tested: usize;
+    selected: usize;
+    visits: usize;
+    limited: usize;
+    dense: bool;
+}
+record DebrisQueue {
+    pairs: Table!(DebrisPair);
+    hits: Table!(Strike);
+    stats: DebrisStats;
+}
+fn emptyDebrisStats() -> DebrisStats {
+    return make DebrisStats {
+        tested: 0usize,
+        selected: 0usize,
+        visits: 0usize,
+        limited: 0usize,
+        dense: false
+    };
+}
+fn debrisStats(w: read World) -> DebrisStats {
+    return w.scratch.contacts.stats;
+}
+fn debrisQueue() -> DebrisQueue {
+    return make DebrisQueue {
+        pairs: emptyTable!(DebrisPair)(),
+        hits: emptyTable!(Strike)(),
+        stats: emptyDebrisStats()
+    };
+}
+fn debrisAxis(spread: Vec) -> Vec {
+    var axis: Vec = vec(1f64, 0f64, 0f64);
+    if spread.y > spread.x {
+        axis = vec(0f64, 1f64, 0f64);
+    }
+    if spread.z > greater64(spread.x, spread.y) {
+        axis = vec(0f64, 0f64, 1f64);
+    }
+    return axis;
+}
+fn debrisBounds(w: read World, list: read SweepList, dt: f64) -> unit {
+    var axis: Vec = debrisAxis(list.spread);
+    var middle: ShapeMotion = list.entries[list.count / 2usize].path;
+    var reference: read Body = read w.bodies.base[middle.body];
+    var common: f64 = inner(reference.vel, axis) * middle.motionScale;
+    var accel: f64 = inner(localAcceleration(read reference, middle.motionScale), axis);
+    var k: usize = 0usize;
+    while k < list.count {
+        var path: ShapeMotion = list.entries[k].path;
+        var body: read Body = read w.bodies.base[path.body];
+        var rate: f64 = inner(body.vel, axis) * path.motionScale;
+        var curve: f64 = inner(localAcceleration(read body, path.motionScale), axis) - accel;
+        list.entries[k].position = add(
+            list.entries[k].position,
+            mul(axis, 0.5f64 * sq(dt) * curve)
+        );
+        list.entries[k].extent = contactSkin + dt * (
+            path.turn * path.reach + 0.5f64 * absolute(rate - common)
+        ) + 0.5f64 * sq(dt) * absolute(curve);
+        k = k + 1usize;
+    }
+    sortBounds(read w, read list, axis);
+}
+fn distinctDebris(w: read World, a: ShapeMotion, b: ShapeMotion) -> bool {
+    return a.body != b.body &&!(
+        w.bodies.base[a.body].grounded && w.bodies.base[b.body].grounded
+    );
+}
+fn sparseDebris(w: read World, list: read SweepList, dt: f64, queue: mut DebrisQueue) -> bool {
+    var n: usize = 0usize;
+    var i: usize = 0usize;
+    while i < list.count {
+        var a: read SweepBound = read list.entries[i];
+        var j: usize = i + 1usize;
+        while j < list.count && list.entries[j].lower <= a.lower + 2f64 * a.extent {
+            if queue.stats.visits == debrisSweepVisits * list.count || n == debrisCapacity(
+                list.count
+            ) {
+                return false;
+            }
+            queue.stats.visits = queue.stats.visits + 1usize;
+            var y: ShapeMotion = list.entries[j].path;
+            if distinctDebris(read w, a.path, y) && closeParts(
+                read w,
+                read w,
+                a.path,
+                y,
+                dt
+            ) {
+                queue.pairs.base[n] = make DebrisPair {
+                    a: i,
+                    b: j
+                };
+                n = n + 1usize;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    queue.stats.tested = n;
+    return true;
+}
+fn stopGroup(w: read World, plan: mut TickPlan, part: usize, t: f64) -> unit {
+    var id: usize = contactGroupId(read w, read plan, part);
+    var span: mut VesselStep = mut plan.spans.base[id];
+    span.prepared = 0f64;
+    span.seconds = t;
+    if w.bodies.base[id].grounded {
+        span.offset = t;
+        span.left = plan.duration - t;
+        span.seconds = 0f64;
+    }
+}
+fn contactRoots(w: read World, plan: read TickPlan) -> *usize {
+    var roots: *usize = workViews(read w).ids.base;
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        roots[i] = i;
+        if plan.spans.base[i].coupled {
+            roots[i] = plan.spans.base[i].group;
+        }
+        i = i + 1usize;
+    }
+    return roots;
+}
+fn contactRoot(roots: *usize, i: usize) -> usize {
+    while roots[i] != i {
+        roots[i] = roots[roots[i]];
+        i = roots[i];
+    }
+    return i;
+}
+fn joinContacts(roots: *usize, a: usize, b: usize) -> unit {
+    a = contactRoot(roots, a);
+    b = contactRoot(roots, b);
+    if a < b {
+        roots[b] = a;
+    } else {
+        roots[a] = b;
+    }
+}
+fn syncSupportedMotion(w: read World, plan: mut TickPlan) -> unit {
+    var i: usize = 0usize;
+    while i < w.nb as usize {
+        var span: mut VesselStep = mut plan.spans.base[i];
+        if span.coupled {
+            span.seconds = plan.spans.base[span.group].seconds;
+            span.prepared = 0f64;
+            plan.cursor = lesser64(plan.cursor, span.seconds);
+        }
+        i = i + 1usize;
+    }
+}
+fn claimDebris(w: read World, roots: *usize, hits: *Strike, n: usize) -> usize {
+    var claimed: *bool = workViews(read w).active.base;
+    clear(claimed as *u8, w.nb as usize * sizeof(bool));
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    while i < n && hits[i].hit {
+        var hit: Strike = hits[i];
+        var a: usize = w.parts.base[hit.first].body as usize;
+        var b: usize = w.parts.base[hit.second].body as usize;
+        if !claimed[a] && !claimed[b] {
+            claimed[a] = true;
+            claimed[b] = true;
+            joinContacts(roots, a, b);
+            hits[count] = hit;
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+fn debrisSelect(w: read World, plan: mut TickPlan, hits: *Strike, n: usize) -> usize {
+    var roots: *usize = contactRoots(read w, read plan);
+    var pairs: usize = claimDebris(read w, roots, hits, n);
+    var first: *usize = workViews(read w).start.base;
+    var i: usize = pairs;
+    while i > 0usize {
+        i = i - 1usize;
+        first[contactRoot(roots, w.parts.base[hits[i].first].body as usize)] = i;
+    }
+    var count: usize = 0usize;
+    plan.cursor = plan.duration;
+    while i < pairs {
+        var hit: Strike = hits[i];
+        var a: usize = w.parts.base[hit.first].body as usize;
+        var b: usize = w.parts.base[hit.second].body as usize;
+        var root: usize = contactRoot(roots, a);
+        var t: f64 = hits[first[root]].time;
+        stopGroup(read w, mut plan, hit.first, t);
+        stopGroup(read w, mut plan, hit.second, t);
+        if t == hit.time {
+            plan.spans.base[a].impactPeer = b as i32;
+            plan.spans.base[b].impactPeer = a as i32;
+            first[root] = count;
+            hits[count] = hit;
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    syncSupportedMotion(read w, mut plan);
+    return count;
+}
+fn queueDebris(jobs: read Executor, w: mut World, plan: mut TickPlan) -> Result!(usize, Label) {
+    var list: SweepList = contactShapes(read w, read plan, plan.duration, false);
+    var queue: mut DebrisQueue = mut w.scratch.contacts;
+    queue.stats = emptyDebrisStats();
+    if list.count < 2usize {
+        return ok!(usize, Label)(0usize);
+    }
+    let value(space) = growTable!(DebrisPair)(mut queue.pairs, debrisCapacity(list.count)) else error(
+        e
+    ) {
+        return err!(usize, Label)(move e);
+    }
+    debrisBounds(read w, read list, plan.duration);
+    if !sparseDebris(read w, read list, plan.duration, mut queue) {
+        list = contactShapes(read w, read plan, plan.duration, false);
+        denseDebris(read w, read list, mut plan, mut queue);
+    }
+    var n: usize = queue.stats.tested;
+    let value(grown) = growTable!(Strike)(mut queue.hits, n) else error(e) {
+        return err!(usize, Label)(move e);
+    }
+    var batch: DebrisSweep = make DebrisSweep {
+        plan: &plan,
+        w: &w,
+        bounds: list.entries,
+        pairs: queue.pairs.base,
+        hits: queue.hits.base,
+        duration: plan.duration
+    };
+    if runBatch(read jobs, n, &batch as *u8, debrisTask) != TASK_OK {
+        return err!(usize, Label)(caption("DEBRIS CONTACT TASK FAILED"));
+    }
+    if n > 1usize {
+        sortRows(batch.hits as *u8, n, sizeof(Strike), debrisOrder);
+    }
+    while n > 0usize && !batch.hits[n - 1usize].hit {
+        n = n - 1usize;
+    }
+    return ok!(usize, Label)(n);
+}
+fn resolveDebris(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: mut World,
+    plan: read TickPlan,
+    count: usize
+) -> bool {
+    var split: bool = false;
+    var i: usize = 0usize;
+    while i < count {
+        var hit: Strike = w.scratch.contacts.hits.base[i];
+        var fractured: bool = resolveStrike(
+            read land,
+            mut maps,
+            mut w,
+            hit,
+            plan.start + hit.time
+        );
+        split = split || fractured;
+        i = i + 1usize;
+    }
+    return split;
+}
+fn moveDebris(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    plan: mut TickPlan
+) -> Result!(bool, Label) {
+    let value(n) = queueDebris(read jobs, mut w, mut plan) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var queue: mut DebrisQueue = mut w.scratch.contacts;
+    var count: usize = debrisSelect(read w, mut plan, queue.hits.base, n);
+    queue.stats.selected = count;
+    let value(broken) = moveInterval(read land, mut maps, read jobs, mut w, 0i32, mut plan) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    var split: bool = resolveDebris(read land, mut maps, mut w, read plan, count) || broken;
+    var pending: bool = remainingSteps(mut plan, read w);
+    if split {
+        splitFailed(mut w, mut plan);
+    }
+    return ok!(bool, Label)(!pending);
+}

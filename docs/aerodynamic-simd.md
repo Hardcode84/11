@@ -15,11 +15,11 @@ for each pitch. For the single-worker check, run
    The arrays contain complete groups of four vertices. They use 20
    additional bytes per packed vertex. The original mesh supplies
    indices and the remaining vertices.
-2. [Project four vertices](../experiments/aero/simd/project.crs)
+2. [Project four vertices](../src/aero/simd/project.crs)
    per group. Read each coordinate with one vector load. Apply the
    original operations in order. Keep the projected points in index
    order for triangle assembly.
-3. [Prepare four triangles](../experiments/aero/simd/triangles.crs)
+3. [Prepare four triangles](../src/aero/simd/triangles.crs)
    per group. Sort each triangle by height and then by horizontal
    position. Calculate the normal and pressure on each lane. Exclude
    edge-on faces. Split the index range at removed caps. Use scalar
@@ -30,7 +30,7 @@ for each pitch. For the single-worker check, run
    and the load calculation.
 5. Keep the horizontal offsets of repeated placements in a separate
    array in [phase order](aerodynamic-spans.md). For each row of a
-   triangle, [clip four translated spans](../experiments/aero/simd/raster.crs)
+   triangle, [clip four translated spans](../src/aero/simd/raster.crs)
    at a time. Write the spans in order because their pixels can overlap.
    Within a span, compare four adjacent depths at a time. Select both
    the depth and the ID with the same mask. At equal depth, the lowest
@@ -42,7 +42,7 @@ for each pitch. For the single-worker check, run
 
 The [SIMD build program](../tools/simd/build.crs) registers the
 operations for a separate LLVM object at `-O3`. Both compilers read
-the same [record declarations](../experiments/aero/layout.crs).
+the same [record declarations](../src/aero/layout.crs).
 The host owns the arrays across all kernel calls.
 
 ## Measurements
@@ -107,14 +107,14 @@ reduction. Measure the complete pass, including preparation. Each value
 is the median of four runs. Each run has one warmup and 51 timed passes.
 Repeat a run if it overlaps the correctness audit on the same CPUs.
 
-* For [vertex projection](../experiments/aero/catalog.crs), read four
+* For [vertex projection](../src/aero/native/catalog.crs), read four
   mesh vertices. Put each coordinate in a separate `Simd!(f32, 4)`.
   Apply scale, fixed offsets, placement, roll and pitch in the original
   order. Write the projected vertices and update bounds in vertex order.
   Keep indexed triangle assembly and normal calculation scalar.
-* For [direct spans](../experiments/aero/facets.crs), test four adjacent
+* For [direct spans](../src/aero/native/facets.crs), test four adjacent
   depths. Update depth and ID together only for a nearer surface.
-  For [shared spans](../experiments/aero/instances.crs), also select the
+  For [shared spans](../src/aero/native/instances.crs), also select the
   smaller unsigned triangle ID at equal depth. Use separate vectors for
   depth and ID. Keep the interleaved pixel buffer.
 * Add the offsets 0.5, 1.5, 2.5 and 3.5 to the first column as `f32`.

@@ -4,8 +4,8 @@ The [empty span test](aerodynamic-spans.md#remaining-depth-tests)
 found 2,002,754 depth tests on tank end caps at 1° pitch.
 These caps stay in the mesh to preserve the [depth order at axial
 joints](aerodynamic-instances.md#procedure). Test whether the surfaces
-of other parts hide a complete span of a cap. Keep this experiment
-separate from flight.
+of other parts hide a complete span of a cap. The [flight model](aerodynamic-flight.md)
+uses this depth test.
 
 ## Procedure
 
@@ -33,7 +33,7 @@ Run `./build/aero-bench --single-worker --test` for one worker.
    depth, the lowest logical triangle ID wins. Apply the original
    load reduction after both passes.
 
-The [depth calculation](../experiments/aero/depth.crs) uses the same
+The [depth calculation](../src/aero/native/depth.crs) uses the same
 single-precision operations as the pixel loop. Depth varies linearly
 along a span. For a positive slope, the last sample has the maximum
 depth. For a negative or zero slope, use the first sample. The block

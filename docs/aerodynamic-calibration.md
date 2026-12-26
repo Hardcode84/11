@@ -1,6 +1,10 @@
 # Flight calibration and the cost of exposure
 
-**Decision.** Keep the flight code unchanged. The trial gave a useful
+This report describes an earlier experiment. Its reference is the
+[fixed area model](../experiments/aero/default.crs). See the
+[pressure mesh](aerodynamic-flight.md) for the model in the game.
+
+This test used a separate build. The trial gave a useful
 match to the stock ascent. The cheaper surface calculation met the
 1 ms target on a rigid stack. It exceeded that target on a flexible
 stack and changed three breakup results.
@@ -60,7 +64,7 @@ for a fin. Both surface builds use the trial scale.
 
 | Method | Height at 60 s, m | Second separation, tick | Cutoff, tick | Fuel, kg | Periapsis, m | Apoapsis, m |
 |---|---:|---:|---:|---:|---:|---:|
-| Current flight | 20,227.07 | 5,736 | 14,049 | 1,781.083 | 80,007.92 | 93,548.24 |
+| Reference | 20,227.07 | 5,736 | 14,049 | 1,781.083 | 80,007.92 | 93,548.24 |
 | Scaled standard grid | 20,117.02 | 5,727 | 14,065 | 1,777.652 | 80,009.99 | 93,544.14 |
 | Cheaper calculation | 20,116.83 | 5,727 | 14,065 | 1,777.633 | 80,009.34 | 93,544.78 |
 
@@ -75,7 +79,7 @@ and continue to 55 s. Leave the other control settings unchanged.
 
 | Method | Pitch rate after pulse, rad/s | Incidence at 31 s, ° | Height at 55 s, m | Speed at 55 s, m/s |
 |---|---:|---:|---:|---:|
-| Current flight | 0.041980 | 2.3745 | 16,829.06 | 702.408 |
+| Reference | 0.041980 | 2.3745 | 16,829.06 | 702.408 |
 | Scaled standard grid | 0.042002 | 2.2928 | 16,623.39 | 692.788 |
 | Cheaper calculation | 0.042002 | 2.2927 | 16,623.20 | 692.778 |
 
@@ -140,14 +144,14 @@ separation separately. Use CPUs 16–23 for both builds. Times are in µs.
 
 | Parts | Method | Median | 95th percentile | Maximum | Separation, 95th percentile |
 |---:|---|---:|---:|---:|---:|
-| 100 | Current flight | 32 | 62 | 118 | 11 |
+| 100 | Reference | 32 | 62 | 118 | 11 |
 | 100 | Cheaper calculation | 76 | 108 | 202 | 11 |
-| 1,000 | Current flight | 407 | 592 | 4,099 | 108 |
+| 1,000 | Reference | 407 | 592 | 4,099 | 108 |
 | 1,000 | Cheaper calculation | 741 | 928 | 4,583 | 99 |
 
 No tick accumulated a backlog at normal speed. The 1,000-part stack
-reached 75.15 m/s in the current game and 174.34 m/s in the trial.
-The current model adds a fixed drag area for each spacer. The trial
+reached 75.15 m/s in the reference run and 174.34 m/s in the trial.
+The reference model adds a fixed drag area for each spacer. The trial
 uses the exposed wall. A stock ascent match cannot guarantee the same
 balance on other designs.
 
@@ -160,7 +164,7 @@ short stress test. The last row is a control for geometry cost.
 
 | Method | Median, ms | 95th percentile, ms |
 |---|---:|---:|
-| Current flight | 1.138 | 1.158 |
+| Reference | 1.138 | 1.158 |
 | Cheaper calculation before joint correction | 46.862 | 61.810 |
 | Correct joint faces only | 38.925 | 63.846 |
 | Correct joint faces and group continuous walls | 2.131 | 2.603 |

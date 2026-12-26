@@ -8,7 +8,7 @@ Keep the experiment separate from flight.
 
 ## Method
 
-The [index](../experiments/aero/span_index.crs) applies to consecutive
+The [index](../src/aero/native/span_index.crs) applies to consecutive
 placements that use the same triangle, row offset and cap selection.
 Make the index once per view. Give each raster task read access to it.
 

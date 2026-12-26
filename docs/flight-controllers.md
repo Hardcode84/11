@@ -171,6 +171,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.step` | `u64` | Current vehicle step. Zero at pad entry. A reload keeps the current step. |
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the reference sphere of the current body and distance from its centre in metres. |
+| `flight.lateral` | `f32` | Speed across the selected course in m/s. The positive direction is the cross product of `up` and `courseDirection`. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
 | `flight.targetId` | `u64` | Launch ID of the selected vehicle. Zero for all other targets. |
 | `flight.targetBody` | `usize` | Body number in catalogue order, starting at 1 for the star. For a Lagrange point, this is the moon number. Zero for a vehicle or no target. |

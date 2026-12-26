@@ -1,5 +1,9 @@
 # CPU depth maps for aerodynamic loads
 
+This report describes an earlier experiment. Its reference is the
+[fixed area model](../experiments/aero/default.crs). See the
+[pressure mesh](aerodynamic-flight.md) for the model in the game.
+
 For direct reduction without wake recovery, see the [high resolution
 raster test](aerodynamic-pixels.md).
 
@@ -11,8 +15,7 @@ stack exceeded the [tick time target](vehicle-physics.md#timing-experiment-and-d
 Run `make bench-aero`. The [raster tests](../experiments/aero/raster.crs)
 start with "Depth map exposure". They compare pressure coverage, check
 staging, compare mount failures and separate a vehicle. Use
-`./build/aero-bench --single-worker --test` for one worker. The game
-continues to use the [flight forces](../src/sim/forces.crs).
+`./build/aero-bench --single-worker --test` for one worker.
 
 ## Separate pressure from visibility
 
@@ -133,7 +136,7 @@ Keep the flight integrator, guidance and mount strengths unchanged.
 - With guidance off, apply six ticks of positive pitch after 30 s.
   The pitch rate reached 0.041982 rad/s at release. At 55 s the
   height was 16,595 m and the speed was 691.25 m/s. Both were within
-  2% of the current flight.
+  2% of the reference flight.
 - Both recovery bodies landed. The tank descended at 6.065 m/s near
   36 m altitude.
 
@@ -141,13 +144,13 @@ Use the [same test lengths and processor](aerodynamic-calibration.md#timing-and-
 as in the calibration. Measure complete physics ticks without rendering
 or exhaust effects. Times are in microseconds.
 
-| Stack | Depth map median | Depth map 95th percentile | Current flight 95th percentile | Earlier surface trial 95th percentile |
+| Stack | Depth map median | Depth map 95th percentile | Reference 95th percentile | Earlier surface trial 95th percentile |
 |---|---:|---:|---:|---:|
 | 100 rigid parts | 71 | 104 | 62 | 108 |
 | 1,000 rigid parts | 677 | 860 | 592 | 928 |
 | 1,000 parts with a flexible joint | 1,453 | 1,547 | 1,158 | 2,603 |
 
-The flexible test has only 120 ticks. The current flight also exceeds
+The flexible test has only 120 ticks. The reference flight also exceeds
 1 ms in that test. Measure the elastic solver separately before changing
 the projection for speed. For damage, compare two and four axial samples
 at a shadow boundary with the same depth map. Use the separation above

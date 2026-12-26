@@ -6,12 +6,31 @@ Run `make bench-aero`. Read the results from "Wind trials" through
 
 The [replay](../experiments/aero/replay.crs) uses the mission scheduler,
 the flight controller, the structural solver and the contact solver.
-The game build keeps the [standard forces](../src/sim/forces.crs).
-Only the experiment can select the [mesh calculation](../experiments/aero/flight_host.crs).
-Select it after vehicle assembly. Each test world owns its mesh catalog,
-projection plan and raster buffers. The buffers last until the world
-is discarded. The test uses a fixed part list. A separation changes
-the body and parent of each released part.
+The game uses the [pressure mesh](../src/aero/native/flight_host.crs).
+The [reference model](../experiments/aero/default.crs) with a fixed
+area per part is available in the benchmark. In the tables below,
+"Reference" identifies that model.
+
+## Surface data in flight
+
+Build the [surface catalog](../src/aero/native/catalog.crs) when the
+part definitions load. Store the triangles and vertex arrays once.
+Each flight keeps a reference to the same catalog. Allocate the
+projection plan, images and load arrays on the first step in air.
+Keep these arrays separate for each flight. Reuse the storage for
+the next projection. Release the storage with the flight.
+
+Use the same catalog for a new launch, a retry, a restored flight
+and each side of a released docking port. Save the part and body
+states. Rebuild the working arrays from those states. If a memory
+allocation or a task fails, return the error to the simulation
+caller before integration.
+
+Run the [launch check](../tests/game/pressure.crs) at 150 m/s and
+1 km altitude. The axial drag area must stay at 1.425836 m² after
+a load and a retry. The [port check](../tests/game/port_stack.crs)
+measures both sections before and after a load and a change of focus.
+The upper and lower areas are 0.724614 m² and 1.540789 m².
 
 ## Calculate the loads
 
@@ -32,7 +51,7 @@ the body and parent of each released part.
    flight solver at the part boundary.
 4. Let V be the speed of the center of mass, v the local velocity,
    n the unit normal toward the upstream side and A the projected
-   span area. Use the following force in the [trial](../experiments/aero/wind.crs).
+   span area. Use the following force in the [trial](../src/aero/wind.crs).
 
        F = -density * V * A * (C * max(0, v dot n) * n + 0.065 * v)
        M = V / 340
@@ -65,7 +84,7 @@ rockets reached orbit with all mounts intact. Repeat the flight
 checks with one worker and eight workers. All reported flight values
 agreed at the displayed precision. Exclude wall times from this check.
 
-| Measurement | Game | Mesh |
+| Measurement | Reference | Mesh |
 | --- | ---: | ---: |
 | Axial drag area at 150 m/s, m² | 1.470 | 1.426 |
 | Height at 60 s, m | 20,227.07 | 20,056.91 |
@@ -85,7 +104,7 @@ The speed changed from 702.408 to 698.003 m/s.
 Start the [tumble](../experiments/aero/wind_checks.crs) with zero
 translation. Remove gravity and check the sign of the aerodynamic
 power on each of 120 steps. The remaining kinetic energy was 99.872%
-with the game model and 99.252% with the mesh. In the recovery test,
+with the reference model and 99.252% with the mesh. In the recovery test,
 the tank speed changed from 6.068 to 6.064 m/s before contact.
 Both bodies landed intact. All three canopies collapsed.
 
@@ -95,7 +114,7 @@ Use a mixed vehicle with a side tank, a cone, a radial port and four
 fins. Apply rotation and flex. Test 37 directions and five speeds
 from 250 to 1,250 m/s. The mesh predicted breakup in 120 of 185 states.
 The 304² and 1,024² budgets gave the same failed mounts in all states.
-Relative to the game, 39 survival results and 112 sets of failed
+Relative to the reference model, 39 survival results and 112 sets of failed
 mounts changed. Each change in survival was an additional breakup.
 Both grids gave the same overload component for every failed mount.
 
@@ -111,7 +130,7 @@ For each additional breakup, count the first failed mount in the
 structural check. This check visits the parts in reverse index order.
 Several mounts can fail at the same instant. Bending at tank 3
 accounted for 21 cases. Shear at side tank 5 accounted for 13.
-Cone 6 had four shear overloads and one axial overload. The game
+Cone 6 had four shear overloads and one axial overload. The reference model
 assigns a fixed drag area to a tank. The mesh uses the visible
 surface and applies the load at the center of each visible span.
 
@@ -121,7 +140,7 @@ first additional breakups in the sweep occurred at 128.61 kPa.
 This is the lowest sampled pressure with a change in survival.
 The pressure at failure also depends on the vehicle and its attitude.
 
-| Maximum dynamic pressure, kPa | Game | Mesh |
+| Maximum dynamic pressure, kPa | Reference | Mesh |
 | --- | ---: | ---: |
 | Ascent | 33.172 | 32.819 |
 | Entry to 100 m above terrain | 128.190 | 51.056 |
@@ -147,7 +166,7 @@ advance one full tick.
 | 2,048² | 99.496% | 2 |
 
 In a separate test, give the standard rocket a transverse speed of
-900 m/s. The game produced five bodies. Both mesh runs produced
+900 m/s. The reference model produced five bodies. Both mesh runs produced
 nine bodies. The recorded failure changed from part 5 to part 14.
 
 ## Cost of flex
@@ -189,15 +208,15 @@ for the separate 18,000-tick ascent of the standard rocket.
 
 | Test | Model | Median, µs | 95th percentile, µs | Maximum, µs |
 | --- | --- | ---: | ---: | ---: |
-| Standard ascent | Game | 8 | 104 | 1,071 |
+| Standard ascent | Reference | 8 | 104 | 1,071 |
 | Standard ascent | Mesh | 379 | 592 | 1,543 |
-| Straight stack | Game | 288 | 306 | 470 |
+| Straight stack | Reference | 288 | 306 | 470 |
 | Straight stack | Mesh | 644 | 667 | 806 |
-| Steering stack | Game | 287 | 306 | 464 |
+| Steering stack | Reference | 287 | 306 | 464 |
 | Steering stack | Mesh | 865 | 892 | 1,054 |
 
 The booster and lower stage release ticks took 53 and 34 µs in the
-game and 622 and 598 µs in the trial. No measured tick exceeded
+reference run and 622 and 598 µs in the trial. No measured tick exceeded
 the 16.67 ms interval. Both stack tests met the
 [1 ms target](vehicle-physics.md#timing-experiment-and-decision)
 at the 95th percentile.
@@ -210,3 +229,33 @@ exceed the 1 ms target. Both runs completed each tick within 16.67 ms.
 The stack test covers repeated axial sections and one pitch input.
 See the [debris test](aerodynamic-debris.md) for the cost of the
 release tick and the next 60 ticks after breakup.
+
+## Rendered flight check
+
+Run the launch with the Vulkan renderer and one simulation tick per
+frame. Use a 1,280 × 800 X11 display, software Vulkan (llvmpipe),
+16 logical CPUs and a 60 Hz frame limit. Start with the four-booster
+vehicle from the display test. Omit the first 20 frames. Use the
+interval between successive frames after presentation. Measure the
+simulation separately with the exhaust calculation active.
+
+| Model | Median frame, ms | Median simulation, ms | Simulation at the 95th percentile, ms |
+| --- | ---: | ---: | ---: |
+| Reference | 16.67 | 0.075 | 0.097 |
+| Pressure mesh | 16.67 | 0.600 | 0.777 |
+
+Repeat with the [crossing launch](aerodynamic-debris.md#breakup-with-a-second-flight).
+Measure the first 32 frames after separation. With 100 parts the
+median frame took 16.69 ms. With 1,000 parts it took 29.23 ms.
+The first 1,000-part frame took 44.34 ms. The processor ran both
+the simulation and the Vulkan driver in this test.
+
+## Rolling contact
+
+For the [released tank](../tests/game/rolling.crs), use the rolling
+resistance arm as the precession distance limit. The previous limit
+used half the arm. It consumed the contact budget at tick 172 and
+the tank rose 0.54 m from the surface. With the new limit, the
+absolute clearance stayed below 0.18 mm. At 60 Hz the tank lost
+900.718 J/kg in ten seconds. The final spin was 16.7574 rad/s.
+At 240 Hz the loss was 900.739 J/kg and the spin was 16.7563 rad/s.

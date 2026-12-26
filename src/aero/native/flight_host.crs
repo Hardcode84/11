@@ -1,0 +1,225 @@
+record RasterFlight {
+    slots: LooseSlots;
+    surfaces: SurfaceStore;
+    plan: InstancePlan;
+    raster: AirScratch;
+    side: usize;
+    passes: usize;
+    pieces: Table!(LoosePart);
+    pending: Table!(usize);
+    looseSide: usize;
+}
+fn windPass(
+    jobs: read Executor,
+    w: mut World,
+    flight: mut RasterFlight,
+    id: i32,
+    field: read ForceField,
+    looseDt: f32
+) -> Result!(bool, Label) {
+    var airspeed: f32 = airLength(airVector(field.vel));
+    var view: AirView = windView(airVector(field.vel), airspeed);
+    var factor: f32 = airspeed * field.rho as f32;
+    var coefficient: f32 = pressureFactor(airspeed);
+    var members: MemberRange = w.bodies.base[id as usize].members;
+    if airspeed > 0f32 {
+        var cursor: MemberRange = members;
+        let value(windsReady) = growTable!(PartWind)(mut flight.raster.winds, w.n as usize) else error(
+            e
+        ) {
+            return err!(bool, Label)(move e);
+        }
+        while cursor.begin < cursor.end {
+            var index: usize = nextMember(read w.members, mut cursor);
+            flight.raster.winds.base[index] = rolledWind(
+                partWind(read w.parts.base[index], read field, coefficient),
+                view.roll
+            );
+        }
+        flight.surfaces.body = id;
+        let value(instanceRunReady) = instanceRun(
+            read jobs,
+            read w,
+            mut flight.surfaces,
+            mut flight.plan,
+            mut flight.raster,
+            view,
+            flight.side,
+            true,
+            meshDepth
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        flight.passes = flight.passes + 1usize;
+    }
+    while members.begin < members.end {
+        var i: usize = nextMember(read w.members, mut members);
+        var load: PressureLoad = pressureZero();
+        if airspeed > 0f32 {
+            load = flight.raster.loads.base[i];
+        }
+        windLoads(mut w.parts.base[i], read field, load, view.roll, factor, looseDt);
+    }
+    return ok!(bool, Label)(true);
+}
+fn rasterForces(jobs: read Executor, w: mut World, first: i32, plan: mut TickPlan) -> Result!(
+    bool,
+    Label
+) {
+    let value(prepared) = prepareForces(read jobs, mut w, first, mut plan) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if w.scratch.side == 0usize {
+        return ok!(bool, Label)(true);
+    }
+    var work: WorkViews = workViews(read w);
+    var start: i32 = first;
+    while start < w.nb && (
+        !work.active.base[start as usize] || work.fields.base[start as usize].rho == 0f64
+    ) {
+        start = start + 1i32;
+    }
+    if start == w.nb {
+        return ok!(bool, Label)(true);
+    }
+    if w.scratch.model.base == null(*u8) {
+        let value(ready) = installRaster(mut w) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+    }
+    return pressureBodies(read jobs, mut w, start, read plan, read work);
+}
+fn reservePressure(flight: *RasterFlight, w: read World, plan: read TickPlan) -> Result!(
+    bool,
+    Label
+) {
+    let value(loadSpace) = growTable!(PressureLoad)(mut flight -> raster.loads, w.n as usize) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    if w.nb > 1i32 {
+        let value(piecesReady) = growTable!(LoosePart)(mut flight -> pieces, w.n as usize) else error(
+            e
+        ) {
+            return err!(bool, Label)(move e);
+        }
+        let value(pendingReady) = growTable!(usize)(mut flight -> pending, w.n as usize) else error(
+            e
+        ) {
+            return err!(bool, Label)(move e);
+        }
+        if plan.work <= w.nb as usize {
+            clear(flight -> pieces.base as *u8, w.n as usize * sizeof(LoosePart));
+        }
+    }
+    return ok!(bool, Label)(true);
+}
+fn pressureBodies(
+    jobs: read Executor,
+    w: mut World,
+    first: i32,
+    plan: read TickPlan,
+    work: read WorkViews
+) -> Result!(bool, Label) {
+    var flight: *RasterFlight = w.scratch.model.base as *RasterFlight;
+    let value(ready) = reservePressure(flight, read w, read plan) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var pending: usize = 0usize;
+    var id: i32 = first;
+    while id < w.nb {
+        var field: read ForceField = read work.fields.base[id as usize];
+        if work.active.base[id as usize] && field.rho > 0f64 {
+            var range: MemberRange = w.bodies.base[id as usize].members;
+            var looseDt: f32 = 0f32;
+            if range.end == range.begin + 1usize {
+                looseDt = plan.spans.base[id as usize].seconds as f32;
+            }
+            if id > 0i32 && looseDt > 0f32 && flight -> looseSide > 0usize {
+                var i: usize = nextMember(read w.members, mut range);
+                prepareLoose(
+                    mut flight[0usize],
+                    mut w,
+                    read plan,
+                    read field,
+                    i,
+                    mut pending
+                );
+            } else {
+                let value(windPassReady) = windPass(
+                    read jobs,
+                    mut w,
+                    mut flight[0usize],
+                    id,
+                    read field,
+                    looseDt
+                ) else error(e) {
+                    return err!(bool, Label)(move e);
+                }
+            }
+        }
+        id = id + 1i32;
+    }
+    if pending > 0usize {
+        let value(finished) = projectLoose(
+            read jobs,
+            mut w,
+            mut flight[0usize],
+            read work,
+            pending
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+    }
+    return ok!(bool, Label)(true);
+}
+fn loadCatalog(jobs: read Executor) -> Result!(Catalog, Failure) {
+    return loadPartDirectory(read jobs, caption("parts/"));
+}
+
+fn loadPartDirectory(jobs: read Executor, folder: Label) -> Result!(Catalog, Failure) {
+    let value(book) = readPartDirectory(read jobs, folder) else error(e) {
+        return err!(Catalog, Failure)(move e);
+    }
+    return finishCatalog(read jobs, move book);
+}
+fn finishCatalog(jobs: read Executor, book: Catalog) -> Result!(Catalog, Failure) {
+    let value(lib) = bakeSurfaces(read jobs, read book, 0usize, true) else error(e) {
+        return err!(Catalog, Failure)(move e);
+    }
+    book.library = move lib;
+    return ok!(Catalog, Failure)(move book);
+}
+fn releaseRaster(data: *u8) -> unit {
+    var ptr: *RasterFlight = data as *RasterFlight;
+    var flight: RasterFlight = move ptr[0usize];
+    drop flight;
+}
+fn installRaster(w: mut World) -> Result!(bool, Label) {
+    var s: mut SimulationScratch = mut w.scratch;
+    let value(ready) = growTable!(u8)(mut s.model, sizeof(RasterFlight)) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var ptr: *RasterFlight = s.model.base as *RasterFlight;
+    ptr[0usize] = make RasterFlight {
+        slots: make LooseSlots {
+            data: emptyTable!(LooseScratch)()
+        },
+        surfaces: surfaceStore(shareLibrary(read s.library), s.side),
+        plan: instancePlan(),
+        raster: emptyAirScratch(),
+        side: s.side,
+        pieces: emptyTable!(LoosePart)(),
+        pending: emptyTable!(usize)(),
+        looseSide: airMin(s.side, looseSideLimit),
+        passes: 0usize
+    };
+    return ok!(bool, Label)(true);
+}
+fn flightPressure(jobs: *Executor, w: *World, first: i32, plan: *TickPlan) -> Result!(
+    bool,
+    Label
+) {
+    return rasterForces(read jobs[0usize], mut w[0usize], first, mut plan[0usize]);
+}

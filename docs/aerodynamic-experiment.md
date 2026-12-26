@@ -1,5 +1,9 @@
 # CPU test of aerodynamic exposure
 
+This report describes an earlier experiment. Its reference is the
+[fixed area model](../experiments/aero/default.crs). See the
+[pressure mesh](aerodynamic-flight.md) for the model in the game.
+
 Read the [flight accuracy audit](aerodynamic-audit.md) before selecting
 a model. The limits in this report are numerical test targets. See the
 [flight calibration](aerodynamic-calibration.md) for the new load and
@@ -14,8 +18,8 @@ projection tasks and shared cylinder sections.
 
 Run `make bench-aero`. For a test with one worker, run
 `./build/aero-bench --single-worker --test`. The [test](../experiments/aero/bench.crs)
-uses the vehicle assembly code and the Crust task pool. Flight still uses
-[the part force model](../src/sim/forces.crs). See [one rule for all
+uses the vehicle assembly code and the Crust task pool. The test uses
+[fixed areas](../experiments/aero/default.crs) for comparison. See [one rule for all
 vehicles](#one-rule-for-all-vehicles) for the pressure sweep. See the
 [local flow test](#local-flow-test) for rotation, lift and changes in shape.
 See [partial wake coverage](#partial-wake-coverage) for the integration
@@ -300,7 +304,7 @@ vehicles, use these test targets.
    part center. Use eight groups with a fixed summation order. One set of
    Crust tasks processes all bodies in the test world.
 7. For an open parachute, add the canopy force once at the part center.
-   Use the [flight drag area](../src/sim/forces.crs) of
+   Use the [reference drag area](../experiments/aero/default.crs) of
    `1200 / (1 + (speed / 14)²)` m² with speed in m/s. The canopy is a
    separate drag load. Its fabric has no geometry in the ray test.
 8. For the [flight checks](../experiments/aero/trials.crs), transfer the

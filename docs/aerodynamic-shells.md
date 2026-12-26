@@ -18,7 +18,7 @@ Use `./build/aero-bench --single-worker --test` for one worker.
 - Use the complete display mesh at a 512² pixel budget as the control.
   Fit each candidate to the same budget. The [resolution test](aerodynamic-facets.md#mesh-checks)
   compares two different pixel budgets.
-- For each tank model, test a [closed polygonal shell](../experiments/aero/shells.crs)
+- For each tank model, test a [closed polygonal shell](../src/aero/native/shells.crs)
   with 32, 16 or 8 sides. Use the radius and height from the catalog.
   The display model has 32 sides, raised bands and panels.
   The 32-sided shell isolates the effect of removing those details.

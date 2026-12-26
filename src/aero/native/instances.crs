@@ -1,0 +1,552 @@
+record InstanceCopy {
+    model: usize;
+    shift: AirVec;
+}
+record InstancePlan {
+    deferred: Table!(usize);
+    depths: Table!(f32);
+    audit: SpanAudit;
+    shifts: Table!(f32);
+    spans: Table!(SpanCopy);
+    groups: Table!(SpanIndex);
+    copies: Table!(InstanceCopy);
+    scratch: Table!(usize);
+    models: Table!(SurfaceSource);
+    bounds: Table!(FaceRange);
+    blocks: Table!(usize);
+    count: usize;
+}
+fn instancePlan() -> InstancePlan {
+    return make InstancePlan {
+        deferred: emptyTable!(usize)(),
+        depths: emptyTable!(f32)(),
+        audit: spanCounters(),
+        shifts: emptyTable!(f32)(),
+        spans: emptyTable!(SpanCopy)(),
+        groups: emptyTable!(SpanIndex)(),
+        copies: emptyTable!(InstanceCopy)(),
+        scratch: emptyTable!(usize)(),
+        models: emptyTable!(SurfaceSource)(),
+        bounds: emptyTable!(FaceRange)(),
+        blocks: emptyTable!(usize)(),
+        count: 0usize
+    };
+}
+record InstanceView {
+    caps: *ShellEnds;
+    deferred: *usize;
+    deferredCount: usize;
+    depths: *f32;
+    audit: *SpanAudit;
+    shifts: *f32;
+    spans: *SpanCopy;
+    groups: *SpanIndex;
+    cuts: *usize;
+    copies: *InstanceCopy;
+    models: *SurfaceSource;
+    sources: *SurfaceSource;
+    blocks: *usize;
+}
+opaque;
+fn instanceView(plan: read InstancePlan, s: read SurfaceStore) -> InstanceView {
+    return make InstanceView {
+        caps: null(*ShellEnds),
+        deferred: null(*usize),
+        deferredCount: 0usize,
+        depths: null(*f32),
+        audit: null(*SpanAudit),
+        shifts: plan.shifts.base,
+        spans: plan.spans.base,
+        groups: plan.groups.base,
+        cuts: plan.scratch.base,
+        copies: plan.copies.base,
+        models: plan.models.base,
+        sources: s.sources.base,
+        blocks: plan.blocks.base
+    };
+}
+fn instanceEqual(a: read Placement, b: read Placement) -> bool {
+    if a.mesh != b.mesh || a.transform.lens[3usize] != b.transform.lens[3usize] {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < 3usize {
+        if a.transform.right[i] != b.transform.right[i] || a.transform.up[i] != b.transform.up[i] || a.transform.forward[
+            i
+        ] != b.transform.forward[i] {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+fn instanceMix(key: u32, x: f32) -> u32 {
+    var bits: *u32 = &x as *u32;
+    var word: u32 = *bits;
+    if x == 0f32 {
+        word = 0u32;
+    }
+    return (key ^ word) * 16777619u32;
+}
+fn instanceHash(item: read Placement) -> usize {
+    var h: u32 = instanceMix(item.mesh as u32, item.transform.lens[3usize]);
+    var i: usize = 0usize;
+    while i < 3usize {
+        h = instanceMix(h, item.transform.right[i]);
+        h = instanceMix(h, item.transform.up[i]);
+        h = instanceMix(h, item.transform.forward[i]);
+        i = i + 1usize;
+    }
+    return (h ^ (h >> 16u32)) as usize;
+}
+const instanceBlock: usize = 32usize;
+fn instanceGroup(
+    plan: mut InstancePlan,
+    s: read SurfaceStore,
+    count: usize,
+    view: AirView,
+    share: bool
+) -> unit {
+    var slots: usize = 2usize;
+    while slots < count * 2usize {
+        slots = slots * 2usize;
+    }
+    clear(plan.scratch.base as *u8, slots * sizeof(usize));
+    var items: *Placement = s.lists.storage.layers[0usize].storage.placements;
+    var meshes: *MeshBuilder = bakedMeshes(read s) -> drafts.buffers.ptr as *MeshBuilder;
+    var first: usize = 0usize;
+    var pointStart: usize = 0usize;
+    plan.count = 0usize;
+    var i: usize = 0usize;
+    while i < count {
+        var item: read Placement = read items[i];
+        var inPlace: bool = s.sources.base[i].retainOrigin;
+        var slot: usize = slots;
+        if share && !inPlace {
+            slot = instanceHash(read item) & (slots - 1usize);
+            while plan.scratch.base[slot] != 0usize && !instanceEqual(
+                read item,
+                read items[
+                    plan.models.base[plan.scratch.base[slot] - 1usize].placement
+                ]
+            ) {
+                slot = (slot + 1usize) & (slots - 1usize);
+            }
+        }
+        if slot == slots || plan.scratch.base[slot] == 0usize {
+            var mesh: read MeshStorage = read meshes[item.mesh].storage;
+            var end: usize = first + mesh.count / 3usize;
+            plan.models.base[plan.count] = make SurfaceSource {
+                placement: i,
+                retainOrigin: inPlace,
+                skipAt: 0usize,
+                skip: 0usize,
+                part: 0usize,
+                mesh: item.mesh,
+                first: first,
+                vertex: pointStart,
+                end: end
+            };
+            plan.count = plan.count + 1usize;
+            plan.scratch.base[slot] = plan.count;
+            first = end;
+            pointStart = pointStart + mesh.unique;
+        }
+        var t: read Transform = read item.transform;
+        var shift: AirVec = avZero();
+        if !inPlace {
+            shift = surfaceRotate(
+                t.right[3usize],
+                t.up[3usize],
+                t.forward[3usize],
+                view
+            );
+        }
+        plan.copies.base[i] = make InstanceCopy {
+            model: plan.scratch.base[slot] - 1usize,
+            shift: shift
+        };
+        i = i + 1usize;
+    }
+}
+fn alignRows(w: read World, s: read SurfaceStore, plan: mut InstancePlan, count: usize) -> unit {
+    var i: usize = 1usize;
+    while i < count {
+        var a: read InstanceCopy = read plan.copies.base[i - 1usize];
+        var b: mut InstanceCopy = mut plan.copies.base[i];
+        var src: read SurfaceSource = read s.sources.base[i];
+        if a.model == b.model && bakedMeshes(read s) -> caps.base[src.mesh].count > 0usize {
+            var r: f32 = w.parts.base[src.part].width as f32;
+            if ab(a.shift.z - b.shift.z) <= 0.25f32 * r / s.flightSamples as f32 {
+                b.shift.z = a.shift.z;
+            }
+        }
+        i = i + 1usize;
+    }
+}
+fn instanceBounds(s: mut SurfaceStore, plan: mut InstancePlan, count: usize) -> AirBounds {
+    var n: usize = s.sources.base[count - 1usize].end;
+    var extent: AirBounds = airEmptyExtent();
+    var i: usize = 0usize;
+    var j: usize = 0usize;
+    while i < count {
+        var src: read SurfaceSource = read s.sources.base[i];
+        var item: InstanceCopy = plan.copies.base[i];
+        var b: AirBounds = plan.bounds.base[item.model].bounds;
+        b.lo = b.lo + item.shift.x;
+        b.hi = b.hi + item.shift.x;
+        b.bottom = b.bottom + item.shift.z;
+        b.top = b.top + item.shift.z;
+        airExpand(mut extent, b);
+        s.ranges.base[i] = make FaceRange {
+            bounds: b,
+            first: src.first,
+            end: src.end
+        };
+        while j * instanceBlock < src.end {
+            plan.blocks.base[j] = i;
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return extent;
+}
+record FaceHit {
+    part: usize;
+    push: AirVec;
+}
+fn instanceIndex(src: read SurfaceSource, base: usize, id: usize) -> usize {
+    var localIndex: usize = id - src.first;
+    if localIndex >= src.skipAt {
+        localIndex = localIndex + src.skip;
+    }
+    return base + localIndex;
+}
+fn instanceOwner(refs: read InstanceView, id: usize) -> usize {
+    var i: usize = refs.blocks[id / instanceBlock];
+    while id >= refs.sources[i].end {
+        i = i + 1usize;
+    }
+    return i;
+}
+fn faceHit(s: read FaceSet, id: usize) -> FaceHit {
+    if s.instances == null(*InstanceView) {
+        return make FaceHit {
+            part: s.faces[id].part,
+            push: s.faces[id].push
+        };
+    }
+    var refs: read InstanceView = read s.instances[0usize];
+    var i: usize = instanceOwner(read refs, id);
+    var src: read SurfaceSource = read refs.sources[i];
+    var index: usize = instanceIndex(
+        read src,
+        refs.models[refs.copies[i].model].first,
+        id
+    );
+    return make FaceHit {
+        part: src.part,
+        push: s.faces[index].push
+    };
+}
+record PixelSpan {
+    first: usize;
+    end: usize;
+    left: f32;
+}
+fn instanceClip(g: read AirGrid, bin: AirBin, a: f32, b: f32, shift: f32) -> PixelSpan {
+    var left: f32 = a + shift;
+    var k: usize = airColumn(read g, left);
+    if k < bin.first {
+        k = bin.first;
+    }
+    return make PixelSpan {
+        first: k,
+        end: airMin(bin.last, airColumn(read g, b + shift)),
+        left: left
+    };
+}
+extern fn rasterCopies(
+    columns: *f32,
+    depths: *f32,
+    ids: *u32,
+    shifts: *f32,
+    spans: *SpanCopy,
+    count: usize,
+    batch: *SpanBatch
+) -> unit = "rasterCopies";
+fn instanceLines(
+    g: read AirGrid,
+    bin: AirBin,
+    pixels: FaceRow,
+    row: usize,
+    run: read FaceRun,
+    offset: usize,
+    a: AirVec,
+    b: AirVec
+) -> unit {
+    if a.x > b.x {
+        var tmp: AirVec = a;
+        a = b;
+        b = tmp;
+    }
+    if a.x == b.x {
+        return;
+    }
+    var slope: f32 = (b.y - a.y) / (b.x - a.x);
+    var window: SpanWindow = phaseWindow(read run, a.x, b.x, g.du);
+    if run.audit != null(*SpanAudit) {
+        phaseCheck(read g, read run, window, a.x, b.x);
+    }
+    if run.depths != null(*f32) {
+        depthLines(read g, bin, pixels, row, read run, offset, a, b, slope, window);
+        return;
+    }
+    var i: usize = window.first;
+    var n: usize = window.end - i;
+    if n >= 4usize && bin.last <= (~0u32) as usize && run.audit == null(*SpanAudit) {
+        var batch: SpanBatch = make SpanBatch {
+            lo: g.extent.lo,
+            du: g.du,
+            left: a.x,
+            right: b.x,
+            front: a.y,
+            slope: slope,
+            offset: offset as u32,
+            first: bin.first,
+            last: bin.last
+        };
+        n = n - n % 4usize;
+        rasterCopies(
+            pixels.columns,
+            pixels.depths,
+            pixels.ids,
+            &run.shifts[i],
+            &run.spans[i],
+            n,
+            &batch
+        );
+        i = i + n;
+    }
+    while i < window.end {
+        var shift: SpanCopy = run.spans[i];
+        var span: PixelSpan = instanceClip(read g, bin, a.x, b.x, run.shifts[i]);
+        if span.first < span.end {
+            var id: u32 = shift.first + offset as u32;
+            var front: f32 = a.y + shift.y;
+            instanceWrite(pixels, span.first, span.end, id, front, span.left, slope);
+        }
+        i = i + 1usize;
+    }
+}
+fn instanceWrite(
+    pixels: FaceRow,
+    k: usize,
+    end: usize,
+    id: u32,
+    front: f32,
+    left: f32,
+    slope: f32
+) -> unit {
+    while k < end {
+        var x: f32 = pixels.columns[k];
+        var depth: f32 = front + (x - left) * slope;
+        if depth > pixels.depths[k] || (id < pixels.ids[k] && depth == pixels.depths[k]) {
+            pixels.ids[k] = id;
+            pixels.depths[k] = depth;
+        }
+        k = k + 1usize;
+    }
+}
+fn instanceRows(
+    work: read FaceDraw,
+    bin: AirBin,
+    s: read FaceSet,
+    i: usize,
+    bottom: f32,
+    top: f32
+) -> unit {
+    var refs: read InstanceView = read s.instances[0usize];
+    var src: read SurfaceSource = read refs.sources[i];
+    var run: FaceRun = depthRun(read refs, i, null(*f32));
+    if refs.caps != null(*ShellEnds) {
+        var caps: CapRange = retainedCaps(read src, refs.caps[src.mesh]);
+        if caps.first < caps.end {
+            instanceFaces(
+                read work,
+                bin,
+                read s,
+                i,
+                bottom,
+                top,
+                &run,
+                src.first,
+                caps.first
+            );
+            instanceFaces(
+                read work,
+                bin,
+                read s,
+                i,
+                bottom,
+                top,
+                &run,
+                caps.end,
+                src.end
+            );
+            return;
+        }
+    }
+    instanceFaces(read work, bin, read s, i, bottom, top, &run, src.first, src.end);
+}
+fn instanceFaces(
+    work: read FaceDraw,
+    bin: AirBin,
+    s: read FaceSet,
+    i: usize,
+    bottom: f32,
+    top: f32,
+    run: *FaceRun,
+    first: usize,
+    end: usize
+) -> unit {
+    var refs: read InstanceView = read s.instances[0usize];
+    var item: InstanceCopy = refs.copies[i];
+    var src: read SurfaceSource = read refs.sources[i];
+    var base: usize = refs.models[item.model].first;
+    var j: usize = first;
+    while j < end {
+        var index: usize = instanceIndex(read src, base, j);
+        var f: read AirFace = read s.faces[index];
+        if f.low.z + item.shift.z < top && f.high.z + item.shift.z >= bottom {
+            var moved: AirFace = f;
+            moved.low.z = moved.low.z + item.shift.z;
+            moved.mid.z = moved.mid.z + item.shift.z;
+            moved.high.z = moved.high.z + item.shift.z;
+            faceRows(read work, bin, read moved, j - src.first, run);
+        }
+        j = j + 1usize;
+    }
+}
+const meshSeparate: u32 = 1u32;
+const meshIndexed: u32 = 3u32;
+const meshDepth: u32 = 4u32;
+const meshLate: u32 = 5u32;
+const meshAudit: u32 = 7u32;
+fn instanceRun(
+    jobs: read Executor,
+    w: read World,
+    s: mut SurfaceStore,
+    plan: mut InstancePlan,
+    store: mut AirScratch,
+    view: AirView,
+    side: usize,
+    parallel: bool,
+    mode: u32
+) -> Result!(SectionStats, Label) {
+    let value(count) = surfaceInstances(mut s, read w, true) else error(e) {
+        return err!(SectionStats, Label)(move e);
+    }
+    let value(modelsReady) = reserveModels(mut plan, count) else error(e) {
+        return err!(SectionStats, Label)(move e);
+    }
+    instanceGroup(mut plan, read s, count, view, true);
+    if plan.count == count {
+        plan.count = 0usize;
+        var i: usize = 0usize;
+        while i < count {
+            s.sources.base[i].retainOrigin = true;
+            i = i + 1usize;
+        }
+        return surfaceDirect(read jobs, mut s, mut store, view, side, parallel, count);
+    }
+    if s.flightSamples > 0usize {
+        alignRows(read w, read s, mut plan, count);
+    }
+    if mode == meshSeparate {
+        instanceGroup(mut plan, read s, count, view, false);
+    }
+    let value(boundsReady) = growTable!(FaceRange)(mut plan.bounds, plan.count) else error(e) {
+        return err!(SectionStats, Label)(move e);
+    }
+    let value(p) = surfacePass(
+        mut s,
+        view,
+        plan.count,
+        plan.models.base,
+        plan.bounds.base
+    ) else error(e) {
+        return err!(SectionStats, Label)(move e);
+    }
+    let value(surfaceTasksReady) = surfaceTasks(read jobs, read p, parallel) else error(e) {
+        return err!(SectionStats, Label)(move e);
+    }
+    let value(copiesReady) = reserveCopies(mut plan, mut s, count) else error(e) {
+        return err!(SectionStats, Label)(move e);
+    }
+    var extent: AirBounds = instanceBounds(mut s, mut plan, count);
+    var g: AirGrid = airGrid(
+        extent,
+        view.pitch,
+        airMode(side, airBudget, false, parallel)
+    );
+    phaseGroups(mut plan, mut s, read g, count, mode >= meshIndexed);
+    var refs: InstanceView = instanceView(read plan, read s);
+    if mode >= meshDepth && bakedMeshes(read s) -> caps.capacity > 0usize {
+        let value(depthReady) = depthPrepare(mut plan, read s, read g, count, mut refs, mode) else error(
+            e
+        ) {
+            return err!(SectionStats, Label)(move e);
+        }
+    }
+    if mode == meshAudit {
+        pressureInvariant(!parallel, "Use one writer for the span counters");
+        plan.audit = spanCounters();
+        refs.audit = &plan.audit;
+    }
+    var set: FaceSet = make FaceSet {
+        instances: &refs,
+        faces: p.faces,
+        ranges: s.ranges.base,
+        count: count
+    };
+    return faceRaster(read jobs, mut store, g, parallel, read set);
+}
+fn reserveModels(plan: mut InstancePlan, count: usize) -> Result!(bool, Label) {
+    let value(scratchReady) = growTable!(usize)(mut plan.scratch, count * phaseStride + 1usize) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    let value(modelsReady) = growTable!(SurfaceSource)(mut plan.models, count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(copiesReady) = growTable!(InstanceCopy)(mut plan.copies, count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    return ok!(bool, Label)(true);
+}
+fn reserveCopies(plan: mut InstancePlan, s: mut SurfaceStore, count: usize) -> Result!(
+    bool,
+    Label
+) {
+    let value(rangesReady) = growTable!(FaceRange)(mut s.ranges, count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(blocksReady) = growTable!(usize)(
+        mut plan.blocks,
+        (s.sources.base[count - 1usize].end + instanceBlock - 1usize) / instanceBlock
+    ) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(spansReady) = growTable!(SpanCopy)(mut plan.spans, count * 2usize) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(shiftsReady) = growTable!(f32)(mut plan.shifts, count * 2usize) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(groupsReady) = growTable!(SpanIndex)(mut plan.groups, count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    return ok!(bool, Label)(true);
+}

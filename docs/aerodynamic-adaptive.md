@@ -4,7 +4,7 @@ Keep [uniform strips](aerodynamic-tiles.md) as the control for direct
 pressure. The rectangular tree reduced changes in torque error during
 rotation. It also increased the maximum force error across parts.
 Both trees increased the time for the 1,000-part stack at 1°.
-Keep flight unchanged.
+The [flight model](aerodynamic-flight.md) uses uniform strips.
 
 ## Test and decision rule
 

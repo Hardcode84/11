@@ -1,9 +1,13 @@
 # Aerodynamic accuracy for flight
 
+This report describes an earlier experiment. Its reference is the
+[fixed area model](../experiments/aero/default.crs). See the
+[pressure mesh](aerodynamic-flight.md) for the model in the game.
+
 See the [flight calibration results](aerodynamic-calibration.md) for the
 scaled force law, the powered steering test and the cost of flexure.
 
-**Decision.** Keep the current flight model. Keep the CPU surface model as
+The test used the reference model. Keep the CPU surface model as
 a comparison tool. Stop work on finer shadow edges until a flight test
 shows that an edge error changes a decision. The tests give no basis for
 a general limit of 0.1% on peak angular impulse error.
@@ -54,8 +58,8 @@ state and failure state. Read the fuel of the active stage and the
 apsides at the end of the run.
 
 For the surface tests, omit only the call to
-[`aero`](../src/sim/forces.crs) in `partForce`. After the force tasks
-finish in [`applyForces`](../src/native/motion.crs), run `flowRun` with
+[`aero`](../experiments/aero/default.crs) in `partForce`. After the force tasks
+finish in [`prepareForces`](../src/native/motion.crs), run `flowRun` with
 `flowModel()` at the current state if an active body has air. Use a new
 store for all bodies on each such call. Add each active part's force and
 moment. Add the moment of that force about the nominal part center from
@@ -66,7 +70,7 @@ test uses a midpoint estimate.
 
 | Method | Height at 60 s, m | Second separation, tick | Engine cutoff, tick | Fuel, kg | Periapsis, m | Apoapsis, m |
 |---|---:|---:|---:|---:|---:|---:|
-| Current flight | 20,227.07 | 5,736 | 14,049 | 1,781.083 | 80,007.92 | 93,548.24 |
+| Reference | 20,227.07 | 5,736 | 14,049 | 1,781.083 | 80,007.92 | 93,548.24 |
 | Small | 11,453.51 | 5,585 | 17,013 | 841.098 | 80,017.23 | 92,200.52 |
 | Half | 11,453.90 | 5,585 | 17,011 | 841.455 | 80,007.08 | 92,199.32 |
 | Standard | 11,454.44 | 5,585 | 17,011 | 841.522 | 80,012.14 | 92,197.68 |
@@ -91,7 +95,7 @@ Keep the 15 parts on the rocket. Set the altitude to 1 km, the spin to
 zero and the velocity along the rocket axis. Divide the opposing axial
 force by dynamic pressure to get the effective drag area.
 
-| Speed, m/s | Current flight, m² | Standard, m² |
+| Speed, m/s | Reference, m² | Standard, m² |
 |---:|---:|---:|
 | 150 | 1.470 | 12.070 |
 | 340 | 1.470 | 15.906 |
@@ -103,7 +107,7 @@ current values are 0.650, 0.040 and 0.460 m². The
 [collision shapes](../src/sim/hulls.crs) give these parts flat end
 faces. The [pressure law](aerodynamic-experiment.md#test-coefficients)
 gives an exposed face normal to the flow a coefficient of two before
-the Mach correction. The current model assigns drag areas by part type.
+the Mach correction. The reference model assigns drag areas by part type.
 Neither calculation establishes the intended flight balance. Select the
 drag areas and attitude response for the game before tuning integration.
 
@@ -203,7 +207,7 @@ same recorded flight values.
 
 | Method | Stock, 15 parts | Stack, 100 parts | Stack, 1,000 parts | Surface pass alone, 1,000 parts |
 |---|---:|---:|---:|---:|
-| Current flight | 21 / 27 | 61 / 67 | 573 / 593 | — |
+| Reference | 21 / 27 | 61 / 67 | 573 / 593 | — |
 | Small | 109 / 187 | 463 / 490 | 5,175 / 5,698 | 4,538 / 4,574 |
 | Half | 177 / 311 | 692 / 722 | 7,244 / 7,807 | 6,621 / 6,651 |
 | Standard | 474 / 812 | 1,683 / 1,749 | 16,201 / 16,770 | 15,391 / 15,508 |
@@ -217,7 +221,7 @@ second on this stack (17.097732 m/s).
 These short stack runs can reject an expensive method. To accept a
 method, use the full timing procedure with at least 10,000 active ticks
 per size, event times, maximum cost and backlog. The stock column
-covers only the first minute. For example, the current flight reached
+covers only the first minute. For example, the reference flight reached
 899 µs at the 95th percentile in the last minute.
 
 ## What the original experiment establishes

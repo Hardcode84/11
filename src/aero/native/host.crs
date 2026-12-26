@@ -1,0 +1,203 @@
+record AirStart {
+    bottom: f32;
+    part: usize;
+}
+record AirBin {
+    first: usize;
+    last: usize;
+    low: usize;
+    high: usize;
+    base: usize;
+    count: usize;
+}
+record AirPixel {
+    depth: f32;
+    id: u32;
+}
+record AirCell {
+    part: usize;
+    load: PressureLoad;
+}
+record AirScratch {
+    winds: Table!(PartWind);
+    shapes: Table!(AirCylinder);
+    starts: Table!(AirStart);
+    bins: Table!(AirBin);
+    cells: Table!(AirCell);
+    chords: Table!(AirChord);
+    pixels: Table!(AirPixel);
+    columns: Table!(f32);
+    depths: Table!(f32);
+    triangles: Table!(u32);
+    edges: Table!(f32);
+    loads: Table!(PressureLoad);
+    sums: Table!(PressureLoad);
+}
+record AirGrid {
+    extent: AirBounds;
+    pitch: AirTurn;
+    du: f32;
+    dz: f32;
+    width: usize;
+    rows: usize;
+    across: usize;
+    down: usize;
+    dx: usize;
+    paddedRows: usize;
+}
+record AirWork {
+    raster: AirGrid;
+    bins: *AirBin;
+    shapes: *AirCylinder;
+    starts: *AirStart;
+    cells: *AirCell;
+    chords: *AirChord;
+    edges: *f32;
+    edgeCount: usize;
+    pixels: *AirPixel;
+    spans: bool;
+    parallel: bool;
+    parts: usize;
+    entries: usize;
+    loads: *PressureLoad;
+}
+opaque;
+fn airEmptyExtent() -> AirBounds {
+    return make AirBounds {
+        lo: 1e30f32,
+        hi: -1e30f32,
+        bottom: 1e30f32,
+        top: -1e30f32
+    };
+}
+fn airExpand(extent: mut AirBounds, b: AirBounds) -> unit {
+    extent.lo = min(extent.lo, b.lo);
+    extent.hi = max(extent.hi, b.hi);
+    extent.bottom = min(extent.bottom, b.bottom);
+    extent.top = max(extent.top, b.top);
+}
+fn airCeil(x: f32) -> usize {
+    var i: usize = x as usize;
+    if i as f32 < x {
+        return i + 1usize;
+    }
+    return i;
+}
+fn airGrid(extent: AirBounds, pitch: AirTurn, mode: AirMode) -> AirGrid {
+    var u: f32 = extent.hi - extent.lo;
+    var z: f32 = extent.top - extent.bottom;
+    var n: usize = mode.samples;
+    var width: usize = n;
+    var rows: usize = n;
+    if mode.layout == airReference {
+        return airRowTiles(extent, pitch, width, rows, width * 16usize);
+    }
+    if mode.layout == airBudget {
+        var aspect: f32 = sqrt(u / z);
+        width = airCeil(n as f32 * aspect);
+        rows = airCeil(n as f32 / aspect);
+    } else if mode.layout == airDense || mode.layout == airSquares || mode.layout == airBands {
+        if u > z {
+            width = airCeil(u * n as f32 / z);
+        } else {
+            rows = airCeil(z * n as f32 / u);
+        }
+    }
+    return airTiles(extent, pitch, mode, width, rows);
+}
+fn airTiles(extent: AirBounds, pitch: AirTurn, mode: AirMode, width: usize, rows: usize) -> AirGrid {
+    var n: usize = mode.samples;
+    var dx: usize = width;
+    var dy: usize = rows;
+    if mode.layout == airSquares {
+        dx = n;
+        dy = n;
+    }
+    if mode.layout == airBands || mode.layout == airBudget || mode.layout == airFittedRows {
+        return airRowTiles(extent, pitch, width, rows, airTilePixels);
+    }
+    var down: usize = (rows + dy - 1usize) / dy;
+    return airPartition(extent, pitch, width, rows, dx, down, dy * down);
+}
+fn airRowTiles(
+    extent: AirBounds,
+    pitch: AirTurn,
+    width: usize,
+    rows: usize,
+    budget: usize
+) -> AirGrid {
+    var dx: usize = airMin(budget, width);
+    var down: usize = (dx * rows + budget - 1usize) / budget;
+    return airPartition(extent, pitch, width, rows, dx, down, rows);
+}
+fn airPartition(
+    extent: AirBounds,
+    pitch: AirTurn,
+    width: usize,
+    rows: usize,
+    dx: usize,
+    down: usize,
+    padded: usize
+) -> AirGrid {
+    return make AirGrid {
+        extent: extent,
+        pitch: pitch,
+        du: (extent.hi - extent.lo) / width as f32,
+        dz: (extent.top - extent.bottom) / rows as f32,
+        width: width,
+        rows: rows,
+        dx: dx,
+        paddedRows: padded,
+        across: (width + dx - 1usize) / dx,
+        down: down
+    };
+}
+fn airFirstRow(g: read AirGrid, y: usize) -> usize {
+    return airMin((y * g.paddedRows + g.down - 1usize) / g.down, g.rows);
+}
+fn airMin(a: usize, b: usize) -> usize {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+fn airColumn(raster: read AirGrid, u: f32) -> usize {
+    if u <= raster.extent.lo {
+        return 0usize;
+    }
+    return ((u - raster.extent.lo) / raster.du + 0.5f32) as usize;
+}
+fn airAccumulate(batch: read AirWork, out: *PressureLoad, i: usize, end: usize) -> unit {
+    clear(out as *u8, batch.parts * sizeof(PressureLoad));
+    while i < end {
+        var cell: read AirCell = read batch.cells[i];
+        pressureInclude(mut out[cell.part], read cell.load);
+        i = i + 1usize;
+    }
+}
+fn airCount(store: read AirScratch) -> usize {
+    return store.loads.capacity;
+}
+fn emptyAirScratch() -> AirScratch {
+    return make AirScratch {
+        winds: emptyTable!(PartWind)(),
+        shapes: emptyTable!(AirCylinder)(),
+        starts: emptyTable!(AirStart)(),
+        bins: emptyTable!(AirBin)(),
+        cells: emptyTable!(AirCell)(),
+        chords: emptyTable!(AirChord)(),
+        pixels: emptyTable!(AirPixel)(),
+        columns: emptyTable!(f32)(),
+        depths: emptyTable!(f32)(),
+        triangles: emptyTable!(u32)(),
+        edges: emptyTable!(f32)(),
+        loads: emptyTable!(PressureLoad)(),
+        sums: emptyTable!(PressureLoad)()
+    };
+}
+fn pressureInvariant(valid: bool, message: *u8) -> unit {
+    if !valid {
+        tableError(message);
+        trap;
+    }
+}

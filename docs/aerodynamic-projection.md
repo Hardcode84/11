@@ -9,8 +9,8 @@ Use [tile culling](#tile-culling) to skip empty areas.
 In the initial test at 1° on the large stack, the median pressure
 pass decreased from 1,312 to 786 µs. The 95th percentile decreased
 from 1,331 to 800 µs. The [1 ms target](vehicle-physics.md#timing-experiment-and-decision)
-applies to the complete physics tick. Flight still uses the
-[part force model](../src/sim/forces.crs).
+applies to the complete physics tick. See the
+[flight model](aerodynamic-flight.md) for the calculation in the game.
 
 ## Procedure
 
@@ -55,7 +55,7 @@ Each raster task initializes its own part load array. This removes
 the two serial passes that counted and assigned parts to strips.
 Clip each projected interval to the tile. Store a chord and test
 its depth only if the interval contains a pixel center. The
-[reduction](../experiments/aero/reduction.crs) waits for each pair
+[reduction](../src/aero/native/reduction.crs) waits for each pair
 of children and adds loads in a fixed order.
 
 The separate pass reserves 16 bytes per group and row in single

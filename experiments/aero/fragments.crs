@@ -214,3 +214,85 @@ fn fragmentImpulse(w: read World) -> f32 {
     }
     return worst;
 }
+fn trafficGame(jobs: read Executor, n: i32, second: bool, crossing: bool) -> Game {
+    var game: Game = fragmentSplit(read jobs, n, flightSide);
+    if second {
+        dispatch(read jobs, mut game, press(actReturnToBay));
+        dispatch(read jobs, mut game, press(actNew));
+        quickAdd(mut game, tank);
+        quickAdd(mut game, motor);
+        enterPad(read jobs, mut game);
+        expect(
+            game.screen.kind == inFlight && flightCount(read game.mission.others) == 1usize,
+            "Launch a second craft"
+        );
+        rasterFlight(read jobs, mut game, flightSide);
+        game.w.phase = flying;
+        flowState(mut game.w, zero(), zero());
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+        b.pos.x = 5000f64;
+        if crossing {
+            var stored: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+            b.pos = add(
+                atRead!(Body)(read stored.w.bodies, 0usize).pos,
+                vec(4f64, 0f64, 0f64)
+            );
+            b.vel = vec(-200f64, 130f64, -50f64);
+        }
+    }
+    return move game;
+}
+fn breakupTick(jobs: read Executor, game: mut Game) -> unit {
+    var t: u64 = clockUs();
+    windTick(read jobs, mut game);
+    report("Breakup tick us", (clockUs() - t) as f32, 0i32);
+}
+fn distantBreakup(jobs: read Executor, n: i32) -> unit {
+    var single: Game = trafficGame(read jobs, n, false, false);
+    breakupTick(read jobs, mut single);
+    var passes: usize = windPasses(read single.w);
+    report("Single passes", passes as f32, 0i32);
+    var game: Game = trafficGame(read jobs, n, true, false);
+    breakupTick(read jobs, mut game);
+    var other: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    report("Stored passes", windPasses(read other.w) as f32, 0i32);
+    expect(
+        game.w.collision.count == 0u64 && passes == windPasses(read other.w),
+        "Keep the pressure pass count with a distant launch"
+    );
+    expect(
+        single.w.collision.count == other.w.collision.count && single.w.nb == other.w.nb,
+        "Keep all local impacts with a distant launch"
+    );
+    var i: usize = 0usize;
+    while i < single.w.nb as usize {
+        var a: read Body = atRead!(Body)(read single.w.bodies, i);
+        var b: read Body = atRead!(Body)(read other.w.bodies, i);
+        expect(
+            mag(sub(a.pos, b.pos)) == 0f64 && mag(sub(a.vel, b.vel)) == 0f64 && mag(
+                sub(a.spin, b.spin)
+            ) == 0f64,
+            "Keep each fragment on the same path"
+        );
+        i = i + 1usize;
+    }
+}
+fn crossingBreakup(jobs: read Executor, n: i32) -> unit {
+    var game: Game = trafficGame(read jobs, n, true, true);
+    breakupTick(read jobs, mut game);
+    var other: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var hit: ImpactReport = game.w.collision;
+    report("Crossing passes", windPasses(read other.w) as f32, 0i32);
+    report("Crossing time ms", hit.time as f32 * 1000f32, 6i32);
+    report("Crossing contacts", hit.count as f32, 0i32);
+    expect(
+        hit.other == other.info.id && hit.impulse > 0f64 && hit.time > 0f64 && hit.time <= 1f64 / tickRate as f64,
+        "Resolve an impact with the crossing launch in the breakup tick"
+    );
+}
+fn trafficTrials(jobs: read Executor) -> unit {
+    distantBreakup(read jobs, 100i32);
+    crossingBreakup(read jobs, 100i32);
+    distantBreakup(read jobs, 1000i32);
+    crossingBreakup(read jobs, 1000i32);
+}

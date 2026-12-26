@@ -3,8 +3,8 @@
 Use `make bench-aero`. Find "Mesh preparation" and "Mesh complete".
 Use `./build/aero-bench --single-worker --test` for one worker.
 The [experiment](../experiments/aero/mesh_tests.crs) uses one assembled
-vehicle and a uniform flow direction. Flight still uses the
-[part force model](../src/sim/forces.crs).
+vehicle and a uniform flow direction. See the
+[flight model](aerodynamic-flight.md) for the calculation in the game.
 
 ## Geometry and pressure
 
@@ -33,7 +33,7 @@ vehicle and a uniform flow direction. Flight still uses the
    vertex order. A continuous row of samples on one triangle has
    linear depth. Use its midpoint for the moment.
 6. Sum the area, force and moment for each part. Use the
-   [binary task tree](../experiments/aero/reduction.crs).
+   [binary task tree](../src/aero/native/reduction.crs).
    Rotate the loads into the vehicle frame and move the moment
    to the part center for the structural test.
 

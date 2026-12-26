@@ -1,0 +1,297 @@
+const looseSideLimit: usize = 40usize;
+record LoosePart {
+    result: Result!(bool, Label);
+    valid: bool;
+    offset: f64;
+    looseDt: f32;
+    vel: Vec;
+    spin: Vec;
+    first: usize;
+    count: usize;
+    load: PressureLoad;
+    roll: AirTurn;
+    airspeed: f32;
+}
+fn prepareLoose(
+    f: mut RasterFlight,
+    w: mut World,
+    plan: read TickPlan,
+    field: read ForceField,
+    i: usize,
+    pending: mut usize
+) -> unit {
+    var p: mut Part = mut w.parts.base[i];
+    var offset: f64 = plan.spans.base[p.body as usize].offset;
+    var old: mut LoosePart = mut f.pieces.base[i];
+    old.looseDt = plan.spans.base[p.body as usize].seconds as f32;
+    if old.valid && old.offset == offset && samePosition(old.vel, field.vel) && samePosition(
+        old.spin,
+        field.spin
+    ) {
+        windLoads(
+            mut p,
+            read field,
+            old.load,
+            old.roll,
+            old.airspeed * field.rho as f32,
+            old.looseDt
+        );
+        return;
+    }
+    old.valid = false;
+    old.offset = offset;
+    old.vel = field.vel;
+    old.spin = field.spin;
+    old.airspeed = airLength(airVector(field.vel));
+    if old.airspeed == 0f32 {
+        old.load = pressureZero();
+        old.roll = airDegrees(0f32);
+        windLoads(mut p, read field, old.load, old.roll, 0f32, old.looseDt);
+        return;
+    }
+    f.pending.base[pending] = i;
+    pending = pending + 1usize;
+}
+record LooseScratch {
+    sources: Table!(SurfaceSource);
+    ranges: Table!(FaceRange);
+    points: Table!(AirVec);
+    faces: Table!(AirFace);
+    raster: AirScratch;
+}
+resource LooseSlots {
+    data: Table!(LooseScratch);
+}
+opaque drop dropLooseSlots;
+fn dropLooseSlots(slots: mut LooseSlots) -> unit {
+    var i: usize = 0usize;
+    while i < slots.data.capacity {
+        var item: LooseScratch = move slots.data.base[i];
+        drop item;
+        i = i + 1usize;
+    }
+}
+fn reserveLoose(slots: mut LooseSlots, n: usize) -> Result!(bool, Label) {
+    var i: usize = slots.data.capacity;
+    let value(space) = growTable!(LooseScratch)(mut slots.data, n) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    while i < n {
+        slots.data.base[i] = make LooseScratch {
+            sources: emptyTable!(SurfaceSource)(),
+            ranges: emptyTable!(FaceRange)(),
+            points: emptyTable!(AirVec)(),
+            faces: emptyTable!(AirFace)(),
+            raster: emptyAirScratch()
+        };
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
+record LooseBatch {
+    slots: *LooseScratch;
+    jobs: *Executor;
+    parts: *Part;
+    fields: *ForceField;
+    pieces: *LoosePart;
+    pending: *usize;
+    placements: *Placement;
+    meshes: *MeshBuilder;
+    offsets: *usize;
+    coordinates: *f32;
+    side: usize;
+}
+opaque;
+fn looseTask(data: *u8, k: usize, ctx: read Context) -> Step {
+    var batch: read LooseBatch = read(data as *LooseBatch)[0usize];
+    var slot: usize = workerIndex(read ctx);
+    batch.pieces[batch.pending[k]].result = looseProjection(
+        read batch,
+        k,
+        mut batch.slots[slot]
+    );
+    return done();
+}
+fn looseProjection(batch: read LooseBatch, k: usize, s: mut LooseScratch) -> Result!(bool, Label) {
+    var index: usize = batch.pending[k];
+    var p: mut Part = mut batch.parts[index];
+    var field: read ForceField = read batch.fields[p.body as usize];
+    var piece: mut LoosePart = mut batch.pieces[index];
+    let value(sourceSpace) = growTable!(SurfaceSource)(mut s.sources, piece.count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(rangeSpace) = growTable!(FaceRange)(mut s.ranges, piece.count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var vertices: usize = looseSources(read batch, read piece, mut s.sources);
+    let value(pointSpace) = growTable!(AirVec)(mut s.points, vertices) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(faceSpace) = growTable!(AirFace)(
+        mut s.faces,
+        s.sources.base[piece.count - 1usize].end
+    ) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var pass: SurfacePass = make SurfacePass {
+        placements: batch.placements,
+        meshes: batch.meshes,
+        offsets: batch.offsets,
+        coordinates: batch.coordinates,
+        sources: s.sources.base,
+        points: s.points.base,
+        faces: s.faces.base,
+        ranges: s.ranges.base,
+        view: windView(airVector(piece.vel), piece.airspeed),
+        count: piece.count,
+        starts: null(*usize)
+    };
+    var j: usize = 0usize;
+    while j < pass.count {
+        surfaceTransform(read pass, j);
+        j = j + 1usize;
+    }
+    var raster: mut AirScratch = mut s.raster;
+    let value(windSpace) = growTable!(PartWind)(mut raster.winds, 1usize) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(loadSpace) = growTable!(PressureLoad)(mut raster.loads, 1usize) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    piece.roll = pass.view.roll;
+    raster.winds.base[0usize] = rolledWind(
+        partWind(read p, read field, pressureFactor(piece.airspeed)),
+        piece.roll
+    );
+    let value(stats) = drawSurfacePass(
+        read batch.jobs[0usize],
+        read pass,
+        mut raster,
+        batch.side,
+        false
+    ) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    piece.load = raster.loads.base[0usize];
+    return ok!(bool, Label)(true);
+}
+fn loosePlacements(w: read World, f: mut RasterFlight, count: usize) -> Result!(bool, Label) {
+    var g: mut Canvas = mut f.surfaces.lists.storage.layers[0usize];
+    var m: Camera = camera(0f32, 0f32, 1f32, 0f32, 0f32, 0f32);
+    g.instances = 0usize;
+    g.storage.failed = false;
+    var k: usize = 0usize;
+    while k < count {
+        var index: usize = f.pending.base[k];
+        var id: i32 = w.parts.base[index].body;
+        m.view = w.bodies.base[id as usize].pose;
+        var first: usize = g.instances;
+        vesselRange(
+            mut g,
+            mut m,
+            read w,
+            id,
+            zero(),
+            noSelection(),
+            -1i32,
+            index as i32,
+            index as i32 + 1i32
+        );
+        if g.storage.failed {
+            return err!(bool, Label)(caption("FRAGMENT PLACEMENT ALLOCATION FAILED"));
+        }
+        if g.storage.placements[g.instances - 1usize].mesh == openCanopyMesh {
+            g.instances = g.instances - 1usize;
+        }
+        f.pieces.base[index].first = first;
+        f.pieces.base[index].count = g.instances - first;
+        k = k + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
+fn looseSources(
+    batch: read LooseBatch,
+    piece: read LoosePart,
+    sources: mut Table!(SurfaceSource)
+) -> usize {
+    var first: usize = 0usize;
+    var vertices: usize = 0usize;
+    var i: usize = 0usize;
+    while i < piece.count {
+        var item: read Placement = read batch.placements[piece.first + i];
+        var mesh: read MeshStorage = read batch.meshes[item.mesh].storage;
+        var end: usize = first + mesh.count / 3usize;
+        sources.base[i] = make SurfaceSource {
+            placement: piece.first + i,
+            retainOrigin: true,
+            skipAt: 0usize,
+            skip: 0usize,
+            mesh: item.mesh,
+            part: 0usize,
+            first: first,
+            end: end,
+            vertex: vertices
+        };
+        first = end;
+        vertices = vertices + mesh.unique;
+        i = i + 1usize;
+    }
+    return vertices;
+}
+fn projectLoose(
+    jobs: read Executor,
+    w: mut World,
+    f: mut RasterFlight,
+    work: read WorkViews,
+    count: usize
+) -> Result!(bool, Label) {
+    let value(space) = reserveLoose(mut f.slots, workerCount(read jobs)) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(placementsReady) = loosePlacements(read w, mut f, count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var batch: LooseBatch = make LooseBatch {
+        slots: f.slots.data.base,
+        jobs: &jobs,
+        parts: w.parts.base,
+        fields: work.fields.base,
+        pieces: f.pieces.base,
+        pending: f.pending.base,
+        placements: f.surfaces.lists.storage.layers[0usize].storage.placements,
+        coordinates: bakedMeshes(read f.surfaces) -> coordinates.base,
+        offsets: bakedMeshes(read f.surfaces) -> offsets.base,
+        meshes: bakedMeshes(read f.surfaces) -> drafts.buffers.ptr as *MeshBuilder,
+        side: f.looseSide
+    };
+    f.passes = f.passes + count;
+    if runSteps(read jobs, count, &batch as *u8, looseTask) != TASK_OK {
+        return err!(bool, Label)(caption("FRAGMENT AIR TASK FAILED"));
+    }
+    var i: usize = 0usize;
+    while i < count {
+        var piece: read LoosePart = read batch.pieces[batch.pending[i]];
+        if !piece.result.ok {
+            return err!(bool, Label)(piece.result.data.error);
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < count {
+        var index: usize = batch.pending[i];
+        var part: mut Part = mut batch.parts[index];
+        var field: read ForceField = read batch.fields[part.body as usize];
+        batch.pieces[index].valid = part.travel == 0u32;
+        var item: read LoosePart = read batch.pieces[index];
+        windLoads(
+            mut part,
+            read field,
+            item.load,
+            item.roll,
+            item.airspeed * field.rho as f32,
+            item.looseDt
+        );
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}

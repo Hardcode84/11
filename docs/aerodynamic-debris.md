@@ -2,8 +2,8 @@
 
 Run `make bench-aero`. Read the output between "Wind trials" and
 "Wind trials complete". Use the [flight test](aerodynamic-flight.md)
-for the processor, compiler and timing procedure. The game uses its
-standard forces and contact search.
+for the processor, compiler and timing procedure. The game and the benchmark
+use the same pressure and debris calculations.
 
 ## Test conditions
 
@@ -29,11 +29,11 @@ standard forces and contact search.
 
 ## Force calculation
 
-Use a [task per detached part](../experiments/aero/loose.crs) when
+Use a [task per detached part](../src/aero/native/loose.crs) when
 the part is the only member of its body. Keep all meshes of the
 part in one image. Use one output slot for the force and moment.
-Each task owns its transformed geometry and image. The tasks read
-the same mesh catalog. Keep the 304² budget for the primary body
+Each worker reuses its own buffers for transformed geometry and
+the image. The tasks read the same mesh catalog. Keep the 304² budget for the primary body
 and all assemblies.
 
 During a repeat calculation at the same time in a tick, reuse a
@@ -78,7 +78,7 @@ and another calculation of the loads. Parallel projections and reuse
 reduced the force time to 6.3 ms at 48². The first tick still took
 15.5 s.
 
-Use the [debris search](../experiments/aero/debris_host.crs) after
+Use the [debris search](../src/native/debris_host.crs) after
 the solver uses its contact budget. All bodies must share a local
 frame. A body can have one or more parts. It must be at rest on
 the ground or have a full tick of local motion left. This includes
@@ -92,7 +92,7 @@ orbital thrust, partial steps and motion after an impact.
 2. For N parts, permit 16 N interval comparisons and at most
    max(1,024, 4 N) pairs. If the search needs more, discard the list
    before starting the contact tasks. Repeat the search with the
-   [3D tree](../experiments/aero/debris_tree.crs).
+   [3D tree](../src/native/debris_tree.crs).
 3. Start one task per pair. Use the standard contact test for parts
    near the ground. Skip pairs that already transmit support loads.
    For parts in free flight, compare relative travel with the overlap
@@ -277,3 +277,38 @@ versions five times on the same eight CPUs.
 
 All stacks kept full motion in both tests. These measurements
 exclude rendering.
+
+## Breakup with a second flight
+
+Use the [mission tests](../experiments/aero/fragments.crs). Separate
+the stack at 1 km altitude. Start a second vehicle 5 km away. Compare
+the position, velocity and spin of each fragment after one tick with
+the results for one vehicle. Require the same impact count and the
+same number of pressure calculations. Then put the second vehicle
+4 m from the capsule. Give it a closing speed of 220 m/s. Check the
+identity of the other flight, the contact time and the impulse.
+
+The [mission scheduler](../src/native/mission.crs) prepares the loads
+for all vehicles. A docked assembly uses the joint contact search.
+For a separate flight that has used its contact budget, sort local
+impacts by time and part index. Compare the next local time with
+the first impact between flights. Resolve earlier local impacts
+first. Repeat the search between flights after a change of motion.
+Skip contacts for fragments that have used their impact allowance.
+Build a new list if a mount breaks and the body count changes.
+
+The table gives individual tick times in milliseconds with eight
+workers. Each row uses the same pressure mesh. The tests exclude
+rendering. The two columns for a distant launch show the effect
+of the debris queue on the full mission.
+
+| Parts | One flight | Distant, repeated search | Distant, queue | Crossing, repeated search | Crossing, queue |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 1.32 | 196.81 | 1.57 | 205.08 | 7.30 |
+| 1,000 | 8.82 | — | 8.99 | — | 16.47 |
+
+The distant launch kept the same 104 and 1,004 pressure passes.
+The crossing tests used 120 and 1,019 passes. The second vehicle
+had 16 and 15 contacts. Each contact can change the next time of
+impact between flights. The 1,000-part crossing also took 21.78 ms
+in a separate run. This exceeds the 16.67 ms interval.

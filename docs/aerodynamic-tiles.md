@@ -26,7 +26,7 @@ the tighter bounds reduced the number of part and tile pairs from
 1.97 million to about 92,000 for 8 × 8 tiles.
 
 Each raster task owns its depth row and its partial loads. The
-[reduction tree](../experiments/aero/reduction.crs) uses Crust task
+[reduction tree](../src/aero/native/reduction.crs) uses Crust task
 events. The first reduction of each group depends only on the raster
 tasks in that group. It sums the loads by part. Each higher reduction
 depends only on its child reductions. It adds their arrays into the
@@ -136,4 +136,4 @@ on the stack at 1° and 512².
 
 The tree has a cost for each dependency and each partial array. Its
 benefit depends on the number of parts and tiles. Keep the serial sum
-in the experiment to measure this cost. The flight model is unchanged.
+in the experiment to measure this cost. See the [flight test](aerodynamic-flight.md) for the complete calculation.

@@ -49,15 +49,20 @@ fn depthPrepare(
     count: usize,
     refs: mut InstanceView,
     mode: u32
-) -> unit {
-    ensureTable!(usize)(mut plan.deferred, count);
+) -> Result!(bool, Label) {
+    let value(deferredReady) = growTable!(usize)(mut plan.deferred, count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
     var screen: f32 = (g.extent.hi - g.extent.lo) * (g.extent.top - g.extent.bottom);
     var area: f32 = 0f32;
     var n: usize = 0usize;
     var i: usize = 0usize;
     while i < count {
         var src: read SurfaceSource = read refs.sources[i];
-        var caps: CapRange = retainedCaps(read src, s.caps.base[src.mesh]);
+        var caps: CapRange = retainedCaps(
+            read src,
+            bakedMeshes(read s) -> caps.base[src.mesh]
+        );
         if caps.first < caps.end {
             plan.deferred.base[n] = i;
             n = n + 1usize;
@@ -68,19 +73,25 @@ fn depthPrepare(
         i = i + refs.groups[i].count;
     }
     if n == 0usize || (mode == meshDepth && area < screen) {
-        return;
+        return ok!(bool, Label)(true);
     }
     refs.deferred = plan.deferred.base;
-    refs.caps = s.caps.base;
+    refs.caps = bakedMeshes(read s) -> caps.base;
     refs.deferredCount = n;
     if mode != meshLate {
-        expect(
+        pressureInvariant(
             g.across == 1usize || g.dx % depthBlock == 0usize,
             "Give each depth block to one raster task"
         );
-        ensureTable!(f32)(mut plan.depths, depthStride(read g) * g.rows);
+        let value(depthsReady) = growTable!(f32)(
+            mut plan.depths,
+            depthStride(read g) * g.rows
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
         refs.depths = plan.depths.base;
     }
+    return ok!(bool, Label)(true);
 }
 fn depthBuild(work: read FaceDraw, bin: AirBin, depths: *f32) -> unit {
     var g: read AirGrid = read work.raster;
@@ -120,11 +131,11 @@ fn depthCovered(
     if end - k < 4usize {
         return false;
     }
-    var near: usize = k;
+    var nearest: usize = k;
     if slope > 0f32 {
-        near = end - 1usize;
+        nearest = end - 1usize;
     }
-    var x: f32 = pixels.columns[near];
+    var x: f32 = pixels.columns[nearest];
     var d: f32 = front + (x - left) * slope;
     var blocks: *f32 = &run.depths[row * depthStride(read g)];
     var i: usize = k / depthBlock;
@@ -139,7 +150,7 @@ fn depthCovered(
         while k < end {
             var u: f32 = pixels.columns[k];
             var testDepth: f32 = front + (u - left) * slope;
-            expect(
+            pressureInvariant(
                 testDepth < pixels.depths[k],
                 "Reject only cap samples behind a nearer surface"
             );

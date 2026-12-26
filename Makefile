@@ -13,16 +13,16 @@ LLVM_DIR := build/toolchains/llvm
 LLVM_INPUTS := tools/llvm/release.json $(wildcard tools/llvm/*.crs crust/stages/llvm/*.crs) build/llvm-directory.crs
 SOLAR_DATA := src/solar/api.crs
 ORBIT_CORE := $(wildcard src/forecast/core/*.crs)
-SIMULATION := $(SOLAR_DATA) crust/lib/result.crs $(ORBIT_CORE) $(wildcard src/math/*.crs src/terrain/*.crs src/sim/*.crs)
+SIMULATION := src/aero/default.crs $(SOLAR_DATA) crust/lib/result.crs $(ORBIT_CORE) $(wildcard src/math/*.crs src/terrain/*.crs src/sim/*.crs)
 GAME := $(SIMULATION) $(wildcard src/game/*.crs)
-RENDER := $(GAME) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs
+RENDER := $(GAME) $(filter-out src/aero/default.crs,$(wildcard src/aero/*.crs)) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs
 SOURCES := $(RENDER) shaders/coverage.crs $(filter-out src/input/events.crs,$(wildcard src/app/*.crs src/input/*.crs src/ui/*.crs tests/game/*.crs))
 SCRIPT_LIBS := crust/build/libcrust_script.a crust/build/libcrust0.a
 SCRIPT_SOURCES := src/math/vector.crs src/sim/features.crs src/sim/blueprint.crs src/sim/definition.crs $(wildcard src/controller/*.crs src/script/*.crs src/parts/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs
 EXPORTS := loadDefinitions ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall ctlResume ctlSnapshotSize ctlSnapshot ctlRestore ctlOrder
 HIGHLIGHT := crust/api/crust0.crs crust/api/crust0_host.crs crust/stages/ascii.crs crust/stages/reader/model.crs crust/stages/reader/lex.crs crust/stages/highlight/model.crs crust/stages/highlight/scan.crs crust/stages/highlight/conditional.crs src/vim/highlight.crs
 VIM_EXPORTS := codeOpen codeDestroy codeKey codeQuit codeSaved codeFlush codePaste codeCanClose codePoint codeFrame
-LIBS := --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/solar.o build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
+LIBS := --ldflag=build/aero-simd.o --ldflag=-latomic --ldflag=-pthread $(addprefix --ldflag=,build/solar.o build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS)) --ldflag -Lbuild/sdl --ldflag -lSDL3 --ldflag '-Wl,-rpath,$$ORIGIN/sdl' --ldflag -l:libvulkan.so.1 --ldflag -lm
 
 crust-toolchain: | build
 	@test -f crust/Makefile || git submodule update --init crust
@@ -114,7 +114,7 @@ build/scripts.o build/coast-script.o build/highlight.o build/vim.o build/solar.o
 crust/build/libcrust_script.a: $(wildcard crust/stages/script/*.crs) crust/Makefile crust/build/libcrust0.a | crust-toolchain
 	$(MAKE) -C crust script
 
-build/apsides: build/solar.o build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs src/solar/catalogue.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs $(SOURCES) Makefile .gitmodules | bootstrap build build/designs
+build/apsides: build/aero-simd.o $(wildcard src/aero/native/*.crs) build/solar.o build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs src/solar/catalogue.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs $(SOURCES) Makefile .gitmodules | bootstrap build build/designs
 	$(CRUST) -o $@ $(LIBS) $(SOURCES)
 
 run: all
@@ -232,7 +232,7 @@ bench-planning: build/fleet-bench
 
 TERRAIN := $(filter-out src/app/session.crs tests/game/%,$(SOURCES)) $(filter-out experiments/terrain/host.crs,$(wildcard experiments/terrain/*.crs))
 .PHONY: terrain test-terrain
-build/lyra: build/solar.o build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs src/solar/catalogue.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs experiments/terrain/host.crs $(TERRAIN) Makefile | bootstrap build
+build/lyra: build/aero-simd.o $(wildcard src/aero/native/*.crs) build/solar.o build/scripts.o build/vim.o build/highlight.o crust/build/libcrust0_host.a $(SCRIPT_LIBS) compile.crs src/solar/catalogue.crs $(wildcard crust/lib/tasks/*.crs tools/*.crs src/native/*.crs) src/forecast/host/problem.crs src/forecast/host/sweep.crs experiments/terrain/host.crs $(TERRAIN) Makefile | bootstrap build
 	$(CRUST) --terrain -o $@ $(LIBS) $(TERRAIN)
 
 terrain: build/lyra $(addprefix build/shaders/,$(SPV))
@@ -255,14 +255,14 @@ build/vehicle-bench: build/apsides benchmarks/vehicle.crs benchmarks/stack.crs b
 bench-vehicle: build/vehicle-bench
 	./build/vehicle-bench --single-worker --test
 
-AERO_HOST := experiments/aero/debris_tree.crs experiments/aero/loose.crs experiments/aero/debris_host.crs experiments/aero/flight_host.crs experiments/aero/host.crs experiments/aero/sweep.crs experiments/aero/flow.crs experiments/aero/coverage.crs experiments/aero/shadow.crs experiments/aero/reduction.crs experiments/aero/adaptive.crs experiments/aero/sections.crs experiments/aero/facets.crs experiments/aero/catalog.crs experiments/aero/shells.crs experiments/aero/instances.crs experiments/aero/span_index.crs experiments/aero/depth.crs
+AERO_HOST := experiments/aero/loose.crs experiments/aero/debris_host.crs experiments/aero/flight_host.crs experiments/aero/host.crs experiments/aero/sweep.crs experiments/aero/flow.crs experiments/aero/coverage.crs experiments/aero/shadow.crs experiments/aero/reduction.crs experiments/aero/adaptive.crs experiments/aero/sections.crs experiments/aero/facets.crs experiments/aero/catalog.crs experiments/aero/instances.crs
 AERO := benchmarks/stack.crs $(filter-out $(AERO_HOST),$(wildcard experiments/aero/*.crs))
-AERO_SIMD := experiments/aero/layout.crs $(wildcard experiments/aero/simd/*.crs)
+AERO_SIMD := src/aero/layout.crs $(wildcard src/aero/simd/*.crs)
 build/aero-simd.o: $(AERO_SIMD) $(wildcard tools/simd/*.crs crust/lib/simd/*.crs crust/stages/llvm/simd/*.crs) $(LLVM_INPUTS) crust/build/crust Makefile
 	crust/build/crust tools/simd/build.crs ../../$@ $(addprefix ../../,$(AERO_SIMD))
 
 build/aero-bench: build/aero-simd.o build/apsides $(AERO) $(AERO_HOST) benchmarks/parts/spacer.crs | build/controllers build/parts bench-parts
-	$(CRUST) --aero -o $@ --ldflag=build/aero-simd.o $(LIBS) $(filter-out src/sim/integration.crs tests/game/%,$(SOURCES)) tests/game/smoke.crs $(AERO)
+	$(CRUST) --aero -o $@ $(LIBS) $(filter-out src/aero/default.crs tests/game/%,$(SOURCES)) tests/game/smoke.crs $(AERO)
 
 .PHONY: bench-aero
 bench-aero: build/aero-bench

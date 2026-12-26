@@ -85,7 +85,7 @@ You can combine liquid fuel storage, a liquid engine and a decoupler on one part
 
 Use `sideDecoupler` on a separate part. The editor copies its attached cylinder and all subsequent parts to each matching mount. A side tank supplies the liquid engine on its own branch first. If the branch has no engine, fuel can flow through the side decoupler to the parent section. Separation stops this flow.
 
-Use `noseCone` on a separate part. The catalog shows the radius from `cylinder`. During assembly the base takes the radius of the tank. The dry mass and height stay constant. The cone and tank together have half the drag area of an open tank in forward flight. See [the two stock cones](../parts/stock/noses.crs).
+Use `noseCone` on a separate part. The catalog shows the radius from `cylinder`. During assembly the base takes the radius of the tank. The dry mass and height stay constant. The cone shields the tank face in forward flight. The [pressure calculation](aerodynamic-flight.md) uses the exposed surfaces of both parts. See [the two stock cones](../parts/stock/noses.crs).
 
 Use `landingLeg` on a separate part. Keep `legMesh` for a leg with a foot. Use `cylinder` to set the mass of the complete leg and the size of the housing. Measure the position of the extended foot from the center of the housing.
 
