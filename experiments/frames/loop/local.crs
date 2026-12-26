@@ -1,0 +1,95 @@
+record LocalMotion {
+    pos: Vec32;
+    vel: Vec32;
+}
+record LocalState {
+    pos: SplitPoint;
+    vel: SplitPoint;
+}
+record TrialFrame {
+    origin: LocalMotion;
+    craft: LocalState;
+    peer: LocalState;
+}
+fn motion32(s: State) -> LocalMotion {
+    return make LocalMotion {
+        pos: narrow(s.pos),
+        vel: narrow(s.vel)
+    };
+}
+fn frameOffset(root: LocalMotion, s: State) -> LocalState {
+    return make LocalState {
+        pos: splitPoint(sub(s.pos, widen(root.pos))),
+        vel: splitPoint(sub(s.vel, widen(root.vel)))
+    };
+}
+fn trialFrame(a: State, b: State, origin: State) -> TrialFrame {
+    var base: LocalMotion = motion32(origin);
+    return make TrialFrame {
+        origin: base,
+        craft: frameOffset(base, a),
+        peer: frameOffset(base, b)
+    };
+}
+fn projectFrame(frame: read TrialFrame, peer: bool) -> State {
+    var offset: LocalState = frame.craft;
+    if peer {
+        offset = frame.peer;
+    }
+    return motionState(
+        add(widen(frame.origin.pos), projectedPoint(offset.pos)),
+        add(widen(frame.origin.vel), projectedPoint(offset.vel))
+    );
+}
+fn changeBase(p: SplitPoint, delta: Vec32) -> SplitPoint {
+    var q: SplitPoint = make SplitPoint {
+        origin: p.origin,
+        offset: zero32()
+    };
+    return movePoint(movePoint(q, delta), p.offset);
+}
+fn moveOrigin(frame: mut TrialFrame, origin: State, paired: bool) -> unit {
+    var base: LocalMotion = motion32(origin);
+    var dp: Vec32 = sub32(frame.origin.pos, base.pos);
+    var dv: Vec32 = sub32(frame.origin.vel, base.vel);
+    frame.craft.pos = changeBase(frame.craft.pos, dp);
+    frame.craft.vel = changeBase(frame.craft.vel, dv);
+    if paired {
+        frame.peer.pos = changeBase(frame.peer.pos, dp);
+        frame.peer.vel = changeBase(frame.peer.vel, dv);
+    }
+    frame.origin = base;
+}
+fn projectedPoint(p: SplitPoint) -> Vec {
+    return add(widen(p.origin), widen(p.offset));
+}
+fn advanceTranslation(b: mut Body, force: Vec, travel: f64) -> unit {
+    if b.orbitJetStep {
+        advanceJets(mut b, force, travel);
+        return;
+    }
+    var dt: f32 = travel as f32;
+    var velocity: SplitPoint = movePoint(
+        splitPoint(b.vel),
+        mul32(narrow(mul(force, 1f64 / b.mass)), dt)
+    );
+    b.vel = projectedPoint(velocity);
+    b.pos = projectedPoint(
+        movePoint(splitPoint(b.pos), mul32(displacement32(velocity), dt))
+    );
+}
+fn advanceJets(b: mut Body, force: Vec, t: f64) -> unit {
+    var p: SplitPoint = splitPoint(b.pos);
+    var v: SplitPoint = splitPoint(b.vel);
+    var root: State = motionState(widen(p.origin), widen(v.origin));
+    var arc: Conic = conic(mu(), instant(0u64), root);
+    var end: State = universalSample(read arc, t * arc.speed / arc.radius);
+    var acc: Vec32 = narrow(
+        sub(mul(force, 1f64 / b.mass), planetGravity(root.pos, mag(root.pos)))
+    );
+    var dt: f32 = t as f32;
+    var half: Vec32 = mul32(acc, 0.5f32 * dt);
+    var mid: Vec32 = add32(v.offset, half);
+    b.pos = add(end.pos, widen(add32(p.offset, mul32(mid, dt))));
+    b.vel = add(end.vel, widen(add32(mid, half)));
+}

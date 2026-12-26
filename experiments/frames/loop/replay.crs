@@ -1,0 +1,272 @@
+fn putMotion(w: mut World, state: State) -> unit {
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    b.pos = state.pos;
+    b.vel = state.vel;
+}
+fn putPeerMotion(peer: mut StoredFlight, state: State) -> unit {
+    putMotion(mut peer.w, state);
+}
+fn publishFrame(game: mut Game, frame: read TrialFrame, paired: bool) -> unit {
+    putMotion(mut game.w, projectFrame(read frame, false));
+    if paired {
+        putPeerMotion(
+            editFlight(mut game.mission.others, 0usize),
+            projectFrame(read frame, true)
+        );
+    }
+}
+fn bodyState(w: read World) -> State {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    return motionState(b.pos, b.vel);
+}
+fn otherState(game: read Game) -> State {
+    return bodyState(read storedFlight(read game.mission.others, 0usize).w);
+}
+fn approachFrame(game: read Game, follow: bool) -> TrialFrame {
+    var a: State = bodyState(read game.w);
+    var b: State = otherState(read game);
+    if follow {
+        return trialFrame(a, b, a);
+    }
+    return trialFrame(a, b, b);
+}
+fn checkRestoredState(before: State, after: State, linked: bool) -> unit {
+    var change: State = relativeState(before, after);
+    if linked {
+        expect(
+            mag(change.pos) < 1e-8f64 && mag(change.vel) < 1e-9f64,
+            "Restore each member of the rigid pair within the momentum tolerances"
+        );
+    } else {
+        expect(
+            mag(change.pos) == 0f64 && mag(change.vel) == 0f64,
+            "Restore the exact free motion"
+        );
+    }
+}
+fn checkFrameSave(jobs: read Executor, game: mut Game) -> unit {
+    var before: State = bodyState(read game.w);
+    var tickId: u64 = game.w.ticks;
+    var support: f64 = atRead!(Body)(read game.w.bodies, 0usize).support;
+    var linked: bool = joined(read game.w);
+    var count: usize = flightCount(read game.mission.others);
+    var other: State = before;
+    if count > 0usize {
+        other = otherState(read game);
+    }
+    checkDockPause(read jobs, mut game);
+    expect(
+        game.w.ticks == tickId && joined(read game.w) == linked && flightCount(
+            read game.mission.others
+        ) == count && atRead!(Body)(read game.w.bodies, 0usize).support == support,
+        "Restore the tick, support and connections"
+    );
+    checkRestoredState(before, bodyState(read game.w), linked);
+    if count > 0usize {
+        checkRestoredState(other, otherState(read game), linked);
+    }
+}
+fn trialGround(game: mut Game) -> Contact {
+    return ground(
+        planetData(read game.planet.atlas),
+        bodyCache(mut game.planet.maps, 0usize),
+        read game.w,
+        0i32
+    );
+}
+fn transferPad(jobs: read Executor, game: mut Game, frame: mut TrialFrame, reload: bool) -> State {
+    var anchor: State = motionState(bodyState(read game.w).pos, zero());
+    expect(
+        !atRead!(Body)(read game.w.bodies, 0usize).grounded,
+        "Change the pad origin under load before sleep"
+    );
+    var prior: State = bodyState(read game.w);
+    moveOrigin(mut frame, anchor, false);
+    publishFrame(mut game, read frame, false);
+    var rebased: State = relativeState(prior, bodyState(read game.w));
+    expect(
+        mag(rebased.pos) < strikeSkin && mag(rebased.vel) < 1e-9f64,
+        "Preserve supported motion across the change of origin"
+    );
+    report("Pad handoff error um", (mag(rebased.pos) * 1e6f64) as f32, 5i32);
+    if reload {
+        checkFrameSave(read jobs, mut game);
+        anchor.pos = bodyState(read game.w).pos;
+        frame = trialFrame(bodyState(read game.w), anchor, anchor);
+    }
+    return anchor;
+}
+fn frameLanding(jobs: read Executor, reload: bool) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var hit: Contact = trialGround(mut game);
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    b.pos.y = b.pos.y - hit.gap as f64 + 0.03f64;
+    b.vel = vec(0f64, -1f64, 0f64);
+    drop b;
+    var anchor: State = motionState(vec(0f64, worldRadius(), 0f64), zero());
+    var frame: TrialFrame = trialFrame(bodyState(read game.w), anchor, anchor);
+    var start: u64 = game.w.ticks;
+    var first: u64 = 0u64;
+    var firstPart: i32 = -1i32;
+    var worst: f32 = 0f32;
+    var spent: u64 = 0u64;
+    var handedOff: bool = false;
+    while game.w.ticks < start + 360u64 && !atRead!(Body)(read game.w.bodies, 0usize).grounded {
+        var stamp: u64 = clockUs();
+        publishFrame(mut game, read frame, false);
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        frame = trialFrame(bodyState(read game.w), anchor, anchor);
+        spent = spent + clockUs() - stamp;
+        hit = trialGround(mut game);
+        worst = min(worst, hit.gap);
+        if first == 0u64 && game.w.impact >= 0i32 {
+            first = game.w.ticks - start;
+            firstPart = game.w.impact;
+        }
+        if !handedOff && first > 0u64 && atRead!(Body)(read game.w.bodies, 0usize).support > 0f64 {
+            handedOff = true;
+            anchor = transferPad(read jobs, mut game, mut frame, reload);
+        }
+    }
+    var ticks: u64 = game.w.ticks - start;
+    report("First strike tick", first as f32, 0i32);
+    report("Strike part", firstPart as f32, 0i32);
+    report("Sleep tick", ticks as f32, 0i32);
+    report("Peak penetration um", -worst * 1e6f32, 4i32);
+    report("Final clearance um", hit.gap * 1e6f32, 4i32);
+    report("Landing us/tick", spent as f32 / ticks as f32, 3i32);
+    expect(
+        first == 2u64 && ticks == 27u64 && worst >= -strikeSkin as f32 && ab(hit.gap) < strikeSkin as f32,
+        "Match the control impact and sleep ticks within the surface tolerance"
+    );
+    expect(
+        handedOff && atRead!(Body)(read game.w.bodies, 0usize).grounded && firstPart == game.w.engine && !game.w.crashed,
+        "Land on the engine and sleep after the frame change"
+    );
+}
+fn transferPair(jobs: read Executor, game: mut Game, frame: mut TrialFrame, reload: bool) -> unit {
+    var prior: JointMomentum = testPair(read game);
+    moveOrigin(mut frame, bodyState(read game.w), true);
+    publishFrame(mut game, read frame, true);
+    var next: JointMomentum = testPair(read game);
+    report(
+        "Pair handoff position error um",
+        (mag(sub(prior.barycenter.pos, next.barycenter.pos)) * 1e6f64) as f32,
+        6i32
+    );
+    report(
+        "Pair handoff angular error x1e6",
+        (mag(sub(prior.angular, next.angular)) * 1e6f64) as f32,
+        6i32
+    );
+    expect(
+        conservedPair(prior, next),
+        "Preserve momentum when the pair changes its moving origin"
+    );
+    if reload {
+        checkFrameSave(read jobs, mut game);
+        frame = approachFrame(read game, true);
+    }
+}
+fn frameDock(jobs: read Executor, reload: bool) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0.009f64);
+    var view: ViewState = startViews();
+    startDockPilot(read jobs, mut game, mut view);
+    var frame: TrialFrame = approachFrame(read game, false);
+    var ticks: i32 = 0i32;
+    var jets: i32 = 0i32;
+    var spent: u64 = 0u64;
+    var last: PortGap = testGap(read game);
+    while ticks < 5400i32 && !joined(read game.w) && game.w.pilot {
+        if ticks == 180i32 {
+            transferPair(read jobs, mut game, mut frame, reload);
+        }
+        var stamp: u64 = clockUs();
+        publishFrame(mut game, read frame, true);
+        last = testGap(read game);
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        frame = approachFrame(read game, ticks >= 180i32);
+        spent = spent + clockUs() - stamp;
+        var body: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+        if body.track.mode == localMotion && body.orbitJetStep {
+            jets = jets + 1i32;
+        }
+        ticks = ticks + 1i32;
+    }
+    report("Dock us/tick", spent as f32 / ticks as f32, 3i32);
+    report("Local jet ticks", jets as f32, 0i32);
+    report("Lock tick", ticks as f32, 0i32);
+    report("Last axial mm", (last.axial * 1000f64) as f32, 5i32);
+    report("Last lateral mm", (last.lateral * 1000f64) as f32, 5i32);
+    expect(
+        ticks == 1408i32 && jets == ticks && near(last.axial, 0.14067880f64, 1e-6f64) && near(
+            last.lateral,
+            0.00292534f64,
+            1e-6f64
+        ),
+        "Match the control capture tick and final port gap"
+    );
+    expect(
+        portStatus(read game.w) == portLocked && !game.w.pilot,
+        "Lock the two radial ports"
+    );
+    var captured: JointMomentum = testPair(read game);
+    publishFrame(mut game, read frame, true);
+    expect(
+        conservedPair(captured, testPair(read game)),
+        "Keep the locked pair in the moving frame"
+    );
+    if reload {
+        checkFrameSave(read jobs, mut game);
+        expect(
+            conservedPair(captured, testPair(read game)),
+            "Conserve assembly momentum through reload"
+        );
+    }
+    trialRelease(read jobs, mut game);
+}
+fn trialRelease(jobs: read Executor, game: mut Game) -> unit {
+    var before: JointMomentum = testPair(read game);
+    dispatch(read jobs, mut game, press(actDock));
+    var frame: TrialFrame = approachFrame(read game, false);
+    publishFrame(mut game, read frame, true);
+    var after: JointMomentum = testPair(read game);
+    report(
+        "Release velocity error nm/s",
+        (mag(sub(after.barycenter.vel, before.barycenter.vel)) * 1e9f64) as f32,
+        6i32
+    );
+    report(
+        "Release angular error x1e6",
+        (mag(sub(after.angular, before.angular)) * 1e6f64) as f32,
+        6i32
+    );
+    expect(
+        portStatus(read game.w) == portIdle && conservedPair(before, after),
+        "Conserve momentum through release"
+    );
+    var i: i32 = 0i32;
+    while i < 120i32 {
+        publishFrame(mut game, read frame, true);
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        frame = approachFrame(read game, false);
+        i = i + 1i32;
+    }
+    var gap: PortGap = testGap(read game);
+    report("Release separation mm", (gap.axial * 1000f64) as f32, 5i32);
+    expect(
+        near(gap.axial, 0.54120208f64, 1e-6f64) && portStatus(read game.w) == portIdle && closingSpeed(
+            gap.delta
+        ) < -0.15f64,
+        "Separate after release"
+    );
+}
+fn tests(jobs: read Executor) -> i32 {
+    report("Pair coordinates bytes", sizeof(TrialFrame) as f32, 0i32);
+    frameLanding(read jobs, false);
+    frameDock(read jobs, false);
+    frameLanding(read jobs, true);
+    frameDock(read jobs, true);
+    passedTests();
+    return 0i32;
+}

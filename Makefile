@@ -159,6 +159,21 @@ test-frames: build/frame-tests
 	./build/frame-tests --single-worker --test
 	./build/frame-tests --test
 
+LOOP_SOURCES := $(filter-out tests/game/suite.crs,$(SOURCES)) experiments/frames/loop/replay.crs
+LOOP_LOCAL := $(filter-out src/sim/translation.crs,$(LOOP_SOURCES)) experiments/frames/position.crs experiments/frames/loop/local.crs
+build/frame-control: build/apsides $(LOOP_SOURCES) experiments/frames/loop/control.crs | build/controllers build/parts
+	$(CRUST) -o $@ $(LIBS) $(LOOP_SOURCES) experiments/frames/loop/control.crs
+
+build/frame-local: build/apsides $(LOOP_LOCAL) | build/controllers build/parts
+	$(CRUST) -o $@ $(LIBS) $(LOOP_LOCAL)
+
+.PHONY: test-frame-loop
+test-frame-loop: build/frame-control build/frame-local
+	./build/frame-control --single-worker --test
+	./build/frame-local --single-worker --test
+	./build/frame-control --test
+	./build/frame-local --test
+
 build/scheduling-bench: build/apsides benchmarks/scheduling.crs tests/game/smoke.crs | build/controllers build/parts
 	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs benchmarks/scheduling.crs
 
@@ -172,7 +187,7 @@ smoke: all
 	./build/apsides --smoke
 
 clean:
-	rm -f build/frame-tests build/aero-bench build/aero-simd.o build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
+	rm -f build/frame-tests build/frame-control build/frame-local build/aero-bench build/aero-simd.o build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
 	if test -L build/controllers; then unlink build/controllers; fi
 	if test -L build/designs; then unlink build/designs; fi
 	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
