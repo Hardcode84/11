@@ -1,12 +1,22 @@
 # Live map forecast time at 60 FPS
 
-The [live map](../src/ui/route.crs) at revision `6820a2c` limits each frame to
-128 forecast steps. It also checks a limit of 2,048 force evaluations
-before each step. The tests below changed the limits in a test build only.
+The [live map](../src/ui/route.crs) now uses an 8 ms budget per frame for
+the system trajectory. It checks the clock every eight forecast steps.
+The map can finish the last group of steps after the deadline.
+
+The baseline for the tests below was revision `6820a2c`. It limited each
+frame to 128 steps and checked a limit of 2,048 force evaluations before
+each step.
 
 **An 8 ms forecast budget kept all 1,500 test frames below 16.67 ms.**
 The longest frame took 9.72 ms. The budget let the map calculate a complete
 Reed transfer after each change to a maneuver node.
+
+A repeat of the five tests with the new game code gave a maximum frame
+time of 9.38 ms and a maximum map update time of 8.45 ms. All 300 maneuver
+changes completed in one frame each. The [route test](../tests/game/route.crs)
+also checks that two early stops preserve the position, time, reference
+body and colour of each sample.
 
 ## Effect of a maneuver change
 
@@ -15,12 +25,12 @@ Change the prograde velocity increment between 0.015 and 0.016 m/s each
 frame. This invalidates the previous forecast. The test changes the node
 directly. It excludes the search for a new node time under the pointer.
 
-With the game limits, the median frame advanced 99 steps. The projection
+With the baseline limits, the median frame advanced 99 steps. The projection
 ended about 2,000 s into the flight. No frame reached the node. With an 8 ms
 budget, all 300 frames completed the forecast. The median was 1,831 steps.
 The 99th percentile was 7.08 ms for prediction and 7.59 ms for the frame.
 
-Without edits, the game needed 16 frames to complete the Reed flyby.
+Without edits, the baseline needed 16 frames to complete the Reed flyby.
 An increase to 4,096 steps with the same force limit reduced this to six
 frames. The force limit stops the forecast early near the bodies.
 

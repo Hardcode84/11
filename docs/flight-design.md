@@ -640,6 +640,8 @@ For a local coast, the [map adapter](../src/game/trajectory.crs) takes the gravi
 
 If the current coast or a planned burn takes the vehicle outside this region, start a [system route](../src/game/route.crs) at the flight snapshot. The route and each script query own their [forecast cursor and flight plan](../src/forecast/host/route.crs). They share the catalogue with the flight. Use [`nextSolar`](../src/forecast/transfer.crs) through each change of gravity region. End the calculation at the atmosphere or terrain limit. Omit collision checks with other vehicles.
 
+Give the system trajectory [8 ms per map frame](map-forecast-timing.md). Start the timer before the map update. Check the clock after each group of eight forecast steps. If the time is up, keep the cursor and all available samples. Resume from that cursor on the next frame if the route is still valid. Use the mission clock for flight events.
+
 Use absolute forecast times for the samples. At system exit, the crossing event keeps the position and velocity relative to the departure system. Use `zoneMotion` to get the state in the new gravity region. For each section, subtract the position and velocity of its reference body at each sample time. Draw that section at the current position of the body. At a change of reference, mark the crossing in both frames at the same time. Leave a break between the two marks.
 
 Start the path in cyan on the live map and the solar chart. Use the next colour when the reference body changes. Keep the colour if only the gravity model changes. On the live map, also use the next colour after each maneuver. Keep the burn yellow. Use the colour of the selected section for the insertion ring.
