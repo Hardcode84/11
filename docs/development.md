@@ -151,7 +151,7 @@ each parachute.
 
 Save between simulation ticks after all controller tasks finish. The [controller records](../src/storage/flight.crs) include the source for each compiled program, its status and its callback registrations. The [runtime](../src/controller/runtime.crs) restores each live Crust instance with new host bindings and a new poll function. It skips global initialization. A trapped script has a diagnostic and no live instance. Retry starts a new instance from the saved source.
 
-Use the private SDL preference file for local saves only. The file contains script source and Crust instance data. The file checksum detects accidental damage. It cannot verify the origin of the file. The [file adapter](../src/native/checkpoint.crs) checks the owner, access mode and link count on the open file.
+Use the private SDL preference file for local saves only. The file contains script source and Crust instance data. The file checksum detects accidental damage. It cannot verify the origin of the file. The [Linux adapter](../src/native/linux/mission.crs) checks the owner, access mode and link count on the open file. The [Windows adapter](../src/native/windows/mission.crs) checks the owner, access control list and link count. Both adapters reject symbolic links.
 
 The [save tests](../tests/game/checkpoint.crs) compare a restored ascent with an uninterrupted ascent. They also check that the current flight can continue after a load fails in the last script snapshot.
 
@@ -240,9 +240,18 @@ Run `make test` without a display. It runs the flight checks with the default po
 
 The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
-Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight.
+Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. It drives the stock rover, saves the mission twice and loads the replacement file.
 
-Run `make bundle` to make `build/apsides-linux-x86_64.tar.gz`. Each build replaces the complete `build/apsides-linux-x86_64/` directory. Keep your own files outside this directory. Run `make test-bundle` to check that the next archive excludes deleted files and keeps all other entries.
+Run `make bundle` to build the package for your system.
+
+| System | Archive |
+| --- | --- |
+| Linux | `build/apsides-linux-x86_64.tar.gz` |
+| Windows | `build/apsides-windows-x86_64.zip` |
+
+Each build replaces the complete package directory next to the archive. Keep your own files outside this directory. Run `make test-bundle` to check that the next archive excludes deleted files and keeps all other entries.
+
+The [build workflow](../.github/workflows/build.yaml) builds both packages on each push and pull request. Each job checks the code layers and archive contents. It extracts the archive and runs the flight test with software Vulkan. Download the package from the artifacts of the successful job.
 
 ### Rebuild the shaders
 

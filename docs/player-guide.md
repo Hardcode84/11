@@ -6,17 +6,29 @@
 
 ## Start the demo
 
-Use Linux on x86-64. Use a Vulkan 1.2 driver with 32-bit float controls. The display must support an RGBA8 or BGRA8 UNORM surface.
+Use Linux or Windows on x86-64. Use a Vulkan 1.2 driver with 32-bit float controls. The display must support an RGBA8 or BGRA8 UNORM surface.
 
-For the binary package, extract the archive. Run `./apsides` in the package directory.
+Extract the complete archive to a directory that you can write to. Keep the game files together.
+
+- On Linux, run `./apsides` in the package directory.
+- On Windows, open `apsides.exe`. Keep `SDL3.dll` next to it. If Windows cannot find `vulkan-1.dll`, install the Vulkan driver for your GPU.
 
 On GNOME Wayland, install libdecor and its GTK plugin for the title bar and window borders. On Ubuntu, the packages are `libdecor-0-0` and `libdecor-0-plugin-1-gtk`.
 
 ### Build from source
 
-For a source build, install Git, GCC, GNU Make, binutils, Python 3, libffi development files, CMake, Ninja and the Vulkan loader. Install the [SDL3 build dependencies](https://wiki.libsdl.org/SDL3/README-linux) for your display system. For Wayland, install the libdecor development package (`libdecor-0-dev` on Ubuntu).
+On Linux, install Git, GCC, GNU Make, binutils, Python 3, libffi development files, CMake, Ninja and the Vulkan loader. Install the [SDL3 build dependencies](https://wiki.libsdl.org/SDL3/README-linux) for your display system. For Wayland, install the libdecor development package (`libdecor-0-dev` on Ubuntu).
 
-Run this command in the repository root.
+On Windows, install [MSYS2](https://www.msys2.org/). Open its **UCRT64** terminal. Use a local NTFS checkout. Install the build and package tools.
+
+```sh
+pacman -S --needed git make diffutils zip unzip \
+  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-libffi \
+  mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-cmake \
+  mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-vulkan-loader
+```
+
+On either system, run this command in the repository root.
 
 ```sh
 make run
@@ -24,7 +36,7 @@ make run
 
 The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. Set `JOBS` to change the number of SDL build jobs. The default is eight.
 
-The first build downloads the [specified LLVM release](../tools/llvm/release.json) and checks the SHA-256 digest of the archive. Use Python 3 with `tarfile.data_filter` to extract the archive. The tools use approximately 12 GiB in `build/toolchains/llvm`. Subsequent builds use this local copy.
+The first build downloads the LLVM release for [Linux](../tools/llvm/release.json) or [Windows](../tools/llvm/windows.json) and checks the SHA-256 digest of the archive. Use Python 3 with `tarfile.data_filter` to extract the archive. The tools use approximately 12 GiB on Linux or 4 GiB on Windows in `build/toolchains/llvm`. Subsequent builds use this local copy.
 
 After you pull changes, run `git submodule update --init` before you build. This command selects the compiler and SDL3 versions for this revision.
 
@@ -57,7 +69,7 @@ To select a specific device, run these commands from a terminal in your desktop 
 ./build/apsides --gpu 1
 ```
 
-For the binary package, use `./apsides` in place of `./build/apsides`.
+For the binary package, use `./apsides` on Linux or `.\apsides.exe` in Windows PowerShell.
 
 The list includes only devices that can show the game on the current display. On a Wayland desktop, the game tries native Wayland before X11. If the list shows only `llvmpipe`, check for an X11 override in `SDL_VIDEO_DRIVER` or `SDL_VIDEODRIVER`. XWayland without DRI3 can prevent access to hardware GPUs.
 
@@ -735,8 +747,11 @@ Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** 
 
 The **Stock** rows include **Rocket**, **Rover**, **Station**, **Surveyor** and **Tandem** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
 
-The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
+The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Windows, open `%APPDATA%\FlightWorks\Apsides`. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 
-The game uses the same procedure to save a mission, a vehicle design or a flight script. It writes a temporary file in the destination directory and calls `fsync` on the file. It closes the file, renames it to the destination and calls `fsync` on the directory. A failure before the rename leaves the original file in place. If the directory sync fails, the new file is visible but a power failure can cause data loss. Save again.
+For a mission, vehicle design or flight script, the game writes a temporary file in the destination directory. A failure before the rename leaves the original file in place.
+
+- Linux uses `fsync` on the file before the rename and on the directory after the rename. If the directory sync fails, the new file is visible but a power failure can cause data loss. Save again.
+- Windows uses `FlushFileBuffers` before the rename and requests a write-through rename. The new file gives access only to your account. Keep missions on a file system that supports Windows access control lists, such as NTFS.
 
 Use a regular file that you own and can write. The game rejects symbolic links, files with multiple hard links and files with special permission bits.

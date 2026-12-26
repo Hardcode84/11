@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+
+extern fn wideChars(
+    page: u32,
+    flags: u32,
+    utf8: *u8,
+    byteCount: i32,
+    out: *u16,
+    size: i32
+) -> i32 = "MultiByteToWideChar";
+extern fn winRandom(provider: usize, data: *u8, n: u32, flags: u32) -> i32 = "BCryptGenRandom";
+extern fn winOpen(
+    path: *u16,
+    access: u32,
+    sharing: u32,
+    security: *SecurityAttributes,
+    disposition: u32,
+    flags: u32,
+    templateFile: usize
+) -> usize = "CreateFileW";
+extern fn winInfo(h: usize, info: *WinFileInfo) -> i32 = "GetFileInformationByHandle";
+extern fn winWrite(h: usize, data: *u8, n: u32, written: *u32, overlapped: *u8) -> i32 = "WriteFile";
+extern fn winFlush(h: usize) -> i32 = "FlushFileBuffers";
+extern fn winDelete(path: *u16) -> i32 = "DeleteFileW";
+extern fn winMove(fromPath: *u16, toPath: *u16, flags: u32) -> i32 = "MoveFileExW";
+
+const openReparsePoint: u32 = 0x200000u32;
+const openExisting: u32 = 3u32;
+const genericRead: u32 = 0x80000000u32;
+const genericWrite: u32 = 0x40000000u32;
+const replaceExisting: u32 = 1u32;
+const moveWriteThrough: u32 = 8u32;
+const fileNotFound: i32 = 2i32;
+record WinFileInfo {
+    attributes: u32;
+    times: [u32; 6];
+    volume: u32;
+    sizeHigh: u32;
+    sizeLow: u32;
+    links: u32;
+    indexHigh: u32;
+    indexLow: u32;
+}
+opaque;
+fn widePath(path: *u8) -> Result!(Bytes, Failure) {
+    var n: i32 = wideChars(65001u32, 8u32, path, -1i32, null(*u16), 0i32);
+    if n == 0i32 {
+        return err!(Bytes, Failure)(winFailure("Measure file name"));
+    }
+    let value(buffer) = array(n as u32, sizeof(u16)) else error(e) {
+        return err!(Bytes, Failure)(move e);
+    }
+    if wideChars(65001u32, 8u32, path, -1i32, buffer.ptr as *u16, n) == 0i32 {
+        return err!(Bytes, Failure)(winFailure("Convert file name"));
+    }
+    return ok!(Bytes, Failure)(move buffer);
+}
+fn regularFile(h: usize) -> Result!(WinFileInfo, Failure) {
+    var info: WinFileInfo = uninit;
+    if winInfo(h, &info) == 0i32 {
+        return err!(WinFileInfo, Failure)(winFailure("Inspect file"));
+    }
+    if (info.attributes & 0x410u32) != 0u32 || info.links != 1u32 {
+        return err!(WinFileInfo, Failure)(
+            failure("Save requires a regular file with one link", 0i32)
+        );
+    }
+    return ok!(WinFileInfo, Failure)(info);
+}
+fn windowsTarget(path: *u16, writing: bool, restricted: bool) -> Result!(TargetInfo, Failure) {
+    var access: u32 = 128u32;
+    if writing {
+        access = genericWrite | 0x20000u32;
+    }
+    var raw: usize = winOpen(
+        path,
+        access,
+        1u32,
+        null(*SecurityAttributes),
+        openExisting,
+        openReparsePoint,
+        0usize
+    );
+    if raw == ~0usize {
+        var code: i32 = winError();
+        if code == fileNotFound {
+            return ok!(TargetInfo, Failure)(
+                make TargetInfo {
+                    exists: false,
+                    identity: 0u64
+                }
+            );
+        }
+        return err!(TargetInfo, Failure)(failure("Open save target", code));
+    }
+    var file: WinHandle = make WinHandle {
+        h: raw
+    };
+    let value(info) = regularFile(file.h) else error(e) {
+        return err!(TargetInfo, Failure)(move e);
+    }
+    if restricted {
+        let value(allowed) = checkPrivate(file.h) else error(e) {
+            return err!(TargetInfo, Failure)(move e);
+        }
+    }
+    return ok!(TargetInfo, Failure)(
+        make TargetInfo {
+            exists: true,
+            identity: (info.indexHigh as u64 << 32u64) | info.indexLow as u64
+        }
+    );
+}
+fn inspectTarget(path: *u8) -> Result!(TargetInfo, Failure) {
+    let value(name) = widePath(path) else error(e) {
+        return err!(TargetInfo, Failure)(move e);
+    }
+    return windowsTarget(name.ptr as *u16, false, false);
+}
+fn randomSibling(path: *u8) -> Result!(Bytes, Failure) {
+    var n: usize = strSize(path);
+    while n > 0usize && path[n - 1usize] != 47u8 && path[n - 1usize] != 92u8 {
+        n = n - 1usize;
+    }
+    var nonce: [u8; 10] = uninit;
+    var code: i32 = winRandom(0usize, &nonce[0usize], 10u32, 2u32);
+    if code != 0i32 {
+        return err!(Bytes, Failure)(failure("Generate temporary name", code));
+    }
+    let value(name) = array(1u32, n + 30usize) else error(e) {
+        return err!(Bytes, Failure)(move e);
+    }
+    copy(name.ptr, path, n);
+    temporaryName(&name.ptr[n], &nonce[0usize]);
+    return ok!(Bytes, Failure)(move name);
+}
+resource StagedFile {
+    name: Bytes;
+    h: usize;
+    staged: bool;
+}
+opaque drop discardStage;
+fn discardStage(file: mut StagedFile) -> unit {
+    if file.h != ~0usize && winClose(file.h) == 0i32 {
+        winCleanup("Close temporary file");
+    }
+    if file.staged && winDelete(file.name.ptr as *u16) == 0i32 {
+        winCleanup("Remove temporary file");
+    }
+}
+fn createStage(path: *u8) -> Result!(StagedFile, Failure) {
+    let value(temp) = randomSibling(path) else error(e) {
+        return err!(StagedFile, Failure)(move e);
+    }
+    let value(name) = widePath(temp.ptr) else error(e) {
+        return err!(StagedFile, Failure)(move e);
+    }
+    var policy: PrivateAccess = uninit;
+    let value(security) = privateAccess(&policy) else error(e) {
+        return err!(StagedFile, Failure)(move e);
+    }
+    var h: usize = winOpen(
+        name.ptr as *u16,
+        genericWrite | 0x20000u32,
+        0u32,
+        &security,
+        1u32,
+        128u32,
+        0usize
+    );
+    if h == ~0usize {
+        return err!(StagedFile, Failure)(winFailure("Create temporary file"));
+    }
+    return ok!(StagedFile, Failure)(
+        make StagedFile {
+            name: move name,
+            h: h,
+            staged: true
+        }
+    );
+}
+fn transferSize(n: usize) -> u32 {
+    if n > 0x40000000usize {
+        return 0x40000000u32;
+    }
+    return n as u32;
+}
+fn fillStage(file: mut StagedFile, data: *u8, n: usize) -> Result!(bool, Failure) {
+    var pos: usize = 0usize;
+    while pos < n {
+        var doneBytes: u32 = 0u32;
+        if winWrite(
+            file.h,
+            &data[pos],
+            transferSize(n - pos),
+            &doneBytes,
+            null(*u8)
+        ) == 0i32 {
+            return err!(bool, Failure)(winFailure("Write temporary file"));
+        }
+        if doneBytes == 0u32 {
+            return err!(bool, Failure)(failure("Incomplete file write", 0i32));
+        }
+        pos = pos + doneBytes as usize;
+    }
+    if winFlush(file.h) == 0i32 {
+        return err!(bool, Failure)(winFailure("Sync temporary file"));
+    }
+    if winClose(file.h) == 0i32 {
+        return err!(bool, Failure)(winFailure("Close temporary file"));
+    }
+    file.h = ~0usize;
+    return ok!(bool, Failure)(true);
+}
+fn installWindows(path: *u8, data: *u8, n: usize, replace: bool, restricted: bool) -> Result!(
+    bool,
+    Failure
+) {
+    let value(name) = widePath(path) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    var dest: *u16 = name.ptr as *u16;
+    let value(old) = windowsTarget(dest, true, restricted) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    if old.exists && !replace {
+        return err!(bool, Failure)(failure("Save target already exists", 0i32));
+    }
+    let value(file) = createStage(path) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    if restricted {
+        let value(allowed) = checkPrivate(file.h) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+    }
+    let value(saved) = fillStage(mut file, data, n) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    var flags: u32 = moveWriteThrough;
+    if old.exists {
+        let value(now) = windowsTarget(dest, true, restricted) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+        if !now.exists || now.identity != old.identity {
+            return err!(bool, Failure)(failure("Save target changed during write", 0i32));
+        }
+        flags = flags | replaceExisting;
+    }
+    if winMove(file.name.ptr as *u16, dest, flags) == 0i32 {
+        return err!(bool, Failure)(winFailure("Install saved file"));
+    }
+    file.staged = false;
+    return ok!(bool, Failure)(true);
+}
+fn commitFile(path: *u8, data: *u8, n: usize, replace: bool, restricted: bool) -> Result!(
+    bool,
+    SaveFailure
+) {
+    let value(saved) = installWindows(path, data, n, replace, restricted) else error(e) {
+        return err!(bool, SaveFailure)(
+            make SaveFailure {
+                problem: move e,
+                installed: false
+            }
+        );
+    }
+    return ok!(bool, SaveFailure)(saved);
+}

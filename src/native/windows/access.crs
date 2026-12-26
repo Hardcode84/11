@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: Apache-2.0
+
+extern fn winError() -> i32 = "GetLastError";
+extern fn winClose(h: usize) -> i32 = "CloseHandle";
+extern fn winProcess() -> usize = "GetCurrentProcess";
+extern fn openToken(process: usize, access: u32, token: *usize) -> i32 = "OpenProcessToken";
+extern fn tokenInfo(token: usize, kind: u32, data: *u8, n: u32, used: *u32) -> i32 = "GetTokenInformation";
+extern fn initAcl(acl: *u8, size: u32, revision: u32) -> i32 = "InitializeAcl";
+extern fn allowUser(acl: *u8, revision: u32, mask: u32, sid: *u8) -> i32 = "AddAccessAllowedAce";
+extern fn initSecurity(sd: *u8, revision: u32) -> i32 = "InitializeSecurityDescriptor";
+extern fn setOwner(sd: *u8, sid: *u8, defaulted: i32) -> i32 = "SetSecurityDescriptorOwner";
+extern fn setAccess(sd: *u8, hasAcl: i32, acl: *u8, defaulted: i32) -> i32 = "SetSecurityDescriptorDacl";
+extern fn protectAccess(sd: *u8, mask: u16, bits: u16) -> i32 = "SetSecurityDescriptorControl";
+extern fn fileSecurity(
+    h: usize,
+    kind: u32,
+    fields: u32,
+    owner: **u8,
+    group: **u8,
+    acl: **u8,
+    audit: **u8,
+    sd: **u8
+) -> i32 = "GetSecurityInfo";
+extern fn accessEntry(acl: *u8, index: u32, ace: **u8) -> i32 = "GetAce";
+extern fn equalSid(a: *u8, b: *u8) -> i32 = "EqualSid";
+extern fn localFree(p: *u8) -> *u8 = "LocalFree";
+
+resource WinHandle {
+    h: usize;
+}
+opaque drop closeWin;
+fn winFailure(op: *u8) -> Failure {
+    return failure(op, winError());
+}
+fn winCleanup(op: *u8) -> unit {
+    var e: Failure = winFailure(op);
+    diagnose(read e);
+}
+fn closeWin(file: mut WinHandle) -> unit {
+    if winClose(file.h) == 0i32 {
+        winCleanup("Close Windows handle");
+    }
+}
+record TokenUser {
+    sid: *u8;
+    flags: u32;
+    storage: [u32; 18];
+}
+opaque;
+record PrivateAccess {
+    user: TokenUser;
+    acl: [u32; 48];
+    descriptor: [u64; 5];
+}
+record SecurityAttributes {
+    size: u32;
+    descriptor: *u8;
+    inherit: i32;
+}
+opaque;
+const fileFullAccess: u32 = 0x1f01ffu32;
+const protectedAcl: u16 = 0x1000u16;
+fn currentUser(user: *TokenUser) -> Result!(bool, Failure) {
+    var raw: usize = 0usize;
+    if openToken(winProcess(), 8u32, &raw) == 0i32 {
+        return err!(bool, Failure)(winFailure("Open process token"));
+    }
+    var token: WinHandle = make WinHandle {
+        h: raw
+    };
+    var used: u32 = 0u32;
+    if tokenInfo(token.h, 1u32, user as *u8, sizeof(TokenUser) as u32, &used) == 0i32 {
+        return err!(bool, Failure)(winFailure("Read process user"));
+    }
+    return ok!(bool, Failure)(true);
+}
+fn privateAccess(policy: *PrivateAccess) -> Result!(SecurityAttributes, Failure) {
+    let value(found) = currentUser(&policy -> user) else error(e) {
+        return err!(SecurityAttributes, Failure)(move e);
+    }
+    var acl: *u8 = &policy -> acl[0usize] as *u8;
+    var sd: *u8 = &policy -> descriptor[0usize] as *u8;
+    var sid: *u8 = policy -> user.sid;
+    if initAcl(acl, sizeof([u32; 48]) as u32, 2u32) == 0i32 || allowUser(
+        acl,
+        2u32,
+        fileFullAccess,
+        sid
+    ) == 0i32 || initSecurity(sd, 1u32) == 0i32 || setOwner(sd, sid, 0i32) == 0i32 || setAccess(
+        sd,
+        1i32,
+        acl,
+        0i32
+    ) == 0i32 || protectAccess(sd, protectedAcl, protectedAcl) == 0i32 {
+        return err!(SecurityAttributes, Failure)(winFailure("Set private file permissions"));
+    }
+    return ok!(SecurityAttributes, Failure)(
+        make SecurityAttributes {
+            size: sizeof(SecurityAttributes) as u32,
+            descriptor: sd,
+            inherit: 0i32
+        }
+    );
+}
+resource WinSecurity {
+    data: *u8;
+}
+opaque drop freeSecurity;
+fn freeSecurity(sd: mut WinSecurity) -> unit {
+    if localFree(sd.data) != null(*u8) {
+        winCleanup("Free file permissions");
+    }
+}
+fn checkPrivate(h: usize) -> Result!(bool, Failure) {
+    var user: TokenUser = uninit;
+    let value(found) = currentUser(&user) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    var owner: *u8 = null(*u8);
+    var acl: *u8 = null(*u8);
+    var raw: *u8 = null(*u8);
+    var status: i32 = fileSecurity(
+        h,
+        1u32,
+        5u32,
+        &owner,
+        null(**u8),
+        &acl,
+        null(**u8),
+        &raw
+    );
+    if status != 0i32 {
+        return err!(bool, Failure)(failure("Inspect mission permissions", status));
+    }
+    var sd: WinSecurity = make WinSecurity {
+        data: raw
+    };
+    var ace: *u8 = null(*u8);
+    if owner == null(*u8) || equalSid(owner, user.sid) == 0i32 || acl == null(*u8) || (
+        acl as *u16
+    )[2usize] != 1u16 || accessEntry(acl, 0u32, &ace) == 0i32 || ace[0usize] != 0u8 || equalSid(
+        &ace[8usize],
+        user.sid
+    ) == 0i32 {
+        return err!(bool, Failure)(failure("Mission file must be private", 0i32));
+    }
+    return ok!(bool, Failure)(true);
+}
