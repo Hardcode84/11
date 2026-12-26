@@ -326,7 +326,7 @@ You can use physical time warp and save the mission while docked. Each flight ke
 
 ## Plan a maneuver
 
-1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the path. A ring in the colour of the path surrounds a plus sign where a click will add a node. Click to add it. Drag the numbered center along the path to change the time.
+1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the path. A ring in the colour of the path surrounds a plus sign where a click will add a node. **T-** shows the flight time to that point in hours, minutes and seconds. For transfers of one day or more, **D** gives the number of full days. Click to add the node. Drag the numbered center along the path to change the time.
 2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. For fine adjustment, hold **Alt** when you start the drag. Each display unit then changes the velocity by 0.001 m/s. Drag back to decrease it.
 3. Check the solid yellow line. It shows the path from ignition to cutoff. The next coast starts at cutoff. Each planned coast has a different colour. Dashed lines show these coasts at all zoom levels.
 4. Click a coast segment to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
