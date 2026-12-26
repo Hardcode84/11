@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn peerSeed(game: read Game) -> RouteStart {
+    var peerFlight: read StoredFlight = storedFlight(
+        read game.mission.others,
+        game.w.tracking.slot
+    );
+    var w: read World = read peerFlight.w;
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var seed: RouteStart = routeSeed(read w);
+    if b.track.mode != localMotion {
+        seed.time = b.track.arc.start;
+        seed.initial = b.track.arc.initial;
+    }
+    return seed;
+}
+fn samePassTarget(track: read PassTrack, game: read Game) -> bool {
+    var current: Tracking = game.w.tracking;
+    if track.flight != current.id || !sameSky(track.sky, current.sky) {
+        return false;
+    }
+    if current.id == 0u64 {
+        return true;
+    }
+    var seed: RouteStart = peerSeed(read game);
+    return track.anchor.ticks == seed.time.ticks && mag(
+        sub(seed.initial.pos, track.initial.pos)
+    ) == 0f64 && mag(sub(seed.initial.vel, track.initial.vel)) == 0f64 && (
+        track.until.ticks == 0u64 || liveEpoch(read game.w).ticks < track.until.ticks
+    );
+}
+fn preparePeer(game: read Game, track: mut PassTrack) -> Result!(bool, Label) {
+    var peerFlight: read StoredFlight = storedFlight(
+        read game.mission.others,
+        game.w.tracking.slot
+    );
+    var peer: read World = read peerFlight.w;
+    var b: read Body = atRead!(Body)(read peer.bodies, 0usize);
+    var anchor: RouteStart = peerSeed(read game);
+    track.anchor = anchor.time;
+    track.initial = anchor.initial;
+    track.parent = referenceId(read b);
+    if b.localFrame != 0usize || peer.phase != flying || mag(b.pos) <= game.planet.origin.limit {
+        return ok!(bool, Label)(false);
+    }
+    var seed: RouteStart = routeSeed(read peer);
+    let value(fix) = openRoute(read game.planet.ephemeris, mut track.peer, seed) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if fix.live.contact != 0usize {
+        return ok!(bool, Label)(false);
+    }
+    let value(end) = sampleRoute(
+        read game.planet.ephemeris,
+        read track.peer,
+        routeLimit(seed.time, 7200f64)
+    ) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    track.until = end.live.time;
+    track.step = 15u64 * ticksPerSecond;
+    if fix.step < track.step {
+        track.step = fix.step;
+    }
+    return ok!(bool, Label)(true);
+}
+fn prepareTarget(game: read Game, data: read SolarCatalogue, track: mut PassTrack) -> Result!(
+    bool,
+    Label
+) {
+    clearPassTrack(mut track);
+    track.sky = game.w.tracking.sky;
+    track.flight = game.w.tracking.id;
+    if track.flight != 0u64 {
+        return preparePeer(read game, mut track);
+    }
+    var member: usize = track.sky.member;
+    if member != noBody {
+        track.parent = orbitalParent(read data, member);
+        track.until = instant(forever);
+        if member != 0usize {
+            var plot: SolarPlot = movingMarkers(read game);
+            var cadence: f64 = targetCadence(read plot, read data, track.sky);
+            if cadence > 0f64 && cadence < 86400f64 {
+                track.step = (cadence * ticksPerSecond as f64) as u64 + 1u64;
+            }
+        }
+    }
+    return ok!(bool, Label)(true);
+}
+
+fn targetCadence(plot: read SolarPlot, data: read SolarCatalogue, target: SkyTarget) -> f64 {
+    var i: usize = target.member;
+    var limit: f64 = 86400f64;
+    var host: usize = markerAt(read plot, i).primary;
+    while i < markerCount(read plot) && markerAt(read plot, i).primary == host {
+        var period: f64 = markerAt(read plot, i).period;
+        var e: f64 = solarMember(read data, i).eccentricity;
+        limit = lesser64(
+            limit,
+            period * sq(1f64 - e) / (48f64 * sqrt64(1f64 - sq(e)))
+        );
+        if target.point != 0u32 && host == target.member {
+            break;
+        }
+        i = i + 1usize;
+    }
+    return limit;
+}

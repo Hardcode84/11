@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const mapInertial: u32 = 0u32;
+const mapRelative: u32 = 1u32;
+const mapRotating: u32 = 2u32;
+
+record PassSample {
+    offset: State;
+    rotating: State;
+}
+fn pairOffset(cache: read LiveCache, member: usize, at: Epoch, y: State) -> State {
+    var spin: PairRotation = mapSpin(read cache, member, at.ticks);
+    var p: Vec = local(read spin.basis, y.pos);
+    return motionState(
+        p,
+        sub(
+            local(read spin.basis, y.vel),
+            vec(-spin.rate * p.y, spin.rate * p.x, 0f64)
+        )
+    );
+}
+record PassTrack {
+    sky: SkyTarget;
+    flight: u64;
+    parent: usize;
+    peer: RouteCursor;
+    anchor: Epoch;
+    initial: State;
+    until: Epoch;
+    step: u64;
+    offsets: Table!(PassSample);
+}
+fn emptyPassTrack() -> PassTrack {
+    return make PassTrack {
+        sky: noSkyTarget(),
+        flight: 0u64,
+        parent: noBody,
+        peer: idleRoute(),
+        anchor: instant(0u64),
+        initial: motionState(zero(), zero()),
+        until: instant(0u64),
+        step: forever,
+        offsets: emptyTable!(PassSample)()
+    };
+}
+fn clearPassTrack(track: mut PassTrack) -> unit {
+    cancelRoute(mut track.peer);
+    track.sky = noSkyTarget();
+    track.flight = 0u64;
+    track.until = instant(0u64);
+    track.parent = noBody;
+    track.step = forever;
+}
+fn encounterOffset(cache: read LiveCache, track: read PassTrack, at: Epoch, ship: State) -> Result!(
+    State,
+    Label
+) {
+    if track.flight == 0u64 {
+        return ok!(State, Label)(
+            relativeState(skyMotion(read cache, track.sky, at.ticks), ship)
+        );
+    }
+    let value(fix) = sampleRoute(read cache, read track.peer, at) else error(e) {
+        return err!(State, Label)(move e);
+    }
+    if fix.live.time.ticks != at.ticks {
+        return err!(State, Label)(caption("TARGET LEFT VACUUM"));
+    }
+    return ok!(State, Label)(relativeState(fix.live.motion, ship));
+}
+fn retainOffset(cache: read LiveCache, track: mut PassTrack, i: usize, fix: read LiveFix) -> Result!(
+    bool,
+    Label
+) {
+    if i == tableCapacity!(PassSample)(read track.offsets) {
+        let value(grown) = growTable!(PassSample)(mut track.offsets, 2usize * i + 128usize) else error(
+            e
+        ) {
+            return err!(bool, Label)(move e);
+        }
+    }
+    let value(y) = encounterOffset(read cache, read track, fix.time, fix.motion) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var pair: State = y;
+    if track.sky.member != noBody && track.sky.member != 0usize {
+        pair = pairOffset(read cache, track.sky.member, fix.time, y);
+    }
+    putValue!(PassSample)(
+        mut track.offsets,
+        i,
+        make PassSample {
+            offset: y,
+            rotating: pair
+        }
+    );
+    return ok!(bool, Label)(true);
+}

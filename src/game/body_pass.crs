@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-const outsideTarget: u32 = 0u32;
-const insideTarget: u32 = 1u32;
+const noPass: u32 = 0u32;
+const pathEnd: u32 = 1u32;
 const closestTarget: u32 = 2u32;
 const targetContact: u32 = 3u32;
 
-record BodyPass {
+record RoutePass {
     kind: u32;
     time: Epoch;
     offset: State;
     planeIndex: usize;
+    position: Vec;
+    reference: usize;
+    entry: Epoch;
 }
 
 fn orbitalParent(data: read SolarCatalogue, member: usize) -> usize {
@@ -38,11 +41,21 @@ fn targetInclination(
     return orbitPlane(ship, relativeState(centre, target)).angle;
 }
 
-fn samplePass(a: read RoutePoint, b: read RoutePoint, f: f64) -> State {
-    var dt: f64 = (b.time.ticks - a.time.ticks) as f64 / ticksPerSecond as f64;
+fn noRoutePass() -> RoutePass {
+    return make RoutePass {
+        kind: noPass,
+        time: instant(0u64),
+        offset: motionState(zero(), zero()),
+        position: zero(),
+        reference: noBody,
+        planeIndex: noBody,
+        entry: instant(forever)
+    };
+}
+fn passSample(a: State, b: State, dt: f64, f: f64) -> State {
     var d: Vec = sub(b.pos, a.pos);
-    var u: Vec = sub(mul(widen(a.velocity), dt), d);
-    var v: Vec = sub(d, mul(widen(b.velocity), dt));
+    var u: Vec = sub(mul(a.vel, dt), d);
+    var v: Vec = sub(d, mul(b.vel, dt));
     var blend: Vec = add(mul(u, 1f64 - f), mul(v, f));
     var weight: f64 = f * (1f64 - f);
     var position: Vec = add(add(a.pos, mul(d, f)), mul(blend, weight));
@@ -52,90 +65,112 @@ fn samplePass(a: read RoutePoint, b: read RoutePoint, f: f64) -> State {
     );
     return motionState(position, mul(tangent, 1f64 / dt));
 }
-
-fn refineBodyPass(a: read RoutePoint, b: read RoutePoint, plane: usize) -> BodyPass {
+fn considerPass(
+    best: mut RoutePass,
+    route: read FlightRoute,
+    i: usize,
+    now: Epoch,
+    plane: usize
+) -> unit {
+    var b: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+    if b.gap {
+        return;
+    }
+    var a: read RoutePoint = atRead!(RoutePoint)(read route.points, i - 1usize);
+    var y: State = atRead!(PassSample)(read route.aim.offsets, i - 1usize).offset;
+    var z: State = atRead!(PassSample)(read route.aim.offsets, i).offset;
+    if inner(y.pos, y.vel) >= 0f64 || inner(z.pos, z.vel) < 0f64 || a.time.ticks == b.time.ticks {
+        return;
+    }
+    var dt: f64 = (b.time.ticks - a.time.ticks) as f64 / ticksPerSecond as f64;
     var lo: f64 = 0f64;
     var hi: f64 = 1f64;
     while hi - lo > 1e-10f64 {
         var t: f64 = (lo + hi) * 0.5f64;
-        var y: State = samplePass(read a, read b, t);
-        if inner(y.pos, y.vel) < 0f64 {
+        var sample: State = passSample(y, z, dt, t);
+        if inner(sample.pos, sample.vel) < 0f64 {
             lo = t;
         } else {
             hi = t;
         }
     }
     var f: f64 = (lo + hi) * 0.5f64;
-    return make BodyPass {
-        kind: closestTarget,
-        time: instant(
-            a.time.ticks + ((b.time.ticks - a.time.ticks) as f64 * f) as u64
-        ),
-        offset: samplePass(read a, read b, f),
-        planeIndex: plane
-    };
-}
-
-fn considerBodyPass(
-    best: mut BodyPass,
-    a: read RoutePoint,
-    b: read RoutePoint,
-    now: Epoch,
-    plane: usize
-) -> unit {
-    if b.gap || inner(a.pos, widen(a.velocity)) >= 0f64 || inner(b.pos, widen(b.velocity)) < 0f64 {
+    var at: Epoch = instant(
+        a.time.ticks + ((b.time.ticks - a.time.ticks) as f64 * f) as u64
+    );
+    var miss: State = passSample(y, z, dt, f);
+    if at.ticks < now.ticks || (
+        best.kind == closestTarget && mag(miss.pos) >= mag(best.offset.pos)
+    ) {
         return;
     }
-    var p: BodyPass = refineBodyPass(read a, read b, plane);
-    if p.time.ticks >= now.ticks && (
-        best.kind != closestTarget || mag(p.offset.pos) < mag(best.offset.pos)
-    ) {
-        best = p;
-    }
+    best.kind = closestTarget;
+    best.offset = miss;
+    best.time = at;
+    best.reference = b.reference;
+    best.planeIndex = plane;
+    best.position = passSample(
+        motionState(a.pos, widen(a.velocity)),
+        motionState(b.pos, widen(b.velocity)),
+        dt,
+        f
+    ).pos;
 }
-
-fn plannedBodyPass(route: read FlightRoute, member: usize, parent: usize, now: Epoch) -> BodyPass {
-    var best: BodyPass = make BodyPass {
-        kind: outsideTarget,
-        time: instant(0u64),
-        offset: motionState(zero(), zero()),
-        planeIndex: noBody
-    };
+fn plannedPassOnRoute(route: read FlightRoute, now: Epoch) -> RoutePass {
+    var best: RoutePass = noRoutePass();
+    var track: read PassTrack = read route.aim;
+    if track.until.ticks == 0u64 {
+        return best;
+    }
     var plane: usize = noBody;
     var i: usize = 0usize;
     while i < route.count {
         var p: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+        if p.time.ticks > track.until.ticks {
+            break;
+        }
         if p.time.ticks >= now.ticks {
-            if p.reference == parent {
+            if p.reference == track.parent {
                 plane = i;
-            } else if p.reference == member {
-                if best.kind == outsideTarget {
-                    best.kind = insideTarget;
-                }
-                if i > 0usize {
-                    considerBodyPass(
-                        mut best,
-                        atRead!(RoutePoint)(read route.points, i - 1usize),
-                        read p,
-                        now,
-                        plane
-                    );
-                }
+            }
+            if p.crossing && p.gap && p.reference == track.sky.member && track.sky.point == 0u32 && best.entry.ticks == forever {
+                best.entry = p.time;
+            }
+            if i > 0usize {
+                considerPass(mut best, read route, i, now, plane);
             }
         }
         i = i + 1usize;
     }
-    var end: read LiveFix = read route.progress.current.live;
-    if end.contact == member + 1usize && end.time.ticks >= now.ticks {
-        return make BodyPass {
-            kind: targetContact,
-            time: end.time,
-            offset: end.relative,
-            planeIndex: plane
-        };
-    }
-    if best.kind != closestTarget {
-        best.planeIndex = plane;
+    if i > 0usize {
+        finishPass(mut best, read route, now, i - 1usize, plane);
     }
     return best;
+}
+fn finishPass(
+    best: mut RoutePass,
+    route: read FlightRoute,
+    now: Epoch,
+    index: usize,
+    plane: usize
+) -> unit {
+    var track: read PassTrack = read route.aim;
+    var last: read RoutePoint = atRead!(RoutePoint)(read route.points, index);
+    var end: read LiveFix = read route.progress.current.live;
+    var contact: bool = track.sky.member != noBody && track.sky.point == 0u32 && end.contact == track.sky.member + 1usize;
+    if last.time.ticks >= now.ticks && (contact || best.kind == noPass) {
+        best.planeIndex = plane;
+        if contact || (
+            route.progress.complete && route.progress.index == route.progress.count
+        ) || last.time.ticks == track.until.ticks {
+            best.time = last.time;
+            best.position = last.pos;
+            best.reference = last.reference;
+            best.offset = atRead!(PassSample)(read track.offsets, index).offset;
+            best.kind = pathEnd;
+            if contact {
+                best.kind = targetContact;
+            }
+        }
+    }
 }

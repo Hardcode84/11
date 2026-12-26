@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn verifyPassMotion(game: read Game, pass: read BodyPass) -> unit {
+fn verifyPassMotion(game: read Game, pass: read RoutePass) -> unit {
     var cache: LiveCache = emptyLiveCache();
     var seed: RouteStart = routeSeed(read game.w);
     var q: LiveQuery = make LiveQuery {
@@ -45,7 +45,11 @@ fn checkBodyTarget(jobs: read Executor, game: mut Game, view: mut ViewState) -> 
     var now: Epoch = liveEpoch(read game.w);
     var parent: usize = orbitalParent(read view.solar.data, 5usize);
     expect(parent == 0usize, "Use the star for a planetary encounter");
-    var pass: BodyPass = plannedBodyPass(read view.route, 5usize, parent, now);
+    var start: u64 = clockUs();
+    finishRoute(read game, mut view, mut h);
+    report("Targeted preview us", (clockUs() - start) as f32, 0i32);
+    report("Targeted samples", view.route.count as f32, 0i32);
+    var pass: RoutePass = plannedPassOnRoute(read view.route, now);
     expect(
         pass.kind == closestTarget && pass.planeIndex != noBody,
         "Find the planned Reed flyby"
@@ -65,12 +69,19 @@ fn checkBodyTarget(jobs: read Executor, game: mut Game, view: mut ViewState) -> 
         read m,
         add(bodyOnMap(read plot, 5usize), pass.offset.pos)
     );
+    start = clockUs();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    report("Targeted preview render us", (clockUs() - start) as f32, 0i32);
     expect(passRingAt(read lists, h.area, spot), "Mark the target encounter on the map");
-    var miss: BodyPass = plannedBodyPass(read view.route, 6usize, 5usize, now);
-    expect(
-        miss.kind == outsideTarget,
-        "Do not count a binary primary flyby as a moon encounter"
-    );
+    var rotated: ViewState = startViews();
+    rotated.mapScale = view.mapScale;
+    followTarget(read game, mut rotated, mapRotating);
+    finishRoute(read game, mut rotated, mut h);
+    h.alt = false;
+    start = clockUs();
+    renderMap(read jobs, mut lists, read game, read rotated, read h);
+    report("Pair frame render us", (clockUs() - start) as f32, 0i32);
+    h.alt = true;
     handleClick(read jobs, mut game, mut view, read h);
     expect(bodyTarget(read game.w) == noBody, "Clear a map body target");
 }
@@ -93,12 +104,7 @@ fn passRingAt(lists: read DrawLists, area: Viewport, spot: Vec) -> bool {
 fn checkMoonPass(game: read Game, view: read ViewState) -> unit {
     var parent: usize = orbitalParent(read view.solar.data, 4usize);
     expect(parent == homeBody, "Compare the moon and the vehicle about their common planet");
-    var pass: BodyPass = plannedBodyPass(
-        read view.route,
-        4usize,
-        parent,
-        liveEpoch(read game.w)
-    );
+    var pass: RoutePass = plannedPassOnRoute(read view.route, liveEpoch(read game.w));
     expect(
         pass.kind == targetContact && pass.planeIndex != noBody && pass.time.ticks == view.route.progress.current.live.time.ticks,
         "Stop at local flight before the moon periapsis"
@@ -150,16 +156,16 @@ fn checkRevisedPass(jobs: read Executor) -> unit {
     var now: Epoch = liveEpoch(read game.w);
     requireSuccess(insertNode(mut game.w.nodes, 0usize, 900000f64, 0f64));
     finishRoute(read game, mut view, mut h);
-    var prior: BodyPass = plannedBodyPass(read view.route, 5usize, 0usize, now);
+    var prior: RoutePass = plannedPassOnRoute(read view.route, now);
     reviseNode(mut game.w.nodes, 0usize, 900000f64, vec(0.015f64, 0f64, 0f64));
     updateRoute(read game, mut view, 0u64);
-    var pending: BodyPass = plannedBodyPass(read view.route, 5usize, 0usize, now);
+    var pending: RoutePass = plannedPassOnRoute(read view.route, now);
     expect(
-        pending.kind == outsideTarget && !view.route.progress.complete,
+        pending.kind == noPass && !view.route.progress.complete,
         "Clear obsolete closest approach during prediction"
     );
     finishRoute(read game, mut view, mut h);
-    var pass: BodyPass = plannedBodyPass(read view.route, 5usize, 0usize, now);
+    var pass: RoutePass = plannedPassOnRoute(read view.route, now);
     expect(
         prior.kind == closestTarget && pass.kind == closestTarget && pass.time.ticks != prior.time.ticks && absolute(
             mag(pass.offset.pos) - mag(prior.offset.pos)
@@ -181,6 +187,146 @@ fn checkRevisedPass(jobs: read Executor) -> unit {
     renderMap(read jobs, mut lists, read game, read view, read h);
     expect(
         bodyTarget(read game.w) == noBody && !passRingAt(read lists, h.area, spot),
-        "Remove the encounter when the target changes to a Lagrange point"
+        "Hide the stale planet encounter when the target changes to a Lagrange point"
+    );
+    checkPointApproach(read jobs, mut game, mut view);
+    checkDistantPass(read jobs);
+    checkLoomApproach(read jobs);
+}
+fn checkPointApproach(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    finishRoute(read game, mut view, mut h);
+    var pass: RoutePass = plannedPassOnRoute(read view.route, liveEpoch(read game.w));
+    expect(
+        pass.kind == closestTarget && pass.entry.ticks == forever,
+        "Find a stellar L1 pass without a sphere of influence"
+    );
+    var hit: Intercept = passIntercept(read game, read view, read pass);
+    var m: Camera = editCamera(read game, read view);
+    view.mapScale = 180f32 / max(1f32, mag(sub(hit.position, m.origin)) as f32);
+    m = editCamera(read game, read view);
+    var p: Vec = mapPoint(read m, hit.position);
+    clickAt(read jobs, mut game, mut view, p.x as f32, p.y as f32);
+    expect(
+        view.mapFrame == mapRelative && view.follow.point == 1u32,
+        "Focus the moving target from the CA ring"
+    );
+    var btn: Button = frameButton(h.area);
+    clickAt(read jobs, mut game, mut view, btn.bounds.x + 10f32, btn.bounds.y + 10f32);
+    expect(view.mapFrame == mapRotating, "Select the rotating pair on the maneuver map");
+    m = editCamera(read game, read view);
+    var rotated: Intercept = passIntercept(read game, read view, read pass);
+    expect(
+        mag(sub(add(rotated.position, rotated.delta.pos), m.origin)) < 0.001f64 && absolute(
+            mag(rotated.delta.pos) - mag(hit.delta.pos)
+        ) < 0.001f64 && mag(sub(rotated.delta.vel, hit.delta.vel)) < 0.001f64,
+        "Keep the target at the centre and preserve physical miss and relative speed"
+    );
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        passRingAt(read lists, h.area, mapPoint(read m, rotated.position)),
+        "Render the transformed CA marker"
+    );
+    var frame: PlotFrame = plotFrame(read game, read view);
+    var n: RouteNode = tableValue!(RouteNode)(read view.route.nodes, 0usize);
+    var pos: Vec = nodeOnMap(read game, read frame, read n);
+    view.mapScale = 240f32 / mag(sub(pos, m.origin)) as f32;
+    m = editCamera(read game, read view);
+    p = nodeNumberPosition(mapPoint(read m, pos));
+    clickAt(read jobs, mut game, mut view, p.x as f32, p.y as f32);
+    expect(view.tool.handle == timeHandle, "Pick an editable node in rotating axes");
+    h.mx = p.x as f32 + 3f32;
+    h.my = p.y as f32 + 1f32;
+    dragNode(mut game, mut view, read h);
+    expect(
+        nodeAt(read game.w.nodes, 0usize).epoch != n.item.epoch,
+        "Slide the node in rotating axes"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyHome);
+    expect(
+        view.mapFrame == mapInertial && game.w.tracking.sky.point == 1u32,
+        "Reset the frame without losing the target"
+    );
+}
+fn checkDistantPass(jobs: read Executor) -> unit {
+    var game: Game = reedDeparture(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    selectSkyTarget(mut game, skyTarget(5usize, 0u32));
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 900000f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 900000f64, vec(0f64, 260f64, 0f64));
+    view.routeSpan = 3000000f64;
+    finishRoute(read game, mut view, mut h);
+    var pass: RoutePass = plannedPassOnRoute(read view.route, liveEpoch(read game.w));
+    report("Stellar miss km", (mag(pass.offset.pos) / 1000f64) as f32, 2i32);
+    expect(
+        pass.kind == closestTarget && pass.entry.ticks == forever && pass.reference == 0usize,
+        "Predict a miss before entering Reed's gravity region"
+    );
+    var at: Epoch = pass.time;
+    var target: State = skyMotion(
+        read game.planet.ephemeris,
+        game.w.tracking.sky,
+        at.ticks
+    );
+    var star: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(0usize, 0u32),
+        at.ticks
+    );
+    var expected: Vec = sub(add(star.pos, pass.position), target.pos);
+    report("Pass position error m", mag(sub(expected, pass.offset.pos)) as f32, 3i32);
+    expect(
+        mag(sub(expected, pass.offset.pos)) < 100f64,
+        "Compare both positions at the same future epoch"
+    );
+}
+
+fn checkLoomApproach(jobs: read Executor) -> unit {
+    var game: Game = loomDeparture(read jobs);
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var now: Epoch = liveEpoch(read game.w);
+    var ref: SkyTarget = skyTarget(4usize, 4u32);
+    var y: State = skyMotion(read game.planet.ephemeris, ref, now.ticks);
+    var spin: PairRotation = mapSpin(read game.planet.ephemeris, ref.member, now.ticks);
+    var body: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    body.pos = add(
+        y.pos,
+        add(mul(spin.basis.z, 1000f64), mul(spin.basis.x, 10f64))
+    );
+    body.vel = sub(y.vel, mul(spin.basis.z, 10f64));
+    drop body;
+    selectSkyTarget(mut game, ref);
+    followTarget(read game, mut view, mapRotating);
+    view.routeSpan = 200f64;
+    finishRoute(read game, mut view, mut h);
+    var pass: RoutePass = plannedPassOnRoute(read view.route, now);
+    expect(pass.kind == closestTarget, "Find the Loom L4 crossing between trajectory samples");
+    var hit: Intercept = passIntercept(read game, read view, read pass);
+    expect(
+        near(hit.seconds, 100f64, 0.01f64) && near(mag(hit.delta.pos), 10f64, 0.01f64) && near(
+            mag(hit.delta.vel),
+            10f64,
+            0.01f64
+        ),
+        "Resolve a ten metre miss at a moving triangular point"
+    );
+    var next: Epoch = routeLimit(now, 3600f64);
+    var later: State = skyMotion(read game.planet.ephemeris, ref, next.ticks);
+    var a: State = pairOffset(read game.planet.ephemeris, ref.member, now, y);
+    var b: State = pairOffset(read game.planet.ephemeris, ref.member, next, later);
+    expect(
+        mag(sub(a.pos, b.pos)) < 0.001f64 && mag(a.vel) + mag(b.vel) < 1e-6f64,
+        "Hold the tilted circular pair fixed in rotating coordinates"
+    );
+    view.routeSpan = 30f64;
+    finishRoute(read game, mut view, mut h);
+    pass = plannedPassOnRoute(read view.route, now);
+    expect(
+        pass.kind == pathEnd && pass.time.ticks == routeLimit(now, 30f64).ticks,
+        "Label a still closing transfer at its forecast limit"
     );
 }

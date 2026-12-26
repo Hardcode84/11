@@ -138,20 +138,36 @@ fn extendRoute(game: read Game, route: mut FlightRoute, deadlineUs: u64) -> unit
         }
     }
 }
+fn needsSystemMap(game: read Game, view: read ViewState) -> bool {
+    if game.w.tracking.sky.member != noBody || view.mapFrame != mapInertial {
+        return true;
+    }
+    if game.w.tracking.id != 0u64 {
+        var other: read StoredFlight = storedFlight(
+            read game.mission.others,
+            game.w.tracking.slot
+        );
+        if wideMap(read game, read view) || systemMap(read other.w) {
+            return true;
+        }
+    }
+    return systemTrajectory(read game);
+}
 fn updateRoute(game: read Game, view: mut ViewState, deadlineUs: u64) -> unit {
     if !canPlotRoute(read game) {
         view.route.active = false;
         return;
     }
-    var route: mut FlightRoute = mut view.route;
-    if !route.active || route.progress.span != view.routeSpan || !currentRoute(
-        read route,
+    var stale: bool = !view.route.active || !samePassTarget(read view.route.aim, read game) || view.route.progress.span != view.routeSpan || !currentRoute(
+        read view.route,
         read game
-    ) {
-        if !systemTrajectory(read game) {
-            route.active = false;
-            return;
-        }
+    );
+    if stale && !needsSystemMap(read game, read view) {
+        view.route.active = false;
+        return;
+    }
+    var route: mut FlightRoute = mut view.route;
+    if stale {
         var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
         var seed: RouteStart = routeSeed(read game.w);
         route.progress.flight = game.mission.current.id;
@@ -162,6 +178,17 @@ fn updateRoute(game: read Game, view: mut ViewState, deadlineUs: u64) -> unit {
         if b.track.mode != localMotion {
             route.progress.anchor = b.track.arc.start;
             route.progress.seed = b.track.arc.initial;
+        }
+        let value(ready) = prepareTarget(read game, read view.solar.data, mut route.aim) else error(
+            e
+        ) {
+            route.active = true;
+            route.count = 0usize;
+            route.progress.count = 0usize;
+            route.progress.first = 0usize;
+            route.issue = e;
+            route.progress.complete = true;
+            return;
         }
         let value(started) = startRoute(
             read game.planet.ephemeris,
@@ -206,7 +233,8 @@ fn drawTrackLeg(
 }
 fn drawTrack(g: mut Canvas, game: read Game, view: read ViewState, m: read Camera) -> unit {
     var route: read FlightRoute = read view.route;
-    var pen: TrackPen = trackStart(read game, read m);
+    var frame: PlotFrame = plotFrame(read game, read view);
+    var pen: TrackPen = framedStart(read game, read m, read frame);
     var now: Epoch = liveEpoch(read game.w);
     var i: usize = 0usize;
     var phase: f64 = 0f64;
@@ -214,8 +242,18 @@ fn drawTrack(g: mut Canvas, game: read Game, view: read ViewState, m: read Camer
     g.layer = 0.13f32;
     while i < route.count {
         var vertexPoint: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+        if frame.mode != mapInertial && vertexPoint.time.ticks > route.aim.until.ticks {
+            break;
+        }
         if vertexPoint.time.ticks > now.ticks {
-            var curve: MapCurve = trackCurve(read game, read m, mut pen, read vertexPoint);
+            var curve: MapCurve = framedCurve(
+                read game,
+                read route,
+                read m,
+                read frame,
+                mut pen,
+                i
+            );
             var next: Vec = curve.b;
             if vertexPoint.gap || curve.extent == 0f64 {
                 phase = 0f64;
@@ -255,7 +293,7 @@ fn drawTrack(g: mut Canvas, game: read Game, view: read ViewState, m: read Camer
         i = i + 1usize;
     }
     var last: Vec = pen.pos;
-    if route.progress.current.live.contact != 0usize {
+    if route.progress.current.live.contact != 0usize && route.progress.current.live.time.ticks == pen.ticks {
         oval(mut g, last.x as f32, last.y as f32, 5f32, 5f32, 0f32, amber);
         text(
             mut g,
@@ -305,16 +343,14 @@ fn drawTransit(g: mut Canvas, game: read Game, view: read ViewState, h: read Inp
     var route: read FlightRoute = read view.route;
     var m: Camera = editCamera(read game, read view);
     drawTrack(mut g, read game, read view, read m);
+    var frame: PlotFrame = plotFrame(read game, read view);
     var i: usize = route.progress.first;
     while i < route.progress.count {
         var node: read RouteNode = atRead!(RouteNode)(read route.nodes, i);
-        if !node.visible {
+        if !withinFrame(read game.w, read frame, read route.aim, read node) {
             break;
         }
-        var p: Vec = mapPoint(
-            read m,
-            add(routeOrigin(read game, node.reference), node.position)
-        );
+        var p: Vec = mapPoint(read m, nodeOnMap(read game, read frame, read node));
         var selected: bool = view.tool.selected == i + 1usize;
         if selected {
             g.layer = 0.10f32;
@@ -362,7 +398,9 @@ fn drawTransit(g: mut Canvas, game: read Game, view: read ViewState, h: read Inp
         center(mut g, 640f32, 122f32, 1.4f32, muted, caption("PREDICTING"));
     }
     if !h.details && !view.logView.open && length(read route.issue) == 0f32 {
-        drawBodyPass(mut g, read game, read view, read m);
+        if routeInfo(read game.w, read view, read h) {
+            drawRoutePass(mut g, read game, read view, read m);
+        }
         routeScale(mut g, read game, read view);
         transitPanel(mut g, read game, read view, read h);
     }

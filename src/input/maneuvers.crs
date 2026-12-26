@@ -211,9 +211,14 @@ fn acceptPick(game: mut Game, view: mut ViewState, cursorPos: Vec, chosen: NodeP
         start = sub(cursorPos, chosen.position);
     }
     if view.route.active && chosen.handle <= timeHandle {
-        let value(ready) = grabCoast(read game, read view.route, chosen, mut view.guide) else error(
-            e
-        ) {
+        var frame: PlotFrame = plotFrame(read game, read view);
+        let value(ready) = grabCoast(
+            read game,
+            read frame,
+            read view.route,
+            chosen,
+            mut view.guide
+        ) else error(e) {
             game.notice = e;
             return;
         }
@@ -283,9 +288,15 @@ fn dragNode(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
         cursorPos = sub(cursorPos, view.tool.start);
         if view.guide.count > 0usize {
             var m: Camera = editCamera(read game, read view);
-            let value(picked) = slideCoast(read game, read m, mut view.guide, cursorPos) else error(
-                e
-            ) {
+            var frame: PlotFrame = plotFrame(read game, read view);
+            let value(picked) = slideCoast(
+                read game,
+                read m,
+                read frame,
+                read view.route.aim,
+                mut view.guide,
+                cursorPos
+            ) else error(e) {
                 game.notice = e;
                 view.tool.handle = 0usize;
                 return;
@@ -367,24 +378,18 @@ fn followNode(nodes: read NodePlan, tool: mut NodeTool, old: ImpulseNode) -> uni
         tool.handle = 0usize;
     }
 }
-fn transitHandle(
-    route: read FlightRoute,
-    tool: read NodeTool,
-    m: read Camera,
-    game: read Game,
-    cursorPos: Vec
-) -> NodePick {
+fn transitHandle(view: read ViewState, m: read Camera, game: read Game, cursorPos: Vec) -> NodePick {
     var best: NodePick = emptyNodePick();
+    var frame: PlotFrame = plotFrame(read game, read view);
+    var route: read FlightRoute = read view.route;
+    var tool: read NodeTool = read view.tool;
     var i: usize = route.progress.first;
     while i < route.progress.count {
         var node: read RouteNode = atRead!(RouteNode)(read route.nodes, i);
-        if !node.visible {
+        if !withinFrame(read game.w, read frame, read route.aim, read node) {
             break;
         }
-        var p: Vec = mapPoint(
-            read m,
-            add(routeOrigin(read game, node.reference), node.position)
-        );
+        var p: Vec = mapPoint(read m, nodeOnMap(read game, read frame, read node));
         var selected: bool = tool.selected == i + 1usize;
         var handle: usize = hitHandle(p, cursorPos, selected, node.burn.fuel > 0f64);
         if handle != 0usize {
@@ -438,24 +443,29 @@ fn pickCurve(
 fn pickTransit(game: read Game, view: read ViewState, cursorPos: Vec) -> NodePick {
     var m: Camera = editCamera(read game, read view);
     var route: read FlightRoute = read view.route;
-    var best: NodePick = transitHandle(
-        read route,
-        read view.tool,
-        read m,
-        read game,
-        cursorPos
-    );
+    var best: NodePick = transitHandle(read view, read m, read game, cursorPos);
     if best.handle != 0usize {
         return best;
     }
-    var pen: TrackPen = trackStart(read game, read m);
+    var frame: PlotFrame = plotFrame(read game, read view);
+    var pen: TrackPen = framedStart(read game, read m, read frame);
     var now: u64 = pen.ticks;
     var i: usize = 0usize;
     while i < route.count {
         var vertexPoint: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+        if frame.mode != mapInertial && vertexPoint.time.ticks > route.aim.until.ticks {
+            break;
+        }
         if vertexPoint.time.ticks > now {
             var at: u64 = pen.ticks;
-            var curve: MapCurve = trackCurve(read game, read m, mut pen, read vertexPoint);
+            var curve: MapCurve = framedCurve(
+                read game,
+                read route,
+                read m,
+                read frame,
+                mut pen,
+                i
+            );
             if !vertexPoint.gap && !vertexPoint.powered && curve.extent > 0f64 {
                 pickCurve(
                     mut best,

@@ -92,9 +92,11 @@ Press **M** to open the live map. Scroll out to see the moons and then the full 
 | Middle-click a body or click its name | Follow the star, planet or moon as it moves. |
 | Click a diamond | Select a Lagrange point as the target. Click it again to clear the target. |
 | Middle-click a diamond | Follow the point with the camera. |
-| **Alt** + click a body | Select the body as the target. Click it again with **Alt** to clear the target. |
+| **Alt** + click a body, a diamond or a vehicle | Select the target. Repeat to clear it. |
+| Click the violet **CA** ring | Follow the target and set the zoom to show the predicted pass. |
+| Click **FRAME** below **F8 SOLAR** | Change the reference frame for the planned path. |
 | **F9** | Show or hide nominal points in systems with several moons. |
-| **Home** | Release the camera focus. Restore automatic zoom and the automatic forecast interval. |
+| **Home** | Restore the orbit frame. Release the camera focus. Restore automatic zoom and the automatic forecast interval. |
 | **Left / Right** | Halve or double the time to show after the last node on a system path. |
 | **F8** | Pause the mission and open the [transfer preview](#preview-a-transfer). |
 
@@ -142,7 +144,7 @@ Select a moon to see its points with the bodies inside its orbit. Move the point
 
 For a first flight, select **Loom**. Try L4 or L5. Small errors in position and velocity can cause the vehicle to move around these points. At L1, L2 and L3, check for drift and correct the flight path. For a more difficult flight, select **Pip**. All five points of the Flint and Pip pair are unstable.
 
-Click a diamond to select it. Press **R** to turn the chart axes with the selected planet or moon. For a planet, the positive X axis points away from the star. For a moon, it points towards the moon. The vehicle path uses the direction of this axis at each time on the path. On an elliptical orbit, the distance between the bodies changes. The points move along with the bodies. Press **R** again to return to inertial axes.
+Click a diamond to select it. For maneuver nodes, return to **M** and use [the approach display](#plan-an-approach). In the solar chart, press **R** to turn the chart axes with the selected planet or moon. For a planet, the positive X axis points away from the star. For a moon, it points towards the moon. The vehicle path uses the direction of this axis at each time on the path. On an elliptical orbit, the distance between the bodies changes. The points move along with the bodies. Press **R** again to return to inertial axes.
 
 Use **END KM** and **REL M/S** to check the distance and relative speed at the end of a transfer. The target stays active when you close the preview. The live instruments use the current mission time. Press **O** to point at the target. Press **V** to change the velocity reference.
 
@@ -168,20 +170,33 @@ Press **M** to [plan a maneuver](#plan-a-maneuver). You can start in a parking o
 
 Hold **Alt** and click a planet or moon to select it as the target. Repeat this action to clear the target. Use the middle mouse button to follow a body without changing the target.
 
-If the planned path enters the sphere of influence (SOI) of the target, look for the violet **CA** ring. It marks the closest approach on the predicted path. The readings above the target name change when you edit a maneuver.
+### Plan an approach
+
+Select a body, a Lagrange point or another vehicle. The violet **CA** ring marks your vehicle at the predicted closest approach. The violet diamond at the other end of the line marks the target at the same time. You can see a miss even if the path stays outside the sphere of influence (SOI).
+
+Click the ring to examine the approach. Use **FRAME** below **F8 SOLAR** to change the view.
+
+| Frame | Path |
+| --- | --- |
+| **ORBIT** | Each section moves with its reference body. |
+| **TARGET** | The target stays at the centre. The axes keep their direction. |
+| **PAIR** | The target stays at the centre. The axes turn with the planet and star or the moon and its primary. This frame is available for planets, moons and their Lagrange points. |
+
+In each frame, you can insert, drag and adjust maneuver nodes. The burn directions and the predicted relative speed stay the same. Press **Home** to restore the orbit frame and keep the target.
 
 | Reading | Meaning |
 | --- | --- |
 | **CA IN D** or **CA IN S** | Time to closest approach in days or seconds |
-| **DIST KM** | Distance from the centre of the target |
-| **ALT KM** | Height above the nominal radius of the target |
+| **MISS M** or **MISS KM** | Distance between the vehicle and the target at the indicated time |
 | **CA M/S** | Speed relative to the target at closest approach |
+| **SOI IN S** | Time to the next predicted entry into the target SOI |
+| **ALT KM** | Height above the nominal radius of a target body |
 
-If the path stops at the atmosphere or the terrain limit, **ENTRY** gives the time and speed at that limit. The distance and height also apply at entry. **NO SOI ENTRY** means that the forecast stays outside the target SOI. **NO CA IN PATH** means that the forecast includes part of the flight inside the SOI but no closest approach. Press **Right** to extend the forecast.
+If the path stops at the atmosphere or terrain limit of the target, **ENTRY** gives the time and speed there. **END** gives the state at the forecast limit when the path has no complete pass. Press **Right** to extend a system path. The estimate for another vehicle covers up to two hours of coast.
 
-**REL INC DEG** gives the angle between the two orbital planes. The name beside the angle identifies the common reference body. For a planet, use the orbit around the star. For a moon, use the orbit around its planet. A value of 0° means that the orbits have the same plane and direction. A value of 180° means that the directions are opposite. The map shows this angle only when it can compare both orbits about the same body.
+**REL INC DEG** gives the angle between the two orbital planes. For a Lagrange point, use the plane of its pair. The map shows this angle when the two orbits have a common reference body. A value of 0° means that the orbits have the same plane and direction. A value of 180° means that the directions are opposite.
 
-The name beside **PATH** identifies the current reference body. Each section of the path stays with its own reference body when you zoom or move the camera. Two amber rings mark the same crossing, one in each reference frame. They can appear far apart because the bodies move before the vehicle reaches the crossing.
+The name beside **PATH** identifies the current reference body. In **ORBIT**, each section of the path stays with its own reference body when you zoom or move the camera. Two amber rings mark the same crossing, one in each reference frame. They can appear far apart because the bodies move before the vehicle reaches the crossing.
 
 The map adds sections while **PREDICTING** is visible. You can edit the sections already on the map. If a coast repeats the same orbit, the map draws it once. The forecast continues to check for encounters and planned burns.
 

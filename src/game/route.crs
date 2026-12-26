@@ -13,6 +13,7 @@ record RoutePoint {
     gap: bool;
 }
 record RouteNode {
+    offset: State;
     item: ImpulseNode;
     burn: BurnPlan;
     position: Vec;
@@ -47,6 +48,7 @@ record RouteProgress {
     complete: bool;
 }
 record FlightRoute {
+    aim: PassTrack;
     active: bool;
     issue: Label;
     cursor: RouteCursor;
@@ -57,6 +59,7 @@ record FlightRoute {
 }
 fn emptyRoute() -> FlightRoute {
     return make FlightRoute {
+        aim: emptyPassTrack(),
         active: false,
         issue: caption(""),
         cursor: idleRoute(),
@@ -110,6 +113,16 @@ fn appendRoutePoint(
         let value(grown) = growTable!(RoutePoint)(
             mut route.points,
             2usize * route.count + 128usize
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+    }
+    if route.aim.until.ticks > 0u64 && fix.live.time.ticks <= route.aim.until.ticks {
+        let value(added) = retainOffset(
+            read cache,
+            mut route.aim,
+            route.count,
+            read fix.live
         ) else error(e) {
             return err!(bool, Label)(move e);
         }
@@ -172,7 +185,14 @@ fn prepareLeg(w: read World, route: mut FlightRoute, budget: BurnBudget) -> unit
     if p.index == p.count {
         var duration: f64 = p.window;
         if p.current.parked {
-            duration = lesser64(duration, p.current.period);
+            var horizon: f64 = p.current.period;
+            if route.aim.flight != 0u64 && route.aim.until.ticks > p.current.live.time.ticks {
+                horizon = greater64(
+                    horizon,
+                    (route.aim.until.ticks - p.current.live.time.ticks) as f64 / ticksPerSecond as f64
+                );
+            }
+            duration = lesser64(duration, horizon);
         }
         p.window = duration;
         p.swept = 0f32;
@@ -283,6 +303,15 @@ fn startPower(cache: read LiveCache, w: read World, route: mut FlightRoute) -> R
     }
     n.position = plotOffset(read cache, read aimFix.live, aimFix.live.reference).pos;
     n.motion = aimFix.live.motion;
+    n.offset = motionState(zero(), zero());
+    if route.aim.until.ticks > 0u64 && at.ticks <= route.aim.until.ticks {
+        let value(offset) = encounterOffset(read cache, read route.aim, at, n.motion) else error(
+            e
+        ) {
+            return err!(bool, Label)(move e);
+        }
+        n.offset = offset;
+    }
     n.reference = aimFix.live.reference;
     n.visible = true;
     n.section = p.section + 1u32;
@@ -349,9 +378,19 @@ fn routeStep(route: read FlightRoute) -> Epoch {
             dt = span;
         }
     }
-    if !p.powered && p.current.parked && p.current.period * 2f64 < (p.until.ticks - at) as f64 / ticksPerSecond as f64 {
+    if !p.powered && p.current.parked && p.index < p.count && (
+        route.aim.flight == 0u64 || at >= route.aim.until.ticks
+    ) && p.current.period * 2f64 < (p.until.ticks - at) as f64 / ticksPerSecond as f64 {
         var period: u64 = (p.current.period * ticksPerSecond as f64 + 0.5f64) as u64;
         return instant(at + ((p.until.ticks - at) / period - 1u64) * period);
+    }
+    if at < route.aim.until.ticks && route.aim.step != forever {
+        if dt > route.aim.step {
+            dt = route.aim.step;
+        }
+        if dt > route.aim.until.ticks - at {
+            dt = route.aim.until.ticks - at;
+        }
     }
     if p.until.ticks - at > dt {
         return instant(at + dt);
