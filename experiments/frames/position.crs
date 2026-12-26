@@ -1,0 +1,89 @@
+record SplitPoint {
+    origin: Vec32;
+    offset: Vec32;
+}
+fn splitPoint(p: Vec) -> SplitPoint {
+    var origin: Vec32 = narrow(p);
+    return make SplitPoint {
+        origin: origin,
+        offset: narrow(sub(p, widen(origin)))
+    };
+}
+fn frameDelta(a: SplitPoint, b: SplitPoint) -> SplitPoint {
+    return make SplitPoint {
+        origin: sub32(b.origin, a.origin),
+        offset: sub32(b.offset, a.offset)
+    };
+}
+fn displacement32(p: SplitPoint) -> Vec32 {
+    return add32(p.origin, p.offset);
+}
+fn separation32(a: SplitPoint, b: SplitPoint) -> Vec32 {
+    return displacement32(frameDelta(a, b));
+}
+fn movePoint(p: SplitPoint, delta: Vec32) -> SplitPoint {
+    var shift: Vec32 = add32(p.offset, delta);
+    var origin: Vec32 = add32(p.origin, shift);
+    var used: Vec32 = sub32(origin, p.origin);
+    return make SplitPoint {
+        origin: origin,
+        offset: add32(sub32(p.origin, sub32(origin, used)), sub32(shift, used))
+    };
+}
+fn frameError(a: Vec32, reference: Vec) -> f64 {
+    return mag(sub(widen(a), reference));
+}
+fn checkPadFrames(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var w: mut World = mut game.w;
+    var start: Vec = atRead!(Body)(read w.bodies, 0usize).pos;
+    var pad: SplitPoint = splitPoint(vec(start.x, worldRadius(), start.z));
+    var flat: f64 = 0f64;
+    var body: f64 = 0f64;
+    var foot: f64 = 0f64;
+    var i: i32 = -64i32;
+    while i <= 64i32 {
+        atMut!(Body)(mut w.bodies, 0usize).pos.y = start.y + i as f64 * strikeSkin;
+        var hit: Contact = ground(
+            planetData(read game.planet.atlas),
+            bodyCache(mut game.planet.maps, 0usize),
+            read w,
+            0i32
+        );
+        var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+        var craftPosition: SplitPoint = splitPoint(b.pos);
+        var arm: SplitPoint = splitPoint(global(read b.pose, hit.arm));
+        var direct: f32 = craftPosition.origin.y - pad.origin.y + arm.origin.y;
+        var localGap: f32 = separation32(pad, craftPosition).y + arm.origin.y;
+        var fine: f32 = craftPosition.offset.y - pad.offset.y + arm.offset.y;
+        flat = greater64(flat, absolute(direct as f64 - hit.gap as f64));
+        body = greater64(body, absolute(localGap as f64 - hit.gap as f64));
+        foot = greater64(foot, absolute((direct + fine) as f64 - hit.gap as f64));
+        i = i + 1i32;
+    }
+    report("Pad peak error in micrometres, absolute", (flat * 1e6f64) as f32, 5i32);
+    report("Body frame", (body * 1e6f64) as f32, 5i32);
+    report("Contact frame", (foot * 1e6f64) as f32, 5i32);
+    expect(foot < strikeSkin, "Resolve the engine gap at the contact");
+}
+fn checkParentFrame() -> unit {
+    var pad: Vec = vec(0f64, worldRadius(), 0f64);
+    var lift: Vec = vec(0f64, 2f64 * supportSkin, 0f64);
+    var raised: Vec = add(pad, lift);
+    var parent: Vec = vec(0f64, worldMember(homeBody).semimajor, 0f64);
+    var distant: Vec32 = separation32(
+        splitPoint(add(parent, pad)),
+        splitPoint(add(parent, raised))
+    );
+    var nearby: Vec32 = separation32(splitPoint(pad), splitPoint(raised));
+    report(
+        "Lift error in micrometres, solar frame",
+        (frameError(distant, lift) * 1e6f64) as f32,
+        6i32
+    );
+    report("Planet frame", (frameError(nearby, lift) * 1e6f64) as f32, 6i32);
+    expect(
+        frameError(nearby, lift) < strikeSkin,
+        "Remove the common parent before the lift calculation"
+    );
+}

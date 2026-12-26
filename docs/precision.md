@@ -4,6 +4,8 @@ Use `f32` for a new quantity. Before you select `f64`, identify the required dif
 
 For a positive normal value in the interval from 2^e to 2^(e+1), the spacing of `f32` is 2^(e−23). A change of less than half this distance can disappear. Conversion to `f64` after rounding cannot restore the change.
 
+First select the reference frame. The spacing of an absolute coordinate gives a bound for that representation only. The [local frame experiment](reference-frames.md) shows how the choice of origin changes the result. The requirements below apply to the current solver.
+
 ## Data boundaries
 
 - Store dry mass, tank capacity, engine ratings, servo speed, spring rates, load limits, leg data and wheel data in `f32`. Use the exceptions in [Add a part](parts.md) for dimensions, gimbal limits and beam damping.

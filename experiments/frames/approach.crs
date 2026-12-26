@@ -1,0 +1,127 @@
+record ApproachErrors {
+    absolutePosition: f64;
+    splitPosition: f64;
+    splitVelocity: f64;
+    separateMotion: f64;
+    relativeMotion: f64;
+    retainedMotion: f64;
+}
+fn targetPortSample(game: read Game) -> PortFace {
+    return faceAt(
+        read storedFlight(read game.mission.others, game.w.tracking.slot).w,
+        game.w.tracking.port
+    );
+}
+fn verifyApproach(
+    a: PortFace,
+    b: PortFace,
+    pos: Vec32,
+    vel: Vec32,
+    expected: read PortGap
+) -> unit {
+    a.state = motionState(zero(), zero());
+    b.state = motionState(widen(pos), widen(vel));
+    var measured: PortGap = faceGap(a, b);
+    expect(
+        captureSafe(read measured) == captureSafe(read expected),
+        "Preserve the docking speed and alignment decision"
+    );
+}
+fn checkApproachFrames(jobs: read Executor) -> unit {
+    var game: Game = radialPair(read jobs, 4i32, 0.009f64);
+    var view: ViewState = startViews();
+    startDockPilot(read jobs, mut game, mut view);
+    var source: SplitPoint = splitPoint(portFace(read game.w).state.pos);
+    var target: SplitPoint = splitPoint(targetPortSample(read game).state.pos);
+    var prevSource: SplitPoint = source;
+    var prevTarget: SplitPoint = target;
+    var trackedGap: SplitPoint = frameDelta(source, target);
+    var localPoint: Vec32 = displacement32(trackedGap);
+    var peak: ApproachErrors = make ApproachErrors {
+        absolutePosition: 0f64,
+        splitPosition: 0f64,
+        splitVelocity: 0f64,
+        separateMotion: 0f64,
+        relativeMotion: 0f64,
+        retainedMotion: 0f64
+    };
+    var ticks: i32 = 0i32;
+    while ticks < 5400i32 && !joined(read game.w) && game.w.pilot {
+        var a: PortFace = portFace(read game.w);
+        var b: PortFace = targetPortSample(read game);
+        var gap: PortGap = faceGap(a, b);
+        var relativeSpeed: Vec32 = separation32(
+            splitPoint(a.state.vel),
+            splitPoint(b.state.vel)
+        );
+        var ref: Vec = gap.delta.pos;
+        var currentSource: SplitPoint = splitPoint(a.state.pos);
+        var currentTarget: SplitPoint = splitPoint(b.state.pos);
+        peak.absolutePosition = greater64(
+            peak.absolutePosition,
+            frameError(sub32(narrow(b.state.pos), narrow(a.state.pos)), ref)
+        );
+        peak.splitPosition = greater64(
+            peak.splitPosition,
+            frameError(separation32(currentSource, currentTarget), ref)
+        );
+        peak.splitVelocity = greater64(
+            peak.splitVelocity,
+            frameError(relativeSpeed, gap.delta.vel)
+        );
+        var da: SplitPoint = frameDelta(prevSource, currentSource);
+        var db: SplitPoint = frameDelta(prevTarget, currentTarget);
+        source = movePoint(source, displacement32(da));
+        target = movePoint(target, displacement32(db));
+        var relativeStep: Vec32 = separation32(da, db);
+        localPoint = add32(localPoint, relativeStep);
+        trackedGap = movePoint(trackedGap, relativeStep);
+        peak.retainedMotion = greater64(
+            peak.retainedMotion,
+            frameError(displacement32(trackedGap), ref)
+        );
+        peak.separateMotion = greater64(
+            peak.separateMotion,
+            frameError(separation32(source, target), ref)
+        );
+        peak.relativeMotion = greater64(peak.relativeMotion, frameError(localPoint, ref));
+        verifyApproach(a, b, displacement32(trackedGap), relativeSpeed, read gap);
+        prevSource = currentSource;
+        prevTarget = currentTarget;
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        ticks = ticks + 1i32;
+    }
+    expect(
+        portStatus(read game.w) == portLocked && ticks > 1i32,
+        "Complete the radial approach"
+    );
+    report("Approach ticks", ticks as f32, 0i32);
+    reportApproach(read peak);
+}
+fn reportApproach(peak: read ApproachErrors) -> unit {
+    report(
+        "Position peak error in micrometres, absolute",
+        (peak.absolutePosition * 1e6f64) as f32,
+        4i32
+    );
+    report("Split samples", (peak.splitPosition * 1e6f64) as f32, 4i32);
+    report("Separate motion", (peak.separateMotion * 1e6f64) as f32, 4i32);
+    report("Relative motion", (peak.relativeMotion * 1e6f64) as f32, 4i32);
+    report("Relative motion with residual", (peak.retainedMotion * 1e6f64) as f32, 4i32);
+    report(
+        "Split speed peak error in micrometres per second",
+        (peak.splitVelocity * 1e6f64) as f32,
+        4i32
+    );
+    expect(
+        peak.splitPosition < 1e-6f64 && peak.splitVelocity < 1e-6f64 && peak.retainedMotion < 1e-6f64,
+        "Preserve port separation in the moving frame"
+    );
+}
+fn tests(jobs: read Executor) -> i32 {
+    checkParentFrame();
+    checkPadFrames(read jobs);
+    checkApproachFrames(read jobs);
+    passedTests();
+    return 0i32;
+}

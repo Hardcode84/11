@@ -150,6 +150,15 @@ test: all check-ownership check-layers test-forecast
 	./build/apsides --test
 	./build/apsides --single-worker --test
 
+FRAMES := $(wildcard experiments/frames/*.crs)
+build/frame-tests: build/apsides $(FRAMES) | build/controllers build/parts
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(FRAMES)
+
+.PHONY: test-frames
+test-frames: build/frame-tests
+	./build/frame-tests --single-worker --test
+	./build/frame-tests --test
+
 build/scheduling-bench: build/apsides benchmarks/scheduling.crs tests/game/smoke.crs | build/controllers build/parts
 	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs benchmarks/scheduling.crs
 
@@ -163,7 +172,7 @@ smoke: all
 	./build/apsides --smoke
 
 clean:
-	rm -f build/aero-bench build/aero-simd.o build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
+	rm -f build/frame-tests build/aero-bench build/aero-simd.o build/vehicle-bench build/bench-parts/stock build/bench-parts/custom
 	if test -L build/controllers; then unlink build/controllers; fi
 	if test -L build/designs; then unlink build/designs; fi
 	rm -f build/coast-script.o build/coast-interface.crs build/forecast build/forecast-tests build/fleet-bench build/apsides build/scheduling-bench $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
