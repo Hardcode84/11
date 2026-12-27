@@ -55,18 +55,18 @@ Start in an equatorial circular orbit 80 km above Lyra. Use the reserve column a
 | Keel | 1.06 | 1.36 | 1.62 | 2.11 | 2 / 2 / 2 | 2 / 3 / 3 |
 | Reed | 0.93 | 1.64 | 3.43 | 5.92 | 2 / 2 / 4 | 3 / 4 / >4 |
 | Bell | 0.94 | 1.66 | 3.30 | 5.62 | 2 / 2 / 4 | 3 / 3 / >4 |
-| Rime | 1.23 | 2.69 | 3.40 | 4.89 | 2 / 2 / 3 | 3 / 4 / >4 |
-| Spindle | 1.25 | 2.72 | 3.85 | 6.02 | 2 / 3 / 4 | 3 / 4 / >4 |
-| Kiln | 1.30 | 2.90 | 3.78 | 5.58 | 2 / 3 / 4 | 3 / 4 / >4 |
-| Wisp | 1.61 | 3.04 | 4.32 | 6.39 | 2 / 3 / 4 | 3 / 4 / >4 |
-| Echo | 1.78 | 3.42 | 3.64 | 4.69 | 2 / 3 / 3 | 3 / 4 / 4 |
-| Veld | 1.23 | 3.82 | — | 6.26 | 2 / — / 3 | 4 / — / >4 |
+| Rime | 1.47 | 2.86 | 3.57 | 5.09 | 2 / 3 / 3 | 3 / 4 / >4 |
+| Kiln | 1.48 | 3.01 | 3.89 | 5.83 | 2 / 3 / 4 | 3 / 4 / >4 |
+| Wisp | 1.90 | 3.13 | 4.41 | 6.63 | 2 / 3 / 4 | 3 / 4 / >4 |
+| Spindle | 1.72 | 3.31 | 4.45 | 6.52 | 2 / 3 / 4 | 3 / 4 / >4 |
+| Echo | 1.95 | 3.38 | 3.61 | 4.91 | 2 / 3 / 3 | 3 / 4 / >4 |
+| Veld | 1.47 | 3.97 | — | 6.46 | 2 / — / 4 | 4 / — / >4 |
 | Flint | 5.00 | 6.38 | 7.77 | 10.50 | 4 / >4 / >4 | >4 / >4 / >4 |
 | Pip | 4.83 | 6.58 | 7.01 | 8.83 | 4 / 4 / >4 | >4 / >4 / >4 |
 
-The allowance is a design choice. It gives a first estimate of size. It cannot guarantee an encounter, landing or recovery. A 3 m probe has 6.396 km/s with legs. The Kiln return with the allowance needs 6.42 km/s. Small changes to the trajectory can change the selected size. For the Flint system, try a change of plane far from the star, a gravity assist or refuelling in orbit.
+The allowance is a design choice. It gives a first estimate of size. It cannot guarantee an encounter, landing or recovery. A 3 m probe has 6.396 km/s with legs. The Kiln return with the allowance needs 6.70 km/s. Small changes to the trajectory can change the selected size. For the Flint system, try a change of plane far from the star, a gravity assist or refuelling in orbit.
 
-For a crewed vehicle, the stock rocket has enough reserve to orbit Loom or Keel with the allowance. A powered landing on Loom needs more fuel. The 3 m crew vehicle with legs has enough reserve for the estimated Loom or Keel return. For a crew return from Rime, the budget with the allowance is 5.63 km/s. The 4 m crew vehicle has 5.62 km/s. Treat this as a close result.
+For a crewed vehicle, the stock rocket has enough reserve to orbit Loom or Keel with the allowance. A powered landing on Loom needs more fuel. The 3 m crew vehicle with legs has enough reserve for the estimated Loom or Keel return. For a crew return from Rime, the budget with the allowance is 5.85 km/s. The 4 m crew vehicle with legs has 5.62 km/s. For Echo, the same vehicle needs 5.65 km/s with the allowance.
 
 Check local thrust before descent. The Wren supplies 11 kN. The full probe stage with legs has a mass of 1,730 kg. Its thrust-to-weight ratio is 0.98 on Reed and 4.21 on Loom. On Reed, use some fuel before the last braking burn. To return from Reed, the Wren must also supply about 2.49 km/s after touchdown. This leaves only about 0.25 km/s for descent with that engine. Use the previous stage for most of the braking. The stock parachute requires an atmosphere, a height of 6 km or less and a speed of 290 m/s or less.
 
@@ -88,11 +88,11 @@ Vesper has five planets and eight moons. The [body data](../src/solar/catalogue.
 | Reed | 430 | 6.49 | 59 | 8,100,000 | 76.52 d | 0 | 2.3 |
 | Bell | 395 | 6.15 | 37 | 5,400 | 14.90 h | 0 | 10.3 |
 | Keel | 75 | 0.84 | 0 | 17,000 | 83.15 h | 0 | 21.8 |
-| Veld | 2,600 | 13.61 | 240 | 12,800,000 | 152.01 d | 0 | 6.9 |
+| Veld | 2,600 | 13.61 | 240 | 19,200,000 | 279.25 d | 0 | 6.9 |
 | Kiln | 280 | 2.55 | 18 | 13,000 | 8.52 h | 0 | 0 |
 | Spindle | 355 | 3.17 | 43 | 24,000 | 21.32 h | 0 | 90 |
 | Rime | 210 | 2.27 | 0 | 48,000 | 60.28 h | 0.23 | 157.6 |
-| Wisp | 275 | 5.29 | 26 | 18,100,000 | 255.60 d | 0.19 | −26.9 |
+| Wisp | 275 | 5.29 | 26 | 32,000,000 | 600.86 d | 0.19 | −26.9 |
 | Echo | 51 | 0.85 | 0 | 9,000 | 74.31 h | 0.34 | 131.8 |
 
 Inclination uses the axes in the catalogue. Veld has a cloud deck. Its gravity is at the reference radius.
@@ -119,21 +119,23 @@ The [transfer test](../benchmarks/scale/transfers.crs) uses the game ephemeris f
 | Reed | 182 | 36 | 365 | 35 | 0.70 | 1.62 |
 | Bell | 181 | 36 | 361 | 38 | 0.67 | 1.60 |
 | Keel | 176 | 39 | 364 | 38 | 0.23 | 1.14 |
-| Veld | 287 | 74 | 510 | 51 | 2.44 | 3.82 |
-| Kiln | 288 | 75 | 680 | 43 | 0.92 | 2.73 |
-| Spindle | 287 | 73 | 697 | 51 | 1.04 | 2.42 |
-| Rime | 287 | 74 | 687 | 39 | 0.78 | 2.53 |
-| Wisp | 317 | 98 | 659 | 90 | 0.79 | 2.93 |
-| Echo | 317 | 99 | 654 | 95 | 0.82 | 3.16 |
+| Veld | 23 | 82 | 242 | 77 | 2.49 | 3.97 |
+| Kiln | 157 | 88 | 503 | 84 | 1.05 | 2.81 |
+| Spindle | 231 | 145 | 450 | 78 | 0.94 | 2.93 |
+| Rime | 156 | 88 | 373 | 79 | 0.82 | 2.79 |
+| Wisp | 212 | 161 | 374 | 160 | 0.95 | 3.11 |
+| Echo | 213 | 159 | 434 | 154 | 1.07 | 3.32 |
+
+For comparison, a Hohmann transfer from Lyra takes 76.00 days to Veld and 139.63 days to Wisp. This calculation uses circular orbits in one plane with radii equal to the semimajor axes. The table uses the actual orbits.
 
 Use these days to compare the time scales. A day step can skip several orbits of a moon. A vehicle in parking orbit also needs time to reach the burn position. Use the map to find the actual departure.
 
-At the [maximum requested warp](../src/game/time.crs) of 1,000,000×, a 36-day coast takes 3.11 seconds. A 99-day coast takes 8.55 seconds. At 10,000× these times increase to 5.18 and 14.26 minutes. Tick processing or nearby traffic can reduce the actual rate. The [365-day forecast limit](../src/game/script_plan.crs) applies to each request. Some trips need a new forecast after the wait for departure.
+At the [maximum requested warp](../src/game/time.crs) of 1,000,000×, a 36-day coast takes 3.11 seconds. The 161-day coast to Wisp takes 13.91 seconds. At 10,000× these times increase to 5.18 and 23.18 minutes. Tick processing or nearby traffic can reduce the actual rate. The [365-day forecast limit](../src/game/script_plan.crs) applies to each request. Some trips need a new forecast after the wait for departure.
 
 ### Calculation and checks
 
 1. Use the group positions and velocities from the prescribed orbits. Solve Lambert's problem for a prograde arc around Vesper with no complete revolutions. Exclude collinear endpoints. The search covers 71,736 pairs of dates per direction and launch plane choice.
-2. Check the time residual against one part per million. Propagate each new best arc with the [conic solver](../src/forecast/core/conic.crs). Require position error below 100 m and velocity error below 0.001 m/s. At 18.1 billion metres the spacing of adjacent `f32` values is 2,048 m. The orbit calculations use `f64`.
+2. Check the time residual against one part per million. Propagate each new best arc with the [conic solver](../src/forecast/core/conic.crs). Require position error below 100 m and velocity error below 0.001 m/s. At the apoapsis of the Wisp system (38.08 billion metres), adjacent `f32` values are 4,096 m apart. The orbit calculations use `f64`.
 3. Estimate the local velocity at the target. Use the direct hyperbolic approach around the other member with the largest value of μ divided by distance. Use its position at the encounter and hold it fixed in the group frame. Subtract the target velocity in that frame. Exclude a pass through that member before arrival. Reverse the motion for departure.
 4. Calculate the speed at periapsis from the excess speed and the local escape speed. For departure from an equatorial orbit, include the angle between the circular velocity and the required velocity at periapsis. The free-plane case allows alignment before the burn at no cost.
 5. For descent, use an ellipse from the parking orbit to the surface. Add the burn to leave the circle and the burn to stop at the surface. Use the same amount for ascent. Allow atmospheric braking at Lyra on return.
@@ -159,7 +161,7 @@ Use the figures to compare the scale of missions. The example vehicles have diff
 
 ## Design priorities
 
-1. Give the player a choice of launch direction. Show the angle to the target orbit before launch. Keep the current orbit direction available for existing flight plans.
+1. Keep the launch pad at a fixed location. If you add more launch sites, give each site a fixed latitude and longitude. Show the angle between the launch plane and the target orbit before launch.
 2. Show the time to the next low-cost transfer and the duration of each burn. Add a warning when a burn takes a large fraction of the parking period. Show the available delta-v after each separation.
 3. Keep the high cost of Flint and Pip if these are advanced destinations. Test a two-burn change of plane before changing the orbits. The 4 m probe can reach the estimated orbit budgets. Its long burns make a single departure impulse a poor model.
 4. Test three complete missions before changing the parts. Use Loom for direction and capture, Keel for the binary encounter and Flint for long burns. Measure actual fuel at capture and touchdown. Compare these values with the 15% allowance.
