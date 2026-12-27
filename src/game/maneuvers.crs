@@ -48,6 +48,7 @@ fn insertNode(nodes: mut NodePlan, index: usize, epoch: f64, now: f64) -> Result
     return ok!(bool, Label)(true);
 }
 fn reviseNode(nodes: mut NodePlan, index: usize, epoch: f64, delta: Vec) -> unit {
+    var disabled: bool = helperMode(read nodes, index) == burnDismissed;
     var entry: mut PlanEntry = atMut!(PlanEntry)(mut nodes.items, index);
     var item: mut ImpulseNode = mut entry.spec;
     if item.epoch == epoch && inner(sub(delta, item.delta), sub(delta, item.delta)) == 0f64 {
@@ -57,6 +58,9 @@ fn reviseNode(nodes: mut NodePlan, index: usize, epoch: f64, delta: Vec) -> unit
     item.delta = delta;
     item.revision = item.revision + 1u64;
     entry.meter = blankMeter();
+    if disabled {
+        entry.meter.status = burnDismissed;
+    }
     rescheduleBurn(mut nodes, index);
     nodes.dirty = true;
 }
@@ -116,6 +120,44 @@ record PlanLeg {
     next: bool;
     stop: f64;
     burn: BurnPlan;
+}
+fn startLeg(game: read Game) -> Result!(PlanLeg, Label) {
+    var trace: BurnTrace = blankTrace();
+    let value(prediction) = conicPreview(game.planet.origin, read game.w, 0usize) else error(e) {
+        return err!(PlanLeg, Label)(encounterError(read e));
+    }
+    if !prediction.visible {
+        return err!(PlanLeg, Label)(prediction.data.status);
+    }
+    return ok!(PlanLeg, Label)(
+        planLeg(
+            read game.planet.ephemeris,
+            read game.w,
+            read prediction.data.path,
+            mut trace
+        )
+    );
+}
+fn legForNode(game: read Game, index: usize) -> Result!(PlanLeg, Label) {
+    let value(leg) = startLeg(read game) else error(e) {
+        return err!(PlanLeg, Label)(move e);
+    }
+    var trace: BurnTrace = blankTrace();
+    while leg.index < index && leg.next {
+        let value(next) = afterNode(
+            read game.planet.ephemeris,
+            read game.w,
+            read leg,
+            mut trace
+        ) else error(e) {
+            return err!(PlanLeg, Label)(move e);
+        }
+        leg = next;
+    }
+    if leg.index != index || !leg.next {
+        return err!(PlanLeg, Label)(burnStatus(BURN_UNREACHABLE_NODE));
+    }
+    return ok!(PlanLeg, Label)(leg);
 }
 fn planLeg(
     cache: read LiveCache,

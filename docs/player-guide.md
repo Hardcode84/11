@@ -425,12 +425,18 @@ You can fly manually or use a script. The map uses the actual vehicle state afte
 
 The **MANEUVER** panel opens beside the navball 60 s before predicted ignition. If the engine has no burn solution, the panel uses the node time. The vehicle must be in free flight above the atmosphere. The node must have a nonzero velocity change and a valid orbital plane.
 
+To change the helper for one maneuver, select the node on the map. Use **PgUp** or **PgDn** to select a node without a visible marker.
+
+- Select **HELPER ON** to start now or to resume a measurement. Only one helper can measure thrust on a vehicle at a time. If you switch to another node, the previous helper stops.
+- Select **HELPER OFF** or **DISMISS** to stop measurement, remove the yellow ring and disable the manual warp alert for that node. The maneuver and its script stay active.
+- If neither button is highlighted, the helper starts automatically. A node with zero velocity change has no helper.
+
 1. Read **IGN IN S** for the time to ignition. **T- S** and **T+ S** give the time before and after the centre of the burn.
 2. Point the nose at the yellow ring with three lines. A cross in the ring shows the opposite direction. Turn until the ring has no cross. Keep the ring at the centre of the navball.
-3. Compare **SPENT M/S** with **PLAN M/S**. The first value includes all engine thrust and RCS translation since the panel opened. **LEFT M/S** gives the size of the necessary correction. The bar fills as this correction decreases.
+3. Compare **SPENT M/S** with **PLAN M/S**. The first value includes engine thrust and RCS translation only while the helper is on. **LEFT M/S** gives the size of the necessary correction. The bar fills as this correction decreases.
 4. Decrease thrust as **LEFT M/S** approaches zero. If you thrust in the wrong direction or go past the target, the correction increases. The ring shows the new direction. Check the orbit after cutoff.
 
-The map keeps a yellow ring at the node after the vehicle passes it. Click the ring to select the node. **DISMISS** stops measurement and removes the yellow ring. The plan and the script stay active. To cancel the maneuver, delete the node. If you edit the node, measurement starts again with the new plan.
+The map keeps a yellow ring at the node after the vehicle passes it. Click the ring to select the node. You can resume a dismissed helper after the node time if it had a target. It keeps the original target and the measured velocity change. If you edit the node, the old measurement is cleared. A disabled helper stays off. To cancel the maneuver, delete the node.
 
 The panel changes to the next maneuver when its countdown starts. It waits until the predicted cutoff of the previous burn. Use **PgUp** or **PgDn** to see the result for an earlier node. Each vehicle keeps its own readings when you change vehicles or save the flight. Measurement stops while the vehicle is docked.
 

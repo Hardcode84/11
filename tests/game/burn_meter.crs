@@ -35,6 +35,19 @@ fn checkBurnDisplay(jobs: read Executor, game: mut Game) -> unit {
         view.tool.selected == 1usize && view.tool.handle == 0usize && game.w.nodes.count == 1usize,
         "Select a passed node without moving or inserting a node"
     );
+    nodeButtonClick(read jobs, mut game, mut view, h.area, dismissButton(h.area));
+    expect(
+        !pastBurn(read game) && game.w.pilot,
+        "Dismiss the passed burn while its script continues"
+    );
+    nodeButtonClick(read jobs, mut game, mut view, h.area, helperButton(h.area, true));
+    var restored: BurnMeter = meterAt(read game.w.nodes, 0usize);
+    expect(
+        pastBurn(read game) && restored.spent == m.spent && mag(
+            sub(burnResidual(read restored), burnResidual(read m))
+        ) == 0f64,
+        "Resume the correction after the node epoch"
+    );
 }
 fn checkManualMeter(jobs: read Executor) -> unit {
     var game: Game = jetVehicle(read jobs, 4i32);
@@ -95,10 +108,98 @@ fn checkManualMeter(jobs: read Executor) -> unit {
     nodeButtonClick(read jobs, mut game, mut view, h.area, dismissButton(h.area));
     requireSuccess(simulate(read jobs, mut game, 2i32));
     expect(
-        game.w.nodes.tracking == 0usize && game.w.nodes.count == 1usize && meterAt(
+        game.w.nodes.tracking == 0usize && game.w.nodes.count == 1usize && helperMode(
             read game.w.nodes,
             0usize
-        ).status == burnDismissed,
+        ) == burnDismissed && manualStop(read game, 600i32).flight == 0u64,
         "Dismiss the meter without deleting the plan"
+    );
+}
+
+fn checkHelperSelection(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    h.area = fitViewport(1920f32, 1080f32);
+    var on: Button = helperButton(h.area, true);
+    var off: Button = helperButton(h.area, false);
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 120f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 120f64, vec(0f64, 90f64, 0f64));
+    requireSuccess(insertNode(mut game.w.nodes, 1usize, 300f64, 0f64));
+    reviseNode(mut game.w.nodes, 1usize, 300f64, vec(10f64, 0f64, 0f64));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        !activeBurn(read game.w) && manualStop(read game, 24000i32).node == 1usize,
+        "Wait for the first automatic cue"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyPageDown);
+    nodeButtonClick(read jobs, mut game, mut view, h.area, off);
+    expect(
+        manualStop(read game, 24000i32).node == 2usize,
+        "Skip only the disabled node during warp"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyPageDown);
+    nodeButtonClick(read jobs, mut game, mut view, h.area, off);
+    reviseNode(mut game.w.nodes, 1usize, 300f64, vec(11f64, 0f64, 0f64));
+    expect(game.w.nodes.dirty, "Queue the edited burn for script notification");
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(!game.w.nodes.dirty, "Process the node edit before starting the helper");
+    expect(
+        manualStop(read game, 24000i32).flight == 0u64,
+        "Keep a disabled node off after an edit"
+    );
+    var first: PlanLeg = firstPlanLeg(read game);
+    var second: PlanLeg = nextPlanLeg(read game, read first);
+    var target: Vec = mul(
+        normal(pathStateAt(read second.path, second.fraction).vel),
+        11f64
+    );
+    nodeButtonClick(read jobs, mut game, mut view, h.area, on);
+    var m: BurnMeter = meterAt(read game.w.nodes, 1usize);
+    expect(
+        game.w.nodes.tracking == 2usize && mag(sub(m.goal, target)) < 1e-8f64 && m.ignition == second.burn.ignition && !game.w.nodes.dirty,
+        "Enable the second helper early with the planned plane change and no script edit"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyPageUp);
+    nodeButtonClick(read jobs, mut game, mut view, h.area, on);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.nodes.tracking == 1usize && manualStop(read game, 24000i32).node == 1usize,
+        "Switch the active helper and restore its warp alert"
+    );
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 3i32));
+    var before: BurnMeter = meterAt(read game.w.nodes, 0usize);
+    nodeButtonClick(read jobs, mut game, mut view, h.area, off);
+    requireSuccess(simulate(read jobs, mut game, 3i32));
+    expect(
+        !activeBurn(read game.w) && before.spent > 0f64 && meterAt(read game.w.nodes, 0usize).spent == before.spent && meterAt(
+            read game.w.nodes,
+            1usize
+        ).spent == 0f64,
+        "Stop counting thrust for both disabled helpers"
+    );
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inOrbit, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    expect(
+        !activeBurn(read game.w) && manualStop(read game, 24000i32).flight == 0u64,
+        "Keep both helpers off after loading"
+    );
+    nodeButtonClick(read jobs, mut game, mut view, h.area, on);
+    var resumed: BurnMeter = meterAt(read game.w.nodes, 0usize);
+    expect(
+        game.w.nodes.tracking == 1usize && resumed.spent == before.spent && mag(
+            sub(resumed.delivered, before.delivered)
+        ) == 0f64 && mag(sub(resumed.goal, before.goal)) == 0f64,
+        "Restore a dismissed target and measured impulse after load"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        meterAt(read game.w.nodes, 0usize).spent > before.spent,
+        "Count thrust again after enabling"
     );
 }
