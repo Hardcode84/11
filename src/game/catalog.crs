@@ -2,17 +2,47 @@
 
 const stockSlots: i32 = 11i32;
 const shelfRows: i32 = 9i32;
+record ShelfItem {
+    index: i32;
+    kind: i32;
+    diameter: f32;
+    rating: f32;
+}
+record PartShelf {
+    filter: u32;
+    matches: i32;
+    items: Table!(ShelfItem);
+}
+fn fullShelf() -> PartShelf {
+    return make PartShelf {
+        filter: actAllParts,
+        matches: 0i32,
+        items: emptyTable!(ShelfItem)()
+    };
+}
+fn shelfCount(game: read Game) -> i32 {
+    if game.ed.shelf.filter == actAllParts {
+        return catalogCount(read game.catalog);
+    }
+    return game.ed.shelf.matches;
+}
 fn visibleParts(game: read Game) -> i32 {
-    var remaining: i32 = catalogCount(read game.catalog) - 1i32 - game.ed.firstPart;
+    var remaining: i32 = shelfCount(read game) - game.ed.firstPart;
     if remaining < shelfRows {
         return remaining;
     }
     return shelfRows;
 }
 fn catalog(game: read Game, row: i32) -> i32 {
+    if game.ed.shelf.filter != actAllParts {
+        return atRead!(ShelfItem)(
+            read game.ed.shelf.items,
+            (game.ed.firstPart + row) as usize
+        ).index;
+    }
     var index: i32 = game.ed.firstPart + row;
-    if index < stockSlots - 1i32 {
-        var stock: [i32; 10] = {
+    if index < stockSlots {
+        var stock: [i32; 11] = {
             tank,
             longTank,
             motor,
@@ -22,21 +52,80 @@ fn catalog(game: read Game, row: i32) -> i32 {
             fins,
             chute,
             sideCoupler,
-            cargo
+            cargo,
+            pod
         };
         return stock[index as usize];
     }
-    return index + 1i32;
+    return index;
+}
+fn partCategory(k: i32) -> u32 {
+    if isBooster(k) {
+        return actSolids;
+    }
+    if liquid(k) {
+        return actEngines;
+    }
+    if reservoir(k) {
+        return actTanks;
+    }
+    if (k & (openStack | separates | dockingPort)) != 0i32 {
+        return actFittings;
+    }
+    return actEquipment;
+}
+fn shelfItem(part: read PartSpec) -> ShelfItem {
+    var p: read Blueprint = read part.spec;
+    var diameter: f32 = 2f32 * p.radiusM as f32;
+    var rating: f32 = p.heightM as f32;
+    if liquid(p.features) {
+        rating = -p.engine.thrust;
+    } else if p.mesh == adapterMesh {
+        diameter = 2f32 * p.ends.top;
+        rating = 2f32 * p.ends.bottom;
+    }
+    return make ShelfItem {
+        index: part.index,
+        kind: p.features,
+        diameter: diameter,
+        rating: rating
+    };
+}
+fn selectShelf(game: mut Game, filter: u32) -> unit {
+    if filter != actAllParts && filter != game.ed.shelf.filter {
+        var count: i32 = catalogCount(read game.catalog);
+        let value(ready) = growTable!(ShelfItem)(mut game.ed.shelf.items, count as usize) else error(
+            e
+        ) {
+            game.notice = e;
+            return;
+        }
+        var n: usize = 0usize;
+        var i: i32 = 0i32;
+        while i < count {
+            if partCategory(partKey(read game.catalog, i).features) == filter {
+                var part: PartSpec = definition(read game.catalog, i);
+                putValue!(ShelfItem)(mut game.ed.shelf.items, n, shelfItem(read part));
+                n = n + 1usize;
+            }
+            i = i + 1i32;
+        }
+        sortShelf(mut game.ed.shelf.items, n);
+        game.ed.shelf.matches = n as i32;
+    }
+    game.ed.firstPart = 0i32;
+    game.ed.shelf.filter = filter;
 }
 fn toolFeatures(game: read Game) -> i32 {
     var entry: PartKey = partKey(read game.catalog, game.ed.tool);
     return entry.features;
 }
 fn pageCatalog(game: mut Game, action: u32) -> unit {
-    if action == actPartsBack && game.ed.firstPart > 0i32 {
-        game.ed.firstPart = game.ed.firstPart - shelfRows;
+    var first: i32 = game.ed.firstPart;
+    if action == actPartsBack && first > 0i32 {
+        game.ed.firstPart = first - shelfRows;
     }
-    if action == actPartsNext && game.ed.firstPart + shelfRows < catalogCount(read game.catalog) - 1i32 {
-        game.ed.firstPart = game.ed.firstPart + shelfRows;
+    if action == actPartsNext && first + shelfRows < shelfCount(read game) {
+        game.ed.firstPart = first + shelfRows;
     }
 }

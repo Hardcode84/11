@@ -44,6 +44,8 @@ At 600,000 m, the spacing is 62.5 mm. The support layer is 0.5 mm. [checkFlightP
 
 At 16 m in vehicle coordinates, the spacing is 1.91 µm. The contact tolerance is 1 µm and the terrain strike tolerance is 0.2 µm. Keep cylinder dimensions, attachment points, hulls, sweep bounds, poses, surface planes and contact arms in `f64`. At a radius of 1.15 m, rounding changes the radius by 23.8 nm. Half that error exceeds the 10 nm tolerance in the [cone tests](../tests/game/noses.crs). Rounding the cylinder dimensions also failed both [release tests](../tests/game/physics.crs).
 
+Store each adapter radius in a separate `f32`. If you store the difference between 1.5 m and 0.05 m in `f32`, subtraction from 1.5 m gives 0.049999952 m. This value is below the minimum radius. For the contact hull, calculate the ratio of the two radii in `f64`. A ratio of 1/3 rounded to `f32` gives a radius error of 14.9 nm on a 1.5 m base. The [hull support check](../tests/game/contact_budget.crs) uses a tolerance of 0.1 nm.
+
 Keep terrain coordinates, noise interpolation and the final height calculation in `f64`. The noise function adds an offset above 2^21. The spacing there is 0.25 of a lattice cell. At a height of 4,096 m, rounding the interpolated result can move the surface by 0.244 mm. The stored atlas defines the control points. Use the same control points for the collision surface and the visible surface. The change to `f32` atlas cells moved the surface in [checkSlidingMotor](../tests/game/terrain.crs) by 0.125 mm. The test checks the initial gap against the support layer. It then places the motor on the surface and checks the strike tolerance before the first step.
 
 ### Mass, motion and loads

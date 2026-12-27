@@ -29,7 +29,7 @@ Use `f32` for part data with a decimal point, with these exceptions.
 
 Use `f32` for the wheel radius, leg damping and engine slew rate. See [Simulation precision](precision.md) for the test results.
 
-The game compiles each file with the Crust script JIT. Each file has private memory. It can contain functions, calculations and up to 64 part registrations. Each call to `registerPart` copies the current data. You can then use the same variable for a different part. Start each definition with `cylinder` to reset all fields.
+The game compiles each file with the Crust script JIT. Each file has private memory. It can contain functions, calculations and up to 64 part registrations. Each call to `registerPart` copies the current data. You can then use the same variable for a different part. Start each definition with `cylinder` or `adapter` to reset all fields.
 
 The game loads the files in parallel and adds the results in directory order. A script has a 64 KiB arena, 64 call frames and a limit of 8192 polls. A part script has no flight controls or flight callbacks. The game releases the scripts before assembly.
 
@@ -39,11 +39,26 @@ If a file fails to compile or run, the game stops before it opens the bay. Read 
 
 Use 1 to 47 lower-case letters, digits, periods, underscores or hyphens for the ID. Use 1 to 12 upper-case letters, digits, spaces, periods or hyphens for the name. Keep spaces inside the name.
 
-Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. The [stock designs](../designs/) use version E of the [vehicle file format](vehicle-files.md). The catalog reserves the first eleven positions for stock parts. The nose cones, landing legs and wheels use the same catalog lookup as custom parts. Keep the files in `parts/stock/`.
+Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. See the [vehicle file format](vehicle-files.md) for the order of the IDs. The catalog reserves the first eleven positions for stock parts. The nose cones, landing legs and wheels use the same catalog lookup as custom parts. Keep the files in `parts/stock/`.
+
+## Match the stock sizes
+
+The [assembly guide](player-guide.md#select-a-size) gives the diameters and lengths. Use half the diameter for each radius. For example, use these values for a 2 m upper joint and a 4 m lower joint.
+
+```rust
+var joint: Blueprint = uninit;
+adapter(&joint, 270f32, 2.25f32, 1f32, 2f32);
+scaleMount(&joint, 2.5f32);
+registerPart("example.adapter", "ADAPT 2 TO 4", &joint);
+```
+
+Use different radii for the two ends. Keep both radii in the range from 0.05 to 20 m. Use `f32` for all four numerical inputs to `adapter`. See [the stock adapters](../parts/stock/transitions.crs).
+
+For a given length, the [stock tanks](../parts/stock/tanks.crs) and [solid boosters](../parts/stock/solids.crs) use the 2 m version as a reference. Multiply the dry mass, fuel capacity and mount limits by the square of the diameter ratio. For example, a 3 m tank has 2.25 times the fuel capacity of a 2 m tank of the same length. The solid motor thrust uses the same factor. The burn time stays constant.
 
 ## Mount limits
 
-Each part sets the limits for its attachment to its parent. The root part has no parent. Set the limits after `cylinder` and before `registerPart`. Use a positive, finite value for each limit.
+Each part sets the limits for its attachment to its parent. The root part has no parent. Set the limits after `cylinder` or `adapter` and before `registerPart`. Use a positive, finite value for each limit.
 
 | Field | Continuous load (`strength`) | Impact impulse (`shock`) |
 | --- | ---: | ---: |
@@ -56,7 +71,7 @@ The table gives the defaults. The stock Vector engine has an axial impact limit 
 
 ## Flexible mounts
 
-By default, `cylinder` sets all five fields of `beam` to zero. This gives a rigid mount. To make the mount flexible, set all five fields before `registerPart`. The [long tank](../parts/stock/tanks.crs) uses these values.
+By default, `cylinder` sets all five fields of `beam` to zero. This gives a rigid mount. To make the mount flexible, set all five fields before `registerPart`. The [2 m diameter, 6 m long tank](../parts/stock/tanks.crs) uses these values.
 
 ```rust
 body.beam = make Beam {
@@ -77,6 +92,8 @@ Set the damping ratio to a value greater than zero and at most one. A ratio of o
 | Operation | Effect |
 | --- | --- |
 | `cylinder(&p, dryKg, heightM, radiusM)` | Set the dry mass, height and radius. Set the model to `barrelMesh`. The part attaches to the stack. |
+| `adapter(&p, dryKg, heightM, topRadiusM, bottomRadiusM)` | Set the mass and the two end radii of a tapered stack part. Fuel can flow through the part. Use the `adapterMesh` model. |
+| `scaleMount(&p, factor)` | Multiply all four continuous load limits and all four impact limits by the same positive factor. Set beam stiffness separately. |
 | `fuelTank(&p, kg)` | Add liquid fuel storage. |
 | `monopropellantTank(&p, kg)` | Add a tank for the reaction control system (RCS). |
 | `rcsBlock(&p, newtons, exhaustMps)` | Add a side mount with four fixed nozzles. Set the thrust of each nozzle and the exhaust speed. |
@@ -84,19 +101,20 @@ Set the damping ratio to a value greater than zero and at most one. A ratio of o
 | `engineSound(&p, pitch, gain)` | Set the pitch and gain of the engine, booster or RCS jet. Use `f32` values. Both factors start at 1. The pitch range is 0.25 to 4. The gain range is 0 to 2. |
 | `decoupler(&p)` | Add a release action at the upper joint of the part. |
 | `booster(&p, kg, newtons, exhaustMps)` | Add a solid motor with its own fuel and an ignition action. Set the model to `boosterMesh`. |
+| `stackBooster(&p, kg, newtons, exhaustMps)` | After `cylinder`, add a solid motor with a flat top and its own fuel. Use the `motorMesh` model. A side stack can take a nose cone or adapter on top. |
 | `sideDecoupler(&p)` | Add a side mount with a release action. Set the model to `bracketMesh`. The radius is half the distance between the two mounting faces. |
-| `noseCone(&p, flush)` | Fit a cone to the open top of a tank. Use `false` for a centered tip or `true` for a tip above the inner edge. |
+| `noseCone(&p, flush)` | Fit a cone to an open side stack. Use `false` for a centered tip or `true` for a tip above the inner edge. |
 | `landingLeg(&p, dropM, reachM, strokeM, spring, damping, capacityN)` | Add a side mount and a retractable leg. Set the model to `legMesh`. |
 | `poweredWheel(&p, radiusM, inertia, torqueNm, maxRate, brakeNm)` | Replace the foot with a powered wheel. Call this function after `landingLeg`. |
 | `registerPart(id, name, &p)` | Check and copy the definition into the catalog. |
 
-Use separate parts for the RCS tank and the nozzle block. See [the stock RCS definitions](../parts/stock/rcs.crs). Use `rcsMesh` only with `rcsBlock`. Keep both gimbal settings at zero. The two nozzle pairs can operate together. Each pair can fire in one direction at a time. All attached blocks use the same supply of monopropellant. Each tank supplies a fraction of the flow in proportion to its remaining mass of monopropellant. Separation disconnects the tanks and blocks on the released section.
+Use separate parts for the RCS tank and the nozzle block. See the stock [tanks](../parts/stock/systems.crs) and [nozzle block](../parts/stock/rcs.crs). Use `rcsMesh` only with `rcsBlock`. Keep both gimbal settings at zero. The two nozzle pairs can operate together. Each pair can fire in one direction at a time. All attached blocks use the same supply of monopropellant. Each tank supplies a fraction of the flow in proportion to its remaining mass of monopropellant. Separation disconnects the tanks and blocks on the released section.
 
 You can combine liquid fuel storage, a liquid engine and a decoupler on one part. The engine can use its own fuel and fuel from tanks above it in the same section. A decoupler stops fuel flow across its upper joint. Press **V** to change the ignition and release groups.
 
 Use `sideDecoupler` on a separate part. The editor copies its attached cylinder and all subsequent parts to each matching mount. A side tank supplies the liquid engine on its own branch first. If the branch has no engine, fuel can flow through the side decoupler to the parent section. Separation stops this flow.
 
-Use `noseCone` on a separate part. The catalog shows the radius from `cylinder`. During assembly the base takes the radius of the tank. The dry mass and height stay constant. The cone shields the tank face in forward flight. The [pressure calculation](aerodynamic-flight.md) uses the exposed surfaces of both parts. See [the two stock cones](../parts/stock/noses.crs).
+Use `noseCone` on a separate part. The catalog shows `AUTO` for the diameter. During assembly the base takes the top radius of the tank, adapter or flat solid booster. The dry mass and height stay constant. The cone shields the top face in forward flight. The [pressure calculation](aerodynamic-flight.md) uses the exposed surfaces of both parts. See [the two stock cones](../parts/stock/noses.crs).
 
 Use `landingLeg` on a separate part. Keep `legMesh` for a leg with a foot. Use `cylinder` to set the mass of the complete leg and the size of the housing. Measure the position of the extended foot from the center of the housing.
 
@@ -121,13 +139,13 @@ For a wheel, measure `dropM` to the bottom of the tire with no load. Include the
 | `maxRate` | Positive motor speed without load, up to 10,000 rad/s. |
 | `brakeNm` | Positive brake torque, up to 10⁸ N·m. |
 
-For a command pod, set `p.features = commandModule`. Select the pod to replace the first row. For a parachute, use `recovery`. This permits one mount on top of the pod and symmetric groups on the sides of cylinders. Each copy has its own stage action. For fins, use `sideMount | stabilizer`. Use each of these configurations separately. See [the stock definitions](../parts/stock/vehicle.crs) and [the example parts](../parts/custom/expedition.crs).
+For a command pod, set `p.features = commandModule`. Select the pod to replace the first row. For a parachute, use `recovery`. This permits one mount on top of the pod and symmetric groups on the sides of cylinders. Each copy has its own stage action. For fins, use `sideMount | stabilizer`. Use each of these configurations separately. See the stock [command modules](../parts/stock/systems.crs), [parachute and fins](../parts/stock/vehicle.crs) and [the example parts](../parts/custom/expedition.crs).
 
 For a docking port, set `p.features = dockingPort` and `p.mesh = portMesh`. Use the top socket of the command pod. The outer end of the part is the contact face.
 
 For a radial port, set `p.features = dockingPort | sideMount`. Use the same mesh. Set `heightM` to the distance from the cylinder wall to the port face. Set `radiusM` to the radius of the face. The local positive Y axis points out from the cylinder. The local positive Z axis points toward the top of the cylinder. Each copy has a separate connection. See `stock.port` and `stock.radial-port` in [the stock definitions](../parts/stock/vehicle.crs).
 
-Set `p.mesh` after the other operations to select a model. The other models are `barrelMesh`, `stripedMesh`, `bellMesh`, `capsuleMesh`, `collarMesh`, `boosterMesh`, `canopyMesh`, `finMesh`, `bracketMesh`, `coneMesh` and `flushMesh`. Use the last two models only with `noseCone`. The game scales the model to the specified height and radius. Use `p.paint` to set the body color of a barrel, striped tank or nose cone. Use a 24-bit RGB value.
+Set `p.mesh` after the other operations to select a model. The other models are `barrelMesh`, `stripedMesh`, `bellMesh`, `capsuleMesh`, `collarMesh`, `boosterMesh`, `canopyMesh`, `finMesh`, `bracketMesh`, `coneMesh` and `flushMesh`. Use the last two models only with `noseCone`. The game scales the model to the specified height and radius. Use `p.paint` to set the body color of a barrel, striped tank, nose cone, adapter or flat solid booster. On a liquid engine, this value sets the color of the upper band. Use a 24-bit RGB value.
 
 | Quantity | Permitted range |
 | --- | --- |

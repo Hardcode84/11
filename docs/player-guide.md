@@ -574,6 +574,47 @@ Press **/** to select 1×. If the vehicle is upright and the engine still has fu
 
 ## Assemble a vehicle
 
+### Select a size
+
+Select **TANK** for fuel and monopropellant tanks, **LIQ** for liquid
+engines, or **SRB** for solid boosters. **FIT** contains adapters,
+decouplers and docking ports. **AUX** contains command modules, cones
+and other equipment. Select **ALL** to return to the first page of
+the complete list. Hold **Tab** to compare the parts on a page.
+
+The first number in **TANK 3X6** gives the diameter in meters. The
+second gives the length in meters. Each diameter has fuel tanks of
+1.5, 3, 6 and 9 m and solid boosters of 3, 6 and 9 m. Each size also
+has a monopropellant tank and a separator.
+
+| Diameter | Command module | Lift engine | Upper stage engine |
+| --- | --- | --- | --- |
+| 1 m | Probe | Kestrel, 52 kN | Wren, 11 kN |
+| 2 m | Crew Pod | Vector, 190 kN | Apogee, 52 kN |
+| 3 m | Cabin | Anvil, 460 kN | Zenith, 118 kN |
+| 4 m | Bridge | Titan, 850 kN | Horizon, 215 kN |
+
+Select a command module to replace the first row. Lift engines have
+an orange band. Upper stage engines have a blue band and use less
+fuel for the same impulse. The parts list shows the exhaust speed
+of each liquid engine and the burn time of each solid booster.
+
+You can connect parts of different diameters directly. For a smooth
+change in diameter, select an adapter. Read the sizes from top to
+bottom. For example, put **ADAPT 2 TO 4** below a 2 m upper stage
+and above a 4 m tank. Fuel can flow through the adapter. Use a
+separate decoupler to release the lower stage.
+
+### Try the heavy launcher
+
+1. Press **L**, select **Venture** and press **Enter**.
+2. Select **Lyra** as the launch site. Press **Enter** to go to the pad.
+3. Press **T** to switch on SAS. Keep full throttle and press **Space** to launch vertically. Without stabilization the vehicle can tumble.
+4. When the four solid boosters stop at approximately 78 s, press **Space** to release them.
+5. When the Titan stops at approximately 137 s, press **Space** to release the core and start the Apogee. Press **X** to stop thrust.
+
+### Build a center stack
+
 Start at the crew pod. Each copy
 in a symmetry group counts as one part. The counter above the vehicle
 list shows the total. If the list has more than 16 rows, turn the mouse
@@ -592,7 +633,7 @@ includes only engines with fuel in the first group.
 Parts must fit together. An overlap, an obstruction at the launch site
 or a vehicle on the pad can prevent launch.
 
-To build a recoverable capsule, press **C**, **5**, **1**, **3**, **8**.
+To build a recoverable capsule, select **ALL**. Press **C**, **5**, **1**, **3**, **8**.
 This installs a separator, a tank, an engine and a parachute. To insert
 a separator above a tank already attached to the pod, select **Separator**
 and click the pod. At separation, the tank and engine leave with the
@@ -624,9 +665,9 @@ Click the curved wall of a cylinder between the rings. Use **X** to
 change the number of copies. These joints stay closed during staging.
 To release a side stack in flight, install a side decoupler first.
 
-To extend a side tank upward, select a fuel tank and click the ring
-at the top of the side tank. The editor raises the nose cone or the
-tanks above the joint. The side mount stays at the same height.
+To extend a side stack upward, select a tank or an adapter. Click the
+top ring of a side tank, adapter or flat solid booster. The editor
+raises the parts above the joint. The side mount stays at the same height.
 Use the bottom ring to install another tank or an engine below the
 stack. The editor makes the same change on each matching stack.
 
@@ -641,7 +682,7 @@ To install four boosters with side decouplers, do these steps.
 
 You can attach a side decoupler to any cylindrical part. Fit one cylinder to its outer face. You can then install another side decoupler on that cylinder. To try two side tanks with two outer boosters, press **C**, **2**, **3**, **9**, **1**, **9**, **6** on the first page.
 
-To cover the top tank of a side stack, press **Page Down**. Select **Nose Cone** for a centered tip or **Flush Cone** for a straight inner edge. Click the tank. The base fits the tank diameter, and each matching tank gets a cone. Select the flush cone and press **Q** or **E** to turn it around the tank. Hold **Shift** for 15° steps. The bottom of the tank stays free for an engine.
+To cover a side stack, select **AUX**. Select **Nose Cone** for a centered tip or **Flush Cone** for a straight inner edge. Click the top tank, adapter or flat solid booster. Each matching stack gets a cone that fits its top diameter. The pointed **Booster** already has a nose. Select the flush cone and press **Q** or **E** to turn it. Hold **Shift** for 15° steps.
 
 Each row represents one group. The number in the vehicle list gives the total number of copies. On a side branch, **X** changes the number of copies on each parent. For example, two decouplers on each of three tanks give six decouplers. Turn or move the parent to move all attached parts. The editor rejects an overlap on any copy.
 
@@ -758,7 +799,7 @@ In the assembly bay, press **S** or click **Save**. Type a name and press **Ente
 
 Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** and **Page Down** to select a design. Check the model, part count, mass and script count. Press **Enter** to load it or **Esc** to keep the current design. Press **U** after a load to restore the previous design.
 
-The **Stock** rows include **Rocket**, **Rover**, **Station**, **Surveyor** and **Tandem** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
+The **Stock** rows include **Rocket**, **Rover**, **Station**, **Surveyor**, **Tandem** and **Venture** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
 
 The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Windows, open `%APPDATA%\FlightWorks\Apsides`. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 
