@@ -582,10 +582,31 @@ decouplers and docking ports. **AUX** contains command modules, cones
 and other equipment. Select **ALL** to return to the first page of
 the complete list. Hold **Tab** to compare the parts on a page.
 
-The first number in **TANK 3X6** gives the diameter in meters. The
-second gives the length in meters. Each diameter has fuel tanks of
-1.5, 3, 6 and 9 m and solid boosters of 3, 6 and 9 m. Each size also
-has a monopropellant tank and a separator.
+Click a part in the list. If the part has size options, use the arrows
+in the **NEW** panel. All dimensions are in meters. The panel shows
+the dry mass and fuel capacity in kilograms.
+
+| Part | Diameter at each end (m) | Length (m) |
+| --- | --- | --- |
+| Fuel Tank | 1, 2, 3, 4 | 1.5, 3, 6, 9 |
+| Mono Tank | 1, 2, 3, 4 | 0.8, 1.5, 3 |
+| Structure | 1, 2, 3, 4 | 1.5, 2.25, 3, 6, 9 |
+| Solid Motor | 1, 2, 3, 4 | 3, 6, 9 |
+| Separator | 1, 2, 3, 4 | 0.5 |
+| Nose Cone | Automatic or 1, 2, 3, 4 at the base | 1, 2, 3 |
+
+* **LINKED** changes the two ends of a tank or structure together.
+  Click **LINKED** to select **SPLIT**. Set **UPPER** and **LOWER**
+  separately. Click **SPLIT** to give both ends the upper diameter.
+* **AUTO** selects a matching diameter at a stack socket if available.
+  In **SPLIT**, only the end at the socket changes. Set a diameter
+  manually to select **FIXED**. Click **FIXED** to use **AUTO** again.
+* Click the vehicle or a vehicle row to open **EDIT**. A change applies
+  to all copies in that group. The editor moves attached parts and
+  rejects a change that causes an overlap. Press **U** to undo.
+* The parts list keeps your settings for the next copy. On the first
+  **ALL** page, press **1** to add a fuel tank. Set **LENGTH** to 6
+  for a long tank. Key **2** adds a payload.
 
 | Diameter | Command module | Lift engine | Upper stage engine |
 | --- | --- | --- | --- |
@@ -599,11 +620,12 @@ an orange band. Upper stage engines have a blue band and use less
 fuel for the same impulse. The parts list shows the exhaust speed
 of each liquid engine and the burn time of each solid booster.
 
-You can connect parts of different diameters directly. For a smooth
-change in diameter, select an adapter. Read the sizes from top to
-bottom. For example, put **ADAPT 2 TO 4** below a 2 m upper stage
-and above a 4 m tank. Fuel can flow through the adapter. Use a
-separate decoupler to release the lower stage.
+You can connect parts of different diameters directly. To make an
+adapter, select **FIT**, then **Structure**. Select **SPLIT** and set
+**UPPER** to 2 and **LOWER** to 4. Install the part between a 2 m
+upper stage and a 4 m tank. Fuel can flow through the adapter. Use
+a separate decoupler to release the lower stage. To store fuel in
+the adapter, use a **Fuel Tank** with the same dimensions.
 
 ### Try the heavy launcher
 
@@ -680,9 +702,9 @@ To install four boosters with side decouplers, do these steps.
 5. Check the top view and the thrust-to-weight ratio (TWR). A red preview shows an invalid position. An empty side decoupler gives an amber warning.
 6. Press **Enter** to go to the pad. Press **Space** to launch.
 
-You can attach a side decoupler to any cylindrical part. Fit one cylinder to its outer face. You can then install another side decoupler on that cylinder. To try two side tanks with two outer boosters, press **C**, **2**, **3**, **9**, **1**, **9**, **6** on the first page.
+You can attach a side decoupler to any cylindrical part. Fit one cylinder to its outer face. You can then install another side decoupler on that cylinder. To try two side tanks with two outer boosters, select **ALL**. Press **C** and **1**. Set both diameters to 2 m and the length to 6 m. Press **3**, **9**, **1**, **9**, **6**.
 
-To cover a side stack, select **AUX**. Select **Nose Cone** for a centered tip or **Flush Cone** for a straight inner edge. Click the top tank, adapter or flat solid booster. Each matching stack gets a cone that fits its top diameter. The pointed **Booster** already has a nose. Select the flush cone and press **Q** or **E** to turn it. Hold **Shift** for 15° steps.
+To cover a side stack, select **AUX**, then **Nose Cone**. Set **OFFSET** to **CENTER** for a centered tip or **FLUSH** for a straight inner edge. Set **BASE** to **AUTO** to fit the top diameter. Click the top tank, adapter or flat solid booster. Each matching stack gets a cone. The pointed **Booster** already has a nose. Select a flush cone and press **Q** or **E** to turn it. Hold **Shift** for 15° steps.
 
 Each row represents one group. The number in the vehicle list gives the total number of copies. On a side branch, **X** changes the number of copies on each parent. For example, two decouplers on each of three tanks give six decouplers. Turn or move the parent to move all attached parts. The editor rejects an overlap on any copy.
 

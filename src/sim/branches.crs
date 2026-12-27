@@ -4,7 +4,7 @@ fn autoMount(plan: read Design, row: i32) -> Mount {
     var parent: i32 = row - 1i32;
     while parent > 0i32 {
         var k: i32 = tableValue!(PartKey)(read plan.items, parent as usize).features;
-        if reservoir(k) && !onBranch(read plan, parent) {
+        if (reservoir(k) || k == openStack) && !onBranch(read plan, parent) {
             break;
         }
         parent = parent - 1i32;
@@ -188,15 +188,40 @@ fn hullOverlap(a: read Part, b: read Part, gap: f64) -> bool {
     var y: ContactHull = designHull(read b);
     return hullGap(read x, read y, gap).meters < gap - 1e-10f64;
 }
-fn sideRadius(p: read Part, y: f64, height: f64) -> f64 {
-    if p.mesh != adapterMesh {
-        return p.width;
+fn sideDepth(spec: read Blueprint, dy: f64) -> f64 {
+    if spec.features == radialPort() {
+        return spec.heightM * 0.5f64;
     }
-    var edge: f64 = lesser64(p.pos.y + p.half, y + height * 0.5f64);
-    if p.ends.top < p.ends.bottom {
-        edge = greater64(p.pos.y - p.half, y - height * 0.5f64);
+    if spec.mesh != adapterMesh {
+        return spec.radiusM;
     }
-    return sectionAt(read p, edge).radiusM;
+    return spec.ends.bottom as f64 + (spec.ends.top as f64 - spec.ends.bottom as f64) * (
+        0.5f64 + dy / spec.heightM
+    );
+}
+fn sideContact(p: read Part, spec: read Blueprint, pos: mut Vec, dir: Vec) -> Vec {
+    var y: f64 = pos.y;
+    if p.mesh == adapterMesh || spec.mesh == adapterMesh {
+        var half: f64 = mountHeight(read spec) * 0.5f64;
+        var low: f64 = greater64(p.pos.y - p.half, y - half);
+        var high: f64 = lesser64(p.pos.y + p.half, y + half);
+        var bottom: f64 = sectionAt(read p, low).radiusM + sideDepth(read spec, low - pos.y);
+        var top: f64 = sectionAt(read p, high).radiusM + sideDepth(read spec, high - pos.y);
+        if bottom > top {
+            y = low;
+        }
+        if top > bottom {
+            y = high;
+        }
+    }
+    var joint: Vec = add(
+        vec(pos.x, y, pos.z),
+        mul(dir, sectionAt(read p, y).radiusM)
+    );
+    var offset: f64 = sideDepth(read spec, y - pos.y);
+    pos.x = joint.x + dir.x * offset;
+    pos.z = joint.z + dir.z * offset;
+    return joint;
 }
 fn overlaps(w: read World, index: usize) -> bool {
     var child: read Part = atRead!(Part)(read w.parts, index);
@@ -273,15 +298,7 @@ fn mountCopy(w: mut World, entry: read PartSpec, parent: i32, m: Mount, member: 
     }
     var lateral: bool = m.count > 0i32 || sideJoint(p.features);
     if lateral {
-        joint = add(
-            pos,
-            mul(dir, sideRadius(read p, pos.y, mountHeight(read entry.spec)))
-        );
-        var depth: f64 = entry.spec.radiusM;
-        if entry.spec.features == radialPort() {
-            depth = entry.spec.heightM * 0.5f64;
-        }
-        pos = add(joint, mul(dir, depth));
+        joint = sideContact(read p, read entry.spec, mut pos, dir);
     } else {
         var sign: f64 = -1f64;
         if upperMount(m) {

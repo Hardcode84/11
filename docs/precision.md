@@ -18,6 +18,18 @@ First select the reference frame. The spacing of an absolute coordinate gives a 
 
 ## Where the calculation needs more precision
 
+### Tapered tanks
+
+Keep the local mass offset and the moments of a tapered section in
+`f64`. A 6 m shell with upper and lower diameters of 2 and 3 m has
+a mass center 0.2 m below its midpoint. Rounding this offset to
+`f32` gives an error of 2.98 × 10⁻⁹ m. A 10000 kg mass at that
+offset gives an error of 2.98 × 10⁻⁵ kg·m in the first moment.
+[The tank test](../tests/game/sizing.crs) compares the incremental
+mass calculation after a burn with a full calculation on reload.
+The limits are 10⁻¹⁰ m for the mass center and 10⁻⁶ kg·m² for the
+inertia components.
+
 ### Time, gravity and prediction
 
 At 1,048,576 s, the next `f32` value is 0.125 s later. Two successive 60 Hz ticks give the same value. [checkFlightPrecision](../tests/game/precision.crs) puts a maneuver on the second tick. Keep elapsed time, event offsets, script alarms, burn intervals and the times in the flight log in `f64` when you use seconds. The forecast clock has 3,000,000,000 units per second. Rounding 1/60 s to `f32` adds 0.869 ns, more than two clock units. Keep the time of a contact and any cache key that identifies its substep at the precision of the step.

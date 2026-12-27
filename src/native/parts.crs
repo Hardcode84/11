@@ -10,10 +10,16 @@ record PartLoad {
 }
 opaque;
 fn lookup(book: read Catalog, id: *u8) -> i32 {
+    if id[0usize] == 0u8 {
+        return -1i32;
+    }
     var entries: *PartSpec = book.entries;
     var i: i32 = 0i32;
     while i < book.count {
-        if compareNames(&entries[i as usize].id[0usize], id) == 0i32 {
+        if compareNames(&entries[i as usize].id[0usize], id) == 0i32 || compareNames(
+            &entries[i as usize].alias[0usize],
+            id
+        ) == 0i32 {
             return i;
         }
         i = i + 1i32;
@@ -93,19 +99,132 @@ fn stockIndex(id: *u8) -> i32 {
     }
     return -1i32;
 }
+fn sameFamily(a: *PartSpec, b: *PartSpec) -> bool {
+    var i: usize = 0usize;
+    while a -> id[i] == b -> id[i] {
+        if a -> id[i] == 64u8 {
+            return true;
+        }
+        if a -> id[i] == 0u8 {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn sameSchema(a: *PartSpec, b: *PartSpec) -> bool {
+    if a -> spec.features != b -> spec.features || compareNames(
+        &a -> title[0usize],
+        &b -> title[0usize]
+    ) != 0i32 {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < 3usize {
+        if compareNames(
+            &a -> options.axes[i].name[0usize],
+            &b -> options.axes[i].name[0usize]
+        ) != 0i32 {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+fn linkVariant(book: mut Catalog, entry: *PartSpec) -> Result!(bool, Failure) {
+    var i: i32 = 0i32;
+    while i < book.count {
+        var other: *PartSpec = &book.entries[i as usize];
+        if sameFamily(other, entry) {
+            if !sameSchema(other, entry) {
+                return err!(bool, Failure)(
+                    partFailure("Inconsistent part family", &entry -> id[0usize])
+                );
+            }
+            entry -> family = other -> family;
+            entry -> nextSize = other -> nextSize;
+            other -> nextSize = entry -> index;
+            break;
+        }
+        i = i + 1i32;
+    }
+    return ok!(bool, Failure)(true);
+}
 fn addDefinition(book: mut Catalog, entry: *PartSpec) -> Result!(bool, Failure) {
     var id: *u8 = &entry -> id[0usize];
     if lookup(read book, id) >= 0i32 {
         return err!(bool, Failure)(partFailure("Duplicate part ID", id));
+    }
+    if entry -> alias[0usize] != 0u8 {
+        id = &entry -> alias[0usize];
+        if lookup(read book, id) >= 0i32 {
+            return err!(bool, Failure)(partFailure("Duplicate part ID", id));
+        }
     }
     var index: i32 = stockIndex(id);
     if index < 0i32 {
         index = book.count;
         book.count = book.count + 1i32;
     }
-    var entries: *PartSpec = book.entries;
     entry -> index = index;
-    entries[index as usize] = *entry;
+    entry -> family = index;
+    entry -> nextSize = -1i32;
+    if entry -> options.axes[0usize].name[0usize] != 0u8 {
+        let value(linked) = linkVariant(mut book, entry) else error(e) {
+            return err!(bool, Failure)(move e);
+        }
+    }
+    book.entries[index as usize] = *entry;
+    return ok!(bool, Failure)(true);
+}
+fn axisCount(book: read Catalog, root: i32, axis: usize) -> usize {
+    var count: usize = 0usize;
+    var i: i32 = root;
+    while i >= 0i32 {
+        var v: u32 = book.entries[i as usize].options.axes[axis].milli;
+        var j: i32 = root;
+        while j != i && book.entries[j as usize].options.axes[axis].milli != v {
+            j = nextSize(read book, j);
+        }
+        if j == i {
+            count = count + 1usize;
+        }
+        i = nextSize(read book, i);
+    }
+    return count;
+}
+fn completeFamily(book: read Catalog, root: i32) -> bool {
+    var o: PartOptions = partOptions(read book, root);
+    var n: usize = 0usize;
+    var straight: usize = 0usize;
+    var i: i32 = root;
+    while i >= 0i32 {
+        var variant: PartOptions = partOptions(read book, i);
+        if variant.axes[0usize].milli == variant.axes[1usize].milli {
+            straight = straight + 1usize;
+        }
+        n = n + 1usize;
+        i = nextSize(read book, i);
+    }
+    var a: usize = axisCount(read book, root, 0usize);
+    var b: usize = axisCount(read book, root, 1usize);
+    var c: usize = axisCount(read book, root, 2usize);
+    return n == a * b * c && (!pairedEnds(read o) || (a == b && straight == a * c));
+}
+fn verifyFamilies(book: read Catalog) -> Result!(bool, Failure) {
+    var i: i32 = 0i32;
+    while i < book.count {
+        var entry: *PartSpec = &book.entries[i as usize];
+        if entry -> family == i && entry -> options.axes[0usize].name[0usize] != 0u8 && !completeFamily(
+            read book,
+            i
+        ) {
+            return err!(bool, Failure)(
+                partFailure("Incomplete part family", &entry -> id[0usize])
+            );
+        }
+        i = i + 1i32;
+    }
     return ok!(bool, Failure)(true);
 }
 fn mergeParts(slots: *PartLoad, count: usize) -> Result!(Catalog, Failure) {
@@ -141,7 +260,13 @@ fn mergeParts(slots: *PartLoad, count: usize) -> Result!(Catalog, Failure) {
         }
         i = i + 1usize;
     }
-    i = 0usize;
+    let value(validated) = verifyFamilies(read book) else error(e) {
+        return err!(Catalog, Failure)(move e);
+    }
+    return verifyStock(move book);
+}
+fn verifyStock(book: Catalog) -> Result!(Catalog, Failure) {
+    var i: usize = 0usize;
     while i < stockSlots as usize {
         var entry: PartSpec = definition(read book, i as i32);
         if entry.id[0usize] == 0u8 {

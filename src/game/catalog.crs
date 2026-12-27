@@ -8,22 +8,29 @@ record ShelfItem {
     diameter: f32;
     rating: f32;
 }
+record SizePreference {
+    chosen: i32;
+    split: bool;
+    manual: bool;
+}
 record PartShelf {
+    preferences: Table!(SizePreference);
     filter: u32;
     matches: i32;
     items: Table!(ShelfItem);
 }
-fn fullShelf() -> PartShelf {
-    return make PartShelf {
+fn fullShelf(book: read Catalog) -> PartShelf {
+    var count: usize = catalogCount(read book) as usize;
+    var shelf: PartShelf = make PartShelf {
+        preferences: sizedTable!(SizePreference)(count),
         filter: actAllParts,
         matches: 0i32,
-        items: emptyTable!(ShelfItem)()
+        items: sizedTable!(ShelfItem)(count)
     };
+    fillShelf(mut shelf, read book, actAllParts);
+    return move shelf;
 }
 fn shelfCount(game: read Game) -> i32 {
-    if game.ed.shelf.filter == actAllParts {
-        return catalogCount(read game.catalog);
-    }
     return game.ed.shelf.matches;
 }
 fn visibleParts(game: read Game) -> i32 {
@@ -34,17 +41,27 @@ fn visibleParts(game: read Game) -> i32 {
     return shelfRows;
 }
 fn catalog(game: read Game, row: i32) -> i32 {
-    if game.ed.shelf.filter != actAllParts {
-        return atRead!(ShelfItem)(
-            read game.ed.shelf.items,
-            (game.ed.firstPart + row) as usize
-        ).index;
+    var item: read ShelfItem = atRead!(ShelfItem)(
+        read game.ed.shelf.items,
+        (game.ed.firstPart + row) as usize
+    );
+    return preferredSize(read game, item.index);
+}
+fn preferredSize(game: read Game, index: i32) -> i32 {
+    var saved: i32 = atRead!(SizePreference)(
+        read game.ed.shelf.preferences,
+        index as usize
+    ).chosen;
+    if saved > 0i32 {
+        return saved;
     }
-    var index: i32 = game.ed.firstPart + row;
-    if index < stockSlots {
+    return index;
+}
+fn shelfOrderIndex(i: i32) -> i32 {
+    if i < stockSlots {
         var stock: [i32; 11] = {
             tank,
-            longTank,
+            cargo,
             motor,
             vacuum,
             ring,
@@ -52,12 +69,12 @@ fn catalog(game: read Game, row: i32) -> i32 {
             fins,
             chute,
             sideCoupler,
-            cargo,
-            pod
+            pod,
+            longTank
         };
-        return stock[index as usize];
+        return stock[i as usize];
     }
-    return index;
+    return i;
 }
 fn partCategory(k: i32) -> u32 {
     if isBooster(k) {
@@ -91,30 +108,32 @@ fn shelfItem(part: read PartSpec) -> ShelfItem {
         rating: rating
     };
 }
+fn fillShelf(shelf: mut PartShelf, book: read Catalog, filter: u32) -> unit {
+    var n: usize = 0usize;
+    var i: i32 = 0i32;
+    while i < catalogCount(read book) {
+        var index: i32 = shelfOrderIndex(i);
+        i = i + 1i32;
+        if familyOf(read book, index) != index {
+            continue;
+        }
+        var part: PartSpec = definition(read book, index);
+        if filter == actAllParts || partCategory(part.spec.features) == filter {
+            putValue!(ShelfItem)(mut shelf.items, n, shelfItem(read part));
+            n = n + 1usize;
+        }
+    }
+    if filter != actAllParts {
+        sortShelf(mut shelf.items, n);
+    }
+    shelf.matches = n as i32;
+    shelf.filter = filter;
+}
 fn selectShelf(game: mut Game, filter: u32) -> unit {
-    if filter != actAllParts && filter != game.ed.shelf.filter {
-        var count: i32 = catalogCount(read game.catalog);
-        let value(ready) = growTable!(ShelfItem)(mut game.ed.shelf.items, count as usize) else error(
-            e
-        ) {
-            game.notice = e;
-            return;
-        }
-        var n: usize = 0usize;
-        var i: i32 = 0i32;
-        while i < count {
-            if partCategory(partKey(read game.catalog, i).features) == filter {
-                var part: PartSpec = definition(read game.catalog, i);
-                putValue!(ShelfItem)(mut game.ed.shelf.items, n, shelfItem(read part));
-                n = n + 1usize;
-            }
-            i = i + 1i32;
-        }
-        sortShelf(mut game.ed.shelf.items, n);
-        game.ed.shelf.matches = n as i32;
+    if filter != game.ed.shelf.filter {
+        fillShelf(mut game.ed.shelf, read game.catalog, filter);
     }
     game.ed.firstPart = 0i32;
-    game.ed.shelf.filter = filter;
 }
 fn toolFeatures(game: read Game) -> i32 {
     var entry: PartKey = partKey(read game.catalog, game.ed.tool);

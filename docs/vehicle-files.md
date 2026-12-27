@@ -20,6 +20,13 @@ Read the file as a sequence of bytes. Read the last four bytes first to get the 
 | Stage mode | 1 | `'A'` for automatic or `'C'` for custom |
 | Row count | 4 | Number of assembly rows, including the pod |
 
+For a configurable part, write the family ID, an `@` and the option
+values in order. Use integer thousandths and separate the values
+with periods. For example, `stock.tank@2000.3000.6000` specifies a
+2 m upper diameter, a 3 m lower diameter and a 6 m length. The
+47-byte limit includes the suffix. A registered alias also identifies
+one size. The game rejects a file if it cannot find the specified size.
+
 Row zero is the crew pod. Its parent field gives the assembly root. For example, `03 00 00 00` sets the root to row 3. The root must identify a row in the file. The root controls the direction of a stack edit. It has no effect on the flight joints.
 
 Each other row gives the index of its parent. The parent must come before the row. A copy count of zero specifies a socket. The part type selects the socket. For example, a parachute uses the top of the pod and a tank uses the bottom. Each socket takes one row. A positive count specifies the number of copies on the side of each parent. The row count and the part count after expansion must each fit in a positive signed 32-bit integer. The computer must have sufficient memory for all copies.

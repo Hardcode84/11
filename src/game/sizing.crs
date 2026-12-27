@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn sizingPart(game: read Game) -> i32 {
+    if game.ed.staging || (game.ed.tool != 0i32 && game.ed.selected >= 0i32) {
+        return -1i32;
+    }
+    var index: i32 = game.ed.tool;
+    if index == 0i32 {
+        if game.ed.selected < 0i32 {
+            return -1i32;
+        }
+        index = tableValue!(PartKey)(read game.plan.items, game.ed.selected as usize).index;
+    }
+    if nextSize(read game.catalog, familyOf(read game.catalog, index)) < 0i32 {
+        return -1i32;
+    }
+    return index;
+}
+fn diameterOptions(o: read PartOptions) -> bool {
+    return pairedEnds(read o) || namedOption(read o.axes[0usize], caption("DIAMETER"));
+}
+fn preference(game: read Game, index: i32) -> SizePreference {
+    var family: i32 = familyOf(read game.catalog, index);
+    var pref: SizePreference = tableValue!(SizePreference)(
+        read game.ed.shelf.preferences,
+        family as usize
+    );
+    var o: PartOptions = partOptions(read game.catalog, index);
+    if pairedEnds(read o) && o.axes[0usize].milli != o.axes[1usize].milli {
+        pref.split = true;
+    }
+    return pref;
+}
+fn sameOtherAxes(a: read PartOptions, b: read PartOptions, axis: usize, linked: bool) -> bool {
+    if linked && b.axes[0usize].milli != b.axes[1usize].milli {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < 3usize {
+        if i != axis && (!linked || i >= 2usize) && a.axes[i].milli != b.axes[i].milli {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+fn findSize(
+    book: read Catalog,
+    index: i32,
+    axis: usize,
+    linked: bool,
+    value: u32,
+    step: i32
+) -> i32 {
+    var current: PartOptions = partOptions(read book, index);
+    var i: i32 = familyOf(read book, index);
+    var best: i32 = -1i32;
+    var limit: u32 = 0u32;
+    while i >= 0i32 {
+        var o: PartOptions = partOptions(read book, i);
+        var v: u32 = o.axes[axis].milli;
+        if sameOtherAxes(read current, read o, axis, linked) {
+            if step == 0i32 && v == value {
+                return i;
+            }
+            if (step < 0i32 && v < value && (best < 0i32 || v > limit)) || (
+                step > 0i32 && v > value && (best < 0i32 || v < limit)
+            ) {
+                best = i;
+                limit = v;
+            }
+        }
+        i = nextSize(read book, i);
+    }
+    return best;
+}
+fn sizedForSocket(game: read Game, index: i32, row: i32, above: bool) -> i32 {
+    var options: PartOptions = partOptions(read game.catalog, index);
+    if !diameterOptions(read options) || row < 0i32 {
+        return index;
+    }
+    var pref: SizePreference = preference(read game, index);
+    if pref.manual {
+        return index;
+    }
+    var key: PartKey = tableValue!(PartKey)(read game.plan.items, row as usize);
+    if sideJoint(key.features) || key.features == radialPort() {
+        return index;
+    }
+    var host: PartSpec = definition(read game.catalog, key.index);
+    var diameter: f32 = 2f32 * host.spec.radiusM as f32;
+    if host.spec.mesh == adapterMesh {
+        diameter = 2f32 * host.spec.ends.bottom;
+        if above {
+            diameter = 2f32 * host.spec.ends.top;
+        }
+    }
+    var axis: usize = 0usize;
+    if above && pairedEnds(read options) {
+        axis = 1usize;
+    }
+    var found: i32 = findSize(
+        read game.catalog,
+        index,
+        axis,
+        pairedEnds(read options) && !pref.split,
+        (diameter * 1000f32 + 0.5f32) as u32,
+        0i32
+    );
+    if found < 0i32 {
+        return index;
+    }
+    return found;
+}
+fn placementSize(game: read Game, pick: Pick) -> i32 {
+    var index: i32 = game.ed.tool;
+    if game.ed.selected >= 0i32 {
+        return index;
+    }
+    if portRow(read game.plan, pick.row) {
+        return sizedForSocket(
+            read game,
+            index,
+            pick.row,
+            portAbove(read game.plan, pick.row)
+        );
+    }
+    if (
+        pick.face == faceWall && pick.row > 0i32 && directMount(toolFeatures(read game))
+    ) {
+        return index;
+    }
+    var row: i32 = pick.row;
+    if row < 0i32 {
+        row = stackBottom(read game.plan, 0i32);
+    }
+    return sizedForSocket(
+        read game,
+        index,
+        row,
+        pick.face == faceTop && extendsStack(toolFeatures(read game)) && exposedStack(
+            read game.plan,
+            row
+        )
+    );
+}
+fn quickSize(game: read Game, index: i32) -> i32 {
+    var row: i32 = game.ed.selected;
+    if row > 0i32 && tableValue!(PartKey)(read game.plan.items, row as usize).features == noseMount {
+        row = tableValue!(Mount)(read game.plan.mounts, row as usize).parent;
+    }
+    if portRow(read game.plan, row) {
+        return sizedForSocket(read game, index, row, portAbove(read game.plan, row));
+    }
+    if row > 0i32 && onBranch(read game.plan, row) {
+        return sizedForSocket(
+            read game,
+            index,
+            row,
+            extendsStack(partKey(read game.catalog, index).features) && upperMount(
+                tableValue!(Mount)(read game.plan.mounts, row as usize)
+            )
+        );
+    }
+    return sizedForSocket(read game, index, stackBottom(read game.plan, 0i32), false);
+}
+fn applySize(game: mut Game, index: i32, pref: SizePreference) -> unit {
+    if index < 0i32 {
+        game.notice = caption("SIZE UNAVAILABLE");
+        return;
+    }
+    if game.ed.tool != 0i32 {
+        game.ed.tool = index;
+    } else if index != sizingPart(read game) {
+        var row: i32 = game.ed.selected;
+        var plan: Design = copyDesign(read game.plan);
+        putValue!(PartKey)(
+            mut plan.items,
+            row as usize,
+            partKey(read game.catalog, index)
+        );
+        let value(accepted) = tryGroup(mut game, read plan, row) else error(e) {
+            game.notice = e;
+            return;
+        }
+    }
+    pref.chosen = index;
+    putValue!(SizePreference)(
+        mut game.ed.shelf.preferences,
+        familyOf(read game.catalog, index) as usize,
+        pref
+    );
+}
+fn editSize(game: mut Game, action: u32) -> unit {
+    var index: i32 = sizingPart(read game);
+    if index < 0i32 {
+        return;
+    }
+    if game.ed.tool != 0i32 {
+        index = sizedForSocket(
+            read game,
+            index,
+            stackBottom(read game.plan, 0i32),
+            false
+        );
+    }
+    var o: PartOptions = partOptions(read game.catalog, index);
+    var pref: SizePreference = preference(read game, index);
+    if action == actSizeMatch {
+        pref.manual = !pref.manual;
+    } else if action == actSizeLink {
+        pref.split = !pref.split;
+        if !pref.split {
+            index = findSize(
+                read game.catalog,
+                index,
+                0usize,
+                true,
+                o.axes[0usize].milli,
+                0i32
+            );
+        }
+    } else {
+        var axis: usize = ((action - actSizeDown) / 2u32) as usize;
+        var step: i32 = -1i32;
+        if action % 2u32 == 1u32 {
+            step = 1i32;
+        }
+        var end: bool = pairedEnds(read o) && axis < 2usize;
+        if end || (axis == 0usize && diameterOptions(read o)) {
+            pref.manual = true;
+        }
+        index = findSize(
+            read game.catalog,
+            index,
+            axis,
+            end && !pref.split,
+            o.axes[axis].milli,
+            step
+        );
+    }
+    applySize(mut game, index, pref);
+}

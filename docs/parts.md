@@ -29,9 +29,9 @@ Use `f32` for part data with a decimal point, with these exceptions.
 
 Use `f32` for the wheel radius, leg damping and engine slew rate. See [Simulation precision](precision.md) for the test results.
 
-The game compiles each file with the Crust script JIT. Each file has private memory. It can contain functions, calculations and up to 64 part registrations. Each call to `registerPart` copies the current data. You can then use the same variable for a different part. Start each definition with `cylinder` or `adapter` to reset all fields.
+The game compiles each file with the Crust script JIT. Each file has private memory. It can contain functions, calculations and up to 128 part registrations. Each call to `registerPart` or `registerVariant` copies the current data. You can then use the same variable for a different part. Start each definition with `cylinder` or `adapter` to reset all fields.
 
-The game loads the files in parallel and adds the results in directory order. A script has a 64 KiB arena, 64 call frames and a limit of 8192 polls. A part script has no flight controls or flight callbacks. The game releases the scripts before assembly.
+The game loads the files in parallel and adds the results in directory order. A script has a 64 KiB arena, 64 call frames and a limit of 16384 polls. A part script has no flight controls or flight callbacks. The game releases the scripts before assembly.
 
 If a file fails to compile or run, the game stops before it opens the bay. Read the terminal message for the file, line and column. Correct the file and start the game again. A duplicate ID also prevents start-up.
 
@@ -40,6 +40,46 @@ If a file fails to compile or run, the game stops before it opens the bay. Read 
 Use 1 to 47 lower-case letters, digits, periods, underscores or hyphens for the ID. Use 1 to 12 upper-case letters, digits, spaces, periods or hyphens for the name. Keep spaces inside the name.
 
 Vehicle files contain part IDs. You can change a file name or the order of the files. Keep each ID the same. If an ID is missing, the game rejects the vehicle file and keeps the current design. The terminal message gives the missing ID. See the [vehicle file format](vehicle-files.md) for the order of the IDs. The catalog reserves the first eleven positions for stock parts. The nose cones, landing legs and wheels use the same catalog lookup as custom parts. Keep the files in `parts/stock/`.
+
+## Add a part with size options
+
+Call `registerVariant` once for each combination. The bay shows one
+entry for the family. The first call sets the default. For example,
+use this script to add two lengths of a 2 m cylinder.
+
+```rust
+fn addTube(h: f32) -> unit {
+    var p: Blueprint = uninit;
+    cylinder(&p, 60f32 * h, h as f64, 1f64);
+    p.features = openStack;
+    var o: PartOptions = uninit;
+    roundSize(&o, 2f32, h);
+    registerVariant("example.tube", "TUBE", &p, &o, null(*u8));
+}
+addTube(3f32);
+addTube(6f32);
+```
+
+* Use the same family ID, title, features and option names in each
+  call. Supply each combination exactly once. Keep the order of the
+  options the same. The order of the values can change.
+* Use `roundSize(&o, diameter, length)` for a cylinder. Set the length
+  argument to zero for a diameter selector only. Use
+  `stackSize(&o, upper, lower, length)` for two end diameters. Supply the
+  same set of diameters at both ends. Use meters for each dimension.
+* For other options, call `option(&o.axes[0usize], "MASS KG", kg)`.
+  Set all three entries in order. For each unused entry at the end,
+  use an empty name and `0f32`. Use the title character set and a
+  maximum of nine characters for each name. Use values from 0 to
+  999.999. The game rounds each value to the nearest 0.001 for the
+  selector and the [vehicle ID](vehicle-files.md#format-h).
+* Use `null(*u8)` for the last argument. To give one combination an
+  additional ID, use a unique part ID in this position. The complete
+  ID with the option values must fit in 47 bytes.
+
+The game prepares all sizes at start-up. Each size has a separate
+mesh and aerodynamic geometry. The game uses the selected definition
+during flight.
 
 ## Match the stock sizes
 
@@ -54,7 +94,9 @@ registerPart("example.adapter", "ADAPT 2 TO 4", &joint);
 
 Use different radii for the two ends. Keep both radii in the range from 0.05 to 20 m. Use `f32` for all four numerical inputs to `adapter`. See [the stock adapters](../parts/stock/transitions.crs).
 
-For a given length, the [stock tanks](../parts/stock/tanks.crs) and [solid boosters](../parts/stock/solids.crs) use the 2 m version as a reference. Multiply the dry mass, fuel capacity and mount limits by the square of the diameter ratio. For example, a 3 m tank has 2.25 times the fuel capacity of a 2 m tank of the same length. The solid motor thrust uses the same factor. The burn time stays constant.
+To make a tapered tank, call `fuelTank` or `monopropellantTank` after `adapter`. For a fuel tank with end radii a and b in meters, multiply the capacity of the 2 m cylinder by (a² + ab + b²) / 3. The simulation distributes dry mass over the tapered wall and the remaining fuel throughout the volume.
+
+For a given length, the cylindrical [stock tanks](../parts/stock/tanks.crs) and [solid boosters](../parts/stock/solids.crs) use the 2 m version as a reference. Multiply the dry mass, fuel capacity and mount limits by the square of the diameter ratio. For example, a 3 m tank has 2.25 times the fuel capacity of a 2 m tank of the same length. The solid motor thrust uses the same factor. The burn time stays constant.
 
 ## Mount limits
 
@@ -108,13 +150,13 @@ Set the damping ratio to a value greater than zero and at most one. A ratio of o
 | `poweredWheel(&p, radiusM, inertia, torqueNm, maxRate, brakeNm)` | Replace the foot with a powered wheel. Call this function after `landingLeg`. |
 | `registerPart(id, name, &p)` | Check and copy the definition into the catalog. |
 
-Use separate parts for the RCS tank and the nozzle block. See the stock [tanks](../parts/stock/systems.crs) and [nozzle block](../parts/stock/rcs.crs). Use `rcsMesh` only with `rcsBlock`. Keep both gimbal settings at zero. The two nozzle pairs can operate together. Each pair can fire in one direction at a time. All attached blocks use the same supply of monopropellant. Each tank supplies a fraction of the flow in proportion to its remaining mass of monopropellant. Separation disconnects the tanks and blocks on the released section.
+Use separate parts for the RCS tank and the nozzle block. See the stock [tanks](../parts/stock/monopropellant.crs) and [nozzle block](../parts/stock/rcs.crs). Use `rcsMesh` only with `rcsBlock`. Keep both gimbal settings at zero. The two nozzle pairs can operate together. Each pair can fire in one direction at a time. All attached blocks use the same supply of monopropellant. Each tank supplies a fraction of the flow in proportion to its remaining mass of monopropellant. Separation disconnects the tanks and blocks on the released section.
 
 You can combine liquid fuel storage, a liquid engine and a decoupler on one part. The engine can use its own fuel and fuel from tanks above it in the same section. A decoupler stops fuel flow across its upper joint. Press **V** to change the ignition and release groups.
 
 Use `sideDecoupler` on a separate part. The editor copies its attached cylinder and all subsequent parts to each matching mount. A side tank supplies the liquid engine on its own branch first. If the branch has no engine, fuel can flow through the side decoupler to the parent section. Separation stops this flow.
 
-Use `noseCone` on a separate part. The catalog shows `AUTO` for the diameter. During assembly the base takes the top radius of the tank, adapter or flat solid booster. The dry mass and height stay constant. The cone shields the top face in forward flight. The [pressure calculation](aerodynamic-flight.md) uses the exposed surfaces of both parts. See [the two stock cones](../parts/stock/noses.crs).
+Use `noseCone` on a separate part. The default diameter setting is `AUTO`. During assembly the base takes the top radius of the tank, adapter or flat solid booster. The dry mass and height stay constant. To use the specified base radius, set `p.fixedBase = 1u32`. The cone shields the top face in forward flight. The [pressure calculation](aerodynamic-flight.md) uses the exposed surfaces of both parts. See [the stock cone options](../parts/stock/noses.crs).
 
 Use `landingLeg` on a separate part. Keep `legMesh` for a leg with a foot. Use `cylinder` to set the mass of the complete leg and the size of the housing. Measure the position of the extended foot from the center of the housing.
 
