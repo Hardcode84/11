@@ -289,11 +289,20 @@ build/mission-bench$(EXE): build/apsides$(EXE) $(MISSION_AUDIT) | build/controll
 audit-mission: build/mission-bench$(EXE)
 	./build/mission-bench$(EXE) --single-worker --test
 
+LOOM_AUDIT := $(wildcard benchmarks/loom/*.crs)
+build/loom-bench$(EXE): build/apsides$(EXE) $(LOOM_AUDIT) | build/controllers build/parts build/designs
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(LOOM_AUDIT)
+
+.PHONY: audit-loom
+audit-loom: build/loom-bench$(EXE)
+	./build/loom-bench$(EXE) --single-worker --test
+	./build/loom-bench$(EXE) --test
+
 .PHONY: smoke
 smoke: all
 	./build/apsides$(EXE) --smoke
 
-PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench lyra
+PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench mission-bench loom-bench lyra
 clean:
 	rm -f $(addprefix build/,$(addsuffix $(EXE),$(PROGRAMS))) $(RUNTIME)
 	rm -f build/launch.wav build/coast-script.o build/coast-interface.crs build/aero-simd.o $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))

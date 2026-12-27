@@ -109,6 +109,16 @@ The preset ascent uses the local limits for a parking orbit. It selects a lower 
 
 In flight, **ALT M** gives the altitude of the centre of mass above the reference sphere of the current body. Near a solid surface, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
 
+## Fly to Loom and back
+
+1. Start a new mission on Lyra. Use the first launch for this flight. In the assembly bay, press **L**, select **Stock Loom** and press **Enter**.
+2. Keep the saved heading, stages and three scripts. Press **Enter** to go to the pad. Press **Space** once.
+3. Press **M**. Zoom out and hold **Alt** while you click the moon **Loom**. Select the moon before 610 s of flight time. Keep it as the target until the return burn ends.
+4. Press **F3** to check for **LOOM TRANSFER**. Use **.** to accelerate time during coasts. Leave the maneuver nodes and controls unchanged. The [flight program](../controllers/loom.crs) uses the launch time and the stock parking orbit to set the departure.
+5. Watch the lander enter low orbit around Loom and extend its legs. After landing, the vehicle waits until flight time 109,000 s before liftoff. It returns to Lyra and opens the parachute below 1 km above terrain.
+
+If you see **MISSED LOOM WINDOW** or **SELECT LOOM BY T+610**, the flight program has stopped. Start a new mission to repeat the procedure.
+
 ## Read the orbital map
 
 Press **M** to open the live map. Scroll out to see the moons and then the full Vesper system. Scroll in to examine a body. Drag with the right mouse button to rotate the view. The mission clock keeps its selected speed.
@@ -696,7 +706,7 @@ Press **V** to set the action for each parachute.
 * **Off** keeps the parachute closed after separation.
 
 Use **F3** to check the part numbers in the flight log. Each parachute
-applies drag at its mount. A single open parachute on one side can
+applies drag at its mount. Allow three seconds for full inflation. A single open parachute on one side can
 turn the vehicle. Keep the pod clear of the lower stage during descent.
 The parachutes on each body collapse when that body comes to rest.
 
@@ -831,7 +841,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS15`. The game rejects earlier missions. Version 14 has no Veil system. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS16`. The game rejects earlier missions. Version 16 stores the parachute opening progress and the new script inputs. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 
@@ -841,7 +851,7 @@ In the assembly bay, press **S** or click **Save**. Type a name and press **Ente
 
 Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** and **Page Down** to select a design. Check the model, part count, mass and script count. Press **Enter** to load it or **Esc** to keep the current design. Press **U** after a load to restore the previous design.
 
-The **Stock** rows include **Rocket**, **Rover**, **Station**, **Surveyor**, **Tandem** and **Venture** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
+The **Stock** rows include **Loom**, **Rocket**, **Rover**, **Station**, **Surveyor**, **Tandem** and **Venture** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
 
 The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Windows, open `%APPDATA%\FlightWorks\Apsides`. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 

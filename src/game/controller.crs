@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn measurements(w: read World, step: u64) -> Flight {
+fn radarHeight(planet: read FlightPlanet, w: read World) -> f32 {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var member: SolarMember = worldMember(referenceId(read b));
+    var radar: f32 = -1f32;
+    if hasGround(member.geo) && altitude(read b) < max(10000f32, member.body.atmosphere) {
+        var pos: Vec = surfaceMotionState(read b).pos;
+        if b.localFrame == 0usize && member.spinSeconds != 0u64 {
+            var axesNow: Axes = surfaceAxes(member, liveEpoch(read w), 0f64);
+            pos = local(read axesNow, pos);
+        }
+        radar = max(
+            0f32,
+            aboveTerrain(planetData(read planet.atlas), member, pos) as f32
+        );
+    }
+    return radar;
+}
+fn controllerSample(planet: read FlightPlanet, w: read World, step: u64) -> Flight {
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     var state: State = missionMotionState(read b);
     var nav: State = surfaceMotionState(read b);
@@ -35,6 +52,7 @@ fn measurements(w: read World, step: u64) -> Flight {
         elapsed: w.elapsed,
         duration: 1f64 / tickRate as f64,
         altitude: h,
+        radar: radarHeight(read planet, read w),
         vertical: (inner(nav.pos, nav.vel) / r) as f32,
         horizontal: inner(nav.vel, tangent) as f32,
         lateral: inner(nav.vel, wedge(normal(nav.pos), tangent)) as f32,
@@ -62,6 +80,8 @@ fn measurements(w: read World, step: u64) -> Flight {
         rcsBlocks: w.rcs.blocks,
         rcsEnabled: w.rcs.enabled,
         canStage: canStage(read w),
+        grounded: b.grounded,
+        legsDown: legStatus(read w) == gearDown,
         hasFuel: perf.thrust > 0f64
     };
 }
@@ -101,6 +121,9 @@ fn acceptedCommands(auto: mut Autopilot) -> Request {
         }
         var r: Request = slot.pending;
         result.disarm = result.disarm || r.disarm;
+        if r.legs != 0i32 {
+            result.legs = r.legs;
+        }
         if r.stage != 0u32 {
             result.stage = r.stage;
         }
@@ -175,14 +198,14 @@ fn applyRequest(
 }
 fn runControllers(
     jobs: read Executor,
-    cache: read LiveCache,
+    planet: read FlightPlanet,
     w: mut World,
     auto: mut Autopilot
 ) -> Result!(bool, Label) {
-    var sample: Flight = measurements(read w, w.ticks + 1u64);
+    var sample: Flight = controllerSample(read planet, read w, w.ticks + 1u64);
     let value(collected) = collectScripts(
         read jobs,
-        read cache,
+        read planet,
         mut auto,
         read w,
         read sample
@@ -210,6 +233,9 @@ fn runControllers(
     var commands: Request = acceptedCommands(mut auto);
     updatePilot(mut w, mut auto);
     applyRequest(mut w, mut auto, read commands, read sample);
+    if commands.legs != 0i32 {
+        setGear(planetData(read planet.atlas), mut w, commands.legs > 0i32);
+    }
     return ok!(bool, Label)(true);
 }
 // The handler for tick K reads the state after tick K - 1.
@@ -244,7 +270,7 @@ fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
 }
 fn prepareControllers(
     jobs: read Executor,
-    cache: read LiveCache,
+    planet: read FlightPlanet,
     w: mut World,
     auto: mut Autopilot,
     left: i32
@@ -258,7 +284,7 @@ fn prepareControllers(
     w.controlMode = 0u32;
     var span: i32 = scriptSpan(read w, read auto, left);
     if span == 0i32 {
-        let value(ran) = runControllers(read jobs, read cache, mut w, mut auto) else error(e) {
+        let value(ran) = runControllers(read jobs, read planet, mut w, mut auto) else error(e) {
             return err!(i32, Label)(move e);
         }
         span = 1i32;

@@ -173,6 +173,9 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.step` | `u64` | Current vehicle step. Zero at pad entry. A reload keeps the current step. |
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the reference sphere of the current body and distance from its centre in metres. |
+| `flight.radar` | `f32` | Height of the mass centre above terrain in metres. The minimum value in range is zero. A value of −1 indicates no solid surface or a position out of range. The upper limit is the higher of 10 km and the top of the atmosphere, measured from the reference sphere. |
+| `flight.grounded` | `bool` | The vehicle is at rest on the ground. |
+| `flight.legsDown` | `bool` | The serviceable landing legs are fully extended. False if no leg can operate. |
 | `flight.referenceBody` | `usize` | Index of the current reference body in the system catalogue. |
 | `flight.orbitFloor` | `f32` | Upper limit of terrain or air in metres above the reference radius. Keep periapsis above this altitude. |
 | `flight.orbitCeiling` | `f32` | Limit of the inner gravity region in metres above the reference radius. Keep apoapsis below this altitude. |
@@ -307,6 +310,7 @@ The estimate includes acceleration and braking. It uses the current mass distrib
 | Call | Effect |
 | --- | --- |
 | `stage()` | Activate the next group from the assembly bay. Use this command in an event or periodic handler. An absent or unsafe group causes a script error. |
+| `setLegs(extended)` | Use `true` to extend the legs and `false` to retract them. Full travel takes 1.5 s. Repeated requests in the same direction keep the legs in motion until they reach the end. Opposite requests from two scripts cause a conflict. Check the flight log for a blocked move or absent legs. |
 | `pointAt(&direction)` | Turn toward a fixed vector in the planet frame and brake to a stop. |
 | `trackDirection(&direction)` | Follow a moving direction. Update the vector as it changes, as in the ascent script. |
 | `setAngularRate(&rate)` | Request body rates in rad/s. |

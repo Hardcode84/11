@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Use the stock Loom vehicle for the first launch. Select Loom before T+610 s.
+// Keep ascent.crs and maneuver.crs on. Leave the node list empty.
+var lyra: usize = 3usize;
+var loom: usize = 4usize;
+var lyraMu: f64 = 3e12f64;
+var loomMu: f64 = 5e10f64;
+var coast: Vec = make Vec {
+    x: 0f64,
+    y: 0f64,
+    z: 0f64
+};
+var departureAxis: Vec = uninit;
+
+fn targetingLoom() -> bool {
+    return flight.targetBody == loom + 1usize && flight.targetPoint == 0u32;
+}
+fn halt(reason: *u8) -> unit {
+    logMessage(reason);
+    cutoff();
+}
+fn begin() -> unit {
+    if !targetingLoom() {
+        logMessage("SELECT LOOM BY T+610");
+        disengage();
+        return;
+    }
+    if flight.time > 611f64 || flight.missionTick + 1u64 != flight.step || flight.referenceBody != lyra || flight.stage != 3u32 || nodeCount() != 0usize || flight.horizontal < 2000f32 || flight.periapsis < 79990f32 || flight.periapsis > 80010f32 || flight.apoapsis < 87420f32 || flight.apoapsis > 87450f32 {
+        logMessage("MISSED LOOM WINDOW");
+        disengage();
+        return;
+    }
+    // This departure needs the stock prograde parking orbit and launch epoch.
+    addNode(82694f64, 762.55f64, 0f64, 0f64);
+    logMessage("LOOM TRANSFER");
+    wakeAt(105000f64, capture);
+}
+wakeAt(610f64, begin);
+
+fn capture() -> unit {
+    if !targetingLoom() || flight.referenceBody != loom || flight.periapsis < 15000f32 || flight.periapsis > 19000f32 || flight.time > 105001f64 {
+        halt("CHECK LOOM APPROACH");
+        return;
+    }
+    var early: f64 = flight.time;
+    var late: f64 = early + 800f64;
+    var q: OrbitForecast = uninit;
+    var r: Vec = uninit;
+    var v: Vec = uninit;
+    var t: f64 = early;
+    while late - early > 0.01f64 {
+        t = (early + late) * 0.5f64;
+        forecast(t, 0f64, &coast, &q);
+        if !q.valid || !q.targetValid {
+            halt("NO LOOM FORECAST");
+            return;
+        }
+        combine(&r, &q.position, 1f64, &q.targetPosition, -1f64);
+        combine(&v, &q.velocity, 1f64, &q.targetVelocity, -1f64);
+        if dot(&r, &v) < 0f64 {
+            early = t;
+        } else {
+            late = t;
+        }
+    }
+    if mag(&r) < 197000f64 || mag(&r) > 201000f64 {
+        halt("NO LOW PASS");
+        return;
+    }
+    addNode(t, sqrt64(loomMu / mag(&r)) - mag(&v), 0f64, 0f64);
+    logMessage("LOOM CAPTURE");
+    wakeAt(106000f64, brake);
+}
+fn brake() -> unit {
+    if flight.referenceBody != loom || !targetingLoom() || flight.periapsis < 15000f32 || flight.apoapsis < flight.periapsis || flight.apoapsis > 19000f32 || flight.time > 106001f64 {
+        halt("CHECK LOOM ORBIT");
+        return;
+    }
+    setLegs(true);
+    addNode(106850f64, -240f64, 0f64, 0f64);
+    wakeAt(106866f64, separate);
+}
+fn separate() -> unit {
+    if flight.referenceBody != loom || !flight.legsDown || !flight.canStage || flight.stage != 3u32 || flight.periapsis >= 0f32 || flight.time > 106867f64 {
+        halt("CHECK LANDER");
+        return;
+    }
+    stage();
+    wakeAfter(1u64, descend);
+}
+fn cross(out: *Vec, a: *Vec, b: *Vec) -> unit {
+    out -> x = a -> y * b -> z - a -> z * b -> y;
+    out -> y = a -> z * b -> x - a -> x * b -> z;
+    out -> z = a -> x * b -> y - a -> y * b -> x;
+}
+fn clamp(a: f32, low: f32, high: f32) -> f32 {
+    if a < low {
+        return low;
+    }
+    if a > high {
+        return high;
+    }
+    return a;
+}
+// Aim for 0.65 m/s at the feet. Allow 2 m/s² for braking below 110 m/s.
+fn verticalDemand(h: f32, lateralSpeed: f32) -> f32 {
+    var target: f32 = clamp(
+        sqrt(clamp((h - 6f32) * 4f32, 0f32, 16000f32)),
+        0.65f32,
+        110f32
+    );
+    var freefall: f32 = (flight.circular * flight.circular - lateralSpeed * lateralSpeed) / flight.radius;
+    var braking: f32 = 0f32;
+    if target < 110f32 && target > 0.65f32 {
+        braking = 2f32;
+    }
+    return clamp(freefall + braking + (-target - flight.vertical) * 1.2f32, 0f32, 5f32);
+}
+fn descend() -> unit {
+    if !flight.hasFuel || flight.referenceBody != loom || flight.time >= 107200f64 {
+        halt("CHECK DESCENT");
+        return;
+    }
+    var h: f32 = flight.radar;
+    if h < 0f32 {
+        h = flight.altitude;
+    }
+    if h < 7f32 && flight.vertical > -0.15f32 {
+        logMessage("TOUCHDOWN");
+        throttle(0f32);
+        releaseSteering();
+        wakeAt(109000f64, leaveMoon);
+        return;
+    }
+    var side: Vec = uninit;
+    cross(&side, &flight.up, &flight.courseDirection);
+    var drift: Vec = uninit;
+    combine(
+        &drift,
+        &flight.courseDirection,
+        flight.horizontal as f64,
+        &side,
+        flight.lateral as f64
+    );
+    var lateralSpeed: f32 = mag(&drift) as f32;
+    var lift: f32 = verticalDemand(h, lateralSpeed);
+    var gain: f32 = clamp(5.5f32 / (lateralSpeed + 0.001f32), 0f32, 0.22f32);
+    var aim: Vec = uninit;
+    combine(&aim, &flight.up, lift as f64, &drift, -gain as f64);
+    var power: f32 = clamp(
+        (mag(&aim) * flight.mass / flight.thrust) as f32,
+        0f32,
+        1f32
+    );
+    if power < 0.001f32 {
+        aim = flight.up;
+    }
+    pointAt(&aim);
+    if pointingError(&aim) > 0.25f64 {
+        power = 0f32;
+    }
+    throttle(power);
+    wakeAfter(1u64, descend);
+}
+fn leaveMoon() -> unit {
+    if !targetingLoom() || flight.referenceBody != loom || !flight.grounded || !flight.legsDown || dot(
+        &flight.forward,
+        &flight.up
+    ) < 0.98f64 || !flight.hasFuel || flight.time > 109001f64 {
+        halt("CHECK RETURN LAUNCH");
+        return;
+    }
+    var goal: Vec = uninit;
+    combine(&goal, &flight.velocity, -1f64, &flight.relativeVelocity, -1f64);
+    cross(&departureAxis, &flight.up, &goal);
+    logMessage("LEAVING LOOM");
+    climb();
+}
+fn climb() -> unit {
+    var right: Vec = uninit;
+    cross(&right, &departureAxis, &flight.up);
+    if !targetingLoom() || !flight.hasFuel || mag(&right) < 0.001f64 || flight.time > 109180f64 {
+        halt("CHECK ASCENT");
+        return;
+    }
+    var aim: Vec = uninit;
+    var tilt: f32 = clamp((flight.altitude - 900f32) / 550f32, 0f32, 1f32) * 1.48f32;
+    combine(
+        &aim,
+        &flight.up,
+        cos(tilt as f64),
+        &right,
+        sin(tilt as f64) / mag(&right)
+    );
+    var left: f64 = 812f64 - mag(&flight.relativeVelocity);
+    if left < 0.05f64 {
+        logMessage("INJECTION COMPLETE");
+        throttle(0f32);
+        releaseSteering();
+        wakeAt(128000f64, trim);
+        return;
+    }
+    pointAt(&aim);
+    throttle(
+        clamp(
+            (left * flight.mass / (flight.thrust * flight.duration)) as f32,
+            0f32,
+            1f32
+        )
+    );
+    wakeAfter(1u64, climb);
+}
+// Set the Lyra periapsis to 20 km. Keep the radial velocity at the node.
+fn trim() -> unit {
+    if flight.referenceBody != lyra || flight.vertical >= 0f32 || flight.time > 128001f64 {
+        halt("CHECK RETURN PASS");
+        return;
+    }
+    var t: f64 = flight.time + 90f64;
+    var q: OrbitForecast = uninit;
+    forecast(t, 0f64, &coast, &q);
+    var rp: f64 = 620000f64;
+    if !q.valid || mag(&q.position) <= rp {
+        halt("NO TRIM");
+        return;
+    }
+    var r: f64 = mag(&q.position);
+    var v: f64 = mag(&q.velocity);
+    var vr: f64 = dot(&q.position, &q.velocity) / r;
+    var vt: f64 = sqrt64(v * v - vr * vr);
+    var ratio: f64 = r / rp;
+    var dv: f64 = sqrt64(
+        (vr * vr + 2f64 * lyraMu * (1f64 / rp - 1f64 / r)) / (ratio * ratio - 1f64)
+    ) - vt;
+    addNode(t, dv * vt / v, 0f64, -dv * vr / v);
+    logMessage("ENTRY TRIM");
+    wakeAt(128850f64, openCanopy);
+}
+fn openCanopy() -> unit {
+    if flight.referenceBody != lyra || flight.stage != 4u32 || flight.grounded || flight.time > 129390f64 {
+        halt("CHECK RECOVERY");
+        return;
+    }
+    var reverse: Vec = uninit;
+    combine(&reverse, &flight.velocity, -1f64, &flight.up, 0f64);
+    pointAt(&reverse);
+    if flight.canStage && flight.radar >= 0f32 && flight.radar < 1000f32 {
+        stage();
+        logMessage("CHUTE");
+        wakeAfter(1u64, stop);
+        return;
+    }
+    wakeAfter(1u64, openCanopy);
+}
+fn stop() -> unit {
+    cutoff();
+}

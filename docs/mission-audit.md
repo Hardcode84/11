@@ -2,7 +2,7 @@
 
 # Mission audit after the addition of Veil
 
-The baseline is `c13a92d`. Use the [flight requirements](flight-requirements.md) to check the results. The next acceptance flight should start on Lyra, land on Loom and return. This report compares the original failures with the results after correction.
+The baseline is `c13a92d`. Use the [flight requirements](flight-requirements.md) to check the results. The [Loom round trip](#loom-round-trip) starts on Lyra and ends after the return landing. This report compares the original failures with the results after correction.
 
 ## Repeat the audit
 
@@ -12,16 +12,16 @@ Run `make test` for the regression checks. Run `make test-audio` for the mixer a
 
 ## Flight requirements
 
-The checks below use the stock system unless the test specifies another system. The Linux run used software Vulkan and the dummy audio driver. It did not include a Windows run or a complete return flight.
+The checks below use the stock system unless the test specifies another system. The Linux run used software Vulkan and the dummy audio driver. The return flight uses the simulation without a window. The measurements apply to Linux.
 
 | Requirement | Evidence | Test still necessary |
 | --- | --- | --- |
 | F1–F3. Surface and atmosphere | [Local flight](../tests/game/worlds.crs) checks landing, rest through 1.25 turns of Anvil and lift-off. [Rolling](../tests/game/rolling.crs) checks energy loss. [Pressure](../tests/game/pressure.crs) checks drag after a reload. | Land on a slope with an asymmetric vehicle. Compare wheel clearance and contact loads before and after a reload. |
 | F4–F6. Contact, damage and continuity | [Debris tests](../tests/game/ground_strike.crs) check simultaneous contact with the ground and a motor. A single vehicle retains its attitude and spin across the rotating boundary. The [boundary tests](../tests/game/mission_warp.crs) check contact in both launch orders. | Check a rotating vehicle with several parts at the boundary. |
 | F7. Parking | [Live flight](../tests/game/clock.crs) checks phase after 90 days. A [forecast](../tests/forecast/plans.crs) covers 95 years of parking without force integration. | Check phase after a sequence of focus changes, saves and reloads near the edge of the parking region. |
-| F8–F9. Burns and encounters | At 45 s after the node, the [long burn](../tests/game/burn.crs) had a position error of 0.306 m and a velocity error of 0.00561 m/s. A [rendezvous](../tests/game/auto_meet.crs) gave 49.966 m of separation against a plan of 49.936 m. | Compare the first encounter and the fuel reserve after several finite burns. |
+| F8–F9. Burns and encounters | At 45 s after the node, the [long burn](../tests/game/burn.crs) had a position error of 0.306 m and a velocity error of 0.00561 m/s. A [rendezvous](../tests/game/auto_meet.crs) gave 49.966 m of separation against a plan of 49.936 m. | Repeat the [Loom encounter](#loom-round-trip) with a correction during the transfer. |
 | F10. Lagrange points | The [chart](player-guide.md#target-a-lagrange-point) distinguishes exact and nominal points. The [target checks](../tests/game/lagrange.crs) include a custom system. | Fly a correction near L1 and measure the drift near L4 in the rotating view. |
-| F11. Time warp | Warp stops at the first manual burn cue. A settled station can coast. | Check a sequence of burns and changes of focus during a transfer. |
+| F11. Time warp | Warp stops at the first manual burn cue. A settled station can coast. | Repeat the [capture replay](#loom-round-trip) with a second active burn. |
 | F12–F13. Scale and celestial motion | Vesper has six planets and twelve moons. The [ephemeris](../src/forecast/ephemeris.crs) evaluates the prescribed orbits at the requested time. Work depends on the system size and is independent of the number of revolutions. | Verify a distant arrival and a short correction at Veil. A flight to another star requires a second stellar system. |
 
 ## Results that affect flight
@@ -92,19 +92,43 @@ Two parked rovers on Pip took 0.003 ms per batch. With one powered vehicle among
 
 | Area | Evidence | Next acceptance check |
 | --- | --- | --- |
-| Vehicle assembly and parts | [Custom parts](parts.md), parametric sections, symmetry, stage editing, saved designs and six stock designs | Compare the fuel and delta-v shown in the bay with actual cutoff and separation on an asymmetric launcher. |
+| Vehicle assembly and parts | [Custom parts](parts.md), parametric sections, symmetry, stage editing, saved designs and seven stock designs | Compare the fuel and delta-v shown in the bay with actual cutoff and separation on an asymmetric launcher. |
 | Local flight and damage | [Pressure loads](aerodynamic-flight.md), elastic mounts, landing gear, wheels, terrain, structures, breakup and sleep | Land on uneven rotating terrain, wait through warp, drive or relaunch and strike a detached part. |
 | Gravity and navigation | Six planets, twelve moons, prescribed paths, analytic parking, numerical transitions, target approaches, plane crossings and Lagrange points | Check the first encounter after a finite burn. Repeat after a correction and a long coast. |
-| Mission operations | [Rendezvous and docking](player-guide.md#dock-two-vehicles), propellant transfer, multiple launches, event log and script state in one mission save | Save before a burn. Change focus, reload and repeat. Add named saves and a recovery point before a long trip. |
+| Mission operations | [Rendezvous and docking](player-guide.md#dock-two-vehicles), propellant transfer, multiple launches, event log and script state in one mission save | Add named saves and a recovery point before a long trip. |
 | Automation | [Crust controllers](flight-controllers.md), editor, parallel scripts, ordered callbacks, conflict detection and forecast queries | Check a background burn while another flight reaches a manual stop. Verify callback order and fuel use after a reload. |
 | Presentation and delivery | SDL3, Vulkan, sound, map, port camera, Linux and Windows packages | Check legibility, frame time and audio on hardware during approach and breakup. Software Vulkan smoke tests verify the display path only. |
 
-## Next complete flight
+## Loom round trip
 
-1. Build a lander with the stock parts. The [scale tests](system-scale.md) give the 2 m probe with legs a reserve of 4.08 km/s after ascent. Use this as a starting design.
-2. Launch from Lyra. Use the actual cutoff state for the transfer. Record the times, propellant and predicted apsides before each burn. Use the live maneuver nodes. The F8 preview uses instantaneous impulses and discards edits on exit.
-3. Capture at Loom, land, wait through warp, lift off and return to Lyra. Record the approach error, touchdown speed, failed parts, fuel reserve and entry time. Repeat critical intervals with one worker and with the default pool.
-4. Save before capture. Load the mission and repeat the flight after a change of focus. Check event order, burn times and the outcome. Use the first difference to select the next correction.
-5. Repeat with Keel for the binary encounter and Anvil for surface rotation. Use Flint for long burns. The [transfer estimates](system-scale.md#interplanetary-transfers) check stellar arcs. They exclude finite burns and landing control.
+Run `make audit-loom` for the [flight test](../benchmarks/loom/run.crs). To fly the same vehicle, follow the [player procedure](player-guide.md#fly-to-loom-and-back). Use the stock design, the first launch on Lyra and the saved heading. The departure time applies to this launch window. The [Loom program](../controllers/loom.crs) checks the parking orbit and the selected moon before it adds the first node. The [maneuver program](../controllers/maneuver.crs) controls the four burns. The Loom program controls the final descent and the launch from the moon.
 
-Keep new worlds, interstellar travel, entry heating, water dynamics and player construction separate from this flight.
+The test uses the flight scheduler and the [map forecast](../benchmarks/loom/burns.crs). Each result below uses the flight clock at 60 ticks per second. The orbit columns give the predicted heights at cutoff. The signed errors give the measured height minus the prediction. The negative periapsis for descent puts the path through the surface.
+
+| Burn | Ignition (s) | Cutoff (s) | Predicted fuel (kg) | Fuel left (kg) | Periapsis (m) | Error (m) | Apoapsis (m) | Error (m) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Leave Lyra orbit | 82,668.067 | 82,719.933 | 899.025 | 1,541.28 | 82,620.9 | 0.0 | 8,533,097 | +643 |
+| Capture at Loom | 105,390.017 | 105,407.167 | 297.130 | 1,244.15 | 16,936.4 | +0.5 | 17,027.2 | +0.5 |
+| Start descent | 106,843.767 | 106,856.233 | 215.989 | 1,028.16 | −150,718.2 | +0.1 | 16,978.3 | 0.0 |
+| Adjust Lyra entry | 128,088.333 | 128,091.683 | 11.577 | 352.86 | 20,000.1 | 0.0 | 10,203,094 | −3 |
+
+The parking orbit left 2,440.31 kg of fuel. All four burns started on the predicted tick. The departure burn ended one tick early. The other three ended on the predicted tick. The largest fuel error was 0.0026 kg. Before departure the forecast gave an incoming Loom periapsis of 17,705.3 m. At 105,000 s the actual approach gave 16,963.5 m. The 741.8 m difference is important for a low pass. The program uses a new forecast at arrival to find the time of closest approach and the capture speed.
+
+At 105,100 s the test saves the mission. It flies the capture, loads the save, launches a rover on Lyra and keeps the rover in focus through capture. At 106,000 s it selects the lander again. Both passes gave a 16,936.9 m periapsis and a 17,027.7 m apoapsis. The position difference was below 0.1 mm. The test compares event types, subjects and times, and the remaining fuel.
+
+| Landing | First load on a foot (s) | Speed before contact (m/s) | Mass (kg) | Fuel left (kg) | Damaged parts on the lander |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Loom | 107,076.917 | 0.647 | 1,451.07 | 721.07 | 0 of 8 |
+| Lyra | 129,307.683 | 3.659 | 1,082.86 | 352.86 | 0 of 8 |
+
+Three results changed the flight controls and simulation.
+
+- With speed feedback alone the lander hit Loom at 9.869 m/s. The descent program now includes the 2 m/s² deceleration of the target speed curve. It uses height above terrain for the last part of the descent.
+- At 107,200 s two pieces of the released stage still moved at 79 and 105 m/s. Physical ticks continued until the debris came to rest. At 107,432.75 s the mission advanced 60,000 ticks in one batch. The [two-rover test](../tests/game/worlds.crs) isolates a second cause of slow warp. With both vehicles at rest on different worlds, the approach check reduced 60,000 ticks to 15,958. A pair of fixed sites now permits the complete batch. The lander lifted off at 109,000 s.
+- The return path had a periapsis of 20,012 m at 128,500 s. The lander entered the atmosphere at approximately 128,881 s. In the first recovery test, full parachute drag at deployment put 139 kN on a joint with a limit of 125 kN. The canopy now opens over three seconds. The [recovery test](../tests/game/recovery.crs) saves after one second and checks the remaining travel after a load.
+
+## Next flight checks
+
+Repeat the transfer for Keel to check the binary encounter. Use Anvil for surface rotation and Flint for long burns. The [transfer estimates](system-scale.md#interplanetary-transfers) check stellar arcs. They exclude finite burns and landing control.
+
+Keep new worlds, interstellar travel, entry heating, water dynamics and player construction separate from these checks.

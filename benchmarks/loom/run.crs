@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkLoomCapture(w: read World) -> unit {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var o: Orbit = elements(read b);
+    report("Loom periapsis m", o.peri, 1i32);
+    report("Loom apoapsis m", o.apo, 1i32);
+    expect(
+        referenceId(read b) == 4usize && o.peri > orbitFloor(read b) && o.apo > o.peri && o.apo < 25000f32,
+        "Capture in low orbit around Loom"
+    );
+}
+fn replayCapture(jobs: read Executor, game: mut Game) -> unit {
+    var files: SaveFixture = saveFixture("/capture.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    var mark: u64 = game.w.history.total;
+    flyNode(read jobs, mut game, 1usize);
+    coastTo(read jobs, mut game, 106000u64);
+    checkLoomCapture(read game.w);
+    var baseline: World = copyWorld(read game.w);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    expect(
+        selectStockRover(read jobs, mut game, mut view, read h),
+        "Select a second vehicle"
+    );
+    dispatch(read jobs, mut game, press(actGoToPad));
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.wheels == 4i32 && flightCount(read game.mission.others) == 1usize,
+        "Watch the capture from the rover"
+    );
+    var remaining: i32 = (
+        baseline.ticks - storedFlight(read game.mission.others, 0usize).w.ticks
+    ) as i32;
+    requireSuccess(simulate(read jobs, mut game, remaining));
+    dispatch(read jobs, mut game, press(actPrevFlight));
+    checkLoomCapture(read game.w);
+    var positionError: f64 = mag(
+        sub(motionOf(read baseline).pos, motionOf(read game.w).pos)
+    );
+    report("Replay position error m", positionError as f32, 4i32);
+    expect(
+        game.w.ticks == baseline.ticks && game.w.history.total == baseline.history.total && positionError < 0.1f64 && near(
+            fuelLeft(read game.w) as f64,
+            fuelLeft(read baseline) as f64,
+            0.001f64
+        ),
+        "Restore the transfer and repeat the capture"
+    );
+    while mark < baseline.history.total {
+        var a: LogEntry = baseline.history.entries[(mark % logCapacity) as usize];
+        var b: LogEntry = game.w.history.entries[(mark % logCapacity) as usize];
+        expect(
+            a.kind == b.kind && a.subject == b.subject && near(a.time, b.time, 0.001f64),
+            "Keep capture event order and time"
+        );
+        mark = mark + 1u64;
+    }
+}
+fn onFeet(w: read World) -> bool {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.body == 0i32 && p.legLoad > 0f64 {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn checkLoomLanding(jobs: read Executor, game: mut Game, siteIndex: usize, end: u64) -> unit {
+    var contactSpeedMps: f32 = -1f32;
+    var crossedAir: bool = false;
+    while game.w.ticks < end * tickRate as u64 {
+        var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+        var left: i32 = (end * tickRate as u64 - game.w.ticks) as i32;
+        var count: i32 = scheduledAdvance(read jobs, mut game, left);
+        expect(count > 0i32 && !game.w.crashed, "Survive the descent");
+        if !crossedAir && siteIndex == homeBody && altitude(read b) <= worldMember(homeBody).body.atmosphere {
+            crossedAir = true;
+            report("Entry tick", game.w.ticks as f32, 0i32);
+        }
+        if contactSpeedMps < 0f32 && onFeet(read game.w) {
+            contactSpeedMps = speed(read b);
+            report("Contact tick", game.w.ticks as f32, 0i32);
+            report(
+                "Radar m",
+                controllerSample(read game.planet, read game.w, game.w.ticks).radar,
+                2i32
+            );
+            report("Vertical", inner(normal(b.pos), b.vel) as f32, 2i32);
+            report("First support speed m/s", contactSpeedMps, 3i32);
+        }
+    }
+    expect(contactSpeedMps >= 0f32 && contactSpeedMps < 5f32, "Touch down below 5 m/s");
+    checkLander(read game.w, siteIndex);
+}
+fn checkLander(w: read World, siteIndex: usize) -> unit {
+    var body: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var legs: i32 = 0i32;
+    var damaged: i32 = 0i32;
+    var attached: i32 = 0i32;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.body == 0i32 {
+            attached = attached + 1i32;
+            if p.damaged {
+                damaged = damaged + 1i32;
+            }
+        }
+        if p.body == 0i32 && legState(read p) == gearDown {
+            legs = legs + 1i32;
+        }
+        i = i + 1usize;
+    }
+    report("Attached parts", attached as f32, 0i32);
+    report("Damaged lander parts", damaged as f32, 0i32);
+    expect(damaged == 0i32, "Keep the lander intact");
+    report("Landed mass kg", body.mass as f32, 2i32);
+    report("Fuel remaining kg", fuelLeft(read w), 2i32);
+    expect(
+        referenceId(read body) == siteIndex && body.grounded && legs == 4i32 && w.throttle == 0f32 && inner(
+            body.pose.y,
+            normal(body.pos)
+        ) > 0.98f64,
+        "Settle upright on all four legs"
+    );
+}
+fn tests(jobs: read Executor) -> i32 {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    expect(
+        selectStockDesign(read jobs, mut game, mut view, read h, shipName("Loom")) && game.launch.ok,
+        "Load the stock Loom lander in the bay"
+    );
+    dispatch(read jobs, mut game, press(actGoToPad));
+    expect(
+        game.w.phase == padReady && game.auto.count == 3usize,
+        "Reach the pad with three scripts"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    selectSkyTarget(mut game, skyTarget(4usize, 0u32));
+    coastTo(read jobs, mut game, 620u64);
+    report("Parking fuel kg", fuelLeft(read game.w), 2i32);
+    var orbit: Orbit = elements(atRead!(Body)(read game.w.bodies, 0usize));
+    expect(
+        orbit.peri > 70000f32 && orbit.apo < 90000f32 && orbit.pole.z > 0f64,
+        "Reach prograde Lyra orbit"
+    );
+    flyNode(read jobs, mut game, 0usize);
+    coastTo(read jobs, mut game, 105100u64);
+    replayCapture(read jobs, mut game);
+    coastTo(read jobs, mut game, 106010u64);
+    flyNode(read jobs, mut game, 2usize);
+    checkLoomLanding(read jobs, mut game, 4usize, 107200u64);
+    waitOnLoom(read jobs, mut game);
+    coastTo(read jobs, mut game, 128010u64);
+    flyNode(read jobs, mut game, 3usize);
+    coastTo(read jobs, mut game, 128500u64);
+    var home: Orbit = elements(atRead!(Body)(read game.w.bodies, 0usize));
+    report("Entry periapsis m", home.peri, 2i32);
+    expect(
+        near(home.peri as f64, 20000f64, 1000f64),
+        "Enter the atmosphere on the return pass"
+    );
+    checkLoomLanding(read jobs, mut game, homeBody, 129400u64);
+    expect(
+        game.w.completed == 5u32 && game.w.nodes.count == 4usize,
+        "Fly all four nodes and deploy the parachute"
+    );
+    var i: usize = 0usize;
+    while i < game.auto.count {
+        var status: u32 = game.auto.slots[i].status;
+        expect(
+            status == scriptOff || status == scriptOn,
+            "Complete the flight without script errors or conflicts"
+        );
+        i = i + 1usize;
+    }
+    passedTests();
+    return 0i32;
+}
+fn waitOnLoom(jobs: read Executor, game: mut Game) -> unit {
+    var last: u64 = 108000u64 * tickRate as u64;
+    var batch: i32 = 0i32;
+    while game.w.ticks < last && batch < 60000i32 {
+        var before: u64 = game.w.ticks;
+        batch = scheduledAdvance(read jobs, mut game, 60000i32);
+        expect(
+            batch > 0i32 && atRead!(Body)(read game.w.bodies, 0usize).grounded,
+            "Stay on Loom while the released stage settles"
+        );
+        if batch == 60000i32 {
+            report("Landed warp start tick", before as f32, 0i32);
+        }
+    }
+    expect(batch == 60000i32, "Warp with both vehicles at rest before liftoff");
+}
