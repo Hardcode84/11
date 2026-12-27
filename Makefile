@@ -281,6 +281,14 @@ build/scale-bench$(EXE): build/apsides$(EXE) $(SCALE_AUDIT) | build/controllers 
 audit-scale: build/scale-bench$(EXE)
 	./build/scale-bench$(EXE) --test
 
+MISSION_AUDIT := $(wildcard benchmarks/mission/*.crs)
+build/mission-bench$(EXE): build/apsides$(EXE) $(MISSION_AUDIT) | build/controllers build/parts
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(MISSION_AUDIT)
+
+.PHONY: audit-mission
+audit-mission: build/mission-bench$(EXE)
+	./build/mission-bench$(EXE) --single-worker --test
+
 .PHONY: smoke
 smoke: all
 	./build/apsides$(EXE) --smoke

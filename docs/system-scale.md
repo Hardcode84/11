@@ -147,7 +147,7 @@ For comparison, a Hohmann transfer from Lyra takes 76.00 days to Veld and 139.63
 
 Use these days to compare the time scales. A day step can skip several orbits of a moon. A vehicle in parking orbit also needs time to reach the burn position. Use the map to find the actual departure.
 
-At the [maximum requested warp](../src/game/time.crs) of 1,000,000×, a 36-day coast takes 3.11 seconds. The 161-day coast to Wisp takes 13.91 seconds. At 10,000× these times increase to 5.18 and 23.18 minutes. Tick processing or nearby traffic can reduce the actual rate. The [365-day forecast limit](../src/game/script_plan.crs) applies to each request. Some trips need a new forecast after the wait for departure.
+At the [maximum requested warp](../src/game/time.crs) of 1,000,000×, a 36-day coast takes 3.11 seconds. The 161-day coast to Wisp takes 13.91 seconds. At 10,000× these times increase to 5.18 and 23.18 minutes. Tick processing or nearby traffic can reduce the actual rate. The [730-day forecast limit](../src/game/script_plan.crs) applies to each script request. Some trips need a new forecast after the wait for departure.
 
 ### Calculation and checks
 

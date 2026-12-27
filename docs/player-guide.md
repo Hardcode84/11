@@ -96,6 +96,8 @@ Vulkan uses vertical synchronization. It selects mailbox mode when the display s
 
 Start on **Lyra** for this procedure. To change the launch site, press **B** in the assembly bay or click the body name next to **Enter Pad**. Check **Lift TWR** after you change the site. A vehicle needs more thrust than its weight to lift off. A retry uses the original launch site.
 
+Use manual guidance on **Echo**, **Needle** and **Hush**. The preset ascent can leave Echo and Needle. On Hush, its 80 km target is inside the atmosphere. Keep the periapsis above 84 km on Hush.
+
 1. Select **Vehicle Assembly**. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
 2. Press **Enter** to move the vehicle to the pad. Drag with the right mouse button to look around the rocket.
 3. Press **Space** or click **Ignite**. Check that the mission clock starts and the altitude increases.
@@ -249,7 +251,7 @@ You can launch and land on all 16 solid bodies. At low altitude, use **AGL M** f
 | Veld, Veil | Both giants have an atmosphere. You lose the vehicle if it reaches the lower limit of the cloud layer. |
 | Vesper | Contact with the star destroys the vehicle. |
 
-On **Anvil**, match the speed of the ground before landing. At the equator, the ground moves at about 1,047 m/s. A vehicle at rest on the pad has zero surface speed. The apparent gravity at the reference radius is 1.03 m/s² at the equator and 12 m/s² at the poles. For a low-cost ascent, launch in the direction of rotation.
+On **Anvil**, match the speed of the ground before landing. At the equator, the ground moves at about 1,047 m/s. A vehicle at rest on the pad has zero surface speed. The apparent gravity at the reference radius is 1.03 m/s² at the equator and 12 m/s² at the poles. **Lift TWR** in the bay uses 12 m/s². For a low-cost ascent, fly manually in the direction of rotation, opposite the zero-degree course.
 
 On an airless body, **Terrain Limit** marks the maximum terrain height. The solar chart stops at this height. Live flight uses the actual terrain. A hard impact can break the vehicle into parts. A vehicle at rest moves with the body until a force disturbs it.
 
@@ -428,6 +430,8 @@ Each flight keeps its plan in the mission save. Retry clears the plan for that f
 Press **.** to increase the time multiplier and **,** to decrease it. Press **/** to return to 1×. At 2×, the game requests 120 physics ticks per second. Each tick still advances the simulation by 1/60 s. The same rule applies if only a released stage needs physics.
 
 A **red multiplier** shows the rate achieved when the last update fell short. The selected rate stays in effect. The game tries to reach it again on the next frame. Pause to check the selected rate.
+
+A manual maneuver node lets time warp continue through ignition. At 1,000,000×, one 16 ms update can advance the clock by 4 hours and 26 minutes. Reduce the rate well before ignition.
 
 For a long coast, cut thrust and release attitude hold. Keep the active vehicle at low spin. The game can advance directly along the orbits when all bodies in flight can coast and turn freely. At 1,000× and above, the update ends when a coast changes to detailed flight. For a predicted close pass, it ends just before entry. The next update uses the same selected rate. Reduce the rate before a maneuver or landing.
 
