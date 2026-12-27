@@ -273,11 +273,19 @@ bench-scheduling: build/scheduling-bench
 	./build/scheduling-bench --test
 	./build/scheduling-bench --single-worker --test
 
+SCALE_AUDIT := $(wildcard benchmarks/scale/*.crs)
+build/scale-bench$(EXE): build/apsides$(EXE) $(SCALE_AUDIT) | build/controllers build/parts build/designs
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs $(SCALE_AUDIT)
+
+.PHONY: audit-scale
+audit-scale: build/scale-bench$(EXE)
+	./build/scale-bench$(EXE) --test
+
 .PHONY: smoke
 smoke: all
 	./build/apsides$(EXE) --smoke
 
-PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench lyra
+PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench lyra
 clean:
 	rm -f $(addprefix build/,$(addsuffix $(EXE),$(PROGRAMS))) $(RUNTIME)
 	rm -f build/launch.wav build/coast-script.o build/coast-interface.crs build/aero-simd.o $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))

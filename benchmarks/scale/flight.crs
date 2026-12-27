@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: Apache-2.0
+
+extern fn naturalLog(x: f64) -> f64 foreign(scalar) = "log";
+fn auditIndex(book: read Catalog, id: ScriptName) -> i32 {
+    var index: i32 = findPart(read book, read id);
+    expect(index >= 0i32, "Required stock part is missing");
+    return index;
+}
+fn auditPart(game: mut Game, row: usize, id: ScriptName) -> unit {
+    var k: PartKey = partKey(read game.catalog, auditIndex(read game.catalog, id));
+    putValue!(PartKey)(mut game.plan.items, row, k);
+}
+fn insertStage(
+    game: mut Game,
+    child: i32,
+    tankId: ScriptName,
+    motorId: ScriptName,
+    ringId: ScriptName
+) -> unit {
+    var names: [ScriptName; 3] = {
+        tankId,
+        motorId,
+        ringId
+    };
+    var first: i32 = game.plan.n;
+    var parent: i32 = tableValue!(Mount)(read game.plan.mounts, child as usize).parent;
+    var j: usize = 0usize;
+    while j < 3usize {
+        var ix: i32 = auditIndex(read game.catalog, names[j]);
+        var key: PartKey = partKey(read game.catalog, ix);
+        appendRow(mut game.plan, key);
+        var row: i32 = game.plan.n - 1i32;
+        setMount(mut game.plan, row as usize, socket(parent));
+        parent = row;
+        j = j + 1usize;
+    }
+    spliceStack(mut game.plan, first, child, parent);
+}
+fn configureStack(game: mut Game, diameter: i32, probe: bool, legs: bool) -> unit {
+    if diameter > 2i32 {
+        auditPart(mut game, 2usize, scriptName("stock.tank-2x9"));
+        atMut!(Mount)(mut game.plan.mounts, 7usize).count = 4i32;
+        game.plan.schedule.custom = false;
+        if diameter == 3i32 {
+            auditPart(mut game, 5usize, scriptName("stock.tank-3x9"));
+            auditPart(mut game, 6usize, scriptName("stock.anvil"));
+            auditPart(mut game, 8usize, scriptName("stock.srb-2x6"));
+        } else {
+            auditPart(mut game, 5usize, scriptName("stock.tank-4x9"));
+            auditPart(mut game, 6usize, scriptName("stock.titan"));
+            auditPart(mut game, 8usize, scriptName("stock.srb-2x9"));
+            insertStage(
+                mut game,
+                5i32,
+                scriptName("stock.tank-3x6"),
+                scriptName("stock.zenith"),
+                scriptName("stock.ring-3")
+            );
+        }
+    }
+    if probe {
+        game.plan.schedule.custom = false;
+        auditPart(mut game, 0usize, scriptName("stock.probe"));
+        insertStage(
+            mut game,
+            2i32,
+            scriptName("stock.tank-1x3"),
+            scriptName("stock.wren"),
+            scriptName("stock.ring-1")
+        );
+    }
+    if legs {
+        game.plan.schedule.custom = false;
+        var legKey: PartKey = partKey(
+            read game.catalog,
+            auditIndex(read game.catalog, scriptName("stock.leg"))
+        );
+        appendRow(mut game.plan, legKey);
+        var legRow: usize = (game.plan.n - 1i32) as usize;
+        setMount(
+            mut game.plan,
+            legRow,
+            make Mount {
+                parent: 2i32,
+                count: 4i32,
+                level: 0i32,
+                slot: 0i32
+            }
+        );
+    }
+}
+fn auditTrial(jobs: read Executor, diameter: i32, probe: bool, legs: bool) -> unit {
+    if probe {
+        var description: Label = caption("Probe");
+        logController(read description);
+    } else {
+        var description: Label = caption("Crew pod");
+        logController(read description);
+    }
+    if legs {
+        var description: Label = caption("Four legs");
+        logController(read description);
+    } else {
+        var description: Label = caption("No legs");
+        logController(read description);
+    }
+    var game: Game = newGame(read jobs);
+    configureStack(mut game, diameter, probe, legs);
+    rebuild(mut game);
+    if !game.launch.ok {
+        logController(read game.launch.data.error);
+        trap;
+    }
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    expect(game.screen.kind == inFlight, "Cannot start launch");
+    var wet: f64 = atRead!(Body)(read game.w.bodies, 0usize).mass;
+    report("Wet kg", wet as f32, 0i32);
+    report("Height", game.w.top - game.w.bottom, 2i32);
+    report("Parts", game.w.n as f32, 0i32);
+    handleKey(read jobs, mut game, mut view, read h, keySpace);
+    auditAscent(read jobs, mut game);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var orbit: Orbit = elements(read b);
+    report("Peri", orbit.peri, 1i32);
+    report("Apo", orbit.apo, 1i32);
+    report("Orbit pole z", orbit.pole.z as f32, 3i32);
+    report("Mass", b.mass as f32, 1i32);
+    var fuel: f64 = fuelLeft(read game.w) as f64;
+    report("Fuel", fuel as f32, 1i32);
+    if game.w.failed >= 0i32 {
+        var brokenMount: MountFailure = atRead!(Part)(
+            read game.w.parts,
+            game.w.failed as usize
+        ).failure;
+        report("Failure", game.w.failed as f32, 0i32);
+        report("Component", brokenMount.component as f32, 0i32);
+        report("Load", brokenMount.load as f32, 0i32);
+        report("Limit", brokenMount.limit, 0i32);
+    }
+    expect(
+        orbit.peri > worldMember(homeBody).body.atmosphere && orbit.apo > 0f32 && game.w.failed < 0i32 && !game.w.pilot,
+        "Failed to reach orbit"
+    );
+    reportReserve(read game.w);
+}
+fn stageMass(w: read World, group: u32) -> f64 {
+    var mass: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.body == 0i32 && (p.releaseStage == 0u32 || p.releaseStage > group) {
+            mass = mass + p.dryMass as f64 + p.fuel;
+        }
+        i = i + 1usize;
+    }
+    return mass;
+}
+fn reportReserve(w: read World) -> unit {
+    var left: f64 = 0f64;
+    var i: i32 = w.n;
+    while i > 0i32 {
+        i = i - 1i32;
+        var p: read Part = atRead!(Part)(read w.parts, i as usize);
+        if p.body == 0i32 && liquid(p.features) {
+            var mass: f64 = stageMass(read w, p.activate);
+            var load: f64 = engineFuel(read w, i);
+            var dv: f64 = p.engine.exhaust as f64 * naturalLog(mass / (mass - load));
+            report("Stage delta v", dv as f32, 1i32);
+            report(
+                "Stage duration",
+                (load * p.engine.exhaust as f64 / p.engine.thrust as f64) as f32,
+                1i32
+            );
+            left = left + dv;
+        }
+    }
+    report("Reserve", left as f32, 1i32);
+}
+fn storedImpulse(w: read World) -> f64 {
+    var sum: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.consumer >= 0i32 {
+            sum = sum + p.fuel * atRead!(Part)(read w.parts, p.consumer as usize).engine.exhaust as f64;
+        }
+        i = i + 1usize;
+    }
+    return sum;
+}
+fn auditAscent(jobs: read Executor, game: mut Game) -> unit {
+    var cloud: Exhaust = emptyExhaust();
+    var spent: f64 = 0f64;
+    var initial: f64 = storedImpulse(read game.w);
+    while game.w.ticks < 36000u64 {
+        var mass: f64 = atRead!(Body)(read game.w.bodies, 0usize).mass;
+        let value(advanced) = simulateFlight(read jobs, mut game, mut cloud, 6i32) else error(e) {
+            logController(read e);
+            trap;
+        }
+        var after: f64 = storedImpulse(read game.w);
+        spent = spent + (initial - after) * 2f64 / (
+            mass + atRead!(Body)(read game.w.bodies, 0usize).mass
+        );
+        initial = after;
+        if !game.w.pilot || game.w.crashed {
+            break;
+        }
+    }
+    report("Seconds", game.w.elapsed as f32, 1i32);
+    report("Spent", spent as f32, 1i32);
+}
+fn tests(jobs: read Executor) -> i32 {
+    auditMoon(84720f64, 2868f64, 20100f64);
+    auditMoon(83280f64, -2864f64, 21400f64);
+    auditSystem();
+    var d: i32 = 4i32;
+    while d >= 2i32 {
+        report("Core diameter", d as f32, 0i32);
+        auditTrial(read jobs, d, true, false);
+        auditTrial(read jobs, d, true, true);
+        auditTrial(read jobs, d, false, false);
+        auditTrial(read jobs, d, false, true);
+        d = d - 1i32;
+    }
+    return 0i32;
+}
