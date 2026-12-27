@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const plumeHistoryTicks: i32 = 144i32;
-const flame: u32 = 0u32;
-const ember: u32 = 1u32;
-const vapor: u32 = 2u32;
+const flame: u8 = 0u8;
+const ember: u8 = 1u8;
+const vapor: u8 = 2u8;
 record Particle {
     radius: f64;
     pos: Vec;
     vel: Vec;
-    kind: u32;
+    air: f32;
     life: f32;
     age: f32;
     size: f32;
     strength: f32;
+    kind: u8;
     solidFuel: bool;
 }
 record Exhaust {
@@ -24,8 +25,26 @@ record Plume {
     particles: [Particle; 8];
     count: usize;
 }
+const bellExit: f32 = 0.73f32;
+const motorExit: f32 = 0.74f32;
+const boosterModelRadius: f32 = 0.62f32;
+const boosterExit: f32 = 0.48f32;
+fn exhaustRadius(p: read Part) -> f32 {
+    var r: f32 = p.width as f32;
+    if p.mesh == bellMesh {
+        return r * bellExit;
+    }
+    if p.mesh == motorMesh {
+        return r * motorExit;
+    }
+    if p.mesh == boosterMesh {
+        return r / boosterModelRadius * boosterExit;
+    }
+    return r;
+}
 record Nozzle {
-    radius: f64;
+    groundRadius: f64;
+    exitRadius: f32;
     pos: Vec;
     vel: Vec;
     jet: Vec;
@@ -35,30 +54,38 @@ record Nozzle {
     air: f32;
     solidFuel: bool;
 }
+const particleClearance: f64 = 0.14f64;
+fn particleAir(body: CelestialBody, distance: f64) -> f32 {
+    return min(1f32, sqrt(densityAt(body, distance) / 1.2f32));
+}
+fn particleGround(radius: f64, distance: f64) -> f64 {
+    return lesser64(radius, distance - particleClearance);
+}
 fn nozzle(w: read World, p: read Part) -> Nozzle {
     var b: read Body = atRead!(Body)(read w.bodies, p.body as usize);
-    var axis: Vec = engineAxis(read p);
+    var base: Axes = identity();
+    var bent: Axes = orient(read base, deltaRotation(p.flex.turn, 1f64));
+    var frame: Axes = nozzleFrame(read bent, read p);
     var pivot: f64 = nozzlePivot(read p);
-    var tip: Vec = sub(
-        flexAxis(read p, vec(0f64, pivot, 0f64)),
-        mul(axis, p.half + pivot)
-    );
+    var tip: Vec = sub(mul(bent.y, pivot), mul(frame.y, p.half + pivot));
     var arm: Vec = add(sub(partCenter(read p), b.center), tip);
     var pos: Vec = add(b.pos, global(read b.pose, arm));
 
     var body: CelestialBody = groundWorld(read b).body;
+    var distance: f64 = mag(pos);
     return make Nozzle {
-        radius: body.radius,
+        groundRadius: particleGround(body.radius, distance),
+        exitRadius: exhaustRadius(read p),
         pos: pos,
         vel: add(
             b.vel,
             global(read b.pose, add(wedge(b.spin, arm), flexSpeed(read p, tip)))
         ),
-        jet: global(read b.pose, mul(axis, -1f64)),
-        right: global(read b.pose, flexAxis(read p, vec(1f64, 0f64, 0f64))),
-        forward: global(read b.pose, flexAxis(read p, vec(0f64, 0f64, 1f64))),
+        jet: global(read b.pose, mul(frame.y, -1f64)),
+        right: global(read b.pose, frame.x),
+        forward: global(read b.pose, frame.z),
         power: p.power,
-        air: sqrt(densityAt(body, mag(pos)) / 1.2f32),
+        air: particleAir(body, distance),
         solidFuel: isBooster(p.features)
     };
 }
@@ -77,26 +104,20 @@ fn drift(p: mut Particle, seconds: f32, gravityMu: f64) -> unit {
         p.pos = add(p.pos, mul(p.vel, dt));
     }
     var gap: f64 = mag(p.pos) - p.radius;
-    if gap < 0.14f64 {
+    if gap < particleClearance {
         var up: Vec = normal(p.pos);
         var tangent: Vec = sub(p.vel, mul(up, inner(up, p.vel)));
         var out: f64 = 1f64;
         if p.kind == vapor {
             out = 2.8f64;
         }
-        p.pos = add(p.pos, mul(up, 0.14f64 - gap));
+        p.pos = add(p.pos, mul(up, particleClearance - gap));
         p.vel = add(mul(tangent, out), mul(up, 1.8f64));
     }
 }
-fn releaseParticle(
-    cloud: mut Plume,
-    n: read Nozzle,
-    kind: u32,
-    delay: f32,
-    seed: mut u32
-) -> unit {
+fn releaseParticle(cloud: mut Plume, n: read Nozzle, kind: u8, delay: f32, seed: mut u32) -> unit {
     var t: f32 = variation(mut seed);
-    var life: f32 = 0.073f32 + t * 0.041f32;
+    var life: f32 = 0.088f32 + t * 0.034f32;
     if kind == vapor {
         life = 1.45f32 + 0.9f32 * t;
     } else if kind == ember {
@@ -105,34 +126,40 @@ fn releaseParticle(
     var a: Rotation = rotation(fullCircle * variation(mut seed) as f64);
     var side: Vec = add(mul(n.right, a.c), mul(n.forward, a.s));
     var spread: f32 = variation(mut seed);
-    var width: f32 = 0.62f32;
-    if n.solidFuel {
-        width = 0.44f32;
-    }
     var power: f32 = sqrt(n.power);
-    var size: f32 = width * (0.78f32 + variation(mut seed) * 0.6f32);
+    var size: f32 = n.exitRadius * (0.87f32 + variation(mut seed) * 0.26f32);
     var strength: f32 = power;
-    var speedOut: f32 = (48f32 + variation(mut seed) * 24f32) * power;
-    var scatter: f32 = spread * (2f32 + 11f32 * (1f32 - n.air));
+    var speedOut: f32 = (78f32 + variation(mut seed) * 13f32) * power;
+    var scatter: f32 = spread * (2f32 + 24f32 * (1f32 - n.air)) * power;
+    var offset: f32 = spread * 0.24f32;
+    if n.solidFuel {
+        scatter = scatter + spread * 5f32 * power;
+    }
     if kind == vapor {
-        scatter = 2f32 + 9f32 * spread;
-        speedOut = 26f32 * power;
+        offset = spread * 0.65f32;
+        scatter = 3f32 + 13f32 * spread;
+        speedOut = 54f32 * power;
         strength = power * n.air;
         if !n.solidFuel {
-            strength = strength * 0.68f32;
+            strength = strength * 0.4f32;
         }
     } else if kind == ember {
-        size = 0.062f32 + 0.062f32 * spread;
-        scatter = 4f32 + spread * 16f32;
+        offset = spread * 0.75f32;
+        size = n.exitRadius * (0.065f32 + 0.085f32 * spread);
+        scatter = 7f32 + spread * 27f32;
         speedOut = speedOut * 0.7f32;
     }
     var start: Vec = sub(n.pos, mul(n.vel, delay as f64));
-    var rel: Vec = add(mul(n.jet, speedOut as f64), mul(side, scatter as f64));
+    var rel: Vec = add(
+        mul(n.jet, (speedOut * n.exitRadius) as f64),
+        mul(side, (scatter * n.exitRadius) as f64)
+    );
     var p: Particle = make Particle {
-        radius: n.radius,
-        pos: add(start, mul(side, (width * spread * 0.55f32) as f64)),
+        radius: n.groundRadius,
+        pos: add(start, mul(side, (n.exitRadius * offset) as f64)),
         vel: add(n.vel, rel),
         kind: kind,
+        air: n.air,
         life: life,
         age: 0f32,
         size: size,

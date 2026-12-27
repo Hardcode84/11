@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn countParticles(cloud: read Exhaust, kind: u32, solidFuel: bool) -> usize {
+fn countParticles(cloud: read Exhaust, kind: u8, solidFuel: bool) -> usize {
     var count: usize = 0usize;
     var i: usize = 0usize;
     while i < cloud.count {
@@ -11,6 +11,79 @@ fn countParticles(cloud: read Exhaust, kind: u32, solidFuel: bool) -> usize {
         i = i + 1usize;
     }
     return count;
+}
+fn samplePlume(
+    jobs: read Executor,
+    game: mut Game,
+    cloud: mut Exhaust,
+    engine: ScriptName,
+    fuel: ScriptName
+) -> unit {
+    dispatch(read jobs, mut game, press(actNew));
+    dispatch(read jobs, mut game, press(actManual));
+    var drive: i32 = partIndexFor(read game, engine);
+    if liquid(partKey(read game.catalog, drive).features) {
+        var feed: i32 = partIndexFor(read game, fuel);
+        quickAdd(mut game, feed);
+    }
+    quickAdd(mut game, drive);
+    expect(game.launch.ok, "Build the single-engine vehicle");
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actFull));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 150i32));
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 2i32));
+}
+fn checkPlumeScale(jobs: read Executor, small: ScriptName, large: ScriptName) -> unit {
+    var game: Game = newGame(read jobs);
+    var a: Exhaust = emptyExhaust();
+    var b: Exhaust = emptyExhaust();
+    samplePlume(read jobs, mut game, mut a, small, scriptName("stock.tank-1x3"));
+    var engine: usize = game.w.n as usize - 1usize;
+    var n: Nozzle = nozzle(read game.w, atRead!(Part)(read game.w.parts, engine));
+    dispatch(read jobs, mut game, press(actReturnToBay));
+    samplePlume(read jobs, mut game, mut b, large, scriptName("stock.tank-4x3"));
+    var m: Nozzle = nozzle(read game.w, atRead!(Part)(read game.w.parts, engine));
+    expect(
+        a.count == b.count && countParticles(read a, flame, n.solidFuel) == 12usize && countParticles(
+            read a,
+            vapor,
+            n.solidFuel
+        ) == 1usize,
+        "Keep the emission budget independent of diameter"
+    );
+    if n.solidFuel {
+        expect(
+            countParticles(read a, ember, true) == 1usize,
+            "Include sparks in the motor sample"
+        );
+    }
+    var i: usize = 0usize;
+    while i < a.count {
+        var x: Particle = a.particles[i];
+        var y: Particle = b.particles[i];
+        expect(
+            x.kind == y.kind && near(y.size as f64, 4f64 * x.size as f64, 1e-6f64),
+            "Scale flame, smoke and spark radii with the opening"
+        );
+        if x.kind == flame && x.age < 1f32 / tickRate as f32 {
+            var speedA: f64 = inner(sub(x.vel, n.vel), n.jet);
+            var speedB: f64 = inner(sub(y.vel, m.vel), m.jet);
+            expect(
+                speedA > 0f64 && near(speedB, 4f64 * speedA, 0.001f64),
+                "Keep flame spacing proportional to nozzle diameter"
+            );
+            var launch: Vec = sub(
+                sub(y.pos, m.pos),
+                mul(sub(y.vel, m.vel), y.age as f64)
+            );
+            expect(
+                mag(launch) < m.exitRadius as f64 && absolute(inner(launch, m.jet)) < 1e-7f64,
+                "Emit each flame inside the exit plane"
+            );
+        }
+        i = i + 1usize;
+    }
 }
 fn checkExhaust(jobs: read Executor) -> unit {
     var game: Game = newGame(read jobs);

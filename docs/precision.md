@@ -86,6 +86,8 @@ Rounding the fine control fraction of 0.1 changes it by 1.49×10^-9. The [contro
 
 [checkMeeting](../tests/game/rendezvous.crs) launches two Surveyors one orbital period and one tick apart. The required initial range is 17.750198 m within 0.01 m. With one worker, the range was 17.753722 m. In `pointNose`, conversion of the local direction and transverse length to `f32` gave 36.325516 m. Use of `f32` for only the angle calculation gave 46.445460 m. Both changes together gave 21.296226 m. Keep the local direction, transverse length and angle calculation in `f64`. Convert the resulting angle to `f32` for the steering gain.
 
+The flight raster uses the [RCS mesh](../src/render/rcs.crs). Keep the outlet radius factor of 0.32 in `f64` until you calculate the rim vertices. With this factor, the initial Surveyor range was 17.753722 m. Rounding only the factor to `f32` changed the range to 24.051410 m. For example, a rim coordinate of 1.32 rounds to 1.32000005 in `f32`. If you round the factor first, the coordinate rounds to 1.31999993. Use `f32` for particle sizes.
+
 ### Stock ascent replay
 
 Use [checkPresetSteps](../tests/game/controllers.crs) with the stock controller and the flight raster. Check separation and cutoff on the specified ticks. Measure the apsides 460 ticks after cutoff. Use the same input sequence for each run. The tolerance is 1 m. The table gives results from one worker. Each row changes one input or calculation from the reference run. For an input, round it to `f32` and convert it back before use.

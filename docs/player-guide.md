@@ -547,7 +547,7 @@ Use [Save Mission](#save-files) to keep all flights and the design in the bay fo
 
 The vehicle stays on the pad until you press **Space** or click the stage button. You can set the throttle and select guidance before ignition. The engines use no fuel before ignition. The bay shows the first group’s TWR in amber if it is 1 or less. If thrust is too low after ignition, increase the throttle or activate more engines. The mission clock starts at liftoff.
 
-Each engine has its own exhaust plume. The liquid engines have blue flames. The solid boosters have orange flames and emit sparks. Smoke spreads across the pad and becomes thinner as air density decreases. The engines produce no smoke above the atmosphere.
+Each exhaust plume follows the nozzle as it turns. A larger nozzle produces a wider plume. Liquid engines have blue flames. Solid motors have orange flames and emit sparks. As air density decreases, the plume expands and the smoke becomes thinner. Above the atmosphere, the engines produce no smoke.
 
 The first stage command keeps your program selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic control. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. Liquid engines use the current throttle setting. The stage button controls the parts that stay with the pod. A released stage can deploy its own parachutes. An unsafe manual deployment blocks its entire group. Reduce speed and altitude before you try again.
 
