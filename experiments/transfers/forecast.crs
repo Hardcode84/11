@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record Arrival {
+    at: f64;
+    altitude: f32;
+    entrySpeed: f64;
+    brake: f64;
+}
+fn atPeriapsis(moon: CelestialBody, s: State, t: f64) -> Arrival {
+    var c: Conic = conic(moon.mu, instant(0u64), s);
+    var x: f64 = 0.5f64 * radialAnomaly(read c, 1f64, true, false);
+    expect(x > 0f64, "Find the outbound crossing of the entry radius");
+    var terms: Universal = conicTerms(c.alpha, x);
+    var dt: f64 = conicTime(read c, x, terms) * c.radius / c.speed;
+    var state: State = stateAtTerms(read c, terms);
+    var r: f64 = mag(state.pos);
+    return make Arrival {
+        at: t + dt,
+        altitude: (r - moon.radius) as f32,
+        entrySpeed: mag(s.vel),
+        brake: mag(state.vel) - sqrt64(moon.mu / r)
+    };
+}
+fn addTransferNode(w: mut World, t: f64, dv: f64) -> unit {
+    var index: usize = w.nodes.count;
+    var now: f64 = flightSeconds(read w);
+    requireSuccess(insertNode(mut w.nodes, index, t, now));
+    reviseNode(mut w.nodes, index, t, vec(dv, 0f64, 0f64));
+}
+fn beginShot(
+    cache: read LiveCache,
+    w: mut World,
+    route: mut FlightRoute,
+    t: f64,
+    dv: f64
+) -> unit {
+    reviseNode(mut w.nodes, 0usize, t, vec(dv, 0f64, 0f64));
+    requireSuccess(
+        startRoute(read cache, read w, mut route, routeSeed(read w), forecastLimit)
+    );
+}
+fn inboundConic(fix: LiveFix, moon: usize) -> bool {
+    return fix.reference == moon && mag(fix.relative.pos) <= worldMember(moon).body.inner + 1f64 && inner(
+        fix.relative.pos,
+        fix.relative.vel
+    ) < 0f64;
+}
+fn shotStep(
+    cache: read LiveCache,
+    w: read World,
+    route: mut FlightRoute,
+    search: read WindowScan
+) -> bool {
+    if route.progress.index == 0usize {
+        requireSuccess(advanceLeg(read cache, read w, mut route, false));
+        if route.progress.complete {
+            var status: u32 = atRead!(RouteNode)(read route.nodes, 0usize).burn.status;
+            if status == BURN_INSUFFICIENT_FUEL {
+                return true;
+            }
+            var issue: Label = burnStatus(status);
+            logController(read issue);
+            trap;
+        }
+        return false;
+    }
+    var t: f64 = nodeAt(read w.nodes, 0usize).epoch;
+    var limit: Epoch = burnEpoch(read w, t + search.coast * 1.6f64);
+    let value(next) = advanceRoute(read cache, mut route.cursor, limit) else error(e) {
+        logController(read e);
+        trap;
+    }
+    route.progress.current = next;
+    var fix: LiveFix = next.live;
+    return fix.time.ticks >= limit.ticks || fix.contact != 0usize || inboundConic(
+        fix,
+        search.moon
+    );
+}
+fn inboundAt(w: read World, fix: LiveFix, moon: usize) -> Result!(Arrival, bool) {
+    var body: CelestialBody = worldMember(moon).body;
+    if fix.contact != 0usize || !inboundConic(fix, moon) {
+        return err!(Arrival, bool)(fix.contact == moon + 1usize);
+    }
+    var t: f64 = (fix.time.ticks - w.launchTick * unitsPerTick()) as f64 / ticksPerSecond as f64;
+    return ok!(Arrival, bool)(atPeriapsis(body, fix.relative, t));
+}
+record OptionPair {
+    start: f64;
+    injection: f64;
+    arrival: Arrival;
+    kg: f64;
+}
+fn costOfPair(w: read World, route: read FlightRoute, arrival: Arrival) -> Result!(
+    OptionPair,
+    u32
+) {
+    var first: RouteNode = tableValue!(RouteNode)(read route.nodes, 0usize);
+    var item: ImpulseNode = first.item;
+    item.epoch = arrival.at;
+    item.delta = vec(-arrival.brake, 0f64, 0f64);
+    var second: BurnPlan = timeBurn(read w, item, first.burn.cutoff, first.burn.budget);
+    if second.status != BURN_READY {
+        return err!(OptionPair, u32)(second.status);
+    }
+    return ok!(OptionPair, u32)(
+        make OptionPair {
+            start: first.item.epoch,
+            injection: first.item.delta.x,
+            arrival: arrival,
+            kg: first.burn.fuel + second.fuel
+        }
+    );
+}

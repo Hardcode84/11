@@ -289,6 +289,14 @@ build/mission-bench$(EXE): build/apsides$(EXE) $(MISSION_AUDIT) | build/controll
 audit-mission: build/mission-bench$(EXE)
 	./build/mission-bench$(EXE) --single-worker --test
 
+TRANSFER_EXPERIMENT := $(wildcard experiments/transfers/*.crs)
+build/transfer-bench$(EXE): build/apsides$(EXE) $(TRANSFER_EXPERIMENT) | build/controllers build/parts build/designs
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(TRANSFER_EXPERIMENT)
+
+.PHONY: experiment-transfers
+experiment-transfers: build/transfer-bench$(EXE)
+	./build/transfer-bench$(EXE) --test
+
 LOOM_AUDIT := $(wildcard benchmarks/loom/*.crs)
 build/loom-bench$(EXE): build/apsides$(EXE) $(LOOM_AUDIT) | build/controllers build/parts build/designs
 	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(LOOM_AUDIT)
@@ -302,7 +310,7 @@ audit-loom: build/loom-bench$(EXE)
 smoke: all
 	./build/apsides$(EXE) --smoke
 
-PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench mission-bench loom-bench lyra
+PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench mission-bench loom-bench transfer-bench lyra
 clean:
 	rm -f $(addprefix build/,$(addsuffix $(EXE),$(PROGRAMS))) $(RUNTIME)
 	rm -f build/launch.wav build/coast-script.o build/coast-interface.crs build/aero-simd.o $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))

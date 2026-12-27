@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record Alternatives {
+    count: usize;
+    efficient: OptionPair;
+    fastest: OptionPair;
+    slowest: OptionPair;
+}
+fn emptyAlternatives() -> Alternatives {
+    var a: Arrival = make Arrival {
+        at: 0f64,
+        altitude: 0f32,
+        entrySpeed: 0f64,
+        brake: 0f64
+    };
+    var p: OptionPair = make OptionPair {
+        start: 0f64,
+        injection: 0f64,
+        arrival: a,
+        kg: 0f64
+    };
+    return make Alternatives {
+        count: 0usize,
+        efficient: p,
+        fastest: p,
+        slowest: p
+    };
+}
+fn retainPair(options: mut Alternatives, p: OptionPair) -> unit {
+    if options.count == 0usize || p.injection + p.arrival.brake < options.efficient.injection + options.efficient.arrival.brake {
+        options.efficient = p;
+    }
+    if options.count == 0usize || p.arrival.at - p.start < options.fastest.arrival.at - options.fastest.start {
+        options.fastest = p;
+    }
+    if options.count == 0usize || p.arrival.entrySpeed < options.slowest.arrival.entrySpeed {
+        options.slowest = p;
+    }
+    options.count = options.count + 1usize;
+}
+record TransferSearch {
+    windowModel: WindowScan;
+    height: f64;
+    offset: f64;
+    epoch: f64;
+    sweep: Sweep;
+    route: FlightRoute;
+    windows: usize;
+    shots: usize;
+    misses: usize;
+    unsafePasses: usize;
+    unfunded: usize;
+    options: Alternatives;
+}
+fn newSearch(w: read World, moon: usize, height: f64) -> TransferSearch {
+    var windowModel: WindowScan = scanForMoon(read w, moon);
+    var body: SolarMember = worldMember(moon);
+    expect(
+        height - periTolerance > physicsRadius(body) - body.body.radius && height + periTolerance < body.body.inner - body.body.radius,
+        "Keep the requested orbit inside the safe conic region"
+    );
+    return make TransferSearch {
+        windowModel: windowModel,
+        height: height,
+        offset: leadSeconds + 0.5f64 * windowModel.turn,
+        epoch: 0f64,
+        sweep: speedSweep(0f64, 0f64),
+        route: emptyRoute(),
+        windows: 0usize,
+        shots: 0usize,
+        misses: 0usize,
+        unsafePasses: 0usize,
+        unfunded: 0usize,
+        options: emptyAlternatives()
+    };
+}
+fn evaluateShot(w: read World, q: mut TransferSearch) -> f64 {
+    var moon: usize = q.windowModel.moon;
+    let value(a) = inboundAt(read w, q.route.progress.current.live, moon) else error(hit) {
+        if hit {
+            q.unsafePasses = q.unsafePasses + 1usize;
+            return -q.height;
+        }
+        q.misses = q.misses + 1usize;
+        return worldMember(moon).body.inner - worldMember(moon).body.radius - q.height;
+    }
+    if a.altitude as f64 + worldMember(moon).body.radius <= physicsRadius(worldMember(moon)) {
+        q.unsafePasses = q.unsafePasses + 1usize;
+    }
+    var residual: f64 = a.altitude as f64 - q.height;
+    if absolute(residual) <= periTolerance {
+        let value(p) = costOfPair(read w, read q.route, a) else error(status) {
+            expect(status == BURN_INSUFFICIENT_FUEL, "Budget the capture burn");
+            q.unfunded = q.unfunded + 1usize;
+            return residual;
+        }
+        retainPair(mut q.options, p);
+    }
+    return residual;
+}
+fn searchStep(cache: read LiveCache, w: mut World, q: mut TransferSearch) -> bool {
+    if q.sweep.next >= q.sweep.last {
+        var d: Departure = windowSeed(read cache, read w, read q.windowModel, q.offset);
+        var dt: f64 = d.at - flightSeconds(read w);
+        if dt > q.windowModel.horizon + leadSeconds {
+            return true;
+        }
+        expect(dt + q.windowModel.turn > q.offset, "Advance to the next departure window");
+        q.offset = dt + q.windowModel.turn;
+        if dt < leadSeconds || absolute(d.crossTrack) > worldMember(q.windowModel.moon).body.inner {
+            return false;
+        }
+        q.windows = q.windows + 1usize;
+        q.epoch = d.at;
+        var step: f64 = q.windowModel.speedStep;
+        q.sweep = speedSweep(d.speed - 4f64 * step, step);
+        return false;
+    }
+    if !q.route.active {
+        beginShot(read cache, mut w, mut q.route, q.epoch, q.sweep.next);
+        q.shots = q.shots + 1usize;
+    } else if shotStep(read cache, read w, mut q.route, read q.windowModel) {
+        if q.route.progress.complete {
+            q.unfunded = q.unfunded + 1usize;
+            q.sweep.next = q.sweep.last;
+        } else {
+            var residual: f64 = evaluateShot(read w, mut q);
+            nextSpeed(mut q.sweep, residual);
+        }
+        q.route.active = false;
+    }
+    return false;
+}
+fn searchSlice(cache: read LiveCache, w: mut World, q: mut TransferSearch, until: u64) -> bool {
+    while clockUs() < until {
+        if searchStep(read cache, mut w, mut q) {
+            return true;
+        }
+    }
+    return false;
+}
