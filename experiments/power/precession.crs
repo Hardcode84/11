@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record TopMotion {
+    axis: Vec;
+    rate: f64;
+    roll: f64;
+}
+fn topMotion(p: read Probe) -> TopMotion {
+    var v: Vec = mul(p.axis, p.spin);
+    var roll: f64 = (1f64 - p.inertiaRatio) * v.y;
+    v.y = v.y - roll;
+    return make TopMotion {
+        axis: normal(v),
+        rate: mag(v),
+        roll: roll
+    };
+}
+record TopPhase {
+    sweep: Rotation;
+    roll: Rotation;
+}
+fn topPhase(top: TopMotion, t: f64) -> TopPhase {
+    return make TopPhase {
+        sweep: rotation(top.rate * t),
+        roll: rotation(top.roll * t)
+    };
+}
+fn addPhase(a: Rotation, b: Rotation) -> Rotation {
+    return make Rotation {
+        c: a.c * b.c - a.s * b.s,
+        s: a.c * b.s + a.s * b.c
+    };
+}
+fn nextPhase(a: TopPhase, b: TopPhase) -> TopPhase {
+    return make TopPhase {
+        sweep: addPhase(a.sweep, b.sweep),
+        roll: addPhase(a.roll, b.roll)
+    };
+}
+record TopLight {
+    axial: Vec;
+    lateral: Vec;
+    tangent: Vec;
+    face: Vec;
+}
+fn topLight(top: TopMotion, face: Vec, star: Vec) -> TopLight {
+    var along: Vec = mul(top.axis, inner(top.axis, star));
+    return make TopLight {
+        axial: along,
+        lateral: sub(star, along),
+        tangent: wedge(star, top.axis),
+        face: face
+    };
+}
+fn topProjection(basis: read TopLight, angle: TopPhase) -> f64 {
+    var face: Vec = vec(
+        basis.face.x * angle.roll.c + basis.face.z * angle.roll.s,
+        basis.face.y,
+        basis.face.z * angle.roll.c - basis.face.x * angle.roll.s
+    );
+    var sun: Vec = add(
+        basis.axial,
+        add(
+            mul(basis.lateral, angle.sweep.c),
+            mul(basis.tangent, angle.sweep.s)
+        )
+    );
+    return inner(face, sun);
+}
+
+record PanelArc {
+    curve: f64;
+    slope: f64;
+    value: f64;
+    at: f64;
+    scale: f64;
+}
+fn arcArea(q: read PanelArc, a: f64, b: f64) -> f64 {
+    return (b - a) * q.scale * (
+        q.value + 0.5f64 * (a + b) * q.slope + q.curve * (a * a + a * b + b * b) / 3f64
+    );
+}
+record ArcCuts {
+    left: f64;
+    right: f64;
+}
+fn arcCuts(q: read PanelArc, v: f64, disc: f64, a: f64, b: f64) -> ArcCuts {
+    var root: f64 = sqrt64(disc);
+    if q.slope >= 0f64 {
+        root = -root;
+    }
+    var u: f64 = 0.5f64 * (root - q.slope);
+    var x: f64 = lesser64(b, greater64(a, v / u));
+    if q.curve == 0f64 {
+        if q.slope > 0f64 {
+            return make ArcCuts {
+                left: a,
+                right: x
+            };
+        }
+        return make ArcCuts {
+            left: x,
+            right: b
+        };
+    }
+    var y: f64 = lesser64(b, greater64(a, u / q.curve));
+    return make ArcCuts {
+        left: lesser64(x, y),
+        right: greater64(x, y)
+    };
+}
+// Return the integrated generation for the front face of the panel.
+fn frontArea(q: read PanelArc, a: f64, b: f64) -> f64 {
+    var spread: f64 = absolute(q.slope) + absolute(q.curve);
+    if q.value >= spread {
+        return arcArea(read q, a, b);
+    }
+    if q.value <= -spread {
+        return 0f64;
+    }
+    var disc: f64 = sq(q.slope) - 4f64 * q.curve * q.value;
+    if disc <= 0f64 {
+        return greater64(0f64, arcArea(read q, a, b));
+    }
+    var cuts: ArcCuts = arcCuts(read q, q.value, disc, a, b);
+    if q.curve < 0f64 {
+        return arcArea(read q, cuts.left, cuts.right);
+    }
+    return arcArea(read q, a, cuts.left) + arcArea(read q, cuts.right, b);
+}
+fn applyArc(cell: mut Battery, q: read PanelArc, a: f64, b: f64) -> unit {
+    if b <= a {
+        return;
+    }
+    var supply: f64 = frontArea(read q, a, b);
+    cell.energy = cell.energy + supply;
+    var change: f64 = supply - cell.demand * (b - a) * q.scale;
+    if cell.joules == 0f64 && change > 0f64 {
+        cell.recoveries = cell.recoveries + 1u64;
+        if cell.firstUp < 0f64 {
+            cell.firstUp = q.at + a * q.scale;
+        }
+    }
+    if cell.joules > 0f64 && cell.joules + change <= 0f64 {
+        cell.outages = cell.outages + 1u64;
+        if cell.firstOut < 0f64 {
+            var lo: f64 = a;
+            var hi: f64 = b;
+            while hi - lo > 1e-6f64 {
+                var mid: f64 = (lo + hi) * 0.5f64;
+                if cell.joules + frontArea(read q, a, mid) > cell.demand * (mid - a) * q.scale {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            cell.firstOut = q.at + hi * q.scale;
+        }
+    }
+    cell.joules = lesser64(cell.capacity, greater64(0f64, cell.joules + change));
+}
+fn storeArc(cell: mut Battery, q: read PanelArc, a: f64, b: f64) -> unit {
+    var span: f64 = (b - a) * q.scale;
+    var spread: f64 = absolute(q.slope) + absolute(q.curve);
+    var v: f64 = q.value - cell.demand;
+    if absolute(v) >= spread || (
+        cell.joules > cell.demand * span && cell.capacity - cell.joules > (spread + v) * span
+    ) {
+        applyArc(mut cell, read q, a, b);
+        return;
+    }
+    var disc: f64 = sq(q.slope) - 4f64 * q.curve * v;
+    if disc <= 0f64 {
+        applyArc(mut cell, read q, a, b);
+        return;
+    }
+    var cuts: ArcCuts = arcCuts(read q, v, disc, a, b);
+    applyArc(mut cell, read q, a, cuts.left);
+    applyArc(mut cell, read q, cuts.left, cuts.right);
+    applyArc(mut cell, read q, cuts.right, b);
+}
+fn topInterval(
+    p: read Probe,
+    w: read SkyWindow,
+    r: mut PowerRun,
+    a: f64,
+    b: f64,
+    sun: Vec,
+    watts: f64,
+    lightCurve: CoverageCurve
+) -> unit {
+    var top: TopMotion = topMotion(read p);
+    var light: TopLight = topLight(top, p.face, mul(sun, watts));
+    var count: f64 = ceiling((b - a) * (top.rate + absolute(top.roll)) / 0.65f64);
+    var h: f64 = (b - a) / count;
+    var stride: TopPhase = topPhase(top, h * 0.5f64);
+    var first: usize = (greater64(0f64, w.start - a) / h) as usize;
+    var turn: TopPhase = topPhase(top, a + first as f64 * h);
+    var left: f64 = topProjection(read light, turn) * fractionAt(
+        lightCurve,
+        2f64 * first as f64 / count - 1f64
+    );
+    var i: usize = first;
+    while i < count as usize && a + i as f64 * h < w.end {
+        var t: f64 = a + (i as f64 + 0.5f64) * h;
+        turn = nextPhase(turn, stride);
+        var mid: f64 = topProjection(read light, turn) * fractionAt(
+            lightCurve,
+            (2f64 * i as f64 + 1f64) / count - 1f64
+        );
+        turn = nextPhase(turn, stride);
+        var right: f64 = topProjection(read light, turn) * fractionAt(
+            lightCurve,
+            2f64 * (i as f64 + 1f64) / count - 1f64
+        );
+        var q: PanelArc = make PanelArc {
+            curve: (left + right) * 0.5f64 - mid,
+            slope: (right - left) * 0.5f64,
+            value: mid,
+            at: t,
+            scale: h * 0.5f64
+        };
+        var lo: f64 = greater64(-1f64, (w.start - t) / q.scale);
+        var hi: f64 = lesser64(1f64, (w.end - t) / q.scale);
+        if hi > lo {
+            storeArc(mut r.battery, read q, lo, hi);
+        }
+        left = right;
+        i = i + 1usize;
+    }
+    r.samples = r.samples + (i - first) as u64 * 2u64 + 1u64;
+}

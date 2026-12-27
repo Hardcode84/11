@@ -299,7 +299,7 @@ experiment-transfers: build/transfer-bench$(EXE)
 
 POWER_EXPERIMENT := $(wildcard experiments/power/*.crs)
 build/power-bench$(EXE): build/apsides$(EXE) $(POWER_EXPERIMENT) | build/controllers build/parts
-	$(CRUST) --power -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs $(filter-out experiments/power/host.crs,$(POWER_EXPERIMENT))
+	$(CRUST) --power -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(filter-out experiments/power/host.crs,$(POWER_EXPERIMENT))
 
 .PHONY: experiment-power
 experiment-power: build/power-bench$(EXE)

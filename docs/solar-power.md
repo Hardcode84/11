@@ -6,10 +6,10 @@ Run `make experiment-power`. For one worker, run
 `./build/power-bench --single-worker --test`. The [experiment](../experiments/power/run.crs)
 has its own executable. It makes no changes to a flight.
 
-**Decision.** Keep the direct calculation of eclipse contacts and the
-stored curve for circular parking orbits. Keep the experiment separate
-from the game until a fleet with precession and long partial eclipses
-fits the same time budget.
+**Decision.** Keep the experiment separate from the game. With eight
+workers the mixed fleet meets the 1 ms power budget at 100,000×.
+At 1,000,000× its P95 is 4.37 ms. The flight scheduler also divides
+one request into 1,329 batches in the [mission test](#mission-scheduler).
 
 ## Test conditions
 
@@ -134,9 +134,98 @@ with 467 requests that cut across the 128 s intervals. Both runs counted
 375,083 losses and 375,083 recoveries. Final charge agreed within
 0.00001 J. The test compares counts and the first event of each type.
 
-Precession required 109,532 interval samples because the panel direction
-has two angular rates. The Loom case required 57,853 samples. The two
-shadows overlapped for 672 s. Test bounds on the two rotation angles
-and separate contact times for each disc before integration. Compare
-all threshold crossings with the direct time samples. Repeat the fleet
-test with those vehicles and include the cost of the mission scheduler.
+## Precession and two eclipses
+
+Use the [two angles of a symmetric top](../experiments/power/precession.crs).
+For an initial spin (x, y, z) and inertia ratio k = Iy / Ix, rotate the
+panel about Y at (1 − k)y. Rotate the result about (x, ky, z) at the
+magnitude of this vector. Keep the sum of the two absolute angle changes
+at or below 0.65 rad per interval. Use the same angle grid if a request
+ends inside an interval.
+
+Fit a quadratic to signed power at the start, centre and end. Integrate
+only the positive part. On the interval [−1, 1], the sum of the absolute
+linear and quadratic coefficients bounds the change from the centre.
+Use that bound to skip the search for load crossings if net power keeps
+its sign or the battery cannot reach either limit. Otherwise, split at
+the roots of the net power curve. Apply the limits in time order.
+This method integrates the fitted curve exactly. Its cost still increases
+with spin rate and duration.
+
+For [two possible shadows](../experiments/power/eclipse.crs), bound the
+angular travel of each disc separately. Skip the shadow calculation
+when one disc covers the star for the full interval or both discs stay
+clear. In partial shadow, fit a curve to three values of the visible
+fraction. Subdivide near contact to 1/64 s. Inside a partial eclipse,
+permit a longer interval if each relevant limb moves at most 9% of the
+angular radius of the star from the midpoint to either end. These
+bounds use the distances and speeds in the Lyra and Loom tests.
+
+The [event check](../experiments/power/timeline.crs) repeats each test
+in half-second requests. It checks that each request has at most one
+loss and one recovery. Compare each time with direct samples at 1/256 s.
+Check counts, final charge and total generation against one long request.
+The two shadows overlap for 672.45 s. The last test uses a 0.02 Wh
+battery, a 45 W load and the opposite direction of roll.
+
+| Probe | Subdivision ms | Combined ms | Energy error in parts per million | Transitions | Maximum error ms |
+|---|---:|---:|---:|---:|---:|
+| Lyra precession | 36.543 | 0.232 | 125.62 | 4 | 1.43 |
+| Loom tracker | 15.929 | 0.286 | 0.0012 | 2 | 1.45 |
+| Loom precession | 25.597 | 0.447 | 117.68 | 303 | 2.55 |
+
+## Mixed fleet
+
+Place 90 probes around Lyra and 10 trackers around Loom. Use radii
+from 250 to 322 km at Loom. Start the timed requests at 1,997,340 s.
+In the second and third tests, give ten Lyra probes a spin of 0.34 to
+2.5 rad/s and an inertia ratio of 0.22. Use the same 700,000 s span
+at both warp settings. At 100,000×, use 20 warm-up requests and 400
+timed requests. The [fleet test](../experiments/power/warp.crs) checks
+one probe at each body against an independent request with its own
+ephemeris.
+
+| Workers | Warp | Precessing probes | Median ms | P95 ms | Outages |
+|---:|---:|---:|---:|---:|---:|
+| 8 | 1,000,000× | 0 | 0.846 | 2.110 | 4,985 |
+| 8 | 1,000,000× | 10 | 2.701 | 4.370 | 12,027 |
+| 8 | 100,000× | 10 | 0.296 | 0.361 | 12,027 |
+| 1 | 1,000,000× | 0 | 4.751 | 13.196 | 4,985 |
+| 1 | 1,000,000× | 10 | 13.134 | 21.621 | 12,027 |
+| 1 | 100,000× | 10 | 1.345 | 1.534 | 12,027 |
+
+### Mission scheduler
+
+The [mission test](../experiments/power/mission.crs) uses 100 separate
+flights. Each vehicle has a capsule, a tank and an engine. At the spin
+rates in the table, 54 vehicles fail the structural check for free
+rotation. Reduce all spin rates to one tenth for this test. Use the
+inertia of each assembled vehicle. Switch off attitude control.
+Advance one million ticks from the start of the warm-up interval.
+Call the power calculation after each flight batch. The batteries
+have no effect on flight controls.
+
+| Workers | Power in one request ms | Flight scheduler ms | Power in 1,329 batches ms | Total with batches ms |
+|---:|---:|---:|---:|---:|
+| 8 | 1.640 | 354.529 | 45.482 | 400.011 |
+| 1 | 7.514 | 311.322 | 39.153 | 350.475 |
+
+These times cover one request per worker configuration. Compare the
+end position with the circular orbit to 0.1 m and the panel normal with
+the flight attitude to 0.000001 in vector length. For every vehicle,
+check the event counts and first event times. Check final charge and
+total generation to 0.001 J against the single power request.
+
+The first batch advances 1,995 ticks. This matches the shortest initial
+[clearance](../src/sim/solar.crs) for the 45 Loom pairs. For a pair
+on a solar coast, the [traffic check](../src/sim/traffic.crs) uses the
+current gap, relative speed and an acceleration bound. It must repeat
+the check when this time expires. The [scheduler](../src/game/scheduler.crs)
+applies the shortest interval to all flights. Each new batch checks
+4,950 pairs again and starts 100 new power tasks in this test.
+
+Test radial separation for two parking orbits around the same body.
+Use a bound only until the first change of orbit or reference body.
+Test reuse of the power forecast across traffic checks while the
+orbit, rotation, panel configuration and load stay the same. Retain
+the times of battery events so that a load change can stop the forecast.

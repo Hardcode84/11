@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn recordPowerTimes(times: mut Table!(f64), prior: read Battery, now: read Battery) -> unit {
+    expect(
+        now.outages <= prior.outages + 1u64 && now.recoveries <= prior.recoveries + 1u64,
+        "Shorten the event sampling interval"
+    );
+    if now.outages > prior.outages {
+        expect(now.firstOut >= 0f64, "Missing loss time");
+        putValue!(f64)(mut times, 2usize * prior.outages as usize, now.firstOut);
+    }
+    if now.recoveries > prior.recoveries {
+        expect(now.firstUp >= 0f64, "Missing recovery time");
+        putValue!(f64)(mut times, 2usize * prior.recoveries as usize + 1usize, now.firstUp);
+    }
+}
+fn powerTimes(
+    pool: read LiveCache,
+    p: read Probe,
+    end: f64,
+    step: f64,
+    whole: read Battery,
+    direct: bool
+) -> Table!(f64) {
+    var count: usize = (whole.outages + whole.recoveries) as usize;
+    var times: Table!(f64) = sizedTable!(f64)(count);
+    var run: PowerRun = startPowerRun(whole.capacity / 3600f64, whole.demand);
+    var a: f64 = 0f64;
+    while a < end {
+        var b: f64 = lesser64(a + 0.5f64, end);
+        run.battery.firstOut = -1f64;
+        run.battery.firstUp = -1f64;
+        var prior: Battery = run.battery;
+        if direct {
+            directPower(read pool, read p, mut run, a, b, step);
+        } else {
+            forecastPower(read pool, read p, mut run, a, b, 0.125f64, combinedLight);
+        }
+        expect(
+            run.battery.outages <= whole.outages && run.battery.recoveries <= whole.recoveries,
+            "Extra transition in short requests"
+        );
+        recordPowerTimes(mut times, read prior, read run.battery);
+        a = b;
+    }
+    expect(
+        run.battery.outages == whole.outages && run.battery.recoveries == whole.recoveries,
+        "Missing transition in short requests"
+    );
+    if !direct {
+        expect(
+            absolute(run.battery.energy - whole.energy) < 1e-5f64 && absolute(
+                run.battery.joules - whole.joules
+            ) < 1e-5f64,
+            "Splitting the forecast changed battery energy"
+        );
+    }
+    return move times;
+}
+fn checkTimeline(
+    pool: read LiveCache,
+    p: read Probe,
+    end: f64,
+    step: f64,
+    whole: read Battery
+) -> unit {
+    var ref: Table!(f64) = powerTimes(read pool, read p, end, step, read whole, true);
+    var run: Table!(f64) = powerTimes(read pool, read p, end, step, read whole, false);
+    var worst: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < (whole.outages + whole.recoveries) as usize {
+        worst = greater64(
+            worst,
+            absolute(
+                tableValue!(f64)(read ref, i) - tableValue!(f64)(read run, i)
+            )
+        );
+        i = i + 1usize;
+    }
+    report("Transitions checked", i as f32, 0i32);
+    report("Worst timing error ms", (worst * 1000f64) as f32, 5i32);
+    expect(worst * tickRate as f64 < 1f64, "Battery transition exceeds one tick");
+}

@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn powerMission(jobs: read Executor, pool: read LiveCache, probes: mut ProbeSet) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    game.mission.ticks = (probes.items[0usize].epoch * tickRate as f64 + 0.5f64) as u64;
+    var unsafeCount: usize = 0usize;
+    var i: usize = 0usize;
+    while i < 100usize {
+        addOrbiter(read jobs, mut game, i);
+        var p: mut Probe = mut probes.items[i];
+        var origin: State = skyMotion(
+            read pool,
+            skyTarget(p.host, 0u32),
+            liveEpoch(read game.w).ticks
+        );
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+        b.pos = add(origin.pos, p.path.initial.pos);
+        b.vel = add(origin.vel, p.path.initial.vel);
+        expect(symmetricTop(read b.inertia), "Use an axisymmetric vehicle");
+        p.inertiaRatio = b.inertia.y.y / b.inertia.x.x;
+        b.spin = mul(p.axis, p.spin);
+        drop b;
+        if !safeRotation(read game.w, 0usize) {
+            unsafeCount = unsafeCount + 1usize;
+        }
+        p.spin = p.spin * 0.1f64;
+        atMut!(Body)(mut game.w.bodies, 0usize).spin = mul(p.axis, p.spin);
+        game.w.hold = 0i32;
+        expect(
+            safeRotation(read game.w, 0usize),
+            "Rotation requires structural simulation"
+        );
+        requireSuccess(updateSky(mut game.w));
+        i = i + 1usize;
+    }
+    expect(
+        flightCount(read game.mission.others) == 99usize,
+        "Missing power mission orbiters"
+    );
+    report("Fast spins outside free coast limit", unsafeCount as f32, 0i32);
+    return move game;
+}
+fn checkProbeFlight(w: read World, pool: read LiveCache, p: read Probe, elapsed: f64) -> unit {
+    var body: read Body = atRead!(Body)(read w.bodies, 0usize);
+
+    var origin: State = skyMotion(
+        read pool,
+        skyTarget(p.host, 0u32),
+        liveEpoch(read w).ticks
+    );
+    expect(
+        mag(
+            sub(sub(body.pos, origin.pos), probePosition(read p, elapsed, false))
+        ) < 0.1f64,
+        "Forecast position differs from flight"
+    );
+    expect(
+        mag(sub(global(read body.pose, p.face), probeFace(read p, elapsed))) < 1e-6f64,
+        "Forecast attitude differs from flight"
+    );
+}
+fn reportClearance(game: read Game) -> unit {
+    var shortest: u64 = forever;
+    var i: usize = 10usize;
+    while i < 20usize {
+        var a: read StoredFlight = storedFlight(read game.mission.others, i);
+        var j: usize = 10usize;
+        while j < i {
+            var b: read StoredFlight = storedFlight(read game.mission.others, j);
+            var safe: u64 = solarClearance(
+                atRead!(Body)(read a.w.bodies, 0usize),
+                atRead!(Body)(read b.w.bodies, 0usize)
+            );
+            if safe < shortest {
+                shortest = safe;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    report("Shortest initial Loom clearance ticks", shortest as f32, 0i32);
+}
+fn scheduledPower(jobs: read Executor, pool: read LiveCache) -> unit {
+    var probes: ProbeSet = probeSet();
+    fillProbes(mut probes, combinedLight, 10usize);
+    var game: Game = powerMission(read jobs, read pool, mut probes);
+    reportClearance(read game);
+    var runs: Table!(PowerRun) = sizedTable!(PowerRun)(100usize);
+    var i: usize = 0usize;
+    while i < 100usize {
+        putValue!(PowerRun)(mut runs, i, startPowerRun(10f64, 45f64));
+        i = i + 1usize;
+    }
+    var ticks: i32 = rates(maxWarpIndex as usize);
+    var windows: Table!(SkyWindow) = sizedTable!(SkyWindow)(
+        2usize + (ticks as f64 / tickRate as f64 / powerWindow) as usize
+    );
+    var full: Table!(PowerRun) = copyTable!(PowerRun)(read runs);
+    var begin: u64 = clockUs();
+    runPowerFleet(
+        read jobs,
+        read pool,
+        read probes,
+        mut full,
+        mut windows,
+        0f64,
+        ticks as f64 / tickRate as f64,
+        0.125f64,
+        combinedLight
+    );
+    report("Whole request us", (clockUs() - begin) as f32, 0i32);
+    var timeSpent: u64 = 0u64;
+    var advancedTicks: i32 = 0i32;
+    var calls: usize = 0usize;
+    var first: i32 = ticks;
+    var start: u64 = clockUs();
+    while advancedTicks < ticks {
+        var span: i32 = scheduledAdvance(read jobs, mut game, ticks - advancedTicks);
+        expect(span > 0i32 && span <= ticks - advancedTicks, "Unexpected batch length");
+        if calls == 0usize {
+            first = span;
+            expect(span > 1i32, "Expected a free coast");
+        }
+        var a: u64 = clockUs();
+        runPowerFleet(
+            read jobs,
+            read pool,
+            read probes,
+            mut runs,
+            mut windows,
+            advancedTicks as f64 / tickRate as f64,
+            (advancedTicks + span) as f64 / tickRate as f64,
+            0.125f64,
+            combinedLight
+        );
+        timeSpent = timeSpent + clockUs() - a;
+        advancedTicks = advancedTicks + span;
+        calls = calls + 1usize;
+    }
+    var total: u64 = clockUs() - start;
+    report("First scheduled ticks", first as f32, 0i32);
+    report("Mission batches", calls as f32, 0i32);
+    report("Scheduler us", (total - timeSpent) as f32, 0i32);
+    report("Batched power us", timeSpent as f32, 0i32);
+    report("Total us", total as f32, 0i32);
+    var elapsed: f64 = ticks as f64 / tickRate as f64;
+    i = 0usize;
+    while i < 100usize {
+        if i == 99usize {
+            checkProbeFlight(read game.w, read pool, read probes.items[i], elapsed);
+        } else {
+            checkProbeFlight(
+                read storedFlight(read game.mission.others, i).w,
+                read pool,
+                read probes.items[i],
+                elapsed
+            );
+        }
+        var a: read PowerRun = atRead!(PowerRun)(read runs, i);
+        var b: read PowerRun = atRead!(PowerRun)(read full, i);
+        validateRun(read a.battery, read b.battery);
+        expect(
+            absolute(a.battery.energy - b.battery.energy) < 0.001f64 && absolute(
+                a.battery.joules - b.battery.joules
+            ) < 0.001f64,
+            "Mission partitions changed energy"
+        );
+        i = i + 1usize;
+    }
+}
