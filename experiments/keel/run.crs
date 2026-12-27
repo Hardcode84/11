@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record StellarPlan {
+    burn: CourseBurn;
+    correction: CourseBurn;
+}
+fn transferPlan(game: read Game, window: StellarWindow, height: f64, refine: bool) -> StellarPlan {
+    var cache: read LiveCache = read game.planet.ephemeris;
+    var w: World = copyWorld(read game.w);
+    var b: CourseBurn = escapeBurn(read w, window);
+    var t: f64 = b.at + 4f64 * auditDay;
+    planCourse(mut w, b);
+    var raw: FlightRoute = afterCourse(read cache, read w);
+    var noTrim: LiveFix = courseSample(read cache, read w, read raw, window.finish);
+    var distance: f64 = mag(relativeTo(read cache, noTrim, window.target).pos);
+    report("Uncorrected separation at arrival km", (distance * 0.001f64) as f32, 1i32);
+    expect(
+        distance > worldMember(window.target).body.outer,
+        "Reproduce the error of the initial estimate"
+    );
+    if refine {
+        var start: u64 = clockUs();
+        var g: CourseGoal = make CourseGoal {
+            window: window,
+            at: t,
+            kind: matchVelocity,
+            offset: zero(),
+            peri: 0f64
+        };
+        b = adjustCourse(read cache, mut w, b, g);
+        report("Escape refinement us", (clockUs() - start) as f32, 0i32);
+    }
+    var before: u64 = clockUs();
+    var trim: CourseBurn = findTrim(read cache, mut w, window, t, height);
+    var peri: f32 = predictedApproach(read cache, read w, window);
+    report("Initial trim search us", (clockUs() - before) as f32, 0i32);
+    report("Initial periapsis m", peri, 1i32);
+    expect(near(peri as f64, height, 100f64), "Forecast a safe encounter from parking");
+    return make StellarPlan {
+        burn: b,
+        correction: trim
+    };
+}
+fn fixedApproach(cache: read LiveCache, w: read World, window: StellarWindow) -> unit {
+    var route: FlightRoute = afterCourse(read cache, read w);
+    var lo: f64 = window.finish - 6000f64;
+    var hi: f64 = window.finish + 6000f64;
+    var a: State = relativeTo(
+        read cache,
+        courseSample(read cache, read w, read route, lo),
+        window.target
+    );
+    var b: State = relativeTo(
+        read cache,
+        courseSample(read cache, read w, read route, hi),
+        window.target
+    );
+    expect(
+        inner(a.pos, a.vel) < 0f64 && inner(b.pos, b.vel) > 0f64,
+        "Bracket the pass with the original correction"
+    );
+    while hi - lo > 0.1f64 {
+        var t: f64 = (hi + lo) * 0.5f64;
+        var s: State = relativeTo(
+            read cache,
+            courseSample(read cache, read w, read route, t),
+            window.target
+        );
+        if inner(s.pos, s.vel) < 0f64 {
+            lo = t;
+            a = s;
+        } else {
+            hi = t;
+            b = s;
+        }
+    }
+    var r: f64 = 0.5f64 * (mag(a.pos) + mag(b.pos));
+    report("Fixed trim closest radius m", r as f32, 1i32);
+    report(
+        "Fixed trim arrival offset s",
+        ((lo + hi) * 0.5f64 - window.finish) as f32,
+        1i32
+    );
+}
+fn predictedApproach(cache: read LiveCache, w: read World, window: StellarWindow) -> f32 {
+    var route: FlightRoute = afterCourse(read cache, read w);
+    var fix: LiveFix = courseSample(
+        read cache,
+        read w,
+        read route,
+        window.finish - approachLead
+    );
+    expect(
+        inboundConic(fix, window.target),
+        "Enter the target conic on the inbound branch"
+    );
+    return elementsAround(fix.relative, worldMember(window.target).body).peri;
+}
+fn updateTrim(game: read Game, window: StellarWindow, original: CourseBurn, height: f64) -> CourseBurn {
+    var cache: read LiveCache = read game.planet.ephemeris;
+    var w: World = copyWorld(read game.w);
+    planCourse(mut w, original);
+    fixedApproach(read cache, read w, window);
+    var index: usize = w.nodes.count - 1usize;
+    eraseNode(mut w.nodes, index);
+    var start: u64 = clockUs();
+    var trim: CourseBurn = findTrim(read cache, mut w, window, original.at, height);
+    var peri: f32 = predictedApproach(read cache, read w, window);
+    report("Live trim search us", (clockUs() - start) as f32, 0i32);
+    report(
+        "Revised trim change m/s",
+        mag(sub(trim.delta, original.delta)) as f32,
+        5i32
+    );
+    report("Revised periapsis m", peri, 1i32);
+    expect(
+        near(peri as f64, height, 100f64),
+        "Refine the approach from the measured escape"
+    );
+    return trim;
+}
+fn stageForCapture(jobs: read Executor, game: mut Game, pass: Arrival, moon: usize) -> Arrival {
+    var w: read World = read game.w;
+    var item: ImpulseNode = nodeAt(read w.nodes, 1usize);
+    item.epoch = pass.at;
+    item.delta = vec(-pass.brake, 0f64, 0f64);
+    var budget: BurnBudget = make BurnBudget {
+        mass: routeSeed(read w).mass,
+        used: 0f64
+    };
+    var plan: BurnPlan = timeBurn(read w, item, flightSeconds(read w), budget);
+    expect(
+        plan.status == BURN_INSUFFICIENT_FUEL && canStage(read w),
+        "Reject capture with insufficient fuel on the active stage"
+    );
+    drop w;
+    dispatch(read jobs, mut game, press(actStage));
+    toggleScript(mut game, 1usize);
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    expect(
+        game.w.completed == 4u32 && game.w.pilot,
+        "Activate the lander engine and resume maneuver control"
+    );
+    return liveApproach(read game, moon);
+}
+fn captureAtTarget(jobs: read Executor, game: mut Game, moon: usize, arrival: Arrival) -> unit {
+    var fuel: f32 = fuelLeft(read game.w);
+    addTransferNode(mut game.w, arrival.at, -arrival.brake);
+    var route: FlightRoute = afterCourse(read game.planet.ephemeris, read game.w);
+    var node: RouteNode = tableValue!(RouteNode)(read route.nodes, 2usize);
+    var predicted: Orbit = elementsAround(
+        route.progress.current.live.relative,
+        worldMember(moon).body
+    );
+    report("Predicted periapsis m", predicted.peri, 1i32);
+    report("Predicted apoapsis m", predicted.apo, 1i32);
+    var actual: Orbit = checkCaptureOrbit(read jobs, mut game, moon, arrival.at, fuel);
+    expect(
+        ab(actual.peri - predicted.peri) < 100f32 && ab(actual.apo - predicted.apo) < 100f32,
+        "Match the finite capture forecast within 100 m"
+    );
+    expect(
+        near((fuel - fuelLeft(read game.w)) as f64, node.burn.fuel, 0.1f64),
+        "Match the predicted capture fuel"
+    );
+    var body: CelestialBody = worldMember(moon).body;
+    var turn: f64 = periodAt(
+        body.radius + 0.5f64 * (actual.peri + actual.apo) as f64,
+        body.mu
+    );
+    coastTo(read jobs, mut game, (arrival.at + 2f64 * turn) as u64);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var finalOrbit: Orbit = elements(read b);
+    expect(
+        referenceId(read b) == moon && ab(finalOrbit.peri - actual.peri) < 1f32 && ab(
+            finalOrbit.apo - actual.apo
+        ) < 1f32,
+        "Keep the orbit through two turns"
+    );
+}
+fn flyStellar(
+    jobs: read Executor,
+    game: mut Game,
+    window: StellarWindow,
+    height: f64,
+    refine: bool
+) -> unit {
+    var initialFuel: f32 = fuelLeft(read game.w);
+    var plan: StellarPlan = transferPlan(read game, window, height, refine);
+    expect(game.w.nodes.count == 0usize, "Keep speculative nodes out of the flight");
+    planCourse(mut game.w, plan.burn);
+    report("Departure m/s", mag(plan.burn.delta) as f32, 3i32);
+    coastTo(read jobs, mut game, (plan.correction.at - 600f64) as u64);
+    expect(
+        referenceId(atRead!(Body)(read game.w.bodies, 0usize)) == 0usize,
+        "Escape to a stellar orbit"
+    );
+    var trim: CourseBurn = updateTrim(read game, window, plan.correction, height);
+    report("Correction m/s", mag(trim.delta) as f32, 4i32);
+    planCourse(mut game.w, trim);
+    coastTo(read jobs, mut game, (window.finish - approachLead) as u64);
+    var pass: Arrival = liveApproach(read game, window.target);
+    report("Incoming periapsis m", pass.altitude, 1i32);
+    expect(
+        near(pass.altitude as f64, height, 1000f64),
+        "Reach the requested altitude within one kilometre"
+    );
+    var before: f32 = fuelLeft(read game.w);
+    var arrival: Arrival = stageForCapture(read jobs, mut game, pass, window.target);
+    var discarded: f32 = before - fuelLeft(read game.w);
+    report("Discarded fuel kg", discarded, 3i32);
+    report("After staging periapsis m", arrival.altitude, 1i32);
+    report("Capture m/s", arrival.brake as f32, 3i32);
+    report(
+        "Total m/s",
+        (mag(plan.burn.delta) + mag(trim.delta) + arrival.brake) as f32,
+        3i32
+    );
+    captureAtTarget(read jobs, mut game, window.target, arrival);
+    report("Total burned kg", initialFuel - discarded - fuelLeft(read game.w), 3i32);
+}
+fn tests(jobs: read Executor) -> i32 {
+    var game: Game = parkingFlight(read jobs, 0u64, 180i32);
+    var window: StellarWindow = chooseWindow(
+        read game.planet.ephemeris,
+        read game.w,
+        7usize
+    );
+    var files: SaveFixture = saveFixture("/departure.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    flyStellar(read jobs, mut game, window, 17000f64, false);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    flyStellar(read jobs, mut game, window, 17000f64, true);
+    var later: Game = parkingFlight(read jobs, 27000u64, 180i32);
+    var nextWindow: StellarWindow = chooseWindow(
+        read later.planet.ephemeris,
+        read later.w,
+        7usize
+    );
+    flyStellar(read jobs, mut later, nextWindow, 12000f64, true);
+    passedTests();
+    return 0i32;
+}

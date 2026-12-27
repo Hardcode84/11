@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const matchVelocity: u32 = 0u32;
+const matchPosition: u32 = 1u32;
+const matchPeriapsis: u32 = 2u32;
+const approachLead: f64 = 300f64;
+
+record CourseGoal {
+    window: StellarWindow;
+    at: f64;
+    kind: u32;
+    offset: Vec;
+    peri: f64;
+}
+fn courseError(cache: read LiveCache, w: mut World, b: CourseBurn, g: CourseGoal) -> Vec {
+    var i: usize = w.nodes.count - 1usize;
+    reviseNode(mut w.nodes, i, b.at, b.delta);
+    var route: FlightRoute = afterCourse(read cache, read w);
+    var fix: LiveFix = courseSample(read cache, read w, read route, g.at);
+    if g.kind == matchVelocity {
+        return velocityGap(read cache, read w, g.window, fix, g.at);
+    }
+    var s: State = relativeTo(read cache, fix, g.window.target);
+    if g.kind == matchPosition {
+        return sub(s.pos, g.offset);
+    }
+    var moon: CelestialBody = worldMember(g.window.target).body;
+    var r: f64 = 0.75f64 * moon.inner;
+    var v2: f64 = inner(s.vel, s.vel);
+    var tangent: f64 = g.peri * sqrt64(
+        1f64 + 2f64 * moon.mu * (1f64 / g.peri - 1f64 / r) / v2
+    );
+    expect(tangent < r, "Reach the approach sphere before periapsis");
+    var dir: Vec = normal(s.vel);
+    var side: Vec = wedge(dir, vec(0f64, 0f64, 1f64));
+    expect(mag(side) > 1e-6f64, "Resolve a side for the incoming pass");
+    side = normal(side);
+    var goal: Vec = sub(
+        mul(side, tangent),
+        mul(dir, sqrt64(sq(r) - sq(tangent)))
+    );
+    return sub(s.pos, goal);
+}
+fn responseColumn(
+    cache: read LiveCache,
+    w: mut World,
+    b: CourseBurn,
+    g: CourseGoal,
+    residual: Vec,
+    step: Vec
+) -> Vec {
+    b.delta = add(b.delta, step);
+    return sub(courseError(read cache, mut w, b, g), residual);
+}
+fn adjustCourse(cache: read LiveCache, w: mut World, b: CourseBurn, g: CourseGoal) -> CourseBurn {
+    var i: usize = 0usize;
+    while i < 10usize {
+        var residual: Vec = courseError(read cache, mut w, b, g);
+
+        var h: f64 = 0.0001f64;
+        if g.kind == matchVelocity {
+            if mag(residual) < 0.2f64 {
+                return b;
+            }
+            h = 0.2f64;
+        } else if mag(residual) < 100f64 {
+            return b;
+        }
+        var columns: Axes = axes(
+            responseColumn(read cache, mut w, b, g, residual, vec(h, 0f64, 0f64)),
+            responseColumn(read cache, mut w, b, g, residual, vec(0f64, h, 0f64)),
+            responseColumn(read cache, mut w, b, g, residual, vec(0f64, 0f64, h))
+        );
+        expect(
+            absolute(inner(columns.x, wedge(columns.y, columns.z))) > 1e-9f64 * mag(columns.x) * mag(
+                columns.y
+            ) * mag(columns.z),
+            "Resolve three independent burn axes"
+        );
+        var inv: Axes = inverse(read columns);
+        var change: Vec = mul(local(read inv, residual), -h);
+
+        b.delta = add(b.delta, change);
+        i = i + 1usize;
+    }
+    expect(false, "Converge on the selected transfer goal");
+    trap;
+}
+fn findTrim(
+    cache: read LiveCache,
+    w: mut World,
+    window: StellarWindow,
+    t: f64,
+    height: f64
+) -> CourseBurn {
+    var route: FlightRoute = afterCourse(read cache, read w);
+    var fix: LiveFix = courseSample(read cache, read w, read route, t);
+    var gap: Vec = velocityGap(read cache, read w, window, fix, t);
+    var b: CourseBurn = make CourseBurn {
+        at: t,
+        delta: componentsAt(fix.relative, gap)
+    };
+    planCourse(mut w, b);
+    var g: CourseGoal = make CourseGoal {
+        window: window,
+        at: window.finish - 6000f64,
+        kind: matchPosition,
+        offset: zero(),
+        peri: 0f64
+    };
+    var arc: FlightRoute = afterCourse(read cache, read w);
+    var incoming: LiveFix = courseSample(read cache, read w, read arc, g.at);
+    var s: State = relativeTo(read cache, incoming, window.target);
+
+    g.offset = mul(s.vel, -6000f64);
+    b = adjustCourse(read cache, mut w, b, g);
+    g.at = window.finish - approachLead;
+    g.kind = matchPeriapsis;
+    g.peri = worldMember(window.target).body.radius + height;
+    b = adjustCourse(read cache, mut w, b, g);
+    return b;
+}

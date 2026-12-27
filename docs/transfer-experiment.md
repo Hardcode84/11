@@ -4,7 +4,7 @@
 
 Run `make experiment-transfers`. To repeat the test with one worker, run
 `./build/transfer-bench --single-worker --test` on Linux. The
-[experiment](../experiments/transfers/run.crs) uses the flight simulation
+[experiment](../experiments/transfers/loom.crs) uses the flight simulation
 without a window. The game and the stock controllers stay the same.
 
 ## Test conditions
@@ -128,5 +128,5 @@ sampled transfers. The tests use one moon and one engine stage.
 
 Keep the general planner separate from the game. A stellar transfer
 needs a departure direction that gives the required velocity relative
-to the planet after escape. Test that direction and the arrival at Keel
-with the same finite burn forecast before exposing a common interface.
+to the planet after escape. The [Keel experiment](keel-experiment.md)
+checks that direction and the arrival with the same finite burn forecast.

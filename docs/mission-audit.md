@@ -131,6 +131,6 @@ Three results changed the flight controls and simulation.
 
 The [departure experiment](transfer-experiment.md) tests four parking states and compares fixed and revised capture nodes at Loom.
 
-Repeat the transfer for Keel to check the binary encounter. Use Anvil for surface rotation and Flint for long burns. The [transfer estimates](system-scale.md#interplanetary-transfers) check stellar arcs. They exclude finite burns and landing control.
+The [Keel experiment](keel-experiment.md) checks escape, course correction and capture in the binary system. Use Anvil for surface rotation and Flint for long burns. The [transfer estimates](system-scale.md#interplanetary-transfers) check stellar arcs. They exclude finite burns and landing control.
 
 Keep new worlds, interstellar travel, entry heating, water dynamics and player construction separate from these checks.
