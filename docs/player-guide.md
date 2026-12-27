@@ -252,7 +252,7 @@ The flight display shows the present reference body, altitude in kilometres and 
 
 ### Land on another body
 
-You can launch and land on all 16 solid bodies. At low altitude, use **AGL M** for clearance. Extend the legs before contact. On a slope, wait for the vehicle to come to rest before you increase time acceleration.
+You can launch and land on all 16 solid bodies. At low altitude, **AGL M** gives the height of the mass centre above the terrain. Extend the legs before contact. On a slope, wait for the vehicle to come to rest before you increase time acceleration.
 
 | Bodies | Conditions |
 | --- | --- |
@@ -264,6 +264,18 @@ You can launch and land on all 16 solid bodies. At low altitude, use **AGL M** f
 On **Anvil**, match the speed of the ground before landing. At the equator, the ground moves at about 1,047 m/s. A vehicle at rest on the pad has zero surface speed. The apparent gravity at the reference radius is 1.03 m/s² at the equator and 12 m/s² at the poles. **Lift TWR** uses the effective gravity at the pad. For an ascent in the direction of rotation, select a course of 180° in the bay. Check for a heading of 270°.
 
 On an airless body, **Terrain Limit** marks the maximum terrain height. The solar chart stops at this height. Live flight uses the actual terrain. A hard impact can break the vehicle into parts. A vehicle at rest moves with the body until a force disturbs it.
+
+### Use the landing instruments
+
+In flight, press **F1** or select **F1 LANDING**. Press **F1** again to close the panel. You can enable the panel before descent. **NO RADAR** stays on until you enter radar range above a solid body. Press **Tab** for flight data or open the event log to hide the panel temporarily.
+
+- **VERT M/S** gives vertical speed. A negative value indicates descent. **DRIFT M/S** gives horizontal speed relative to the ground. The dial points north at the top and east at the right. The dot reaches the rim at 5 m/s.
+- **CLEAR M** estimates the gap below the hull and the deployed feet. **SLOPE DEG** gives the terrain angle below the vehicle.
+- The amber ring marks the estimated impact point if you cut thrust. An arrow points to a site outside the view in front of the camera. **IMPACT S** gives the time to contact. **SITE DEG** gives the slope at the ring.
+- **BRAKE M** gives the vertical distance to stop at full thrust. **NEED %** gives the throttle to stop at ground level if you start now. A value above 100% indicates insufficient power for this descent. **NEED KN** gives the required force when there is no common throttle estimate.
+- **BURN IN S** estimates the last time to start a full vertical burn. Reduce drift, point the thrust up and start early. Allow time to turn. Adjust throttle as you slow down. **TOO LATE** indicates that the stopping distance exceeds the estimated height.
+
+The impact estimate uses gravity and surface rotation. It excludes drag, parachutes, structures and other vehicles. The brake estimate assumes constant mass and local acceleration. The panel gives guidance only. It never sends controls.
 
 ## Rendezvous
 

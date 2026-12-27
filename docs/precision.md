@@ -58,6 +58,8 @@ The [flyby check](../tests/game/body_pass.crs) requires a distance error below 1
 
 The [orbit solver](../src/sim/orbit.crs) tests the squared residual against 10^-28 times the squared target. The [numerical integrator](../src/forecast/dop853.crs) uses 5×10^-14 + 5×10^-12 times the state scale. At unit scale, both tolerances are smaller than the `f32` rounding error of up to 2^-24. This requirement also applies to the inputs to the solvers. For a nearly circular orbit, the eccentricity calculation subtracts two vectors of approximately unit length. The axis selection uses a threshold of 10^-12.
 
+Keep the [landing prediction](../src/game/landing.crs) in surface coordinates until you subtract the terrain position or camera position. At 600,000 m, adjacent `f32` coordinates differ by 0.0625 m. Rounding one coordinate can change the gap by 0.03125 m. This exceeds the 0.01 m tolerance in the [foot clearance check](../tests/game/landing_cues.crs). Use the same position, velocity and surface axes as the local flight solver. Use `f32` for the resulting gap, speeds, angles and vertical braking calculation.
+
 ### Assembly and contact
 
 At 600,000 m, the spacing is 62.5 mm. The support layer is 0.5 mm. [checkFlightPrecision](../tests/game/precision.crs) lifts the vehicle 1 mm and measures the gap at the engine. The two rounded positions are equal. After subtraction in the local frame, a gap of 0.5 mm has an `f32` spacing below 0.0001 µm. Use `f32` for this gap in `Contact`.

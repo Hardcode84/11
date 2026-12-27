@@ -221,9 +221,41 @@ For an engine, read `PartInfo.gimbalLimit` in radians as `f64`. Read `thrust` in
 
 Each query returns its result to the calling function. You can use local variables and loops. The simulation clock and the input measurements stay the same throughout the call. The game completes the current handler before it starts the next handler of this script. Other scripts can run during the call.
 
-Each script has an allowance of 32 predictions during initialization and 32 more per simulation step. All callbacks in a step share the allowance. Each orbit forecast, turn estimate or prediction for a current or future node uses one prediction. A past node returns its stored data immediately. An absent node gives a false result immediately. Use `nodeId` to check node identity without a prediction. A request over the limit causes a **QUERY LIMIT** trap.
+Each script has an allowance of 32 predictions during initialization and 32 more per simulation step. All callbacks in a step share the allowance. Each landing reading, orbit forecast, turn estimate or prediction for a current or future node uses one prediction. A past node returns its stored data immediately. An absent node gives a false result immediately. Use `nodeId` to check node identity without a prediction. A request over the limit causes a **QUERY LIMIT** trap.
 
 Commands still apply after the conflict check. Events report changes to the vehicle or its plan. A query does not require an event subscription.
+
+## Landing instruments
+
+Use the same prediction as the [flight display](player-guide.md#use-the-landing-instruments). You can leave the display closed. Each call uses one prediction.
+
+```crust
+var watch: u64 = 0u64;
+fn watchLanding() -> unit {
+    var a: LandingInfo = uninit;
+    readLanding(&a);
+    if a.status == LAND_READY && a.ignition < 3f32 {
+        logMessage("BRAKE SOON");
+        cancel(watch);
+    }
+}
+watch = eachNthTick(6u32, watchLanding);
+```
+
+Check `status` before you use the readings. The range is the same as for `flight.radar`. The two vectors use axes fixed to the rotating body. All other measurements use `f32`.
+
+| Field | Meaning |
+| --- | --- |
+| `velocity`, `vertical`, `east`, `north` | Surface velocity and signed components in m/s. Up is positive. |
+| `clearance`, `slope` | Estimated radial clearance in m and slope under the mass centre in degrees. The estimate uses the local plane for the hull and samples the terrain below each extended foot. |
+| `impactTime`, `impact`, `impactSlope` | Coast time in s, ground position from the body centre in m and slope in degrees. Use the vector and angle only if the time is nonnegative. |
+| `inAir` | True below the atmosphere limit. The prediction excludes aerodynamic forces. |
+| `requiredThrust`, `throttle` | Vertical force in N and fraction of available thrust to stop over the estimated height. A fraction above one indicates excess demand. |
+| `stoppingDistance`, `ignition` | Full thrust stopping distance in m and time to ignition in s. Use the countdown only for `LAND_READY`. |
+
+`LAND_UNAVAILABLE` indicates a wreck or no radar return. `LAND_IDLE` gives surface readings only. During descent, a negative time, distance or throttle indicates no estimate. The coast search samples up to 40 intervals over at most 120 s. It keeps the current clearance offset. It can miss narrow ridges. It excludes structures, other vehicles, thrust and drag.
+
+`LAND_READY` assumes upright thrust, constant mass and constant effective vertical acceleration. The estimate uses the smaller of current clearance and the vertical fall to predicted impact. It limits the burn to the first engine fuel cutoff. It excludes turn time and lateral braking. `LAND_LATE` indicates insufficient height. `LAND_LOW_THRUST` indicates insufficient acceleration. `LAND_LOW_FUEL` indicates insufficient burn time. `LAND_NO_DRIVE` indicates no active engine, individual throttle control or active boosters. `LAND_NO_PASS` indicates no impact estimate or outward effective acceleration.
 
 ## Orbit forecasts
 

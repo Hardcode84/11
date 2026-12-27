@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const descentHorizon: f64 = 120f64;
+
+fn landingRange(b: read Body, member: SolarMember) -> bool {
+    return hasGround(member.geo) && altitude(read b) < max(10000f32, member.body.atmosphere);
+}
+fn landingMotion(b: read Body, member: SolarMember, at: Epoch) -> State {
+    var s: State = surfaceMotionState(read b);
+    if b.localFrame == 0usize && member.spinSeconds != 0u64 {
+        var frame: Axes = surfaceAxes(member, at, 0f64);
+        s.pos = local(read frame, s.pos);
+        s.vel = sub(local(read frame, s.vel), wedge(surfaceRate(member), s.pos));
+    }
+    return s;
+}
+fn landingClearance(
+    land: read Atlas,
+    member: SolarMember,
+    w: read World,
+    b: read Body,
+    pos: Vec,
+    hit: GroundHit
+) -> f64 {
+    var pose: Axes = b.pose;
+    if b.localFrame == 0usize {
+        var basis: Axes = surfaceAxes(member, liveEpoch(read w), 0f64);
+        pose = relative(read basis, read pose);
+    }
+    var axis: Vec = local(read pose, hit.up);
+    var cosine: f64 = inner(hit.up, normal(pos));
+    var height: f64 = mag(pos) - mag(hit.point);
+    var gap: f64 = height;
+    var parts: MemberRange = b.members;
+    while parts.begin < parts.end {
+        var i: usize = nextMember(read w.members, mut parts);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        gap = lesser64(
+            gap,
+            height + inner(axis, lowestPoint(read p, b.center, axis)) / cosine
+        );
+        if (p.features & landingGear) != 0i32 && p.gear != gearFailed && p.travel > 0u32 {
+            var end: Vec = add(
+                pos,
+                global(read pose, sub(shoePosition(read p), b.center))
+            );
+            gap = lesser64(gap, aboveTerrain(read land, member, end));
+        }
+    }
+    return greater64(0f64, gap);
+}
+fn landingSlope(hit: GroundHit) -> f32 {
+    var up: Vec = normal(hit.point);
+    return (
+        atan2_64(mag(wedge(up, hit.up)), inner(up, hit.up)) * 360f64 / fullCircle
+    ) as f32;
+}
+fn coastDescent(member: SolarMember, s: State, dt: f64) -> State {
+    var mid: Vec = add(s.pos, mul(s.vel, dt * 0.5f64));
+    var v: Vec = add(s.vel, mul(localGravity(member, s.pos, s.vel), dt * 0.5f64));
+    var a: Vec = localGravity(member, mid, v);
+    return motionState(
+        add(s.pos, mul(add(s.vel, mul(a, dt * 0.5f64)), dt)),
+        add(s.vel, mul(a, dt))
+    );
+}
+fn markTouchdown(
+    land: read Atlas,
+    member: SolarMember,
+    s: State,
+    depth: f64,
+    info: mut LandingInfo
+) -> unit {
+    var time: f64 = 0f64;
+    var gap: f64 = info.clearance as f64;
+    var i: usize = 0usize;
+    while i < 40usize && time < descentHorizon {
+        var dt: f64 = lesser64(
+            descentHorizon - time,
+            lesser64(
+                5f64,
+                greater64(0.05f64, 0.6f64 * gap / greater64(mag(s.vel), 1f64))
+            )
+        );
+        var next: State = coastDescent(member, s, dt);
+        var hit: GroundHit = surfaceHit(read land, member, next.pos);
+        gap = mag(next.pos) - mag(hit.point) - depth;
+        if gap <= 0f64 {
+            var low: f64 = 0f64;
+            while dt - low > 0.005f64 {
+                var t: f64 = 0.5f64 * (low + dt);
+                var sample: State = coastDescent(member, s, t);
+                var floor: GroundHit = surfaceHit(read land, member, sample.pos);
+                if mag(sample.pos) - mag(floor.point) <= depth {
+                    dt = t;
+                    hit = floor;
+                } else {
+                    low = t;
+                }
+            }
+            info.impactTime = (time + dt) as f32;
+            info.impact = hit.point;
+            info.impactSlope = landingSlope(hit);
+            return;
+        }
+        time = time + dt;
+        s = next;
+        i = i + 1usize;
+    }
+}
+fn descentBrake(w: read World, mass: f64, gravity: f32, info: mut LandingInfo) -> u32 {
+    var speedDown: f32 = -info.vertical;
+    var h: f32 = info.clearance;
+    var t: f32 = info.impactTime;
+    if t > 0f32 {
+        h = min(h, t * (speedDown + 0.5f32 * max(gravity, 0f32) * t));
+    }
+    info.requiredThrust = (mass as f32) * max(0f32, gravity + 0.5f32 * speedDown * speedDown / h);
+    if boostersBurning(read w) {
+        return LAND_NO_DRIVE;
+    }
+    let value(drive) = burnDrive(read w, 0f64) else error(reason) {
+        if reason == BURN_INSUFFICIENT_FUEL {
+            return LAND_LOW_FUEL;
+        }
+        return LAND_NO_DRIVE;
+    }
+    info.throttle = info.requiredThrust / (drive.thrust as f32);
+    var thrust: f32 = (drive.thrust / mass) as f32;
+    var brake: f32 = thrust - gravity;
+    if brake <= 0f32 {
+        return LAND_LOW_THRUST;
+    }
+    info.stoppingDistance = speedDown * speedDown / (2f32 * brake);
+    if speedDown > brake * drive.empty as f32 {
+        return LAND_LOW_FUEL;
+    }
+    var spare: f32 = h - info.stoppingDistance;
+    if spare <= 0f32 {
+        info.ignition = 0f32;
+        return LAND_LATE;
+    }
+    if info.impactTime < 0f32 || gravity < 0f32 {
+        return LAND_NO_PASS;
+    }
+    var distance: f32 = spare * brake / thrust;
+    var atBurn: f32 = sqrt(speedDown * speedDown + 2f32 * gravity * distance);
+    var wait: f32 = 2f32 * distance / (speedDown + atBurn);
+    if gravity > 0f32 {
+        wait = min(wait, (brake * drive.empty as f32 - speedDown) / gravity);
+    }
+    info.ignition = wait;
+    return LAND_READY;
+}
+fn landingReading(planet: read FlightPlanet, w: read World) -> LandingInfo {
+    var info: LandingInfo = make LandingInfo {
+        velocity: zero(),
+        impact: zero(),
+        vertical: 0f32,
+        east: 0f32,
+        north: 0f32,
+        clearance: 0f32,
+        slope: 0f32,
+        impactTime: -1f32,
+        impactSlope: 0f32,
+        requiredThrust: 0f32,
+        throttle: -1f32,
+        stoppingDistance: -1f32,
+        ignition: -1f32,
+        status: LAND_UNAVAILABLE,
+        inAir: false
+    };
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var member: SolarMember = worldMember(referenceId(read b));
+    if w.crashed || !landingRange(read b, member) {
+        return info;
+    }
+    var at: Epoch = liveEpoch(read w);
+    var s: State = landingMotion(read b, member, at);
+    var frame: Axes = horizontalFrame(s.pos);
+    var land: read Atlas = planetData(read planet.atlas);
+    var hit: GroundHit = surfaceHit(read land, member, s.pos);
+    var gap: f64 = landingClearance(read land, member, read w, read b, s.pos, hit);
+    var depth: f64 = mag(s.pos) - mag(hit.point) - gap;
+    info.status = LAND_IDLE;
+    info.velocity = s.vel;
+    info.vertical = inner(frame.y, s.vel) as f32;
+    info.east = -inner(frame.x, s.vel) as f32;
+    info.north = inner(frame.z, s.vel) as f32;
+    info.inAir = altitude(read b) < member.body.atmosphere;
+    info.slope = landingSlope(hit);
+    info.clearance = gap as f32;
+    if b.grounded || w.phase != flying || info.clearance <= 0f32 || info.vertical >= 0f32 {
+        return info;
+    }
+    markTouchdown(read land, member, s, depth, mut info);
+    var gravity: f64 = -inner(frame.y, localGravity(member, s.pos, s.vel)) - (
+        sq(inner(frame.x, s.vel)) + sq(inner(frame.z, s.vel))
+    ) / mag(s.pos);
+    var status: u32 = descentBrake(read w, b.mass, gravity as f32, mut info);
+    info.status = status;
+    return info;
+}

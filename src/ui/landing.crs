@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn landingAvailable(game: read Game) -> bool {
+    if game.screen.kind != inFlight || game.w.crashed {
+        return false;
+    }
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    return landingRange(read b, worldMember(referenceId(read b)));
+}
+fn showLandingButton(game: read Game, view: read ViewState) -> bool {
+    return game.screen.kind == inFlight && !game.w.crashed && (
+        view.landingView || landingAvailable(read game)
+    );
+}
+fn flightPortToggle(game: read Game, view: read ViewState, area: Viewport) -> Button {
+    if showLandingButton(read game, read view) {
+        return placed(topLeft(area), actPortCamera, 248f32, 12f32, 190f32, 28f32);
+    }
+    return portToggle(area);
+}
+fn drawLandingToggle(
+    g: mut Canvas,
+    h: read InputState,
+    game: read Game,
+    view: read ViewState
+) -> unit {
+    if !showLandingButton(read game, read view) {
+        return;
+    }
+    var tint: u32 = paper;
+    var title: Label = caption("F1 LANDING");
+    if view.landingView {
+        tint = aqua;
+        if !landingAvailable(read game) {
+            title = caption("F1 NO RADAR");
+            tint = muted;
+        }
+    }
+    paintButton(mut g, read h, landingToggle(h.area), tint, title);
+}
+fn landingToggle(area: Viewport) -> Button {
+    return placed(topLeft(area), actLanding, 248f32, 43f32, 190f32, 28f32);
+}
+fn landingLine(g: mut Canvas, y: f32, title: Label, v: f32, digits: i32, tint: u32) -> unit {
+    text(mut g, 30f32, y, 1.5f32, paper, title);
+    if ab(v) > 999999f32 {
+        text(mut g, 199f32, y, 1.5f32, tint, caption("> 1M"));
+    } else {
+        num(mut g, 247f32, y - 1f32, 1.8f32, tint, v, digits);
+    }
+}
+fn driftDial(g: mut Canvas, info: read LandingInfo) -> unit {
+    var x: f32 = 76f32;
+    var y: f32 = 146f32;
+    var driftSpeed: f32 = norm(info.east as f64, info.north as f64) as f32;
+    var scale: f32 = 34f32 / max(5f32, driftSpeed);
+    var u: f32 = x + info.east * scale;
+    var v: f32 = y - info.north * scale;
+    oval(mut g, x, y, 35f32, 35f32, 1.4f32, muted);
+    line(mut g, x - 34f32, y, x + 34f32, y, 1f32, muted);
+    line(mut g, x, y - 34f32, x, y + 34f32, 1f32, muted);
+    center(mut g, x, y - 51f32, 1.5f32, paper, caption("N"));
+    text(mut g, x + 40f32, y - 5f32, 1.5f32, paper, caption("E"));
+    line(mut g, x, y, u, v, 2f32, aqua);
+    oval(mut g, u, v, 4f32, 4f32, 3f32, aqua);
+    text(mut g, 142f32, 103f32, 1.5f32, paper, caption("VERT M/S"));
+    num(mut g, 247f32, 120f32, 2f32, aqua, info.vertical, 2i32);
+    text(mut g, 142f32, 146f32, 1.5f32, paper, caption("DRIFT M/S"));
+    num(mut g, 247f32, 163f32, 2f32, aqua, driftSpeed, 2i32);
+}
+fn landingWarning(status: u32) -> Label {
+    if status == LAND_NO_DRIVE {
+        return caption("NO COMMON DRIVE");
+    }
+    if status == LAND_LOW_THRUST {
+        return caption("LOW THRUST");
+    }
+    if status == LAND_LOW_FUEL {
+        return caption("LOW FUEL");
+    }
+    if status == LAND_LATE {
+        return caption("TOO LATE");
+    }
+    return caption("NO BURN FIX");
+}
+fn brakeCues(g: mut Canvas, info: read LandingInfo) -> unit {
+    if info.status == LAND_IDLE {
+        return;
+    }
+    if info.stoppingDistance >= 0f32 {
+        landingLine(
+            mut g,
+            300f32,
+            caption("BRAKE M"),
+            info.stoppingDistance,
+            1i32,
+            paper
+        );
+    }
+    if info.throttle >= 0f32 {
+        landingLine(
+            mut g,
+            322f32,
+            caption("NEED %"),
+            info.throttle * 100f32,
+            1i32,
+            amber
+        );
+    } else {
+        landingLine(
+            mut g,
+            322f32,
+            caption("NEED KN"),
+            info.requiredThrust * 0.001f32,
+            1i32,
+            amber
+        );
+    }
+    if info.status == LAND_READY {
+        var c: u32 = aqua;
+        if info.ignition <= 3f32 {
+            c = amber;
+        }
+        landingLine(mut g, 348f32, caption("BURN IN S"), info.ignition, 2i32, c);
+    } else {
+        text(mut g, 30f32, 348f32, 1.7f32, red, landingWarning(info.status));
+    }
+}
+fn impactProjection(shot: read FlightCamera, groundSpot: Vec) -> Vec {
+    var d: Vec = local(read shot.sight.view, sub(groundSpot, shot.sight.eye));
+    if -d.z <= shot.sight.cut {
+        return vec(0f64, 0f64, -1f64);
+    }
+    return vec(
+        shot.lens.x as f64 - focal as f64 * d.x / d.z,
+        shot.lens.y as f64 + focal as f64 * d.y / d.z,
+        -d.z
+    );
+}
+fn impactReticle(g: mut Canvas, shot: read FlightCamera, groundSpot: Vec) -> unit {
+    var p: Vec = impactProjection(read shot, groundSpot);
+    if p.z <= 0f64 {
+        return;
+    }
+    var dx: f32 = p.x as f32 - 640f32;
+    var dy: f32 = p.y as f32 - 400f32;
+    var edge: f32 = max(
+        ab(dx) / (610f32 + g.area.extraX),
+        ab(dy) / (280f32 + g.area.extraY)
+    );
+    g.origin = centered();
+    if ab(dx) > 624f32 + g.area.extraX || dy > 384f32 + g.area.extraY || dy < -310f32 - g.area.extraY {
+        var x: f32 = 640f32 + dx / edge;
+        var y: f32 = 400f32 + dy / edge;
+        var k: f32 = 10f32 / sqrt(dx * dx + dy * dy);
+        var u: f32 = dx * k;
+        var v: f32 = dy * k;
+        line(mut g, x, y, x - u + v, y - v - u, 2.5f32, amber);
+        line(mut g, x, y, x - u - v, y - v + u, 2.5f32, amber);
+        return;
+    }
+    var x: f32 = p.x as f32;
+    var y: f32 = p.y as f32;
+    oval(mut g, x, y, 14f32, 14f32, 4f32, ink);
+    oval(mut g, x, y, 14f32, 14f32, 2f32, amber);
+    line(mut g, x - 6f32, y, x + 6f32, y, 2f32, amber);
+    line(mut g, x, y - 6f32, x, y + 6f32, 2f32, amber);
+}
+fn drawLanding(g: mut Canvas, game: read Game, shot: read FlightCamera) -> unit {
+    var info: LandingInfo = landingReading(read game.planet, read game.w);
+    if info.impactTime >= 0f32 {
+        impactReticle(mut g, read shot, info.impact);
+    }
+    g.origin = topLeft(g.area);
+    var end: f32 = 390f32;
+    if info.status == LAND_IDLE {
+        end = 243f32;
+    }
+    wash(mut g, 16f32, 86f32, 246f32, end - 86f32, ink, 0.52f32, 0.36f32);
+    driftDial(mut g, read info);
+    landingLine(mut g, 196f32, caption("CLEAR M"), info.clearance, 2i32, aqua);
+    landingLine(mut g, 218f32, caption("SLOPE DEG"), info.slope, 1i32, paper);
+    if info.impactTime >= 0f32 {
+        landingLine(mut g, 246f32, caption("IMPACT S"), info.impactTime, 2i32, amber);
+        landingLine(mut g, 268f32, caption("SITE DEG"), info.impactSlope, 1i32, paper);
+    } else if info.status != LAND_IDLE {
+        text(mut g, 30f32, 250f32, 1.5f32, muted, caption("NO IMPACT FIX"));
+    }
+    brakeCues(mut g, read info);
+    if info.status != LAND_IDLE {
+        var legendText: Label = caption("COAST  /  VERTICAL BRAKE");
+        if info.inAir {
+            legendText = caption("VERTICAL  /  NO DRAG");
+        }
+        text(mut g, 30f32, 372f32, 1.35f32, paper, legendText);
+    }
+}
