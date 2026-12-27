@@ -125,6 +125,7 @@ Press **M** to open the live map. Scroll out to see the moons and then the full 
 
 | Control | Effect |
 | --- | --- |
+| Right-click a point on your flight path | [Advance time to that point](#warp-to-a-point). |
 | Middle-click a vehicle marker | Follow that flight. Keep control of the current vehicle and keep the current target. |
 | Middle-click a body or click its name | Follow the star, planet or moon as it moves. |
 | Click a diamond | Select a Lagrange point as the target. Click it again to clear the target. |
@@ -454,6 +455,24 @@ Allow time to turn and stop the rotation between burns. The script cuts liquid t
 Each flight keeps its plan in the mission save. Retry clears the plan for that flight.
 
 ## Time warp
+
+### Warp to a point
+
+1. Press **M** to open the live map.
+2. Right-click a point on your path. To select an event, right-click its marker. You can select **AP**, **PE**, **AN**, **DN**, **CA** or an amber ring at a change of reference body.
+3. Check the time remaining in seconds at the top of the display. Press **/** to cancel.
+
+The game selects the speed and returns to 1× at the last tick at or before the selected time. The stop time stays fixed if the vehicle changes course. A second right-click on the path sets a new stop time. Use **,** or **.** to take manual control of the speed.
+
+### Warp to ignition
+
+Select a maneuver with a nonzero velocity change. Use the arrows beside **WARP TO BURN** to set the time before ignition. For example, **−30 S** gives you 30 seconds to prepare. Select **WARP TO BURN**. The initial setting is 60 seconds. If the stop time has passed, select a shorter interval.
+
+This setting replaces the manual warning for the selected burn during this warp. Earlier manual warnings for other burns still pause the mission. If you or a script change or delete the selected node, the game cancels the warp. The burn helper and flight scripts keep their settings.
+
+If you save during either type of automatic warp, the saved mission resumes at 1×.
+
+### Set the speed manually
 
 Press **.** to increase the time multiplier and **,** to decrease it. Press **/** to return to 1×. At 2×, the game requests 120 physics ticks per second. Each tick still advances the simulation by 1/60 s. The same rule applies if only a released stage needs physics.
 

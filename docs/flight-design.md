@@ -718,6 +718,10 @@ The [interactive clock](../src/game/time.crs) uses the time between frame starts
 
 Give the [flight update](../src/app/flight.crs) one display interval. Check the host clock after each complete batch, including the exhaust update. A single tick can take more than this interval. At 1,000× and above, also end the update when a free coast changes to detailed flight. If the update ends early, discard the unprocessed whole ticks. Keep the fraction of a tick and the selected multiplier. Show the rate achieved in red. Use the selected rate again on the next frame.
 
+For [automatic warp](../src/game/warp.crs), convert the selected flight time to a mission tick. Round down to a whole tick. Select the lowest warp rate that can reach the tick in six seconds. Use the maximum rate for longer intervals. Limit each frame request to the remaining ticks. Keep the usual limits for scripts, contacts and manual burn warnings. For a selected burn, replace only its warning with the selected time before ignition.
+
+Run the [destination tests](../tests/game/warp_to.crs). Check the first tick after arrival. Verify the stop at a change of reference body after a flight of several weeks. Check that a script can delete the selected burn during an update. Check that a warning on a second flight interrupts the warp even if both nodes have the same number.
+
 Run the [physical warp tests](../tests/game/physical_warp.crs). Alternate 7 ms and 18 ms frames for one second at 2×. Compare the motion and fuel with 120 individual ticks. Use a deadline at the start of the next update. Check that the first tick completes and that the multiplier is red. Give the next update sufficient time. Check the normal color and the tick count.
 
 Run the [clock tests](../tests/game/clock.crs) after the preset vehicle reaches a stable orbit. Advance 466,560,000 ticks in one request. Repeat with 486 updates of 16 ms at 1,000,000×. Require equal position, velocity, attitude, spin and time after 90 days. Compare with the Kepler solution before phase reduction. Require position agreement within 0.1 mm. Test a long escape, tangent contact and one day of free precession.

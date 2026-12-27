@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn warpClick(game: mut Game, view: read ViewState, h: read InputState) -> unit {
+    if game.screen.kind != inOrbit || contains(read h, chartButton(h.area)) || !canInsertNode(
+        read game,
+        read view,
+        read h
+    ) {
+        return;
+    }
+    var cursorPos: Vec = vec(h.mx as f64, h.my as f64, 0f64);
+    var best: NodePick = emptyNodePick();
+    if view.route.active {
+        if stalePlan(read game, read view.route) {
+            game.notice = caption("UPDATING ROUTE");
+            return;
+        }
+        var m: Camera = editCamera(read game, read view);
+        best = pickTrack(
+            showPlaneNodes(read game, read view, read h),
+            read game,
+            read view,
+            read m,
+            cursorPos,
+            true
+        );
+    } else {
+        let value(picked) = localPick(read game, read view, read h, cursorPos, true) else error(e) {
+            game.notice = e;
+            return;
+        }
+        best = picked;
+    }
+    if best.epoch > 0f64 {
+        warpTo(mut game, best.epoch, 0u64, 0u64);
+    }
+}
+fn stalePlan(game: read Game, route: read FlightRoute) -> bool {
+    return route.progress.flight != game.mission.current.id || !sameNodes(
+        read route,
+        read game.w
+    );
+}
+fn snapWarp(snap: mut NodePick, cursorPos: Vec, p: Vec, labelOffset: Vec, epoch: f64) -> unit {
+    var d: f64 = lesser64(
+        mapDistance(cursorPos, p),
+        mapDistance(cursorPos, add(p, labelOffset))
+    );
+    if d < snap.distance {
+        snap.distance = d;
+        snap.epoch = epoch;
+        snap.position = p;
+    }
+}
+fn snapIntercept(
+    snap: mut NodePick,
+    m: read Camera,
+    cursorPos: Vec,
+    hit: Intercept,
+    now: f64
+) -> unit {
+    snapWarp(
+        mut snap,
+        cursorPos,
+        mapPoint(read m, hit.position),
+        vec(18f64, 14f64, 0f64),
+        now + hit.seconds
+    );
+    snapWarp(
+        mut snap,
+        cursorPos,
+        mapPoint(read m, add(hit.position, hit.delta.pos)),
+        zero(),
+        now + hit.seconds
+    );
+}
+fn snapRoutePass(
+    snap: mut NodePick,
+    game: read Game,
+    view: read ViewState,
+    m: read Camera,
+    cursorPos: Vec
+) -> unit {
+    var pass: RoutePass = plannedPassOnRoute(read view.route, liveEpoch(read game.w));
+    if pass.kind != noPass {
+        snapIntercept(
+            mut snap,
+            read m,
+            cursorPos,
+            passIntercept(read game, read view, read pass),
+            flightSeconds(read game.w)
+        );
+    }
+}
+fn snapApsis(
+    snap: mut NodePick,
+    m: read Camera,
+    cursorPos: Vec,
+    leg: read PlanLeg,
+    axis: Vec,
+    altitudeM: f32,
+    offset: f64
+) -> unit {
+    if altitudeM < 0f32 {
+        return;
+    }
+    var p: Vec = apsisPoint(read m, axis, altitudeM);
+    var labelPos: Vec = vec(17f64, offset + 5f64, 0f64);
+    var d: f64 = lesser64(
+        mapDistance(cursorPos, p),
+        mapDistance(cursorPos, add(p, labelPos))
+    );
+    if d >= snap.distance {
+        return;
+    }
+    var f: f64 = planeNodeFraction(read leg, axis);
+    if f >= 0f64 {
+        snapWarp(
+            mut snap,
+            cursorPos,
+            p,
+            labelPos,
+            leg.start + pathSeconds(read leg.path, f)
+        );
+    }
+}
+fn snapPathEnd(
+    snap: mut NodePick,
+    m: read Camera,
+    cursorPos: Vec,
+    leg: PlanLeg,
+    state: State,
+    offset: f64
+) -> unit {
+    leg.stop = 1f64;
+    var o: Orbit = stateElements(state);
+    if leg.path.end.kind == airEntry {
+        var p: Vec = mapPoint(read m, pathPoint(read leg.path, 1f64));
+        snapWarp(
+            mut snap,
+            cursorPos,
+            p,
+            vec(21f64, offset + 5f64, 0f64),
+            leg.start + pathSeconds(read leg.path, 1f64)
+        );
+    }
+    if showApoapsis(read leg.path) {
+        snapApsis(
+            mut snap,
+            read m,
+            cursorPos,
+            read leg,
+            mul(o.axis, -1f64),
+            o.apo,
+            offset
+        );
+    }
+    if showPeriapsis(read leg.path) {
+        snapApsis(mut snap, read m, cursorPos, read leg, o.axis, o.peri, offset);
+    }
+}
+fn pickBurnArc(
+    best: mut NodePick,
+    m: read Camera,
+    cursorPos: Vec,
+    trace: read BurnTrace,
+    burn: read BurnPlan
+) -> unit {
+    if trace.count < 2usize || burn.status != BURN_READY {
+        return;
+    }
+    var a: Vec = mapPoint(read m, trace.points[0usize]);
+    var i: usize = 1usize;
+    while i < trace.count {
+        var b: Vec = mapPoint(read m, trace.points[i]);
+        var t: f64 = closestFraction(a, b, cursorPos);
+        var p: Vec = add(a, mul(sub(b, a), t));
+        var distance: f64 = mapDistance(cursorPos, p);
+        if distance < best.distance {
+            var f: f64 = ((i - 1usize) as f64 + t) / (trace.count - 1usize) as f64;
+            best.distance = distance;
+            best.epoch = burn.ignition + f * (burn.cutoff - burn.ignition);
+            best.position = p;
+        }
+        a = b;
+        i = i + 1usize;
+    }
+}
+fn pickLiveWarp(
+    best: mut NodePick,
+    snap: mut NodePick,
+    w: read World,
+    m: read Camera,
+    cursorPos: Vec,
+    leg: PlanLeg
+) -> unit {
+    if leg.next && leg.stop < 1f64 {
+        pickArc(read m, cursorPos, read leg, 1f64, mut best);
+    }
+    snapPathEnd(mut snap, read m, cursorPos, leg, orbitalMotion(read w, 0usize), -5f64);
+    if hasApproach(read w) {
+        var pass: read Approach = read w.watch.pass;
+        var at: f64 = w.watch.origin as f64 / tickRate as f64 + pass.closest.ticks as f64 / ticksPerSecond as f64;
+        snapWarp(
+            mut snap,
+            cursorPos,
+            mapPoint(read m, pass.position),
+            vec(29f64, 0f64, 0f64),
+            at
+        );
+    }
+}
