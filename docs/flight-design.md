@@ -829,25 +829,29 @@ Use the swept search for new strikes. For angular travel above 0.12 rad, use the
 
 Near the vertical position, use the change in tilt to limit the motion of the end cap. Use this rule when the sine of the tilt is at most 0.05. Limit the displacement from tilt at the bounding radius to 0.5 mm. If only one point on the cap touches the plane, use the midpoint correction below for low slip.
 
-For other orientations, when a tilted rim turns about the surface normal, limit the travel due to this rotation to 10 mm per step. Allow 40 mm if the lowest point is on a cylindrical rim and all these conditions apply.
+For other orientations, limit the travel from precession at the bounding radius to 20 mm per step during refinement. Allow 80 mm if the lowest point is on a cylindrical rim and all these conditions apply.
 
 - The absolute cosine of the angle between the vehicle axis and the ground normal is less than 0.99.
 - The gap is at most 0.5 mm. The speed at the contact point is at most 0.3 m/s.
 - The speed of the centre of mass is at most the angular speed multiplied by the 20 mm rolling resistance moment arm.
 
-For each such rim, account for the change of contact point during the step. In body coordinates, let `n` be the ground normal and `s` its unit projection onto the plane of the rim. The tangent `a` is perpendicular to `s` in this plane. For radius `R`, angular velocity `ω` and initial arm `r`, the velocity of the contact location relative to the centre is
+For a rim in contact with the plane at low slip, estimate the change in the contact point during the step. In body coordinates, let `n` be the ground normal and `s` its unit projection onto the plane of the rim. The tangent `a` is perpendicular to `s` in this plane. For radius `R`, angular velocity `ω` and initial arm `r`, the velocity of the contact location relative to the centre is
 
 ```text
 u = ω × r − R a (a · (n × ω)) / (n · s)
 ```
 
-Apply the reaction at the estimated midpoint `r + u Δt / 2`. Calculate the effective mass at that point. Include the remaining change in surface velocity, `ω × (u Δt / 2)`, in the normal and friction constraints. For an instantaneous impact, use the initial arm.
+Use the midpoint correction for the rims above. Also use it if the estimated shift `u Δt / 2` exceeds the 20 mm rolling resistance arm, even if the centre of mass moves faster. When the solver reaches its work limit, the last step can be long. A reaction at the initial point can then keep a tilted separator in motion.
+
+Limit the length of the shift `d` to one rim radius. Apply the reaction at `r + d` and calculate the effective mass there. Include `ω × d` in the normal and friction constraints. For an instantaneous impact, use the initial arm.
 
 For an impact, allow 48 passes to balance the impulses. If rotation moves the rim by at most 0.5 mm per tick, allow up to 512 passes. Check that a vertical impact on the pad keeps the spin of each fragment below 0.00005 rad/s.
 
 In the two-booster recovery, compare each step from the same initial state. At tick 73,354 the airborne engine took 2 advances instead of 467. At tick 87,416 the separator took 7 advances instead of 446. These counts apply to the selected fragment. A complete flight with different step sizes can reach other contact positions at these times.
 
 Run the [rolling tank test](../tests/game/rolling.crs) from the pose at tick 86,000 of the two-booster flight. Over ten seconds, check that mechanical energy decreases at each tick. Keep the rim within 0.5 mm of the surface. Compare the energy loss, angular speed and tilt with a reference run that limits rim travel to 2.5 mm. Check that the recovered parts in the complete flight go to sleep.
+
+Replay the [separator motion](../tests/game/rolling.crs) from 20 s after a pad impact. Check that the energy decreases each second and that the separator comes to rest within 15 s of the start of the replay. Allow up to three steps per tick in this test. For the [complete crash](../tests/game/wreck.crs), drop the stock rocket from 1 m above the pad at 40 m/s. Check that the flight can use analytical time warp within 60 s.
 
 Start the rest timer when the overlap is at most 2 mm. Put a body to sleep after 0.4 s of continuous support with no thrust or steering input. An upward reaction from another part can support a body above the ground. Use the shortest rest time of all members of a connected group. Put the members to sleep together. If a member moves, wake the bodies that are still in contact with it. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
 
