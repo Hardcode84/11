@@ -121,7 +121,15 @@ fn sectionAt(p: read Part, y: f64) -> Section {
         };
     }
     var width: f64 = p.width;
-    if p.mesh == adapterMesh {
+    var middle: Vec = p.pos;
+    if taperedMesh(p.mesh) {
+        middle = add(
+            middle,
+            mul(
+                halfShift(p.mesh, p.ends, p.radialDir),
+                (y - p.pos.y) / p.half
+            )
+        );
         width = bottomRadius(read p) + (topRadius(read p) - bottomRadius(read p)) * (
             (y - p.pos.y) / p.half + 1f64
         ) * 0.5f64;
@@ -130,7 +138,7 @@ fn sectionAt(p: read Part, y: f64) -> Section {
         width = 0.12f64;
     }
     return make Section {
-        center: p.pos,
+        center: middle,
         radiusM: width
     };
 }
@@ -192,6 +200,9 @@ fn sideDepth(spec: read Blueprint, dy: f64) -> f64 {
     if spec.features == radialPort() {
         return spec.heightM * 0.5f64;
     }
+    if spec.mesh == flushAdapterMesh {
+        return 0.5f64 * (spec.ends.bottom as f64 + spec.ends.top as f64);
+    }
     if spec.mesh != adapterMesh {
         return spec.radiusM;
     }
@@ -199,14 +210,21 @@ fn sideDepth(spec: read Blueprint, dy: f64) -> f64 {
         0.5f64 + dy / spec.heightM
     );
 }
+fn sideReach(p: read Part, spec: read Blueprint, dir: Vec, centerY: f64, y: f64) -> f64 {
+    var section: Section = sectionAt(read p, y);
+    return inner(sub(section.center, p.pos), dir) + section.radiusM + sideDepth(
+        read spec,
+        y - centerY
+    );
+}
 fn sideContact(p: read Part, spec: read Blueprint, pos: mut Vec, dir: Vec) -> Vec {
     var y: f64 = pos.y;
-    if p.mesh == adapterMesh || spec.mesh == adapterMesh {
+    if taperedMesh(p.mesh) || taperedMesh(spec.mesh) {
         var half: f64 = mountHeight(read spec) * 0.5f64;
         var low: f64 = greater64(p.pos.y - p.half, y - half);
         var high: f64 = lesser64(p.pos.y + p.half, y + half);
-        var bottom: f64 = sectionAt(read p, low).radiusM + sideDepth(read spec, low - pos.y);
-        var top: f64 = sectionAt(read p, high).radiusM + sideDepth(read spec, high - pos.y);
+        var bottom: f64 = sideReach(read p, read spec, dir, pos.y, low);
+        var top: f64 = sideReach(read p, read spec, dir, pos.y, high);
         if bottom > top {
             y = low;
         }
@@ -214,10 +232,9 @@ fn sideContact(p: read Part, spec: read Blueprint, pos: mut Vec, dir: Vec) -> Ve
             y = high;
         }
     }
-    var joint: Vec = add(
-        vec(pos.x, y, pos.z),
-        mul(dir, sectionAt(read p, y).radiusM)
-    );
+    var section: Section = sectionAt(read p, y);
+    var joint: Vec = add(section.center, mul(dir, section.radiusM));
+    joint.y = y;
     var offset: f64 = sideDepth(read spec, y - pos.y);
     pos.x = joint.x + dir.x * offset;
     pos.z = joint.z + dir.z * offset;
@@ -236,7 +253,9 @@ fn overlaps(w: read World, index: usize) -> bool {
         ) as f32 {
             continue;
         }
-        if child.features == radialPort() || p.features == radialPort() || child.mesh == adapterMesh || p.mesh == adapterMesh {
+        if child.features == radialPort() || p.features == radialPort() || taperedMesh(
+            child.mesh
+        ) || taperedMesh(p.mesh) {
             if hullOverlap(read child, read p, mountGap(read w, index, i - 1usize)) {
                 return true;
             }
@@ -304,7 +323,11 @@ fn mountCopy(w: mut World, entry: read PartSpec, parent: i32, m: Mount, member: 
         if upperMount(m) {
             sign = 1f64;
         }
-        joint.y = joint.y + sign * p.half;
+        joint = stackEndPoint(read p, upperMount(m));
+        pos = add(
+            joint,
+            mul(halfShift(entry.spec.mesh, entry.spec.ends, dir), sign)
+        );
         pos.y = joint.y + sign * entry.spec.heightM / 2f64;
     }
     createPart(mut w, read entry, parent, pos, joint);

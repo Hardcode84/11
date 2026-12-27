@@ -598,9 +598,14 @@ the dry mass and fuel capacity in kilograms.
 * **LINKED** changes the two ends of a tank or structure together.
   Click **LINKED** to select **SPLIT**. Set **UPPER** and **LOWER**
   separately. Click **SPLIT** to give both ends the upper diameter.
+* If the ends have different diameters, click **STRAIGHT** to select
+  **FLUSH**. The flat side faces the parent on a side stack. On the
+  main stack, it faces the negative X direction (left in the initial
+  view). The other end moves by the difference between the two radii.
+  Click **FLUSH** to put the centers on the same axis again.
 * **AUTO** selects a matching diameter at a stack socket if available.
   In **SPLIT**, only the end at the socket changes. Set a diameter
-  manually to select **FIXED**. Click **FIXED** to use **AUTO** again.
+  or a profile manually to select **FIXED**. Click **FIXED** to use **AUTO** again.
 * Click the vehicle or a vehicle row to open **EDIT**. A change applies
   to all copies in that group. The editor moves attached parts and
   rejects a change that causes an overlap. Press **U** to undo.

@@ -77,6 +77,12 @@ addTube(6f32);
   additional ID, use a unique part ID in this position. The complete
   ID with the option values must fit in 47 bytes.
 
+For each part with `adapterMesh`, the game adds the **STRAIGHT** and
+**FLUSH** profiles to the size panel. Register the part once. The
+profiles have the same mass and capacity. The flat side of a flush
+part connects the two rims. Its socket centers and mass center move
+with the change in radius.
+
 The game prepares all sizes at start-up. Each size has a separate
 mesh and aerodynamic geometry. The game uses the selected definition
 during flight.

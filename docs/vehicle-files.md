@@ -13,7 +13,7 @@ Read the file as a sequence of bytes. Read the last four bytes first to get the 
 | Version | 1 | `'H'` |
 | Launch direction | 1 | `'G' + degrees / 15`, from −90° to +90° in steps of 15° |
 | Mounts | 8 per row | Part ID length plus 32, parent row (4 bytes), `'0' + copy count`, `'A' + slot`, `'0' + level`. Row numbers start at zero. |
-| Part IDs | 1 to 47 per row | Read each ID in row order. Use the lengths from the mounts. |
+| Part IDs | 1 to 48 per row | Read each ID in row order. Use the lengths from the mounts. |
 | Script count | 1 | `'0' + count`, from 0 to 8 |
 | Script paths | 1 plus path length per script | Read the length byte and subtract 32. Read that many bytes as a path relative to `controllers/`. The maximum path length is 223 bytes. |
 | Custom stages | 4 per action | For custom staging, read the stage number of each action in row order. Zero means no stage. For automatic staging, skip this field. |
@@ -24,8 +24,12 @@ For a configurable part, write the family ID, an `@` and the option
 values in order. Use integer thousandths and separate the values
 with periods. For example, `stock.tank@2000.3000.6000` specifies a
 2 m upper diameter, a 3 m lower diameter and a 6 m length. The
-47-byte limit includes the suffix. A registered alias also identifies
-one size. The game rejects a file if it cannot find the specified size.
+47-byte limit includes the option values. For a flush part, append
+`~` to the full ID, for example `stock.tank@2000.3000.6000~`. This
+last byte increases the maximum length to 48 bytes. Use the ID without
+`~` for the straight profile. A registered alias also identifies one
+size with its default profile. The game rejects a file if it cannot
+find the specified size or profile.
 
 Row zero is the crew pod. Its parent field gives the assembly root. For example, `03 00 00 00` sets the root to row 3. The root must identify a row in the file. The root controls the direction of a stack edit. It has no effect on the flight joints.
 

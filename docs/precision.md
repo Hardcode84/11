@@ -30,6 +30,14 @@ mass calculation after a burn with a full calculation on reload.
 The limits are 10⁻¹⁰ m for the mass center and 10⁻⁶ kg·m² for the
 inertia components.
 
+For a flush section, keep the translation of each socket and the
+lateral mass offset in `f64`. For the same shell, the lateral offset
+from the midpoint is 0.2 × 0.5 / 6 m. Rounding this value to `f32`
+gives an error of 8.69 × 10⁻¹⁰ m. This exceeds the mass center limit.
+A 0.5 m socket offset along a diagonal has a component of √2 / 4 m.
+Rounding this component to `f32` gives an error of 6.05 × 10⁻⁹ m.
+The assembly clearance test uses a tolerance of 10⁻¹⁰ m.
+
 ### Time, gravity and prediction
 
 At 1,048,576 s, the next `f32` value is 0.125 s later. Two successive 60 Hz ticks give the same value. [checkFlightPrecision](../tests/game/precision.crs) puts a maneuver on the second tick. Keep elapsed time, event offsets, script alarms, burn intervals and the times in the flight log in `f64` when you use seconds. The forecast clock has 3,000,000,000 units per second. Rounding 1/60 s to `f32` adds 0.869 ns, more than two clock units. Keep the time of a contact and any cache key that identifies its substep at the precision of the step.
