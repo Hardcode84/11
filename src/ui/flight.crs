@@ -38,6 +38,11 @@ fn flightCamera(game: read Game, view: read ViewState, area: Viewport) -> Flight
     }
     var member: SolarMember = worldMember(referenceId(read b));
     var pos: Vec = surfaceMotionState(read b).pos;
+    var frame: Axes = identity();
+    if b.localFrame == 0usize && member.spinSeconds > 0u64 {
+        frame = surfaceAxes(member, liveEpoch(read w), 0f64);
+        pos = local(read frame, pos);
+    }
     var basis: Axes = horizontalFrame(pos);
     var focus: Vec = pos;
     if hasOpenChute(read w, 0i32) {
@@ -70,9 +75,11 @@ fn flightCamera(game: read Game, view: read ViewState, area: Viewport) -> Flight
     }
     m.nearFraction = flightCut(area, read m, clearance, dist);
     var focusHeight: f64 = greater64(1f64, heightM + inner(sub(focus, pos), basis.y));
+    var lens: Camera = m;
+    lens.view = compose(read frame, read m.view);
     return make FlightCamera {
         fromPort: false,
-        lens: m,
+        lens: lens,
         sight: make Sight {
             world: member,
             lens: focal as f64,
@@ -85,8 +92,55 @@ fn flightCamera(game: read Game, view: read ViewState, area: Viewport) -> Flight
             scale: flightDetailScale(member, basis.y, focusHeight, dist),
             area: area
         },
-        focus: add(b.pos, sub(focus, pos))
+        focus: add(b.pos, global(read frame, sub(focus, pos)))
     };
+}
+fn flightSky(g: mut Canvas, game: read Game, shot: read FlightCamera, active: read Body) -> unit {
+    var member: SolarMember = shot.sight.world;
+    var eye: Vec = shot.sight.eye;
+    var lens: Camera = shot.lens;
+    lens.view = shot.sight.view;
+    var id: usize = referenceId(read active);
+    var parent: usize = id;
+    while parent > 0usize && worldMember(parent).edge == 0f64 {
+        parent = parent - 1usize;
+    }
+    if parent != id && worldMember(parent).ringed {
+        var giant: SolarMember = worldMember(parent);
+        var at: Epoch = liveEpoch(read game.w);
+        var centre: State = skyMotion(
+            read game.planet.ephemeris,
+            skyTarget(parent, 0u32),
+            at.ticks
+        );
+        var offset: Vec = sub(
+            sub(active.sky.motion.pos, centre.pos),
+            active.sky.relative.pos
+        );
+        if member.spinSeconds > 0u64 {
+            var basis: Axes = surfaceAxes(member, at, 0f64);
+            eye = global(read basis, eye);
+            lens.view = compose(read basis, read lens.view);
+        }
+        worldSky(
+            mut g,
+            2u32,
+            read lens,
+            mul(add(offset, eye), 1f64 / giant.body.radius),
+            giant
+        );
+        lens.view = shot.sight.view;
+        appendSky(
+            mut g,
+            2u32,
+            read lens,
+            mul(shot.sight.eye, 1f64 / member.body.radius),
+            member,
+            true
+        );
+        return;
+    }
+    worldSky(mut g, 2u32, read lens, mul(eye, 1f64 / member.body.radius), member);
 }
 fn flightView(
     g: mut Canvas,
@@ -99,29 +153,36 @@ fn flightView(
     var m: Camera = shot.lens;
     var focus: Vec = shot.focus;
     var active: read Body = atRead!(Body)(read w.bodies, 0usize);
-    var origin: Vec = add(missionMotionState(read active).pos, sub(focus, active.pos));
+    var frame: Axes = identity();
+    if active.localFrame != 0usize {
+        frame = surfaceAxes(shot.sight.world, liveEpoch(read w), 0f64);
+    }
+    var origin: Vec = add(
+        missionMotionState(read active).pos,
+        global(read frame, sub(focus, active.pos))
+    );
     if layer == 0usize {
-        worldSky(
-            mut g,
-            2u32,
-            read m,
-            mul(shot.sight.eye, 1f64 / shot.sight.world.body.radius),
-            shot.sight.world
-        );
+        flightSky(mut g, read game, read shot, read active);
         var pad: Vec = sub(vec(0f64, shot.sight.world.body.radius, 0f64), focus);
         if hasGround(shot.sight.world.geo) && mag(pad) < 12000f64 {
             site(mut g, mut m, pad);
         }
+        m.view = compose(read frame, read m.view);
         drawNearby(mut g, mut m, read game.mission.others, origin);
     } else if layer <= w.nb as usize {
         var i: i32 = w.nb - layer as i32;
         if shot.fromPort && i == 0i32 {
             return;
         }
-        var offset: Vec = sub(
-            missionMotionState(atRead!(Body)(read w.bodies, i as usize)).pos,
-            origin
-        );
+        var part: read Body = atRead!(Body)(read w.bodies, i as usize);
+        var offset: Vec = sub(part.pos, focus);
+        if part.localFrame != active.localFrame {
+            offset = sub(missionMotionState(read part).pos, origin);
+            m.view = compose(read frame, read m.view);
+            var other: Axes = surfaceAxes(groundWorld(read part), liveEpoch(read w), 0f64);
+            offset = local(read other, offset);
+            m.view = relative(read other, read m.view);
+        }
         if mag(offset) * m.scale as f64 < 9000f64 + (g.area.extraX + g.area.extraY) as f64 {
             vessel(mut g, mut m, read w, i, offset, noSelection(), -1i32);
         }

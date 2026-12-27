@@ -6,7 +6,7 @@ The flight view and the contact solver use the same surface on each solid body. 
 
 The [surface generator](../src/terrain/worlds.crs) uses the drainage atlas for Lyra. For the other solid bodies, it samples noise in three dimensions along the radial unit vector. The terrain type selects a profile for crater rims, ice ridges, volcanic plateaus or dunes. The profile changes gradually to a level surface around the launch pad. The grid level decreases on small bodies to keep the size of the contact triangles in the same range. The terrain caches use the seed to distinguish the surfaces.
 
-Veld and Vesper have no solid surface. Use the atmospheric properties of Veld for drag down to its reference radius.
+Veld, Veil and Vesper have no solid surface. For Veld and Veil, apply drag down to the reference radius. Anvil has a metallic equatorial ridge. Use the same rotating coordinates for its terrain, pad and contact points.
 
 ## Lyra terrain viewer
 

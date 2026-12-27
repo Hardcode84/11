@@ -46,7 +46,7 @@ Start in an equatorial circular orbit 80 km above Lyra. Use the reserve column a
 - **Leave** gives the burn at Lyra for the selected encounter. A flyby can use a different transfer.
 - **Orbit** includes departure and capture into a low circular orbit. Use a radius 10 km above the atmosphere or maximum relief, whichever is higher.
 - **Land** includes orbit and a powered descent to the reference radius. The descent uses two impulses and no drag.
-- **Return** includes landing, ascent to the same orbit and departure for Lyra. It ends at atmospheric entry. For Veld the vehicle returns from orbit.
+- **Return** includes landing, ascent to the same orbit and departure for Lyra. It ends at atmospheric entry. For Veld and Veil the vehicle returns from orbit.
 - **Probe** and **Crew** give the smallest tested core diameters with a 15% delta-v allowance for each mission. Read the sizes in the order orbit / land / return. Use the version with legs for surface missions. A dash means that the body has no ground. The symbol `>4` means that no tested version has that reserve. A different design can use the same diameter.
 
 | Body | Leave | Orbit | Land | Return | Probe (m) | Crew (m) |
@@ -57,16 +57,23 @@ Start in an equatorial circular orbit 80 km above Lyra. Use the reserve column a
 | Bell | 0.94 | 1.66 | 3.30 | 5.62 | 2 / 2 / 4 | 3 / 3 / >4 |
 | Rime | 1.47 | 2.86 | 3.57 | 5.09 | 2 / 3 / 3 | 3 / 4 / >4 |
 | Kiln | 1.48 | 3.01 | 3.89 | 5.83 | 2 / 3 / 4 | 3 / 4 / >4 |
+| Anvil | 1.98 | 3.11 | 3.22 | 4.18 | 2 / 2 / 3 | 3 / 3 / 4 |
 | Wisp | 1.90 | 3.13 | 4.41 | 6.63 | 2 / 3 / 4 | 3 / 4 / >4 |
 | Spindle | 1.72 | 3.31 | 4.45 | 6.52 | 2 / 3 / 4 | 3 / 4 / >4 |
 | Echo | 1.95 | 3.38 | 3.61 | 4.91 | 2 / 3 / 3 | 3 / 4 / >4 |
+| Hush | 2.45 | 3.58 | 4.32 | 5.91 | 2 / 3 / 4 | 4 / 4 / >4 |
+| Exile | 2.40 | 3.58 | 3.84 | 4.95 | 2 / 3 / 3 | 4 / 4 / >4 |
 | Veld | 1.47 | 3.97 | — | 6.46 | 2 / — / 4 | 4 / — / >4 |
+| Veil | 1.96 | 4.03 | — | 5.87 | 2 / — / 3 | 4 / — / >4 |
+| Needle | 3.07 | 4.69 | 4.79 | 6.50 | 3 / 3 / 4 | 4 / 4 / >4 |
 | Flint | 5.00 | 6.38 | 7.77 | 10.50 | 4 / >4 / >4 | >4 / >4 / >4 |
 | Pip | 4.83 | 6.58 | 7.01 | 8.83 | 4 / 4 / >4 | >4 / >4 / >4 |
 
 The allowance is a design choice. It gives a first estimate of size. It cannot guarantee an encounter, landing or recovery. A 3 m probe has 6.396 km/s with legs. The Kiln return with the allowance needs 6.70 km/s. Small changes to the trajectory can change the selected size. For the Flint system, try a change of plane far from the star, a gravity assist or refuelling in orbit.
 
 For a crewed vehicle, the stock rocket has enough reserve to orbit Loom or Keel with the allowance. A powered landing on Loom needs more fuel. The 3 m crew vehicle with legs has enough reserve for the estimated Loom or Keel return. For a crew return from Rime, the budget with the allowance is 5.85 km/s. The 4 m crew vehicle with legs has 5.62 km/s. For Echo, the same vehicle needs 5.65 km/s with the allowance.
+
+For Anvil, the descent estimate assumes a prograde equatorial orbit 12.4 km above the reference radius. The equator moves at 1,047 m/s. The last burn must match this velocity. A retrograde approach adds about 2.09 km/s to the descent. The estimate excludes a change of plane to reach the equator.
 
 Check local thrust before descent. The Wren supplies 11 kN. The full probe stage with legs has a mass of 1,730 kg. Its thrust-to-weight ratio is 0.98 on Reed and 4.21 on Loom. On Reed, use some fuel before the last braking burn. To return from Reed, the Wren must also supply about 2.49 km/s after touchdown. This leaves only about 0.25 km/s for descent with that engine. Use the previous stage for most of the braking. The stock parachute requires an atmosphere, a height of 6 km or less and a speed of 290 m/s or less.
 
@@ -77,7 +84,7 @@ Check local thrust before descent. The Wren supplies 11 kN. The full probe stage
 
 ## Scale and travel time
 
-Vesper has five planets and eight moons. The [body data](../src/solar/catalogue.crs) specify the orbit of each planet group around Vesper. For a moon, the orbit is relative to the centre of mass of the bodies inside its orbit. For example, Reed and Bell are 5,400 km apart. Reed moves about 2,400 km from their common centre. Keel orbits both of them.
+Vesper has six planets and twelve moons. The [body data](../src/solar/catalogue.crs) specify the orbit of each planet group around Vesper. For a moon, the orbit is relative to the centre of mass of the bodies inside its orbit. For example, Reed and Bell are 5,400 km apart. Reed moves about 2,400 km from their common centre. Keel orbits both of them.
 
 | Body | Radius (km) | Gravity (m/s²) | Air height (km) | Semimajor axis (km) | Period | Eccentricity | Inclination (°) |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -94,8 +101,13 @@ Vesper has five planets and eight moons. The [body data](../src/solar/catalogue.
 | Rime | 210 | 2.27 | 0 | 48,000 | 60.28 h | 0.23 | 157.6 |
 | Wisp | 275 | 5.29 | 26 | 32,000,000 | 600.86 d | 0.19 | −26.9 |
 | Echo | 51 | 0.85 | 0 | 9,000 | 74.31 h | 0.34 | 131.8 |
+| Veil | 1,800 | 10.00 | 180 | 60,000,000 | 1,542.67 d | 0.30 | 8.0 |
+| Needle | 24 | 0.31 | 0 | 4,500 | 2.93 h | 0 | 82.0 |
+| Anvil | 100 | 12.00 | 0 | 9,000 | 8.26 h | 0 | 18.3 |
+| Hush | 360 | 1.25 | 84 | 19,000 | 25.28 h | 0.06 | 75.1 |
+| Exile | 85 | 0.72 | 0 | 82,000 | 226.68 h | 0.58 | 158.1 |
 
-Inclination uses the axes in the catalogue. Veld has a cloud deck. Its gravity is at the reference radius.
+Inclination uses the axes in the catalogue. Veld and Veil have cloud decks. Use the reference radius for gravity. For Anvil the table gives gravitational acceleration before the correction for rotation.
 
 ### Loom
 
@@ -110,7 +122,7 @@ The [launch guidance](../src/sim/guidance.crs) gives the stock orbit a pole alon
 
 ### Interplanetary transfers
 
-The [transfer test](../benchmarks/scale/transfers.crs) uses the game ephemeris for all bodies. It searches departure days 0 through 365 and flight times of 5 through 200 days in one-day steps. It selects the lowest combined injection and capture cost on that grid. The return search starts one day after arrival and covers another 365 days. The two legs have independent parking planes at the destination.
+The [transfer test](../benchmarks/scale/transfers.crs) uses the game ephemeris for all bodies. It searches departure days 0 through 365 and flight times of 5 through 730 days in one-day steps. It selects the lowest combined injection and capture cost on that grid. The return search starts one day after arrival and covers another 365 days. The two legs have independent parking planes at the destination.
 
 | Target | Departure day | Coast (d) | Return departure day | Return coast (d) | Return burn (km/s) | Orbit cost with free launch plane (km/s) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -125,6 +137,11 @@ The [transfer test](../benchmarks/scale/transfers.crs) uses the game ephemeris f
 | Rime | 156 | 88 | 373 | 79 | 0.82 | 2.79 |
 | Wisp | 212 | 161 | 374 | 160 | 0.95 | 3.11 |
 | Echo | 213 | 159 | 434 | 154 | 1.07 | 3.32 |
+| Veil | 131 | 193 | 690 | 485 | 1.84 | 4.02 |
+| Needle | 148 | 713 | 865 | 305 | 1.60 | 4.31 |
+| Anvil | 132 | 193 | 690 | 434 | 0.86 | 3.10 |
+| Hush | 315 | 717 | 1362 | 471 | 0.85 | 3.45 |
+| Exile | 315 | 727 | 1255 | 409 | 0.84 | 3.49 |
 
 For comparison, a Hohmann transfer from Lyra takes 76.00 days to Veld and 139.63 days to Wisp. This calculation uses circular orbits in one plane with radii equal to the semimajor axes. The table uses the actual orbits.
 
@@ -134,11 +151,11 @@ At the [maximum requested warp](../src/game/time.crs) of 1,000,000×, a 36-day c
 
 ### Calculation and checks
 
-1. Use the group positions and velocities from the prescribed orbits. Solve Lambert's problem for a prograde arc around Vesper with no complete revolutions. Exclude collinear endpoints. The search covers 71,736 pairs of dates per direction and launch plane choice.
-2. Check the time residual against one part per million. Propagate each new best arc with the [conic solver](../src/forecast/core/conic.crs). Require position error below 100 m and velocity error below 0.001 m/s. At the apoapsis of the Wisp system (38.08 billion metres), adjacent `f32` values are 4,096 m apart. The orbit calculations use `f64`.
+1. Use the group positions and velocities from the prescribed orbits. Solve Lambert's problem for a prograde arc around Vesper with no complete revolutions. Exclude collinear endpoints and arcs that reach the stellar surface before arrival. The search covers 265,716 pairs of dates per direction and launch plane choice.
+2. Check the time residual against one part per million. Propagate each new best arc with the [conic solver](../src/forecast/core/conic.crs). Require position error below 100 m and velocity error below 0.001 m/s. At the apoapsis of the Veil system (78 billion metres), adjacent `f32` values are 8,192 m apart. The orbit calculations use `f64`.
 3. Estimate the local velocity at the target. Use the direct hyperbolic approach around the other member with the largest value of μ divided by distance. Use its position at the encounter and hold it fixed in the group frame. Subtract the target velocity in that frame. Exclude a pass through that member before arrival. Reverse the motion for departure.
 4. Calculate the speed at periapsis from the excess speed and the local escape speed. For departure from an equatorial orbit, include the angle between the circular velocity and the required velocity at periapsis. The free-plane case allows alignment before the burn at no cost.
-5. For descent, use an ellipse from the parking orbit to the surface. Add the burn to leave the circle and the burn to stop at the surface. Use the same amount for ascent. Allow atmospheric braking at Lyra on return.
+5. For descent, use an ellipse from the parking orbit to the surface. Add the burn to leave the circle and the burn to stop at the surface. For Anvil, subtract the speed of the equator for a prograde arrival. Use the same amount for ascent. Allow atmospheric braking at Lyra on return.
 
 Only the stellar arc has the endpoint checks in step 2. The local calculation neglects the duration of a passage through a group, motion of the attracting companion during that passage and forces from other members. The error can be large in the Reed binary or near Veld. The estimates exclude steering losses, drag, finite burns and landing control. They also exclude gravity assists and aerobraking at the destination. A test of a complete mission must start with the actual parking orbit, apply timed thrust in the live forecast and check the target altitude and speed after capture.
 

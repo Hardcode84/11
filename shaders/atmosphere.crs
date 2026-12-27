@@ -41,6 +41,56 @@ fn terrain(u: f32, v: f32) -> f32 {
         v * 4.6f32
     ) * 0.14f32 + noise(u * 10f32, v * 10f32) * 0.07f32 + noise(u * 22f32, v * 22f32) * 0.035f32;
 }
+fn iceBands(radius: f32) -> f32 {
+    if radius <= 1.37f32 || radius >= 3.64f32 {
+        return 0f32;
+    }
+    var edge: f32 = sat((radius - 1.37f32) * 7f32) * sat((3.64f32 - radius) * 5f32);
+    var gap: f32 = sat((2.38f32 - radius) * 75f32) + sat((radius - 2.62f32) * 75f32);
+    var split: f32 = sat((3.04f32 - radius) * 160f32) + sat((radius - 3.09f32) * 160f32);
+    var grain: f32 = noise(radius * 280f32, 7f32);
+    var band: f32 = noise(radius * 29f32, 4f32);
+    var ice: f32 = sat((radius - 1.70f32) * 18f32) * sat((3.27f32 - radius) * 17f32);
+    return edge * gap * split * (0.12f32 + 0.41f32 * ice + 0.27f32 * band + 0.18f32 * grain);
+}
+fn ringVisibleAt(oz: f32, rz: f32, map: bool, hit: bool, d: f32, dotRay: f32) -> bool {
+    if rz * rz <= 0.0000000001f32 {
+        return false;
+    }
+    var distance: f32 = -oz / rz;
+    if map {
+        return !hit || distance < 0f32;
+    }
+    return distance > 0f32 && (!hit || distance * d < -dotRay);
+}
+fn ringLight(px: f32, py: f32, rad2: f32) -> f32 {
+    var sunward: f32 = -0.54f32 * px + 0.79f32 * py;
+    if sunward < 0f32 {
+        return 0.12f32 + 0.88f32 * sat((rad2 - sunward * sunward - 0.96f32) * 12f32);
+    }
+    return 1f32;
+}
+fn planetLight(x: f32, y: f32, z: f32, ringed: bool) -> f32 {
+    var sun: f32 = 0.23f32 + sat(0.79f32 * y - 0.54f32 * x + 0.29f32 * z);
+    if ringed && z < 0f32 {
+        var shadowX: f32 = x + 0.54f32 * z / 0.29f32;
+        var shadowY: f32 = y - 0.79f32 * z / 0.29f32;
+        sun = sun * (
+            1f32 - 0.79f32 * iceBands(shader_sqrt(shadowX * shadowX + shadowY * shadowY))
+        );
+    }
+    return sun;
+}
+fn surfaceShade(kind: u32, x: f32, z: f32, t: f32, cover: f32, vapour: f32, sun: f32) -> f32 {
+    if kind == 5u32 {
+        var band: f32 = noise(10f32 + 0.45f32 * x, 93f32 + z * 86f32 + cover * 3f32);
+        return (0.48f32 + band * 0.59f32 + vapour * 0.19f32) * sun;
+    }
+    if kind == 6u32 {
+        return 0.84f32 + 0.55f32 * vapour;
+    }
+    return (0.36f32 + 0.64f32 * t + 0.15f32 * cover) * sun;
+}
 fn compute() -> unit {
     var r: f32 = color_load(0u32);
     var g: f32 = color_load(1u32);
@@ -53,6 +103,8 @@ fn compute() -> unit {
     var red: f32 = ((flags >> 19u32) & 7u32) as f32 / 7f32;
     var green: f32 = ((flags >> 16u32) & 7u32) as f32 / 7f32;
     var blue: f32 = ((flags >> 13u32) & 7u32) as f32 / 7f32;
+    var ringed: bool = (flags & 4194304u32) != 0u32;
+    var overlay: bool = (flags & 8388608u32) != 0u32;
     var opacity: f32 = 1f32;
     var x: f32 = pixel_load(0u32);
     var y: f32 = pixel_load(1u32);
@@ -84,7 +136,35 @@ fn compute() -> unit {
             sy = dy - y;
             sz = dz - z;
         }
-        if dotRay < 0f32 && disc >= 0f32 {
+        var ring: f32 = 0f32;
+        var lit: f32 = 1f32;
+        var hit: bool = dotRay < 0f32 && disc >= 0f32;
+        if ringed {
+            // Rays use the equator of the giant as the XY plane.
+            var ox: f32 = x;
+            var oy: f32 = y;
+            var oz: f32 = z;
+            var rx: f32 = dx;
+            var ry: f32 = dy;
+            var rz: f32 = dz;
+            if scene > 2.5f32 {
+                ox = dx;
+                oy = dy;
+                oz = dz;
+                rx = -x;
+                ry = -y;
+                rz = -z;
+            }
+            if ringVisibleAt(oz, rz, scene > 2.5f32, hit, d, dotRay) {
+                var distance: f32 = -oz / rz;
+                var px: f32 = ox + distance * rx;
+                var py: f32 = oy + distance * ry;
+                var rad2: f32 = px * px + py * py;
+                ring = iceBands(shader_sqrt(rad2));
+                lit = ringLight(px, py, rad2);
+            }
+        }
+        if hit {
             var path: f32 = 0f32;
             if scene > 2.5f32 {
                 var depth: f32 = shader_sqrt(disc / rr);
@@ -97,7 +177,7 @@ fn compute() -> unit {
                 y = y + path * dy;
                 z = z + path * dz;
             }
-            var sun: f32 = 0.23f32 + sat(0.79f32 * y - 0.54f32 * x + 0.29f32 * z);
+            var sun: f32 = planetLight(x, y, z, ringed);
             var a: f32 = 18f32 + x * 5f32 + z * 2.7f32;
             var c: f32 = 17f32 + y * 5f32 - z * 3.1f32;
             var t: f32 = terrain(a, c) * 0.60f32 + terrain(20f32 + z * 7f32, 22f32 - x * 6f32) * 0.30f32 + terrain(
@@ -126,15 +206,11 @@ fn compute() -> unit {
                 cloud
             ) * sun;
             if kind != 0u32 {
-                var shade: f32 = (0.36f32 + 0.64f32 * t + 0.15f32 * cover) * sun;
-                if kind == 5u32 {
-                    var band: f32 = noise(10f32 + 0.45f32 * x, 93f32 + z * 86f32 + cover * 3f32);
-                    shade = (0.48f32 + band * 0.59f32 + vapour * 0.19f32) * sun;
-                }
-                if kind == 6u32 {
-                    shade = 0.84f32 + 0.55f32 * vapour;
-                }
+                var shade: f32 = surfaceShade(kind, x, z, t, cover, vapour, sun);
                 cloud = cloud * depthAir;
+                if ringed {
+                    cloud = cloud * 0.09f32;
+                }
                 r = mix(red * shade, 0.96f32 * sun, cloud);
                 g = mix(green * shade, 0.94f32 * sun, cloud);
                 b = mix(blue * shade, 0.9f32 * sun, cloud);
@@ -153,6 +229,9 @@ fn compute() -> unit {
             sy = sy * inv;
             sz = sz * inv;
             var sky: f32 = sat(0.5f32 + dotRay * inv / shader_sqrt(rr));
+            if overlay {
+                opacity = air;
+            }
             var star: f32 = starlight(sx, sy, sz);
             var haze: f32 = weather(sx, sy, sz, 3f32);
             var fog: f32 = sat((haze - 0.57f32) * 4f32) * (1f32 - sky * 0.45f32);
@@ -177,6 +256,11 @@ fn compute() -> unit {
                 g = g + halo * 0.39f32;
                 b = b + halo * 0.72f32;
             }
+        }
+        if ring > 0f32 {
+            r = mix(r, 0.98f32 * lit, ring);
+            g = mix(g, (0.82f32 + 0.14f32 * ring) * lit, ring);
+            b = mix(b, (0.67f32 + 0.26f32 * ring) * lit, ring);
         }
     }
     if kind != 0u32 {

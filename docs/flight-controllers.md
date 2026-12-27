@@ -186,7 +186,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.mass`, `flight.thrust`, `flight.exhaust` | `f64` | Mass in kg, available liquid thrust in N and effective exhaust speed in m/s. |
 | `flight.time` | `f64` | Seconds since the first stage command. This is the node clock. |
 | `flight.position`, `flight.velocity` | `Vec` | Mission position and velocity relative to Lyra in nonrotating axes. Use SI units. |
-| `flight.gravity` | `Vec` | Gravitational acceleration in m/s². Local flight uses the acceleration relative to the surface body. Solar flight uses the acceleration relative to Lyra. |
+| `flight.gravity` | `Vec` | Gravitational acceleration in m/s². Local flight uses the acceleration in the surface frame. On Anvil this includes centrifugal and Coriolis acceleration. Solar flight uses the acceleration relative to Lyra. |
 | `flight.forward`, `flight.right`, `flight.dorsal` | `Vec` | Pod axes +Y, +X and +Z in the planet frame. |
 | `flight.up`, `flight.courseDirection` | `Vec` | Local vertical and horizontal course unit vectors. |
 | `flight.angularVelocity`, `flight.inertia` | `Vec` | Body rates in rad/s and the diagonal moments of inertia in kg m². |
@@ -251,7 +251,7 @@ Read these fields from the `OrbitForecast` result.
 | `targetValid` | The selected target has a valid path to the sample time. |
 | `targetPosition`, `targetVelocity` | Target state at the sample time. |
 
-Check each flag before you use the corresponding state. The vectors use the same origin and axes as `flight.position`. Units are metres and m/s. Select a time from the current flight time through the next 365 days. The forecast stops the vehicle path at atmospheric entry or surface contact. A missing target gives a false `targetValid`.
+Check each flag before you use the corresponding state. The vectors use the same origin and axes as `flight.position`. Units are metres and m/s. Select a time from the current flight time through the next 730 days. The forecast stops the vehicle path at atmospheric entry or surface contact. A missing target gives a false `targetValid`.
 
 For a body or a Lagrange point, the forecast calculates the position and velocity directly at the requested time. You can get a valid target state even if the vehicle path ends earlier. In a system with several moons, the forecast follows the [nominal point](player-guide.md#target-a-lagrange-point).
 

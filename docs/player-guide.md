@@ -149,9 +149,12 @@ Click a name or a marker to open a planetary system. Use **[** and **]** to sele
 | Lyra | Loom goes around the home planet in about 27 hours. The distance between their centres is 9,000 km. |
 | Reed | Reed and Bell orbit a point between them. Keel orbits the pair. |
 | Veld | Kiln moves near the equator. Spindle crosses the poles. Rime travels in the opposite direction to Kiln. |
-| Wisp | Echo follows a wide, inclined orbit around the outer ice world. |
+| Wisp | Echo follows a wide, inclined orbit around the ice world. |
+| Veil | Needle orbits in the gap between the rings. Anvil turns once in 10 minutes. Hush has dense air. Exile follows a long retrograde orbit. |
 
-Select a body to see its **Eccentricity**. A value of zero indicates a circle. Flint (0.24) and Wisp (0.19) follow ellipses about Vesper. Rime (0.23) and Echo (0.34) follow ellipses in their local systems. The speed is highest at the closest point of the orbit.
+Select a body to see its **Eccentricity**. A value of zero indicates a circle. Flint (0.24), Wisp (0.19) and Veil (0.30) follow ellipses about Vesper. Rime (0.23), Echo (0.34), Hush (0.06) and Exile (0.58) follow ellipses in their local systems. The speed is highest at the closest point of the orbit.
+
+Select **Veil** and zoom in to see the rings. The rings cast shadows. A vehicle can cross them without damage.
 
 To see the change in distance, select **Echo**. Press **Right** to advance the preview by one hour. Hold **Shift** and press **Right** to advance by one day. Watch the distance from Echo to Wisp.
 
@@ -229,7 +232,7 @@ The name beside **PATH** identifies the current reference body. In **ORBIT**, ea
 
 The map adds sections while **PREDICTING** is visible. You can edit the sections already on the map. If a coast repeats the same orbit, the map draws it once. The forecast continues to check for encounters and planned burns.
 
-The map calculates the path through all reachable nodes. The automatic forecast then shows up to 365 days of coast. If the vehicle completes a revolution around a planet or moon, the automatic forecast ends there. If there are no nodes, the interval starts at the current time.
+The map calculates the path through all reachable nodes. The automatic forecast then shows up to 730 days of coast. If the vehicle completes a revolution around a planet or moon, the automatic forecast ends there. If there are no nodes, the interval starts at the current time.
 
 Press **Left** to halve the displayed interval or **Right** to double it. Use a longer interval to see more revolutions in a region where several bodies affect the flight. For a stable parking orbit, the map shows up to one revolution after the last burn. **D** indicates days and **S** indicates seconds. **Home** restores the automatic interval and resets the camera. The forecast stops at the clock limit.
 
@@ -237,14 +240,16 @@ The flight display shows the present reference body, altitude in kilometres and 
 
 ### Land on another body
 
-You can launch and land on all 12 solid bodies. At low altitude, use **AGL M** for clearance. Extend the legs before contact. On a slope, wait for the vehicle to come to rest before you increase time acceleration.
+You can launch and land on all 16 solid bodies. At low altitude, use **AGL M** for clearance. Extend the legs before contact. On a slope, wait for the vehicle to come to rest before you increase time acceleration.
 
 | Bodies | Conditions |
 | --- | --- |
-| Lyra, Flint, Reed, Bell, Kiln, Spindle, Wisp | The atmosphere slows the vehicle. Check your speed during descent. Use thrust if the air is too thin for a parachute to slow the vehicle sufficiently. |
-| Pip, Loom, Keel, Rime, Echo | There is no atmosphere. Use thrust to slow the vehicle. |
-| Veld | The gas giant has an atmosphere. You lose the vehicle if it reaches the lower limit of the cloud layer. |
+| Lyra, Flint, Reed, Bell, Kiln, Spindle, Wisp, Hush | The atmosphere slows the vehicle. Check your speed during descent. Use thrust if the air is too thin for a parachute to slow the vehicle sufficiently. |
+| Pip, Loom, Keel, Rime, Echo, Needle, Anvil, Exile | There is no atmosphere. Use thrust to slow the vehicle. |
+| Veld, Veil | Both giants have an atmosphere. You lose the vehicle if it reaches the lower limit of the cloud layer. |
 | Vesper | Contact with the star destroys the vehicle. |
+
+On **Anvil**, match the speed of the ground before landing. At the equator, the ground moves at about 1,047 m/s. A vehicle at rest on the pad has zero surface speed. The apparent gravity at the reference radius is 1.03 m/s² at the equator and 12 m/s² at the poles. For a low-cost ascent, launch in the direction of rotation.
 
 On an airless body, **Terrain Limit** marks the maximum terrain height. The solar chart stops at this height. Live flight uses the actual terrain. A hard impact can break the vehicle into parts. A vehicle at rest moves with the body until a force disturbs it.
 
@@ -818,7 +823,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS14`. The game rejects earlier missions. Version 13 used smaller orbits for Veld and Wisp. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS15`. The game rejects earlier missions. Version 14 has no Veil system. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

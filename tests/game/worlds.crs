@@ -34,8 +34,20 @@ fn checkWorldEnvironment(jobs: read Executor) -> unit {
             arriveAt(mut game.w, i, pos, mul(d, -50f64));
             var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
             var field: ForceField = forceField(read game.w, 0i32);
+            var expected: Vec = mul(d, -member.body.mu / sq(mag(pos)));
+            if member.spinSeconds > 0u64 {
+                var rate: f64 = fullCircle / member.spinSeconds as f64;
+                expected = add(
+                    expected,
+                    vec(
+                        pos.x * rate * rate + 2f64 * b.vel.y * rate,
+                        pos.y * rate * rate - 2f64 * b.vel.x * rate,
+                        0f64
+                    )
+                );
+            }
             expect(
-                near(mag(field.gravity), member.body.mu / sq(mag(pos)), 1e-8f64),
+                mag(sub(global(read b.pose, field.gravity), expected)) < 1e-8f64,
                 "Use local gravity"
             );
             expect(
@@ -43,6 +55,12 @@ fn checkWorldEnvironment(jobs: read Executor) -> unit {
                 "Use local atmospheric density"
             );
             var count: usize = renderPad(read jobs, mut lists, read game, read v, read h);
+            if i >= 15usize {
+                expect(
+                    lists.plan.skyCount == 6usize,
+                    "Draw the ringed planet behind the local sky"
+                );
+            }
             expect(
                 (count > 0usize) == hasGround(member.geo),
                 "Render terrain only on solid bodies"
@@ -58,23 +76,26 @@ fn checkWorldEnvironment(jobs: read Executor) -> unit {
     }
 }
 fn checkRemoteLanding(jobs: read Executor) -> unit {
+    checkSurfaceStay(read jobs, 2usize, normal(vec(0.13f64, 1f64, 0.17f64)));
+    checkSurfaceStay(read jobs, 16usize, vec(1f64, 0f64, 0f64));
+}
+fn checkSurfaceStay(jobs: read Executor, index: usize, d: Vec) -> unit {
     var game: Game = legVehicle(read jobs);
-    var member: SolarMember = worldMember(2usize);
-    var d: Vec = normal(vec(0.13f64, 1f64, 0.17f64));
+    var member: SolarMember = worldMember(index);
     var hit: GroundHit = surfaceHit(planetData(read game.planet.atlas), member, d);
     var bottom: f64 = atRead!(Body)(read game.w.bodies, 0usize).center.y - legEnd(
         atRead!(Part)(read game.w.parts, 4usize)
     ).y;
     arriveAt(
         mut game.w,
-        2usize,
+        index,
         add(hit.point, mul(d, bottom + 0.36f64)),
         mul(d, -0.2f64)
     );
     requireSuccess(simulate(read jobs, mut game, 2400i32));
     var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
     expect(
-        b.grounded && !game.w.crashed && b.localFrame == 3usize,
+        b.grounded && !game.w.crashed && b.localFrame == index + 1usize,
         "Land softly on moving terrain"
     );
     var files: SaveFixture = saveFixture("/mission.bin");
@@ -83,14 +104,24 @@ fn checkRemoteLanding(jobs: read Executor) -> unit {
     requireSuccess(loadMission(read jobs, mut game, read path));
     dispatch(read jobs, mut game, press(actPause));
     selectFastWarp(read jobs, mut game);
-    var n: i32 = scheduledAdvance(read jobs, mut game, 36000i32);
+    var n: i32 = scheduledAdvance(read jobs, mut game, 45000i32);
     var parked: Body = tableValue!(Body)(read game.w.bodies, 0usize);
     expect(
-        n == 36000i32 && mag(sub(parked.pos, b.pos)) < 1e-6f64 && mag(
+        n == 45000i32 && mag(sub(parked.pos, b.pos)) < 1e-6f64 && mag(
             sub(parked.sky.motion.pos, b.sky.motion.pos)
         ) > 100f64,
         "Sleep in the local frame as the moon moves"
     );
+    if member.spinSeconds > 0u64 {
+        var before: Vec = b.sky.relative.pos;
+        var rotated: Vec = vec(-before.y, before.x, before.z);
+        expect(
+            mag(sub(parked.sky.relative.pos, rotated)) < 1e-5f64 && mag(
+                parked.sky.relative.vel
+            ) > 1047f64 && speed(read parked) < 0.001f32,
+            "A stationary lander follows Anvil through one and a quarter turns"
+        );
+    }
     dispatch(read jobs, mut game, press(actResetWarp));
     game.w.throttle = 1f32;
     requireSuccess(simulate(read jobs, mut game, 60i32));
@@ -98,7 +129,7 @@ fn checkRemoteLanding(jobs: read Executor) -> unit {
         !atRead!(Body)(read game.w.bodies, 0usize).grounded && speed(
             atRead!(Body)(read game.w.bodies, 0usize)
         ) > 1f32,
-        "Lift off again from Pip"
+        "Lift off again from the moving moon"
     );
 }
 fn checkLaunchSites(jobs: read Executor) -> unit {
@@ -107,7 +138,7 @@ fn checkLaunchSites(jobs: read Executor) -> unit {
     var h: InputState = newInput();
     setScripts(read jobs, mut game, blankScripts());
     var i: usize = 0usize;
-    while i < 12usize {
+    while i < 16usize {
         handleKey(read jobs, mut game, mut view, read h, keyB);
         var index: usize = game.mission.current.site;
         var member: SolarMember = worldMember(index);
@@ -204,7 +235,41 @@ fn checkAtmosphericEntry(jobs: read Executor) -> unit {
         "Lose the vehicle under the clouds of Veld"
     );
 }
+fn checkAnvilDeparture(jobs: read Executor) -> unit {
+    var game: Game = solarVehicle(read jobs, vec(0f64, 700000f64, 0f64), zero());
+    var moon: SolarMember = worldMember(16usize);
+    game.w.launchTick = 150u64 * tickRate as u64;
+    game.mission.ticks = game.w.launchTick + game.w.ticks;
+    var radius: f64 = physicsRadius(moon) + 2f64;
+    arriveAt(mut game.w, 16usize, vec(radius, 0f64, 0f64), vec(2f64, 0f64, 0f64));
+    var departed: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    var rate: f64 = fullCircle / 600f64;
+    expect(
+        departed.localFrame == 0usize && departed.sky.reference == 16usize,
+        "Leave the rotating surface at the terrain limit"
+    );
+    expect(
+        mag(sub(departed.sky.relative.pos, vec(0f64, radius, 0f64))) < 0.001f64 && mag(
+            sub(departed.sky.relative.vel, vec(-radius * rate, 2f64, 0f64))
+        ) < 1e-5f64,
+        "Carry the equatorial velocity into orbit at a quarter turn"
+    );
+    expect(
+        mag(sub(departed.pose.y, vec(0f64, 1f64, 0f64))) < 1e-8f64 && absolute(
+            mag(departed.spin) - rate
+        ) < 1e-8f64,
+        "Preserve attitude and spin on departure"
+    );
+    enterLocal(mut departed);
+    expect(
+        mag(sub(departed.vel, vec(2f64, 0f64, 0f64))) < 1e-5f64 && mag(departed.spin) < 1e-8f64 && mag(
+            sub(departed.pose.y, vec(1f64, 0f64, 0f64))
+        ) < 1e-8f64,
+        "Recover the surface velocity and attitude on entry"
+    );
+}
 fn checkMoonDeparture(jobs: read Executor) -> unit {
+    checkAnvilDeparture(read jobs);
     var game: Game = turnVehicle(read jobs, 1i32, false);
     var view: ViewState = startViews();
     var h: InputState = newInput();

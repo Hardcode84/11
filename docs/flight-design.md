@@ -277,7 +277,7 @@ The game and the `--vesper` forecast use the [catalogue](../src/solar/catalogue.
 
 1. Find the minimum distance to L1 at periapsis and the maximum distance to L2 at apoapsis. Call these distances A and B. Let D be the outer limit of the local field.
 2. Require `A > 1.5 D`. Keep the local field through D. End the inner transition at `0.8 A`. Start the outer transition at `1.1 B`. Use the larger of the configured radius and `1.35 B` for the region boundary.
-3. Divide each free radial gap equally between its two neighbours. Calculate all gaps before changing any region. Keep clearance from the stellar surface. If either check fails, keep the configured region and its single transition. Omit both stellar targets for that group.
+3. Reserve half of each free radial gap for each neighbour. If one neighbour needs less space, let the other use the balance. Calculate all gaps before changing any region. Keep clearance from the stellar surface. If either check fails, keep the configured region and its single transition. Omit both stellar targets for that group.
 
 In the interval between the transitions, let `g` be the stellar acceleration and `p` the vessel position relative to the group. Use the following relative acceleration.
 
@@ -662,7 +662,7 @@ Use **AN** for an increase in signed distance and **DN** for a decrease. Use the
 
 In the target frame, subtract the target state at each sample. In the rotating frame, use the pair axes at each sample and subtract the velocity from rotation of the axes. Use these velocities for the tangents of the displayed path. Keep the physical relative speed for the approach reading. Use the same frame for the path, node handles, pointer tests and time adjustments.
 
-Use the same projected segments for drawing and for node selection. Draw a repeating orbit once per coast. Continue to search for encounters on subsequent revolutions. In a stable parking orbit, skip repeated complete revolutions before a distant node. Leave a break between samples across the skipped time. Apply the automatic time limit only to the coast after the last node. End this coast after one revolution around the same planet or moon, or after 365 days, whichever occurs first.
+Use the same projected segments for drawing and for node selection. Draw a repeating orbit once per coast. Continue to search for encounters on subsequent revolutions. In a stable parking orbit, skip repeated complete revolutions before a distant node. Leave a break between samples across the skipped time. Apply the automatic time limit only to the coast after the last node. End this coast after one revolution around the same planet or moon, or after 730 days, whichever occurs first.
 
 During a [node time drag](../src/input/node_drag.crs), keep the incoming coast available while the map calculates the new forecast. For a later time, continue the coast from the state before the selected burn. Search adjacent segments from the last position of the node. Stop when the distance to the pointer starts to increase or the path has a break. Keep the offset between the pointer and the node centre. On a closed local orbit, keep the revolution count when the node passes the start of the plotted orbit.
 
@@ -698,7 +698,9 @@ During thrust outside local flight, calculate the acceleration of the vehicle re
 
 At the outer limit of the atmosphere or terrain, change to a frame with its origin at the centre of the body. Subtract the position and velocity of the body at the crossing time. Use local gravity, density and terrain for the remaining part of the step. Keep the local coordinates of a vehicle at rest. Calculate its mission coordinates at the new time after each advance. On departure, add the current position and velocity of the body. Each detached stage can change frames independently.
 
-Run the [surface flight tests](../tests/game/worlds.crs). Check launch and retry at each site. Check the change to physical time steps at Reed, drag in dense air, loss of control at Veld and a landing on Pip. Save the landed vehicle, load the mission, advance the clock and launch again.
+For a [rotating surface](../src/sim/surface_frame.crs), use the mission clock to calculate the angle about the local positive Z axis. Subtract the surface velocity Ω × r and the frame angular velocity at entry. In the rotating frame add the accelerations −2Ω × v and −Ω × (Ω × r). At exit, restore the inertial position, velocity, attitude and angular velocity. A vehicle at rest keeps its surface coordinates through time warp. Calculate its inertial state at the end of the interval.
+
+Run the [surface flight tests](../tests/game/worlds.crs). Check launch and retry at each site. Check the change to physical time steps at Reed, drag in dense air, loss of control at Veld and landings on Pip and Anvil. Save the landed vehicle, load the mission, advance the clock and launch again.
 
 Run the [live transfer tests](../tests/game/live_solar.crs). Compare the position at Loom with a script forecast. Compare the position, velocity and gravity region at each stop with a control flight at normal speed. Save the flight during the transfer and repeat the approach after a load. Check the change to local flight before terrain contact. Check the motion of fragments after impact. Fly through the Reed system and check the map, the engine acceleration and the return to stellar space.
 
