@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn energyError(fast: read Battery, ref: read Battery) -> f64 {
+    return absolute(fast.energy - ref.energy) / greater64(1e-9f64, ref.energy);
+}
+fn checkPowerCase(
+    pool: read LiveCache,
+    p: Probe,
+    seconds: f64,
+    load: f64,
+    wh: f64,
+    step: f64
+) -> unit {
+    var ref: PowerRun = startPowerRun(wh, load);
+    var a: u64 = clockUs();
+    directPower(read pool, read p, mut ref, 0f64, seconds, step);
+    var t1: u64 = clockUs() - a;
+    var run: PowerRun = startPowerRun(wh, load);
+    a = clockUs();
+    forecastPower(read pool, read p, mut run, 0f64, seconds, 0.125f64, subdivideLight);
+    var t2: u64 = clockUs() - a;
+    report("Reference Wh", (ref.battery.energy / 3600f64) as f32, 6i32);
+    report(
+        "Error ppm",
+        (1e6f64 * energyError(read run.battery, read ref.battery)) as f32,
+        4i32
+    );
+    report("Reference us", t1 as f32, 0i32);
+    report("Prototype us", t2 as f32, 0i32);
+    report("Evaluations", run.samples as f32, 0i32);
+    report("Local eclipse s", ref.localShade as f32, 3i32);
+    report("Other eclipse s", ref.remoteShade as f32, 3i32);
+    report("Overlap s", ref.both as f32, 3i32);
+    report("Outages", run.battery.outages as f32, 0i32);
+    report("Recovery count", run.battery.recoveries as f32, 0i32);
+    report("First loss s", ref.battery.firstOut as f32, 5i32);
+    report("First recovery s", ref.battery.firstUp as f32, 5i32);
+    report(
+        "Loss error ms",
+        ((run.battery.firstOut - ref.battery.firstOut) * 1000f64) as f32,
+        4i32
+    );
+    report(
+        "Recovery error ms",
+        ((run.battery.firstUp - ref.battery.firstUp) * 1000f64) as f32,
+        4i32
+    );
+    report(
+        "Final battery error J",
+        (run.battery.joules - ref.battery.joules) as f32,
+        6i32
+    );
+    validateRun(read run.battery, read ref.battery);
+    if p.host == 4usize {
+        expect(ref.both > 600f64, "Expected overlapping Loom and Lyra eclipses");
+    }
+    if p.host == homeBody && !p.precess {
+        var fast: PowerRun = startPowerRun(wh, load);
+        forecastPower(read pool, read p, mut fast, 0f64, seconds, 0.125f64, profileLight);
+        report(
+            "Direct contacts ppm",
+            (1e6f64 * energyError(read fast.battery, read ref.battery)) as f32,
+            6i32
+        );
+        report(
+            "Contacts loss error ms",
+            ((fast.battery.firstOut - ref.battery.firstOut) * 1000f64) as f32,
+            5i32
+        );
+        report(
+            "Contacts recovery error ms",
+            ((fast.battery.firstUp - ref.battery.firstUp) * 1000f64) as f32,
+            5i32
+        );
+        validateRun(read fast.battery, read ref.battery);
+    }
+}
+fn spinningProbe(phase: f64) -> Probe {
+    var p: Probe = orbitProbe(homeBody, 4usize, 700000f64, phase);
+    p.tracking = false;
+    p.spin = 2.5f64;
+    p.axis = normal(vec(0.1f64, 1f64, 0.45f64));
+    p.face = normal(vec(1f64, 0.4f64, 0.3f64));
+    return p;
+}
+fn compareLight(pool: read LiveCache) -> unit {
+    powerTitle("Lyra tracking");
+    var p: Probe = orbitProbe(homeBody, 4usize, 700000f64, 2f64);
+    checkPowerCase(read pool, p, 2400f64, 100f64, 10f64, 0.001953125f64);
+    powerTitle("Lyra spinning");
+    p = spinningProbe(2f64);
+    checkPowerCase(read pool, p, 2400f64, 25f64, 4f64, 0.00390625f64);
+    powerTitle("Lyra precession");
+    p.precess = true;
+    checkPowerCase(read pool, p, 2400f64, 25f64, 4f64, 0.00390625f64);
+    powerTitle("Anvil equator");
+    checkPowerCase(read pool, siteProbe(false), 1200f64, 0f64, 10f64, 0.00390625f64);
+    powerTitle("Anvil pole");
+    checkPowerCase(read pool, siteProbe(true), 1200f64, 0f64, 10f64, 0.00390625f64);
+    powerTitle("Loom and Lyra");
+    p = orbitProbe(4usize, homeBody, 250000f64, 2f64);
+    p.epoch = 1997340f64;
+    checkPowerCase(read pool, p, 3200f64, 50f64, 10f64, 0.00390625f64);
+    powerTitle("Veil and Anvil");
+    p = orbitProbe(14usize, 16usize, 2200000f64, 1f64);
+    checkPowerCase(read pool, p, 4000f64, 0f64, 10f64, 0.0078125f64);
+}
+fn transferLight() -> unit {
+    var muStar: f64 = worldMember(0usize).body.mu;
+    var r: f64 = 2.8e9f64;
+    var a: f64 = (r + 60e9f64) * 0.5f64;
+    var v: f64 = sqrt64(muStar * (2f64 / r - 1f64 / a));
+    var arc: Conic = conic(
+        muStar,
+        instant(0u64),
+        motionState(vec(r, 0f64, 0f64), vec(0f64, v, 0f64))
+    );
+    var period: f64 = fullCircle * a * sqrt64(a / muStar);
+    var end: f64 = period * 0.78f64;
+    var last: State = universalSample(read arc, end * arc.speed / r);
+    var angle: f64 = positivePhase(atan2_64(last.pos.y, last.pos.x));
+    var rate: f64 = 200f64 * sq(worldMember(homeBody).semimajor);
+    var track: f64 = rate / (r * v) * angle;
+    var face: Vec = normal(vec(-1f64, 0.25f64, 0.7f64));
+    var wave: Flux = panelWave(
+        identity().z,
+        1f64,
+        vec(-1f64, 0f64, 0f64),
+        face,
+        rate / (r * v)
+    );
+    var fixed: f64 = generated(read wave, wave.phase, angle);
+    var n: usize = 262144usize;
+    var dt: f64 = end / n as f64;
+    var i: usize = 0usize;
+    var normalRef: f64 = 0f64;
+    var fixedRef: f64 = 0f64;
+    while i < n {
+        var t: f64 = (i as f64 + 0.5f64) * dt;
+        var pos: Vec = universalSample(read arc, t * arc.speed / r).pos;
+        var de: f64 = rate * dt / inner(pos, pos);
+        normalRef = normalRef + de;
+        fixedRef = fixedRef + de * greater64(0f64, -inner(normal(pos), face));
+        i = i + 1usize;
+    }
+    report(
+        "Transfer tracking error ppb",
+        (1e9f64 * absolute(track / normalRef - 1f64)) as f32,
+        6i32
+    );
+    report(
+        "Transfer fixed error ppb",
+        (1e9f64 * absolute(fixed / fixedRef - 1f64)) as f32,
+        6i32
+    );
+    expect(
+        absolute(track / normalRef - 1f64) < 1e-7f64 && absolute(fixed / fixedRef - 1f64) < 1e-7f64,
+        "True anomaly integration disagrees with time integration"
+    );
+}
+fn validateRun(b: read Battery, ref: read Battery) -> unit {
+    expect(energyError(read b, read ref) < 0.001f64, "Generation error over 0.1 percent");
+    expect(
+        b.outages == ref.outages && b.recoveries == ref.recoveries,
+        "Battery event counts differ"
+    );
+    expect(
+        absolute(b.firstOut - ref.firstOut) * tickRate as f64 < 1f64,
+        "Depletion exceeds one tick"
+    );
+    expect(
+        absolute(b.firstUp - ref.firstUp) * tickRate as f64 < 1f64,
+        "Recovery exceeds one tick"
+    );
+}
+fn checkMismatch(pool: read LiveCache) -> unit {
+    var p: Probe = orbitProbe(homeBody, 4usize, 684000f64, 0.07f64);
+    p.tracking = false;
+    p.spin = 0.135f64;
+    var at: f64 = 146176f64;
+    var end: f64 = at + powerWindow;
+    var ref: PowerRun = startPowerRun(10f64, 45f64);
+    ref.battery.joules = 0f64;
+    var coarse: PowerRun = ref;
+    var fast: PowerRun = ref;
+    directPower(read pool, read p, mut ref, at, end, 0.0009765625f64);
+    forecastPower(read pool, read p, mut coarse, at, end, 1f64, stepLight);
+    forecastPower(read pool, read p, mut fast, at, end, 0.125f64, profileLight);
+    report("Reference losses", ref.battery.outages as f32, 0i32);
+    report("Step losses", coarse.battery.outages as f32, 0i32);
+    report("Cached profile losses", fast.battery.outages as f32, 0i32);
+    report(
+        "Witness loss error ms",
+        ((fast.battery.firstOut - ref.battery.firstOut) * 1000f64) as f32,
+        4i32
+    );
+    report(
+        "Witness recovery error ms",
+        ((fast.battery.firstUp - ref.battery.firstUp) * 1000f64) as f32,
+        4i32
+    );
+    expect(
+        ref.battery.outages == 1u64 && coarse.battery.outages == 2u64,
+        "Reproduce the false outage during eclipse exit"
+    );
+    validateRun(read fast.battery, read ref.battery);
+}
+fn checkPartialDiscs() -> unit {
+    var sun: Vec = identity().x;
+    var a: Disc = make Disc {
+        direction: sun,
+        radius: 0.003f64,
+        gap: 0f64
+    };
+    var b: Disc = a;
+    var star: f64 = 0.01f64;
+    expect(
+        absolute(sunlight(a, b, star, sun) - 0.91f64) < 1e-5f64,
+        "Coincident partial shadows count once"
+    );
+    var tilt: Rotation = rotation(0.003f64);
+    b.direction = vec(tilt.c, tilt.s, 0f64);
+    b.gap = 0.003f64;
+    var lens: f64 = 0.09f64 * (2f64 / 3f64 - sqrt64(3f64) / fullCircle);
+    expect(
+        absolute(sunlight(a, b, star, sun) - (0.82f64 + lens)) < 1e-5f64,
+        "Partial shadow union"
+    );
+    var grazing: Disc = make Disc {
+        direction: sun,
+        radius: 0.003f64,
+        gap: star + 0.003f64
+    };
+    expect(covered(grazing, star) == 0f64, "External tangency");
+}

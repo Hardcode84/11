@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const subdivideLight: u32 = 0u32;
+const stepLight: u32 = 1u32;
+const linearLight: u32 = 2u32;
+
+fn powerRamp(b: mut Battery, start: f64, h: f64, left: f64, right: f64) -> unit {
+    var change: f64 = h * 0.5f64 * (left + right);
+    b.energy = b.energy + change + b.demand * h;
+    if b.joules == 0f64 && change > 0f64 {
+        b.recoveries = b.recoveries + 1u64;
+        if b.firstUp < 0f64 {
+            b.firstUp = start;
+        }
+    }
+    if b.joules > 0f64 && b.joules + change <= 0f64 {
+        b.outages = b.outages + 1u64;
+        if b.firstOut < 0f64 {
+            var disc: f64 = sq(left) - 2f64 * (right - left) * b.joules / h;
+            b.firstOut = start + 2f64 * b.joules / (sqrt64(greater64(0f64, disc)) - left);
+        }
+    }
+    b.joules = lesser64(b.capacity, greater64(0f64, b.joules + change));
+}
+fn linearPower(b: mut Battery, start: f64, h: f64, left: f64, right: f64) -> unit {
+    if left * right < 0f64 {
+        var dt: f64 = h * left / (left - right);
+        powerRamp(mut b, start, dt, left, 0f64);
+        powerRamp(mut b, start + dt, h - dt, 0f64, right);
+    } else {
+        powerRamp(mut b, start, h, left, right);
+    }
+}
+fn localWatts(p: read Probe, w: read SkyWindow, t: f64) -> f64 {
+    var f: f64 = (t - w.epoch) / powerWindow;
+    var pos: Vec = probePosition(read p, t, false);
+    var v: Vec = sub(skyCurve(w.a.star, w.b.star, f), pos);
+    var sun: Vec = normal(v);
+    var mask: Disc = apparentDisc(mul(pos, -1f64), p.localRadius, sun);
+    var share: f64 = 1f64 - covered(mask, discRadius(p.starRadius, mag(v)));
+    if !p.tracking {
+        var face: Vec = rotate(deltaRotation(mul(p.axis, p.spin), t), p.face);
+        share = share * greater64(0f64, inner(face, sun));
+    }
+    return share * p.rated / inner(v, v);
+}
+fn linearShadow(p: read Probe, w: read SkyWindow, r: mut PowerRun, a: f64, b: f64) -> unit {
+    if b <= a {
+        return;
+    }
+    var n: f64 = ceiling((b - a) / w.resolution);
+    var h: f64 = (b - a) / n;
+    var i: usize = 0usize;
+    var left: f64 = localWatts(read p, read w, a) - r.battery.demand;
+    while i < n as usize {
+        var x: f64 = a + i as f64 * h;
+        var lo: f64 = greater64(x, w.start);
+        var hi: f64 = lesser64(x + h, w.end);
+        var right: f64 = localWatts(read p, read w, x + h) - r.battery.demand;
+        if hi > lo {
+            var slope: f64 = (right - left) / h;
+            linearPower(
+                mut r.battery,
+                lo,
+                hi - lo,
+                left + slope * (lo - x),
+                right + slope * (hi - (x + h))
+            );
+        }
+        left = right;
+        r.samples = r.samples + 1u64;
+        i = i + 1usize;
+    }
+}
+const profileLight: u32 = 3u32;
+record EclipseProfile {
+    fractions: [f32; 129];
+}
+fn eclipseProfile(body: f64, distance: f64, star: f64, reference: f64) -> EclipseProfile {
+    var curve: EclipseProfile = blankProfile();
+    var alpha: f64 = discRadius(star, reference);
+    var beta: f64 = discRadius(body, distance);
+    var i: usize = 0usize;
+    while i <= 128usize {
+        var d: Disc = make Disc {
+            direction: identity().x,
+            radius: beta,
+            gap: beta + alpha * (i as f64 / 64f64 - 1f64)
+        };
+        curve.fractions[i] = (1f64 - covered(d, alpha)) as f32;
+        i = i + 1usize;
+    }
+    return curve;
+}
+fn cachedShare(curve: read EclipseProfile, side: f64, u: f64) -> f64 {
+    var x: f64 = 64f64 * (1f64 + side * (2f64 * u - 1f64));
+    var i: usize = lesser64(127f64, x) as usize;
+    return lerp32(
+        curve.fractions[i],
+        curve.fractions[i + 1usize],
+        (x - i as f64) as f32
+    ) as f64;
+}
+fn cachedShadow(
+    p: read Probe,
+    w: read SkyWindow,
+    r: mut PowerRun,
+    a: f64,
+    b: f64,
+    side: f64
+) -> unit {
+    var lo: f64 = greater64(w.epoch, w.start);
+    var hi: f64 = lesser64(w.epoch + powerWindow, w.end);
+    if b <= lo || a >= hi {
+        return;
+    }
+    var n: f64 = ceiling((b - a) / w.resolution);
+    if !p.tracking {
+        n = greater64(n, ceiling((b - a) * p.spin / 0.125f64));
+    }
+    var h: f64 = (b - a) / n;
+    var t: f64 = 0.5f64 * (a + b);
+    var f: f64 = (t - w.epoch) / powerWindow;
+    var v: Vec = sub(
+        skyCurve(w.a.star, w.b.star, f),
+        probePosition(read p, t, false)
+    );
+    var watts: f64 = p.rated / inner(v, v);
+    var wave: Flux = constantFlux(watts);
+    if !p.tracking {
+        wave = panelWave(p.axis, p.spin, p.face, normal(v), watts);
+    }
+    var dir: Rotation = rotation(wave.phase + wave.rate * a);
+    var inc: Rotation = rotation(wave.rate * h);
+    var left: f64 = greater64(0f64, wave.base + wave.amplitude * dir.c) * cachedShare(
+        read p.profile,
+        side,
+        0f64
+    ) - r.battery.demand;
+    var i: usize = 1usize;
+    while i <= n as usize {
+        var s: f64 = dir.s * inc.c + dir.c * inc.s;
+        dir.c = dir.c * inc.c - dir.s * inc.s;
+        dir.s = s;
+        var right: f64 = greater64(0f64, wave.base + wave.amplitude * dir.c) * cachedShare(
+            read p.profile,
+            side,
+            i as f64 / n
+        ) - r.battery.demand;
+        var x: f64 = a + (i - 1usize) as f64 * h;
+        var start: f64 = greater64(x, lo);
+        var end: f64 = lesser64(x + h, hi);
+        if end > start {
+            var slope: f64 = (right - left) / h;
+            linearPower(
+                mut r.battery,
+                start,
+                end - start,
+                left + slope * (start - x),
+                right + slope * (end - (x + h))
+            );
+        }
+        left = right;
+        i = i + 1usize;
+    }
+    r.samples = r.samples + n as u64;
+}

@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const halfTurnRad: f64 = 3.141592653589793f64;
+fn arcCosine(x: f64) -> f64 {
+    return atan2_64(sqrt64(greater64(0f64, 1f64 - x * x)), x);
+}
+fn positivePhase(x: f64) -> f64 {
+    return x + fullCircle * ceiling(-x / fullCircle);
+}
+record Flux {
+    base: f64;
+    amplitude: f64;
+    rate: f64;
+    phase: f64;
+    edge: f64;
+    cycle: f64;
+}
+fn flux(base: f64, amplitude: f64, rate: f64, phase: f64) -> Flux {
+    var edge: f64 = halfTurnRad;
+    if amplitude > 0f64 {
+        edge = arcCosine(-base / amplitude);
+    }
+    return make Flux {
+        base: base,
+        amplitude: amplitude,
+        rate: rate,
+        phase: phase,
+        edge: edge,
+        cycle: 2f64 * (base * edge + amplitude * sin64(edge))
+    };
+}
+fn constantFlux(watts: f64) -> Flux {
+    return flux(watts, 0f64, 0f64, 0f64);
+}
+fn panelWave(axis: Vec, rate: f64, face: Vec, sun: Vec, watts: f64) -> Flux {
+    if rate == 0f64 {
+        return constantFlux(watts * greater64(0f64, inner(face, sun)));
+    }
+    var a: f64 = inner(axis, face) * inner(axis, sun);
+    var b: f64 = inner(face, sun) - a;
+    var c: f64 = inner(wedge(axis, face), sun);
+    return flux(watts * a, watts * norm(b, c), rate, atan2_64(-c, b));
+}
+fn primitive(w: read Flux, x: f64) -> f64 {
+    var k: f64 = ceiling((x - halfTurnRad) / fullCircle);
+    var y: f64 = lesser64(w.edge, greater64(-w.edge, x - fullCircle * k));
+    return k * w.cycle + w.base * y + w.amplitude * sin64(y);
+}
+fn generated(w: read Flux, phase: f64, dt: f64) -> f64 {
+    if w.rate == 0f64 || w.amplitude == 0f64 {
+        return greater64(0f64, w.base) * dt;
+    }
+    return (primitive(read w, phase + w.rate * dt) - primitive(read w, phase)) / w.rate;
+}
+
+record Battery {
+    joules: f64;
+    capacity: f64;
+    demand: f64;
+    energy: f64;
+    firstOut: f64;
+    firstUp: f64;
+    outages: u64;
+    recoveries: u64;
+}
+fn charged(wh: f64, load: f64) -> Battery {
+    return make Battery {
+        joules: wh * 3600f64,
+        capacity: wh * 3600f64,
+        demand: load,
+        energy: 0f64,
+        firstOut: -1f64,
+        firstUp: -1f64,
+        outages: 0u64,
+        recoveries: 0u64
+    };
+}
+fn monotonePower(b: mut Battery, w: read Flux, phase: f64, at: f64, dt: f64) -> unit {
+    if dt <= 0f64 {
+        return;
+    }
+    var supply: f64 = generated(read w, phase, dt);
+    b.energy = b.energy + supply;
+    var next: f64 = b.joules + (supply - dt * b.demand);
+    if b.joules == 0f64 && next > 0f64 {
+        b.recoveries = b.recoveries + 1u64;
+        if b.firstUp < 0f64 {
+            b.firstUp = at;
+        }
+    }
+    if b.joules > 0f64 && next <= 0f64 {
+        b.outages = b.outages + 1u64;
+        if b.firstOut < 0f64 {
+            var lo: f64 = 0f64;
+            var hi: f64 = dt;
+            while hi - lo > 1e-6f64 {
+                var mid: f64 = 0.5f64 * (lo + hi);
+                if b.joules + generated(read w, phase, mid) > mid * b.demand {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            b.firstOut = at + hi;
+        }
+    }
+    b.joules = lesser64(b.capacity, greater64(0f64, next));
+}
+// A cycle starts when generation first exceeds demand.
+fn fullCycles(b: mut Battery, w: read Flux, edge: f64, start: f64, cycles: f64) -> unit {
+    var period: f64 = fullCircle / w.rate;
+    var up: f64 = 2f64 * edge / w.rate;
+    var gain: f64 = generated(read w, -edge, up) - b.demand * up;
+    var loss: f64 = b.demand * (period - up) - generated(read w, edge, period - up);
+    var delta: f64 = gain - loss;
+    var limit: f64 = greater64(0f64, b.capacity - loss);
+    var n: f64 = cycles;
+    var at: f64 = start;
+    while n > 0f64 {
+        monotonePower(mut b, read w, -edge, at, up);
+        monotonePower(mut b, read w, edge, at + up, period - up);
+        n = n - 1f64;
+        at = at + period;
+        if b.joules == 0f64 && n > 0f64 {
+            if b.firstUp < 0f64 {
+                b.firstUp = at;
+            }
+            b.outages = b.outages + n as u64;
+            b.recoveries = b.recoveries + n as u64;
+            b.energy = b.energy + n * w.cycle / w.rate;
+            return;
+        }
+        var skip: f64 = n;
+        if delta < 0f64 {
+            skip = lesser64(n, greater64(0f64, ceiling(b.joules / -delta) - 1f64));
+        }
+        if skip > 0f64 {
+            b.joules = lesser64(limit, b.joules + skip * delta);
+            b.energy = b.energy + skip * w.cycle / w.rate;
+            n = n - skip;
+            at = at + skip * period;
+        }
+    }
+}
+fn partialCycle(b: mut Battery, w: read Flux, edge: f64, phase: f64, at: f64, dt: f64) -> unit {
+    var up: f64 = lesser64(dt, greater64(0f64, (edge - phase) / w.rate));
+    monotonePower(mut b, read w, phase, at, up);
+    monotonePower(mut b, read w, phase + up * w.rate, at + up, dt - up);
+}
+fn integrateWave(b: mut Battery, w: read Flux, at: f64, dt: f64) -> unit {
+    var phase: f64 = positivePhase(w.phase + w.rate * at);
+    if w.rate == 0f64 || w.base + w.amplitude <= b.demand || w.base - w.amplitude >= b.demand {
+        monotonePower(mut b, read w, phase, at, dt);
+        return;
+    }
+    var edge: f64 = arcCosine((b.demand - w.base) / w.amplitude);
+    var offset: f64 = positivePhase(phase + edge);
+    var first: f64 = lesser64(dt, (fullCircle - offset) / w.rate);
+    partialCycle(mut b, read w, edge, offset - edge, at, first);
+    var period: f64 = fullCircle / w.rate;
+    var n: f64 = -ceiling(-(dt - first) / period);
+    if n > 0f64 {
+        fullCycles(mut b, read w, edge, at + first, n);
+    }
+    partialCycle(
+        mut b,
+        read w,
+        edge,
+        -edge,
+        at + first + n * period,
+        dt - first - n * period
+    );
+}

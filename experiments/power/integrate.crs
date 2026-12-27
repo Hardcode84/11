@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record PowerRun {
+    battery: Battery;
+    samples: u64;
+    localShade: f64;
+    remoteShade: f64;
+    both: f64;
+}
+fn startPowerRun(wh: f64, load: f64) -> PowerRun {
+    return make PowerRun {
+        battery: charged(wh, load),
+        samples: 0u64,
+        localShade: 0f64,
+        remoteShade: 0f64,
+        both: 0f64
+    };
+}
+fn shadeTime(r: mut PowerRun, s: read LightSample, dt: f64) -> unit {
+    var a: bool = s.near.gap < s.near.radius + s.star;
+    var b: bool = s.other.gap < s.other.radius + s.star;
+    if a {
+        r.localShade = r.localShade + dt;
+    }
+    if b {
+        r.remoteShade = r.remoteShade + dt;
+    }
+    if a && b {
+        r.both = r.both + dt;
+    }
+}
+fn directPower(
+    pool: read LiveCache,
+    p: read Probe,
+    r: mut PowerRun,
+    start: f64,
+    end: f64,
+    dt: f64
+) -> unit {
+    var at: f64 = start;
+    while at < end {
+        var h: f64 = lesser64(dt, end - at);
+        var t: f64 = at + h * 0.5f64;
+        var lights: LightSky = lightSky(read pool, read p, t);
+        var s: LightSample = lighting(
+            read p,
+            probePosition(read p, t, true),
+            lights.star.pos,
+            lights.other.pos
+        );
+        shadeTime(mut r, read s, h);
+        r.samples = r.samples + 1u64;
+        var watts: f64 = directWatts(read p, read s, t);
+        var b: mut Battery = mut r.battery;
+        b.energy = b.energy + watts * h;
+        var net: f64 = watts - b.demand;
+        var next: f64 = b.joules + net * h;
+        if b.joules > 0f64 && next <= 0f64 {
+            b.outages = b.outages + 1u64;
+            if b.firstOut < 0f64 {
+                b.firstOut = at - b.joules / net;
+            }
+        }
+        if b.joules == 0f64 && next > 0f64 {
+            b.recoveries = b.recoveries + 1u64;
+            if b.firstUp < 0f64 {
+                b.firstUp = at;
+            }
+        }
+        b.joules = lesser64(b.capacity, greater64(0f64, next));
+        at = at + h;
+    }
+}
+record SkyWindow {
+    a: LightSky;
+    b: LightSky;
+    epoch: f64;
+    start: f64;
+    end: f64;
+    resolution: f64;
+    method: u32;
+}
+fn midLight(p: read Probe, w: read SkyWindow, t: f64) -> LightSample {
+    var f: f64 = (t - w.epoch) / powerWindow;
+    var star: Vec = skyCurve(w.a.star, w.b.star, f);
+    var other: Vec = skyCurve(w.a.other, w.b.other, f);
+    return lighting(read p, probePosition(read p, t, false), star, other);
+}
+fn splitPower(p: read Probe, s: read LightSample, h: f64, resolution: f64, load: f64) -> bool {
+    var localTravel: f64 = (p.angular + 0.00001f64) * h * 0.5f64;
+    var remoteTravel: f64 = (2f64 * s.speed + 0.00001f64) * h * 0.5f64;
+    var localGap: f64 = s.near.gap - s.near.radius;
+    var remoteGap: f64 = s.other.gap - s.other.radius;
+    if localGap < -s.star - localTravel || remoteGap < -s.star - remoteTravel {
+        return false;
+    }
+    if p.precess && h > 0.03125f64 {
+        return true;
+    }
+    if localGap > s.star + localTravel && remoteGap > s.star + remoteTravel {
+        return false;
+    }
+    if h > resolution {
+        return true;
+    }
+    if h > 0.0078125f64 && p.tracking {
+        var generation: f64 = directWatts(read p, read s, 0f64);
+        return absolute(generation - load) < 0.1f64 * s.watts;
+    }
+    return false;
+}
+fn integrateLight(p: read Probe, w: read SkyWindow, r: mut PowerRun, at: f64, h: f64) -> unit {
+    var lo: f64 = greater64(w.start, at);
+    var hi: f64 = lesser64(w.end, at + h);
+    if hi <= lo {
+        return;
+    }
+    var t: f64 = at + 0.5f64 * h;
+    var s: LightSample = midLight(read p, read w, t);
+    r.samples = r.samples + 1u64;
+    if splitPower(read p, read s, h, w.resolution, r.battery.demand) {
+        integrateLight(read p, read w, mut r, at, h * 0.5f64);
+        integrateLight(read p, read w, mut r, t, h * 0.5f64);
+        return;
+    }
+    shadeTime(mut r, read s, hi - lo);
+    if h <= w.resolution && w.method != stepLight && (p.precess || h <= 0.125f64) {
+        var left: LightSample = midLight(read p, read w, at);
+        var right: LightSample = midLight(read p, read w, at + h);
+        var u: f64 = directWatts(read p, read left, at) - r.battery.demand;
+        var v: f64 = directWatts(read p, read right, at + h) - r.battery.demand;
+        var slope: f64 = (v - u) / h;
+        linearPower(
+            mut r.battery,
+            lo,
+            hi - lo,
+            u + slope * (lo - at),
+            v + slope * (hi - (at + h))
+        );
+        return;
+    }
+    var watts: f64 = s.watts * sunlight(s.near, s.other, s.star, s.sun);
+    var wave: Flux = constantFlux(watts);
+    if !p.tracking && watts > 0f64 {
+        if p.precess {
+            wave = constantFlux(
+                watts * greater64(0f64, inner(probeFace(read p, t), s.sun))
+            );
+        } else {
+            wave = panelWave(p.axis, p.spin, p.face, s.sun, watts);
+        }
+    }
+    integrateWave(mut r.battery, read wave, lo, hi - lo);
+}
+fn forecastPower(
+    pool: read LiveCache,
+    p: read Probe,
+    r: mut PowerRun,
+    start: f64,
+    end: f64,
+    resolution: f64,
+    method: u32
+) -> unit {
+    var at: f64 = -ceiling(-start / powerWindow) * powerWindow;
+    var a: LightSky = lightSky(read pool, read p, at);
+    while at < end {
+        var b: LightSky = lightSky(read pool, read p, at + powerWindow);
+        var w: SkyWindow = make SkyWindow {
+            a: a,
+            b: b,
+            epoch: at,
+            start: start,
+            end: end,
+            resolution: resolution,
+            method: method
+        };
+        powerBlock(read p, read w, mut r);
+        a = b;
+        at = at + powerWindow;
+    }
+}
+fn powerBlock(p: read Probe, w: read SkyWindow, r: mut PowerRun) -> unit {
+    if w.method != subdivideLight {
+        expect(
+            p.host == homeBody && p.neighbour == 4usize && !p.precess && !p.surface,
+            "Contact experiment requires a circular Lyra probe with a fixed spin axis"
+        );
+        contactPower(read p, read w, mut r);
+    } else {
+        integrateLight(read p, read w, mut r, w.epoch, powerWindow);
+    }
+}

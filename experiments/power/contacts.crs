@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// These contacts apply to the circular equatorial Lyra fixtures.
+record LimbPass {
+    angle: f64;
+    width: f64;
+}
+fn limbPass(p: read Probe, w: read SkyWindow, t: f64, limb: f64) -> LimbPass {
+    var f: f64 = (t - w.epoch) / powerWindow;
+    var toStar: Vec = skyCurve(w.a.star, w.b.star, f);
+    var pos: Vec = probePosition(read p, t, false);
+    var projection: f64 = norm(toStar.x, toStar.y);
+    var angle: f64 = atan2_64(
+        pos.x * toStar.y - pos.y * toStar.x,
+        -inner(pos, toStar)
+    );
+    var r: f64 = mag(toStar);
+    var u: f64 = p.localRadius / p.path.radius;
+    var v: f64 = (p.localRadius + limb * p.starRadius) / r;
+    var c: f64 = sqrt64((1f64 - u * u) * (1f64 - v * v)) - u * v;
+    return make LimbPass {
+        angle: angle,
+        width: arcCosine(c * r / projection)
+    };
+}
+fn limbTime(p: read Probe, w: read SkyWindow, t: f64, side: f64, limb: f64) -> f64 {
+    var pass: LimbPass = limbPass(read p, read w, t, limb);
+    t = t + (side * pass.width - pass.angle) / p.angular;
+    pass = limbPass(read p, read w, t, limb);
+    return t + (side * pass.width - pass.angle) / p.angular;
+}
+fn otherPossible(p: read Probe, w: read SkyWindow) -> bool {
+    var u: Vec = normal(w.a.star.pos);
+    var v: Vec = w.a.other.pos;
+    var reach: f64 = p.path.radius + p.otherRadius + 1000f64 * powerWindow + 0.013f64 * mag(v);
+    if inner(u, v) < -reach || mag(wedge(u, v)) > reach {
+        return false;
+    }
+    var t: f64 = w.epoch + 0.5f64 * powerWindow;
+    var mid: Vec = probePosition(read p, t, false);
+    var fromProbe: Vec = sub(skyCurve(w.a.other, w.b.other, 0.5f64), mid);
+    var travel: f64 = (1000f64 + p.angular * p.path.radius) * 0.5f64 * powerWindow;
+    return mag(wedge(u, fromProbe)) <= travel + p.otherRadius + 0.013f64 * mag(fromProbe);
+}
+fn constantLight(
+    p: read Probe,
+    w: read SkyWindow,
+    r: mut PowerRun,
+    a: f64,
+    b: f64,
+    shaded: bool
+) -> unit {
+    var lo: f64 = greater64(w.start, a);
+    var hi: f64 = lesser64(w.end, b);
+    if hi <= lo {
+        return;
+    }
+    var wave: Flux = constantFlux(0f64);
+    if !shaded {
+        var t: f64 = (a + b) * 0.5f64;
+        var f: f64 = (t - w.epoch) / powerWindow;
+        var toStar: Vec = sub(
+            skyCurve(w.a.star, w.b.star, f),
+            probePosition(read p, t, false)
+        );
+        var watts: f64 = p.rated / inner(toStar, toStar);
+        wave = constantFlux(watts);
+        if !p.tracking {
+            wave = panelWave(p.axis, p.spin, p.face, normal(toStar), watts);
+        }
+    }
+    integrateWave(mut r.battery, read wave, lo, hi - lo);
+}
+// Test the cost of resolving only the interval between limb contacts.
+fn penumbra(p: read Probe, w: read SkyWindow, r: mut PowerRun, a: f64, b: f64) -> unit {
+    if b <= a {
+        return;
+    }
+    var n: f64 = ceiling((b - a) / w.resolution);
+    var h: f64 = (b - a) / n;
+    var i: usize = 0usize;
+    while i < n as usize {
+        var x: f64 = a + i as f64 * h;
+        var t: f64 = x + 0.5f64 * h;
+        var lo: f64 = greater64(x, w.start);
+        var hi: f64 = lesser64(x + h, w.end);
+        if hi > lo {
+            var f: f64 = (t - w.epoch) / powerWindow;
+            var pos: Vec = probePosition(read p, t, false);
+            var v: Vec = sub(skyCurve(w.a.star, w.b.star, f), pos);
+            var sun: Vec = normal(v);
+            var mask: Disc = apparentDisc(mul(pos, -1f64), p.localRadius, sun);
+            var share: f64 = 1f64 - covered(mask, discRadius(p.starRadius, mag(v)));
+            var watts: f64 = share * p.rated / inner(v, v);
+            var wave: Flux = constantFlux(watts);
+            if !p.tracking {
+                wave = panelWave(p.axis, p.spin, p.face, sun, watts);
+            }
+            integrateWave(mut r.battery, read wave, lo, hi - lo);
+            r.samples = r.samples + 1u64;
+        }
+        i = i + 1usize;
+    }
+}
+fn contactPower(p: read Probe, w: read SkyWindow, r: mut PowerRun) -> unit {
+    if otherPossible(read p, read w) {
+        integrateLight(read p, read w, mut r, w.epoch, powerWindow);
+        return;
+    }
+    var a: f64 = w.epoch;
+    var b: f64 = a + powerWindow;
+    var t: f64 = (a + b) * 0.5f64;
+    var pass: LimbPass = limbPass(read p, read w, t, 0f64);
+    var gap: f64 = absolute(pass.angle) - pass.width;
+    r.samples = r.samples + 1u64;
+    if absolute(gap) > p.angular * 0.5f64 * powerWindow + 0.014f64 {
+        constantLight(read p, read w, mut r, a, b, gap < 0f64);
+        return;
+    }
+    var side: f64 = 1f64;
+    if pass.angle < 0f64 {
+        side = -1f64;
+    }
+    var crossAt: f64 = t - side * gap / p.angular;
+    var begin: f64 = limbTime(read p, read w, crossAt, side, -side);
+    var finish: f64 = limbTime(read p, read w, crossAt, side, side);
+    var first: f64 = lesser64(b, greater64(a, begin));
+    var last: f64 = lesser64(b, greater64(a, finish));
+    expect(first <= last, "Reversed stellar limb contacts");
+    constantLight(read p, read w, mut r, a, first, side > 0f64);
+    if w.method == profileLight {
+        cachedShadow(read p, read w, mut r, begin, finish, side);
+    } else if w.method == linearLight {
+        linearShadow(read p, read w, mut r, first, last);
+    } else {
+        penumbra(read p, read w, mut r, first, last);
+    }
+    constantLight(read p, read w, mut r, last, b, side < 0f64);
+}
