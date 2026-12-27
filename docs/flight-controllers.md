@@ -107,7 +107,7 @@ Use `fn() -> unit` for clock handlers. Use `fn(*FlightEvent) -> unit` for event 
 | Registration | When the game calls the handler |
 | --- | --- |
 | `eachNthTick(n, handler)` | Steps `n`, `2n`, `3n` and so on. Use a `u32` period. |
-| `onEvent(FUEL_EMPTY, handler)` | Once for each attached fuel source that runs dry. |
+| `onEvent(FUEL_EMPTY, handler)` | Once per step for each attached source that runs out of a propellant. |
 | `onEvent(SCRIPT_RESUMED, handler)` | On the first step after you enable the script again. |
 | `onEvent(NODE_ADDED, handler)` | On the first step after insertion. |
 | `onEvent(NODE_CHANGED, handler)` | After a change to the time or velocity. Multiple edits to a node in one step give one event. |
@@ -157,7 +157,7 @@ After release, select each vehicle and use the number keys to enable its scripts
 
 Press **G** during flight to switch all active scripts off. If all scripts are off, **G** switches on all available scripts. Steering, throttle changes, SAS selection and manual staging in flight switch off all active scripts and clear the steering target.
 
-The game records each empty fuel source during the physics step. A tank can become empty while a second tank still supplies the same engine. Two motors that run out of fuel together cause two events. Released parts cannot cause new events.
+The game records depletion of fuel, oxidizer, solid propellant or monopropellant during the physics step. If both liquids run out in the same tank in one step, you receive one event. If they run out in different steps, you receive two events. A tank can become empty while a second tank still supplies the same engine. Two motors that run out of fuel together cause two events. Released parts cannot cause new events.
 
 At the start of the next step, each active script receives the same vehicle measurements. Scripts with scheduled work run in parallel. Each has a private instance, global variables, input records, subscriptions and poll allowance. A script has access only to its own data and the supplied interface.
 
@@ -197,7 +197,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.up`, `flight.courseDirection` | `Vec` | Local vertical and horizontal course unit vectors. |
 | `flight.angularVelocity`, `flight.inertia` | `Vec` | Body rates in rad/s and the diagonal moments of inertia in kg m². |
 | `flight.periapsis`, `flight.apoapsis` | `f32` | Apsis heights in metres. An open trajectory has an apoapsis of −1. |
-| `flight.engine`, `flight.hasFuel` | `i32`, `bool` | Index of the active liquid engine on the center stack, or the first active side engine if the center engine is off. The index is −1 if no liquid engine is active. The flag is true if any active liquid engine has fuel. Before the first command, the game uses the engines in the first group. |
+| `flight.engine`, `flight.hasFuel` | `i32`, `bool` | Index of the active liquid engine on the center stack, or the first active side engine if the center engine is off. The index is −1 if no liquid engine is active. The flag is true if any active liquid engine has all required propellants. Before the first command, the game uses the engines in the first group. |
 | `flight.stage`, `flight.next` | `u32` | Last stage activated and next stage with attached parts. Zero means no stage. |
 | `flight.actions` | `u32` | Bit mask for the next stage. Test the bits `actionIgnite`, `actionRelease` and `actionDeploy`. |
 | `flight.canStage` | `bool` | The next stage exists and meets the parachute deployment limits. |
@@ -209,11 +209,19 @@ If both `flight.targetId` and `flight.targetBody` are zero, there is no target. 
 
 Use `readPart(i, &info)` to copy the current data for one part into a `PartInfo` variable. Use this call in place of `flight.parts[i]` in older scripts. The index must be less than `flight.partCount as usize`. An invalid index causes a script fault. The copy stays in the memory of the script. Call the function again to get new data.
 
-Use `readPart(e -> part as usize, &info)` to identify a source. The `kind` field gives the catalog index at launch. A saved flight keeps this value when you load it. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
+Use `readPart(e -> part as usize, &info)` to identify a source. The `kind` field gives the catalog index at launch. A saved flight keeps this value when you load it. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. Read the remaining mass of each propellant with these fields.
+
+| PartInfo field | Type | Value |
+|---|---|---|
+| `fuel` | `f64` | Fuel, solid propellant or monopropellant in kg. |
+| `oxidizer` | `f64` | Oxidizer in kg. Add this to `fuel` to get the total propellant mass. |
+| `tankFuelPercent` | `u32` | Fuel capacity as a percentage of the total liquid capacity at launch. |
+| `engineFuelPercent` | `u32` | Fuel as a percentage of liquid engine mass flow. A value of 100 means fuel only. |
+| `supplied` | `bool` | True for an engine with all required propellants. Check `lit` separately. |
 
 The `activation` field gives the ignition stage for a fuel source or engine. For a parachute it gives the deployment stage. The `release` field gives the separation stage. Zero means no assignment. The release number gives the first assigned stage that disconnects this part from the pod. It includes all decouplers on the path to the pod. Use `sideCoupler` to identify a stock side decoupler. The `lit` flag records engine ignition. The `attached` flag identifies parts of the controlled vehicle.
 
-Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. For automatic staging, ignore events from `storesMono` tanks. Check the remaining liquid and solid fuel in the release group.
+Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. For automatic staging, ignore events from `storesMono` tanks. Check the source contents and the `supplied` flag on its engine. An engine can stop with unused fuel or oxidizer in the release group.
 
 For an engine, read `PartInfo.gimbalLimit` in radians as `f64`. Read `thrust` in N, `exhaust` in m/s, `slewRate` in rad/s and the last power fraction `power` as `f32`. The remaining `fuel` in kg and the vehicle totals `flight.mass`, `flight.thrust` and `flight.exhaust` use `f64`. The `x` and `z` components of `gimbal` and `gimbalTarget` give actual and requested angles as fractions of the limit. The `position` and `axis` fields give the offset from the mass center and the thrust direction in body axes.
 
@@ -307,7 +315,7 @@ Call `nodeCount()` to get the number of nodes, including past nodes. Use `nodeId
 
 Declare `var n: NodeInfo = uninit;` and call `readNode(id, &n)`. Check the Boolean result before you use the output. A false result indicates an absent ID. Read `id`, `index`, `revision`, `epoch`, `remaining` and `deltaV`. The two times are in seconds. The velocity components are prograde, normal and radial out in m/s. If `reachable` is true, the prediction also supplies `position`, `velocity` and `inertialDeltaV` in the mission frame. The first two values give the state at the node time if the vehicle coasts through this node. The forecast includes all earlier burns. The game uses velocity and position relative to the reference body at the node to calculate the three burn axes. Use `inertialDeltaV` for steering across a change of reference body.
 
-Check `burnStatus` separately. A vehicle can reach the node and have insufficient fuel for the burn. Use `ignition`, `cutoff` and `fuel` only for `BURN_READY`. The two times are absolute flight times in seconds. Subtract `flight.time` from `ignition` to get the time to ignition. Subtract `ignition` from `cutoff` to get the duration. The fuel quantity is in kg.
+Check `burnStatus` separately. A vehicle can reach the node and have insufficient fuel for the burn. Use `ignition`, `cutoff` and `fuel` only for `BURN_READY`. The two times are absolute flight times in seconds. Subtract `flight.time` from `ignition` to get the time to ignition. Subtract `ignition` from `cutoff` to get the duration. The `fuel` field for a burn gives the total mass of fuel and oxidizer in kg.
 
 | Status | Meaning |
 | --- | --- |

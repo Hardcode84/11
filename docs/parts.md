@@ -142,7 +142,7 @@ Set the damping ratio to a value greater than zero and at most one. A ratio of o
 | `cylinder(&p, dryKg, heightM, radiusM)` | Set the dry mass, height and radius. Set the model to `barrelMesh`. The part attaches to the stack. |
 | `adapter(&p, dryKg, heightM, topRadiusM, bottomRadiusM)` | Set the mass and the two end radii of a tapered stack part. Fuel can flow through the part. Use the `adapterMesh` model. |
 | `scaleMount(&p, factor)` | Multiply all four continuous load limits and all four impact limits by the same positive factor. Set beam stiffness separately. |
-| `fuelTank(&p, kg)` | Add liquid fuel storage. |
+| `fuelTank(&p, kg)` | Set the total mass capacity for fuel and oxidizer. |
 | `monopropellantTank(&p, kg)` | Add a tank for the reaction control system (RCS). |
 | `rcsBlock(&p, newtons, exhaustMps)` | Add a side mount with four fixed nozzles. Set the thrust of each nozzle and the exhaust speed. |
 | `liquidEngine(&p, newtons, exhaustMps, gimbalRad)` | Add a throttle control and an ignition action. Set the model to `bellMesh`. |
@@ -157,6 +157,8 @@ Set the damping ratio to a value greater than zero and at most one. A ratio of o
 | `registerPart(id, name, &p)` | Check and copy the definition into the catalog. |
 
 Use separate parts for the RCS tank and the nozzle block. See the stock [tanks](../parts/stock/monopropellant.crs) and [nozzle block](../parts/stock/rcs.crs). Use `rcsMesh` only with `rcsBlock`. Keep both gimbal settings at zero. The two nozzle pairs can operate together. Each pair can fire in one direction at a time. All attached blocks use the same supply of monopropellant. Each tank supplies a fraction of the flow in proportion to its remaining mass of monopropellant. Separation disconnects the tanks and blocks on the released section.
+
+Set `p.engine.fuelPercent` after `liquidEngine` to change the mass ratio. For example, `p.engine.fuelPercent = 16u32;` specifies 16 kg of fuel and 84 kg of oxidizer per 100 kg of propellant. Set `100u32` for an engine that uses only fuel. The ratio applies to the total mass flow at all throttle settings. Tanks in **AUTO** use the ratio of their connected engine. See [Set the tank mixture](player-guide.md#set-the-tank-mixture).
 
 You can combine liquid fuel storage, a liquid engine and a decoupler on one part. The engine can use its own fuel and fuel from tanks above it in the same section. A decoupler stops fuel flow across its upper joint. Press **V** to change the ignition and release groups.
 
@@ -204,4 +206,5 @@ Set `p.mesh` after the other operations to select a model. The other models are 
 | Thrust | More than 0 and up to 10,000,000,000 N |
 | Exhaust velocity | 1 to 10,000,000 m/s |
 | Liquid engine gimbal angle | 0 to 1.57 rad |
+| `engine.fuelPercent` | Integer from 1 to 100 for a liquid engine. The default is 14. Use 0 for other parts. |
 | `engine.slewRate` | 0 to 1,000 rad/s. Use a positive speed if the gimbal angle is positive. The `liquidEngine` helper sets 1.8 rad/s. |

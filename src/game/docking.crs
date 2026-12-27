@@ -102,46 +102,53 @@ fn togglePort(game: mut Game) -> unit {
     }
     game.w.ports.armed = true;
 }
-fn tankMargin(p: read Part, book: read Catalog, kind: i32, receiving: bool) -> f64 {
-    if p.body != 0i32 || (p.features & kind) == 0i32 {
-        return 0f64;
-    }
-    if receiving {
-        return definition(read book, p.definition).spec.propellantKg as f64 - p.fuel;
-    }
-    return p.fuel;
-}
-fn transferLimit(w: read World, book: read Catalog, kind: i32, receiving: bool) -> f64 {
-    var total: f64 = 0f64;
+fn transferLimit(w: read World, kind: i32, receiving: bool) -> Mixture {
+    var total: Mixture = make Mixture {
+        fuel: 0f64,
+        oxidizer: 0f64
+    };
     var i: usize = 0usize;
     while i < w.n as usize {
-        total = total + tankMargin(
-            atRead!(Part)(read w.parts, i),
-            read book,
-            kind,
-            receiving
-        );
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.body == 0i32 && (p.features & kind) != 0i32 {
+            if receiving {
+                var cap: Mixture = tankCapacity(read p);
+                total.fuel = total.fuel + (cap.fuel - p.fuel);
+                total.oxidizer = total.oxidizer + greater64(
+                    0f64,
+                    cap.oxidizer - oxidizerKg(read p)
+                );
+            } else {
+                total.fuel = total.fuel + p.fuel;
+                total.oxidizer = total.oxidizer + oxidizerKg(read p);
+            }
+        }
         i = i + 1usize;
     }
     return total;
 }
-fn pumpTanks(w: mut World, book: read Catalog, kind: i32, receiving: bool, kg: f64) -> unit {
+fn pumpStore(stock: mut f64, capacity: f64, receiving: bool, left: mut f64) -> unit {
+    if receiving {
+        var amount: f64 = lesser64(left, greater64(0f64, capacity - stock));
+        stock = lesser64(capacity, stock + amount);
+        left = left - amount;
+    } else {
+        var amount: f64 = lesser64(left, stock);
+        stock = stock - amount;
+        left = left - amount;
+    }
+}
+fn pumpTanks(w: mut World, kind: i32, receiving: bool, left: Mixture) -> unit {
     var i: usize = 0usize;
-    while kg > 0f64 && i < w.n as usize {
+    while (left.fuel > 0f64 || left.oxidizer > 0f64) && i < w.n as usize {
         var p: mut Part = atMut!(Part)(mut w.parts, i);
-        var room: f64 = tankMargin(read p, read book, kind, receiving);
-        var partKg: f64 = lesser64(kg, room);
-        if partKg > 0f64 {
-            if receiving {
-                p.fuel = lesser64(
-                    p.fuel + partKg,
-                    definition(read book, p.definition).spec.propellantKg as f64
-                );
-            } else {
-                p.fuel = p.fuel - partKg;
-            }
-            updateMass(mut p);
-            kg = kg - partKg;
+        if p.body == 0i32 && (p.features & kind) != 0i32 {
+            var cap: Mixture = tankCapacity(read p);
+            var fuel: f64 = p.fuel;
+            var ox: f64 = oxidizerKg(read p);
+            pumpStore(mut fuel, cap.fuel, receiving, mut left.fuel);
+            pumpStore(mut ox, cap.oxidizer, receiving, mut left.oxidizer);
+            setStores(mut p, fuel, ox);
         }
         i = i + 1usize;
     }
@@ -163,23 +170,27 @@ fn transferFuel(game: mut Game, action: u32) -> unit {
     game.notice = result;
     refreshTargets(mut game);
 }
-fn pumpFrom(
-    w: mut World,
-    other: mut StoredFlight,
-    book: read Catalog,
-    kind: i32,
-    kg: f64
-) -> Label {
-    var stock: f64 = transferLimit(read other.w, read book, kind, false);
-    var room: f64 = transferLimit(read w, read book, kind, true);
-    if stock <= 0f64 {
+fn pumpFrom(w: mut World, other: mut StoredFlight, kind: i32, kg: f64) -> Label {
+    var stock: Mixture = transferLimit(read other.w, kind, false);
+    var room: Mixture = transferLimit(read w, kind, true);
+    if stock.fuel + stock.oxidizer <= 0f64 {
         return caption("NO SUPPLY IN TARGET");
     }
-    if room <= 0f64 {
+    if room.fuel + room.oxidizer <= 0f64 {
         return caption("NO TANK SPACE");
     }
-    kg = lesser64(kg, lesser64(stock, room));
-    pumpTanks(mut w, read book, kind, true, kg);
-    pumpTanks(mut other.w, read book, kind, false, kg);
+    var fuel: f64 = lesser64(stock.fuel, room.fuel);
+    var ox: f64 = lesser64(stock.oxidizer, room.oxidizer);
+    if fuel + ox <= 0f64 {
+        return caption("NO MATCHING PROPELLANT");
+    }
+    var amount: f64 = lesser64(kg, fuel + ox);
+    var take: f64 = lesser64(fuel, amount * (room.fuel / (room.fuel + room.oxidizer)));
+    var load: Mixture = make Mixture {
+        fuel: greater64(take, amount - ox),
+        oxidizer: lesser64(ox, amount - take)
+    };
+    pumpTanks(mut w, kind, true, load);
+    pumpTanks(mut other.w, kind, false, load);
     return caption("");
 }

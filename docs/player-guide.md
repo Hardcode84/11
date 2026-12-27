@@ -372,7 +372,7 @@ All connected vehicles move and turn as one unit. Press **[** or **]** to select
 * Use **W S**, **A D** and **Q E** to turn. All reaction wheels assist the turn. Press **T** to hold the attitude. Orbital speed, prograde, retrograde and the orbital path use the center of mass of the assembly.
 * Use **H N**, **J L** and **I K** to move with RCS. Press **Caps Lock** for small corrections. The throttle controls the engines on the selected vehicle.
 * To add another vehicle, select a free port and a new target. You can change targets without releasing any connections. For an incoming flight, select the station and a free station port from that flight.
-* Select a connected **FROM** port to transfer propellant. Check the vehicle name under **DOCKED**. Press **Enter** for up to 100 kg of liquid fuel or **Backspace** for up to 10 kg of monopropellant. Each transfer stops when the supply is empty or the tanks are full. Switch vehicles to reverse the transfer.
+* Select a connected **FROM** port to transfer propellant. Check the vehicle name under **DOCKED**. Press **Enter** for up to 100 kg of fuel and oxidizer or **Backspace** for up to 10 kg of monopropellant. The pump divides the load in proportion to the free space for each liquid. Each liquid goes into its own compartment. The transfer stops when the supply is empty or the matching compartments are full. Switch vehicles to reverse the transfer.
 * Cut thrust with **X**. Press **C** to release only the selected connection. If this divides the assembly, the ports push the two sections apart at 0.20 m/s. Loss of a port releases its connection. Atmospheric entry releases the connections to other flights.
 
 A burn or a fast rotation can overload a connection. **DOCK OVERLOAD** in the flight log identifies the port on each flight. A failed lock opens without a push. If another lock holds the vehicles together, it takes the load.
@@ -414,7 +414,7 @@ Read the values for the selected node.
 | DV M/S | Requested velocity change in m/s |
 | IGN IN S | Seconds to ignition |
 | BURN S | Time from ignition to cutoff in seconds |
-| FUEL KG | Fuel necessary for this burn in kg |
+| PROP KG | Total mass of fuel and oxidizer necessary for this burn in kg |
 | FINAL AP KM, FINAL PE KM | Predicted altitudes after the last burn in km |
 | AIR IN S | Seconds to atmospheric entry |
 
@@ -450,7 +450,7 @@ The panel changes to the next maneuver when its countdown starts. It waits until
 
 Allow time to turn and stop the rotation between burns. The script cuts liquid thrust for the turn. It checks the direction and rotation rate before it starts the engine. **NO TURN SOLUTION** indicates that the script cannot calculate the turn or that ignition time has passed. **ALIGNMENT ERROR** indicates too much rotation at ignition or a pointing error during the maneuver. Move the node to a later time and check the new plan. It can execute subsequent nodes. It keeps the same stage.
 
-**BLOCKED AT NODE** gives the first node with no solution. For **INSUFFICIENT FUEL**, decrease the velocity change. For **BURNS OVERLAP** or **IGNITION PASSED**, move the node to a later time. The path ends at atmospheric entry, the terrain limit or the forecast clock limit. The calculation excludes collisions with other vehicles. If a node is beyond that point, change the previous maneuver or delete the node.
+**BLOCKED AT NODE** gives the first node with no solution. For **INSUFFICIENT PROPELLANT**, decrease the velocity change. For **BURNS OVERLAP** or **IGNITION PASSED**, move the node to a later time. The path ends at atmospheric entry, the terrain limit or the forecast clock limit. The calculation excludes collisions with other vehicles. If a node is beyond that point, change the previous maneuver or delete the node.
 
 Each flight keeps its plan in the mission save. Retry clears the plan for that flight.
 
@@ -513,7 +513,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | F4 or F5 | Select the next source or target port. |
 | F6 | Switch control between the selected port and the pod. |
 | C | Arm or disarm the selected pair of ports. Release the selected connection after capture. |
-| Enter while docked | Take up to 100 kg of liquid fuel. |
+| Enter while docked | Take up to 100 kg of fuel and oxidizer. |
 | Backspace while docked | Take up to 10 kg of monopropellant. |
 | R or the RCS button | Arm or disarm the reaction control system (RCS). |
 | H or N | Move forward or backward along the control axis. |
@@ -684,7 +684,7 @@ the dry mass and fuel capacity in kilograms.
 
 Select a command module to replace the first row. Lift engines have
 an orange band. Upper stage engines have a blue band and use less
-fuel for the same impulse. The parts list shows the exhaust speed
+propellant for the same impulse. The parts list shows the exhaust speed
 of each liquid engine and the burn time of each solid booster.
 
 You can connect parts of different diameters directly. To make an
@@ -693,6 +693,29 @@ adapter, select **FIT**, then **Structure**. Select **SPLIT** and set
 upper stage and a 4 m tank. Fuel can flow through the adapter. Use
 a separate decoupler to release the lower stage. To store fuel in
 the adapter, use a **Fuel Tank** with the same dimensions.
+
+### Set the tank mixture
+
+Select a liquid engine to see the mass percentages of **FUEL** and
+oxidizer (**OX**) that it uses. Lift engines use 14% fuel and 86%
+oxidizer. Upper stage engines use 16% fuel and 84% oxidizer.
+
+Select a fuel tank. Keep **AUTO** below the colored bar to match
+the connected engine. A tank without an engine shows 14% fuel.
+For example, a 4,000 kg tank on an Apogee holds 640 kg of fuel and
+3,360 kg of oxidizer. The compartment capacities stay fixed in flight.
+
+Click the bar to set the fuel percentage. Use the arrows to change it
+by one percentage point. The blue-green section shows fuel. The amber
+section shows oxidizer. The total load stays constant. A change applies
+to all copies in the selected row. To use separate tanks, set one to
+100% fuel and the other to 0%. Connect both to the same engine.
+
+The engine stops when it runs out of either required liquid.
+**EXCESS FUEL OR OXIDIZER** indicates that some mass will remain in
+the tanks at cutoff. In flight, **PROP KG** includes both liquids
+and solid propellant. **ACTIVE KG** shows the mass that the active
+engines can use. Hold **Tab** to see the mass of each liquid.
 
 ### Try the heavy launcher
 
@@ -714,10 +737,10 @@ physics steps at the selected speed, the game slows the simulation.
 You can put a separator below the pod or below an unpowered payload.
 Read the amber warnings before you press **Enter**. You can take a
 vehicle to the pad with an empty side decoupler, a part below an engine,
-or an engine that has no fuel supply. The bay also warns you if the
+or an engine that has no propellant supply. The bay also warns you if the
 vehicle has no ignition sequence or releases an engine at or before
-ignition. A liquid engine without fuel gives zero thrust. The lift TWR
-includes only engines with fuel in the first group.
+ignition. The lift TWR includes only engines in the first group
+that have all the necessary propellants.
 
 Parts must fit together. An overlap, an obstruction at the launch site
 or a vehicle on the pad can prevent launch.
@@ -775,7 +798,7 @@ To cover a side stack, select **AUX**, then **Nose Cone**. Set **OFFSET** to **C
 
 Each row represents one group. The number in the vehicle list gives the total number of copies. On a side branch, **X** changes the number of copies on each parent. For example, two decouplers on each of three tanks give six decouplers. Turn or move the parent to move all attached parts. The editor rejects an overlap on any copy.
 
-Side tanks supply the liquid engine in their section. The engine first takes equal quantities from the attached copies of the outer tank group. To give each tank its own engine, select the engine and click the side tank. Use **Esc** to clear the selection before you add a part to the center stack with a number key.
+Side tanks supply the liquid engine in their section. For each liquid, the engine uses side tanks first. It takes equal quantities from the copies in the selected group that still have that liquid. To give each tank its own engine, select the engine and click the side tank. Use **Esc** to clear the selection before you add a part to the center stack with a number key.
 
 ### Edit a stack
 
@@ -878,7 +901,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS16`. The game rejects earlier missions. Version 16 stores the parachute opening progress and the new script inputs. The vehicle design format stays the same. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS17`. The game rejects earlier missions. Version 17 stores the mass of each propellant and the engine mixture. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

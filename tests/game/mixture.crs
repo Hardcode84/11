@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn clickMixture(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    row: i32,
+    x: f32,
+    y: f32
+) -> unit {
+    selectRow(mut game, row);
+    var entry: PartSpec = definition(read game.catalog, sizingPart(read game));
+    clickAt(read jobs, mut game, mut view, x, mixtureLine(read entry, false) + y);
+}
+fn checkMixture(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var view: ViewState = startViews();
+    quickAdd(mut game, tank);
+    quickAdd(mut game, vacuum);
+    expect(
+        partReading(read game.w, 1usize).fuel == 640f64 && partReading(read game.w, 1usize).oxidizer == 3360f64,
+        "Match the orbital engine automatically"
+    );
+    clickMixture(read jobs, mut game, mut view, 1i32, 496f32, 48f32);
+    expect(
+        partReading(read game.w, 1usize).fuel == 680f64 && (
+            launchWarnings(read game.plan, read game.w) & excessPropellant
+        ) != 0u32,
+        "Adjust one percent and report the residual"
+    );
+    clickMixture(read jobs, mut game, mut view, 1i32, 420f32, 48f32);
+    expect(partReading(read game.w, 1usize).fuel == 640f64, "Restore automatic fill");
+    clickMixture(read jobs, mut game, mut view, 1i32, 323f32, 24f32);
+    expect(
+        !engineSupplied(read game.w, 2i32) && game.w.thrustMax == 0f32,
+        "A pure oxidizer tank cannot power a rocket alone"
+    );
+    dispatch(read jobs, mut game, press(actUndo));
+    expect(engineSupplied(read game.w, 2i32), "Undo a mixture edit");
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    clickMixture(read jobs, mut game, mut view, 1i32, 517f32, 24f32);
+    clickMixture(read jobs, mut game, mut view, 2i32, 323f32, 24f32);
+    var data: DesignData = encode(read game.plan, read game.catalog);
+    var restored: Design = blankDesign();
+    expect(
+        decoded(decodeData(mut restored, read game.catalog, read data)),
+        "Restore separate fuel and oxidizer tanks"
+    );
+    var splitByte: usize = 2usize + rowWidth(read data) + 8usize;
+    putValue!(u8)(mut data.bytes, splitByte, 102u8);
+    expect(
+        !decoded(decodeData(mut restored, read game.catalog, read data)),
+        "Reject an invalid fuel split"
+    );
+    installDesign(read jobs, mut game, read restored, shipName("Split"));
+    checkSeparateStores(read jobs, mut game);
+}
+fn checkSeparateStores(jobs: read Executor, game: mut Game) -> unit {
+    var feed: Feed = engineFeed(read game.w, 3i32);
+    expect(
+        feed.fuel == 1i32 && feed.oxidizer == 2i32 && near(
+            engineFuel(read game.w, 3i32),
+            4000f64 / 0.86f64,
+            1e-8f64
+        ),
+        "Limit usable mass by the first empty component"
+    );
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    let value(drive) = burnDrive(read game.w, 0f64) else error(e) {
+        trap;
+    }
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    var stock: Mixture = engineStores(read game.w, 3i32);
+    expect(
+        near(stock.fuel, 4000f64 - 0.14f64 * drive.flow, 1e-8f64) && near(
+            stock.oxidizer,
+            4000f64 - 0.86f64 * drive.flow,
+            1e-8f64
+        ),
+        "Draw each resource at its own rate"
+    );
+    var file: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read file);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    var after: Mixture = engineStores(read game.w, 3i32);
+    expect(
+        after.fuel == stock.fuel && after.oxidizer == stock.oxidizer,
+        "Restore both stores exactly"
+    );
+    var remaining: i32 = (drive.empty * tickRate as f64) as i32 - tickRate;
+    requireSuccess(simulate(read jobs, mut game, remaining));
+    expect(engineSupplied(read game.w, 3i32), "Supply thrust up to the predicted cutoff");
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        !engineSupplied(read game.w, 3i32) && stageFuel(read game.w) == 0f32 && near(
+            fuelLeft(read game.w) as f64,
+            8000f64 - 4000f64 / 0.86f64,
+            0.001f64
+        ),
+        "Retain excess fuel at oxidizer exhaustion"
+    );
+}
+fn checkFuelOnly(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    quickAdd(mut game, tank);
+    var index: i32 = partIndexFor(read game, scriptName("demo.fuel-only"));
+    quickAdd(mut game, index);
+    expect(
+        engineFuel(read game.w, 2i32) == 4000f64 && partReading(read game.w, 1usize).oxidizer == 0f64,
+        "Fill a fuel-only engine's tank automatically"
+    );
+    var view: ViewState = startViews();
+    clickMixture(read jobs, mut game, mut view, 1i32, 420f32, 24f32);
+    game.plan.scripts = singleScript(scriptName("test.crs"));
+    startTestScript(
+        read jobs,
+        mut game,
+        caption(
+            "fn check()->unit {var a:PartInfo=uninit;readPart(1usize,&a);if a.oxidizer<1999.99999f64 || a.tankFuelPercent!=50u32 {trap;} readPart(2usize,&a);if !a.supplied || a.engineFuelPercent!=100u32 {trap;} throttle(0.5f32);} eachNthTick(1u32,check);"
+        )
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    var file: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read file);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, tickRate - 2i32));
+    var left: Mixture = engineStores(read game.w, 2i32);
+    expect(
+        game.w.pilot && near(left.oxidizer, 2000f64, 1e-8f64) && near(
+            left.fuel,
+            1984.5f64,
+            1e-8f64
+        ),
+        "A fuel-only engine leaves the oxidizer aboard"
+    );
+}
+fn checkMixtureStage(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, ring);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    var view: ViewState = startViews();
+    clickMixture(read jobs, mut game, mut view, 2i32, 325f32, 24f32);
+    game.plan.scripts = singleScript(scriptName("staging.crs"));
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 235i32));
+    var tankInfo: PartInfo = partReading(read game.w, 2usize);
+    expect(
+        game.w.pilot && tankInfo.attached && tankInfo.fuel == 0f64 && tankInfo.oxidizer > 3700f64 && game.w.emptyCount == 1usize,
+        "Report fuel depletion with excess oxidizer on board"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.pilot && !partReading(read game.w, 2usize).attached,
+        "Release a stage with stranded oxidizer on the next script tick"
+    );
+}

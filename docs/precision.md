@@ -72,7 +72,7 @@ Keep terrain coordinates, noise interpolation and the final height calculation i
 
 ### Mass, motion and loads
 
-A 190,000 N engine at a throttle fraction of 0.00001 and an exhaust speed of 2,600 m/s uses 0.00001218 kg in one tick. At 4,000 kg, the spacing is 0.000244 kg. [checkSmallBurn](../tests/game/precision.crs) checks this loss in a running engine. Keep fuel, flow, mass, effective exhaust speed and burn prediction in `f64`. A thrust sum of 100,000,000 N has a spacing of 8 N. A 1 N engine can disappear from that sum. The [fuel test](../tests/game/physics.crs) requires the split at 1350/23 s within 10^-9 s.
+A 190,000 N engine at a throttle fraction of 0.00001 and an exhaust speed of 2,600 m/s uses 0.00001218 kg in one tick. At 4,000 kg, the spacing is 0.000244 kg. [checkSmallBurn](../tests/game/precision.crs) checks this loss in a running engine. At 14% fuel, the same pulse uses 0.00000171 kg from a 560 kg fuel compartment. The spacing there is 0.000061 kg. Keep the fuel mass, total propellant mass, both flow rates, vehicle mass, effective exhaust speed and burn prediction in `f64`. A thrust sum of 100,000,000 N has a spacing of 8 N. A 1 N engine can disappear from that sum. The [fuel test](../tests/game/physics.crs) requires the split at 1350/23 s within 10^-9 s.
 
 Keep mass moments, forces, torques, accelerations and integrated state in `f64`. For example, at 100 m from the origin, the parallel axis term per unit mass is 10,000 m². Its spacing is 0.000977 m². A cylinder with radius 0.05 m has axial inertia per unit mass of 0.00125 m². Subtraction of the parallel axis term can lose a large fraction of that inertia. The release tests require relative linear and angular momentum errors below 10^-10.
 
@@ -117,4 +117,4 @@ These are Crust `sizeof` results in bytes for the Linux x86-64 build. The atlas 
 | GroundPoint | 56 | 48 |
 | Atlas | 12,681,416 | 6,340,708 |
 
-The [mission format](development.md) stores the part and pilot data in version `APSMIS16`. The [vehicle file format](vehicle-files.md) is unchanged.
+The [mission format](development.md) stores the part and pilot data in version `APSMIS17`. The [vehicle file format](vehicle-files.md) uses one byte for the tank mixture.
