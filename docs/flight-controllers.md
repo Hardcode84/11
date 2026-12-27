@@ -173,6 +173,9 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.step` | `u64` | Current vehicle step. Zero at pad entry. A reload keeps the current step. |
 | `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the reference sphere of the current body and distance from its centre in metres. |
+| `flight.referenceBody` | `usize` | Index of the current reference body in the system catalogue. |
+| `flight.orbitFloor` | `f32` | Upper limit of terrain or air in metres above the reference radius. Keep periapsis above this altitude. |
+| `flight.orbitCeiling` | `f32` | Limit of the inner gravity region in metres above the reference radius. Keep apoapsis below this altitude. |
 | `flight.lateral` | `f32` | Speed across the selected course in m/s. The positive direction is the cross product of `up` and `courseDirection`. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
 | `flight.targetId` | `u64` | Launch ID of the selected vehicle. Zero for all other targets. |

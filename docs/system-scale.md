@@ -118,7 +118,7 @@ The [two coast tests](../benchmarks/scale/moon.crs) use the live flight forecast
 | Stock orbit | 84,720 | +2,868 | 20,100 | 11.34 | 768 | 551 |
 | Opposite orbit | 83,280 | −2,864 | 21,400 | 11.71 | 764 | 299 |
 
-The [launch guidance](../src/sim/guidance.crs) gives the stock orbit a pole along negative z. The [ephemeris](../src/forecast/ephemeris.crs) gives Loom a pole near positive z. The angle between the poles is 167.4°. The [course control](../src/game/assembly.crs) permits only −90° to +90° in 15° steps. The other direction requires a different controller or manual flight. The return estimate uses 0.30 km/s for departure from Loom. This uses the lower capture cost as a reference. It assumes that the vehicle can wait and select its ascent plane.
+The [launch guidance](../src/sim/guidance.crs) gives the stock orbit a pole along negative z. The [ephemeris](../src/forecast/ephemeris.crs) gives Loom a pole near positive z. The angle between the poles is 167.4°. The [course control](../src/game/assembly.crs) has 24 positions at intervals of 15°. Select 180° for the opposite orbit. The return estimate uses 0.30 km/s for departure from Loom. This uses the lower capture cost as a reference. It assumes that the vehicle can wait and select its ascent plane.
 
 ### Interplanetary transfers
 

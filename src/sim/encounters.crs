@@ -223,8 +223,19 @@ fn localCoastEnd(c: read FlightCoast, step: u64, limit: Epoch) -> Epoch {
     return instant(lesser64(limit.ticks as f64, left) as u64);
 }
 fn flightBand(w: read World, id: usize) -> FlightBand {
+    if joined(read w) && id == 0usize {
+        var c: FlightCoast = stationTrack(read w);
+        return orbitalBand(
+            w.ticks,
+            id,
+            read c,
+            atRead!(Body)(read w.bodies, id).hullRadius
+        );
+    }
     var orbitBody: read Body = atRead!(Body)(read w.bodies, id);
-    var c: read FlightCoast = read orbitBody.track;
+    return orbitalBand(w.ticks, id, read orbitBody.track, orbitBody.hullRadius);
+}
+fn orbitalBand(step: u64, id: usize, c: read FlightCoast, extent: f64) -> FlightBand {
     var a: read Conic = read c.arc;
     var low: f64 = atmosphereRadius();
     var high: f64 = 1e300f64;
@@ -243,11 +254,10 @@ fn flightBand(w: read World, id: usize) -> FlightBand {
             rate = orbitRate(h, sqrt64(mu() / axis) / axis, axis, e);
         }
     }
-    var extent: f64 = atRead!(Body)(read w.bodies, id).hullRadius;
     var span: u64 = lookaheadTicks() * 2u64;
     var end: Epoch = instant(span * unitsPerTick());
     if c.airStep >= 0f64 {
-        var remaining: f64 = c.airStep - (w.ticks - c.epoch) as f64;
+        var remaining: f64 = c.airStep - (step - c.epoch) as f64;
         if remaining < span as f64 {
             end = instant(ceiling(remaining * unitsPerTick() as f64) as u64);
         }
@@ -258,7 +268,7 @@ fn flightBand(w: read World, id: usize) -> FlightBand {
         high: high,
         rate: rate,
         extent: extent,
-        end: localCoastEnd(read c, w.ticks, end)
+        end: localCoastEnd(read c, step, end)
     };
 }
 fn watchPair(w: read World, a: FlightBand, b: FlightBand) -> Result!(EncounterWatch, Problem) {
@@ -287,6 +297,26 @@ fn watchPair(w: read World, a: FlightBand, b: FlightBand) -> Result!(EncounterWa
     }
     return ok!(EncounterWatch, Problem)(result);
 }
+fn trafficOffset(w: read World, id: usize) -> f64 {
+    if joined(read w) && id == 0usize {
+        return mag(
+            sub(atRead!(Body)(read w.bodies, id).pos, w.group.motion.pos)
+        );
+    }
+    return 0f64;
+}
+fn trafficCenter(w: read World, id: usize) -> Vec {
+    if joined(read w) && id == 0usize {
+        return w.group.motion.pos;
+    }
+    return atRead!(Body)(read w.bodies, id).pos;
+}
+fn trafficTrack(w: read World, id: usize) -> FlightCoast {
+    if joined(read w) && id == 0usize {
+        return stationTrack(read w);
+    }
+    return atRead!(Body)(read w.bodies, id).track;
+}
 fn predictPair(
     w: read World,
     other: read World,
@@ -304,6 +334,7 @@ fn predictPair(
     if meters < approachDistance {
         meters = approachDistance;
     }
+    meters = meters + trafficOffset(read w, a.id) + trafficOffset(read other, b.id);
     if a.low > b.high + meters + rangeTolerance || b.low > a.high + meters + rangeTolerance {
         return ok!(EncounterWatch, Problem)(watch);
     }
@@ -318,13 +349,26 @@ fn predictPair(
     var speedBound: f64 = 0f64;
     if a.rate.apo > 0f64 && b.rate.apo > 0f64 {
         speedBound = separationRate(a.rate, b.rate);
+        if !details {
+            var gap: Vec = sub(
+                trafficCenter(read w, a.id),
+                trafficCenter(read other, b.id)
+            );
+            var reach: f64 = meters + rangeTolerance + speedBound * (
+                finish.ticks as f64 / ticksPerSecond as f64
+            );
+            if inner(gap, gap) > sq(reach) {
+                watch.through = w.ticks + finish.ticks / unitsPerTick();
+                return ok!(EncounterWatch, Problem)(watch);
+            }
+        }
     }
     var origin: u64 = w.ticks;
     if other.ticks > origin {
         origin = other.ticks;
     }
-    var left: FlightCoast = atRead!(Body)(read w.bodies, a.id).track;
-    var right: FlightCoast = atRead!(Body)(read other.bodies, b.id).track;
+    var left: FlightCoast = trafficTrack(read w, a.id);
+    var right: FlightCoast = trafficTrack(read other, b.id);
     left.epoch = left.epoch + (origin - w.ticks);
     right.epoch = right.epoch + (origin - other.ticks);
     let value(pass) = firstApproach(

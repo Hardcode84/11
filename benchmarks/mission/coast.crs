@@ -2,23 +2,13 @@
 
 const coastRequest: i32 = 960000i32;
 
-fn addOrbiter(jobs: read Executor, game: mut Game, index: usize) -> unit {
-    if game.w.phase == flying {
-        dispatch(read jobs, mut game, press(actReturnToBay));
-    }
-    enterPad(read jobs, mut game);
-    startTurnOrbit(read jobs, mut game, zero(), 0f32);
-    circularStage(
-        atMut!(Body)(mut game.w.bodies, 0usize),
-        690000f64 + index as f64 * 1000f64
-    );
-}
-
-fn measureCoast(jobs: read Executor, game: mut Game) -> unit {
+fn measureBatch(jobs: read Executor, game: mut Game, expected: i32) -> unit {
     var count: usize = flightCount(read game.mission.others) + 1usize;
     report("Flights", count as f32, 0i32);
+    report("Flight pairs", (count * (count - 1usize) / 2usize) as f32, 0i32);
     var first: i32 = scheduledAdvance(read jobs, mut game, coastRequest);
     report("Ticks in first batch", first as f32, 0i32);
+    expect(first == expected, "Use the expected batch length");
     var samples: [u64; 11] = {
         0u64,
         0u64,
@@ -68,10 +58,22 @@ fn measureFleet(jobs: read Executor, count: usize, sharedOrbit: bool) -> unit {
         i = i + 1usize;
     }
     expect(flightCount(read game.mission.others) + 1usize == count, "Keep all launches");
-    measureCoast(read jobs, mut game);
+    measureBatch(read jobs, mut game, coastRequest);
+    if count == 200usize && !sharedOrbit {
+        dispatch(read jobs, mut game, press(actFull));
+        expect(
+            game.w.throttle == 1f32 && hasThrust(read game.w, 0i32),
+            "Power one vehicle"
+        );
+        report("Powered flights", 1f32, 0i32);
+        measureBatch(read jobs, mut game, 1i32);
+    }
 }
 
 fn measureOrbits(jobs: read Executor) -> unit {
+    var parked: Game = parkedRovers(read jobs);
+    report("Parked flights", 2f32, 0i32);
+    measureBatch(read jobs, mut parked, coastRequest);
     var counts: [usize; 4] = {
         25usize,
         50usize,
@@ -90,6 +92,16 @@ fn measureOrbits(jobs: read Executor) -> unit {
 
 fn measureStation(jobs: read Executor) -> unit {
     var game: Game = parallelLocks(read jobs);
+    var elapsed: i32 = 0i32;
+    while elapsed < tickRate && (
+        !passiveStation(read game.w) || !passiveStation(
+            read storedFlight(read game.mission.others, 0usize).w
+        )
+    ) {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        elapsed = elapsed + 1i32;
+    }
+    report("Dock settling ticks", elapsed as f32, 0i32);
     addOrbiter(read jobs, mut game, 0usize);
     expect(
         !joined(read game.w) && joined(
@@ -97,7 +109,7 @@ fn measureStation(jobs: read Executor) -> unit {
         ),
         "Select the independent flight"
     );
-    measureCoast(read jobs, mut game);
+    measureBatch(read jobs, mut game, coastRequest);
     expect(
         joined(read storedFlight(read game.mission.others, 0usize).w),
         "Keep the station connected"
@@ -126,6 +138,14 @@ fn measureManual(jobs: read Executor) -> unit {
             16000u64,
             clockUs() + 16000u64
         )
+    );
+    expect(
+        game.screen.kind == inPause && near(
+            flightSeconds(read game.w),
+            leg.burn.ignition - burnCueLead,
+            1f64 / tickRate as f64
+        ),
+        "Stop at the manual burn cue"
     );
     report("Flight time after one frame s", flightSeconds(read game.w) as f32, 3i32);
 }

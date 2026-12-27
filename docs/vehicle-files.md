@@ -11,7 +11,7 @@ Read the file as a sequence of bytes. Read the last four bytes first to get the 
 | Field in file order | Size | Value |
 |---|---|---|
 | Version | 1 | `'H'` |
-| Launch direction | 1 | `'G' + degrees / 15`, from −90° to +90° in steps of 15° |
+| Launch direction | 1 | `'G' + degrees / 15`, from −165° to +180° in steps of 15° |
 | Mounts | 8 per row | Part ID length plus 32, parent row (4 bytes), `'0' + copy count`, `'A' + slot`, `'0' + level`. Row numbers start at zero. |
 | Part IDs | 1 to 48 per row | Read each ID in row order. Use the lengths from the mounts. |
 | Script count | 1 | `'0' + count`, from 0 to 8 |

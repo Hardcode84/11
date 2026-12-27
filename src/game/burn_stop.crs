@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record BurnStop {
+    ticks: i32;
+    flight: u64;
+    node: usize;
+}
+fn noBurnStop(ticks: i32) -> BurnStop {
+    return make BurnStop {
+        ticks: ticks,
+        flight: 0u64,
+        node: 0usize
+    };
+}
+fn manualFlight(w: read World) -> bool {
+    return !w.pilot && !w.crashed && w.phase == flying && !joined(read w) && w.nodes.count > 0usize;
+}
+fn nextManualBurn(w: read World, id: u64, stop: mut BurnStop) -> unit {
+    if !manualFlight(read w) {
+        return;
+    }
+    if w.nodes.tracking == 0usize && w.ticks + stop.ticks as u64 < w.nodes.wake {
+        return;
+    }
+    var now: f64 = flightSeconds(read w);
+    var budget: BurnBudget = make BurnBudget {
+        mass: atRead!(Body)(read w.bodies, 0usize).mass,
+        used: 0f64
+    };
+    var i: usize = 0usize;
+    while i < w.nodes.count {
+        var entry: read PlanEntry = atRead!(PlanEntry)(read w.nodes.items, i);
+        i = i + 1usize;
+        if entry.spec.epoch < now || entry.meter.status == burnDismissed || mag(
+            entry.spec.delta
+        ) == 0f64 {
+            continue;
+        }
+        var ignition: f64 = entry.meter.ignition;
+        if entry.meter.status == burnPending {
+            var plan: BurnPlan = timeBurn(read w, entry.spec, now, budget);
+            ignition = plan.ignition;
+        }
+        if ignition < now {
+            continue;
+        }
+        var left: f64 = greater64(
+            0f64,
+            ceiling((ignition - burnCueLead) * tickRate as f64) - w.ticks as f64
+        );
+        if left <= stop.ticks as f64 && (
+            left < stop.ticks as f64 || stop.flight == 0u64 || id < stop.flight
+        ) {
+            stop.ticks = left as i32;
+            stop.flight = id;
+            stop.node = i;
+            return;
+        }
+    }
+}
+fn manualStop(game: read Game, ticks: i32) -> BurnStop {
+    var stop: BurnStop = noBurnStop(ticks);
+    nextManualBurn(read game.w, game.mission.current.id, mut stop);
+    var i: usize = 0usize;
+    while i < flightCount(read game.mission.others) {
+        var peer: read StoredFlight = storedFlight(read game.mission.others, i);
+        nextManualBurn(read peer.w, peer.info.id, mut stop);
+        i = i + 1usize;
+    }
+    return stop;
+}
+fn reachedBurn(stop: BurnStop, batch: i32) -> bool {
+    return stop.flight != 0u64 && batch == stop.ticks;
+}
+fn pauseAtBurn(game: mut Game, stop: BurnStop) -> unit {
+    game.screen = make Screen {
+        kind: inPause,
+        suspended: game.screen.kind,
+        alarm: stop
+    };
+    game.limited = false;
+    game.actual = 0f32;
+    game.tickFraction = 0u64;
+}

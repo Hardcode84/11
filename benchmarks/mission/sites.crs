@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn measureSite(jobs: read Executor, siteIndex: usize) -> bool {
+fn measureSite(jobs: read Executor, siteIndex: usize, prograde: bool) -> bool {
     var game: Game = newGame(read jobs);
     var i: usize = 0usize;
     while game.mission.current.site != siteIndex {
@@ -11,6 +11,11 @@ fn measureSite(jobs: read Executor, siteIndex: usize) -> bool {
     var member: SolarMember = worldMember(siteIndex);
     var name: Label = chartLabel(member.name);
     logController(read name);
+    if prograde {
+        while game.plan.course != 180i32 {
+            dispatch(read jobs, mut game, press(actCourseUp));
+        }
+    }
     dispatch(read jobs, mut game, press(actGoToPad));
     expect(game.w.phase == padReady && game.screen.kind == inFlight, "Reach pad");
     var initial: Body = tableValue!(Body)(read game.w.bodies, 0usize);
@@ -24,12 +29,21 @@ fn measureSite(jobs: read Executor, siteIndex: usize) -> bool {
     var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
     var o: Orbit = elements(read b);
     var refName: Label = chartLabel(worldMember(referenceId(read b)).name);
+    if prograde {
+        expect(
+            inner(o.pole, surfaceRate(member)) > 0f64,
+            "Launch in the direction of rotation"
+        );
+    }
     report("Altitude m", altitude(read b), 1i32);
     logController(read refName);
     report("Periapsis above reference body m", o.peri, 1i32);
     report("Apoapsis m", o.apo, 1i32);
     report("Throttle", game.w.throttle, 3i32);
     report("Failed part", game.w.failed as f32, 0i32);
+    return retainsOrbit(mut game, siteIndex, b);
+}
+fn retainsOrbit(game: mut Game, siteIndex: usize, b: Body) -> bool {
     if game.w.crashed || game.w.phase != flying || b.localFrame != 0usize {
         return false;
     }
@@ -42,7 +56,26 @@ fn measureSite(jobs: read Executor, siteIndex: usize) -> bool {
         logController(read e);
         trap;
     }
-    return fix.live.reference == siteIndex && fix.parked && game.w.throttle == 0f32 && game.w.failed < 0i32;
+    if fix.live.reference != siteIndex || !fix.parked || game.w.throttle != 0f32 || game.w.failed >= 0i32 {
+        return false;
+    }
+    var end: Epoch = instant(fix.live.time.ticks + 86400u64 * ticksPerSecond);
+    let value(after) = sampleRoute(read game.planet.ephemeris, read c, end) else error(e) {
+        logController(read e);
+        trap;
+    }
+    if after.live.time.ticks != end.ticks || after.live.reference != siteIndex || after.live.contact != 0usize {
+        return false;
+    }
+    return checkSiteCoast(mut game.w, b, siteIndex, end);
+}
+fn checkSiteCoast(w: mut World, b: Body, siteIndex: usize, end: Epoch) -> bool {
+    var start: Epoch = liveEpoch(read w);
+    let value(at) = queryBody(mut w.solar, mut b, 0usize, start, end) else error(e) {
+        logController(read e);
+        trap;
+    }
+    return at.ticks == end.ticks && b.sky.reference == siteIndex && b.sky.contact == 0usize;
 }
 
 fn measureSites(jobs: read Executor) -> unit {
@@ -52,7 +85,7 @@ fn measureSites(jobs: read Executor) -> unit {
     while i < stockBodyCount {
         if hasGround(worldMember(i).geo) {
             count = count + 1usize;
-            if measureSite(read jobs, i) {
+            if measureSite(read jobs, i, false) {
                 passed = passed + 1usize;
                 report("Local parking orbit", 1f32, 0i32);
             } else {
@@ -62,5 +95,7 @@ fn measureSites(jobs: read Executor) -> unit {
         i = i + 1usize;
     }
     report("Launch sites", count as f32, 0i32);
-    report("Local parking orbits at 300 s", passed as f32, 0i32);
+    report("Local parking orbits after one day", passed as f32, 0i32);
+    expect(measureSite(read jobs, 16usize, true), "Reach prograde orbit from the Anvil pad");
+    expect(passed == count, "Retain the launch body after one day in orbit");
 }

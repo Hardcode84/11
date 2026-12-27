@@ -37,6 +37,14 @@ fn advanceParticles(jobs: read Executor, cloud: mut Exhaust, game: read Game, ba
     }
     return ok!(bool, Label)(true);
 }
+fn prepareParticles(cloud: mut Exhaust, game: read Game, ticks: i32, interactive: bool) -> unit {
+    if cloud.flightId != game.mission.current.id || game.w.ticks == 0u64 || (
+        !interactive && ticks > plumeHistoryTicks
+    ) {
+        cloud.flightId = game.mission.current.id;
+        cloud.count = 0usize;
+    }
+}
 // A zero deadline requests the entire replay. Interactive deadlines use the host clock in microseconds.
 fn runFlight(
     jobs: read Executor,
@@ -46,17 +54,22 @@ fn runFlight(
     deadline: u64
 ) -> Result!(i32, Label) {
     var interactive: bool = deadline != 0u64;
-    if cloud.flightId != game.mission.current.id || game.w.ticks == 0u64 || (
-        !interactive && ticks > plumeHistoryTicks
-    ) {
-        cloud.flightId = game.mission.current.id;
-        cloud.count = 0usize;
-    }
+    prepareParticles(mut cloud, read game, ticks, interactive);
     var highWarp: bool = interactive && game.warp >= highWarpIndex;
     var left: i32 = ticks;
     while left > 0i32 && canAdvanceFlight(read game) {
         var wasCoasting: bool = highWarp && fastCoast(read game);
-        let value(batch) = flightBatch(read jobs, mut game, left) else error(e) {
+        var request: i32 = left;
+        var stop: BurnStop = noBurnStop(left);
+        if interactive && game.warp > 0i32 {
+            stop = manualStop(read game, left);
+            request = stop.ticks;
+            if request == 0i32 {
+                pauseAtBurn(mut game, stop);
+                break;
+            }
+        }
+        let value(batch) = flightBatch(read jobs, mut game, request) else error(e) {
             return err!(i32, Label)(move e);
         }
         left = left - batch;
@@ -66,6 +79,10 @@ fn runFlight(
             ) {
                 return err!(i32, Label)(move e);
             }
+        }
+        if reachedBurn(stop, batch) {
+            pauseAtBurn(mut game, stop);
+            break;
         }
         if left > 0i32 && frameComplete(read game, deadline, wasCoasting) {
             break;

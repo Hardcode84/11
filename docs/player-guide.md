@@ -96,7 +96,7 @@ Vulkan uses vertical synchronization. It selects mailbox mode when the display s
 
 Start on **Lyra** for this procedure. To change the launch site, press **B** in the assembly bay or click the body name next to **Enter Pad**. Check **Lift TWR** after you change the site. A vehicle needs more thrust than its weight to lift off. A retry uses the original launch site.
 
-Use manual guidance on **Echo**, **Needle** and **Hush**. The preset ascent can leave Echo and Needle. On Hush, its 80 km target is inside the atmosphere. Keep the periapsis above 84 km on Hush.
+The preset ascent uses the local limits for a parking orbit. It selects a lower orbit on **Echo** and **Needle**. On **Hush**, it sets a periapsis target of 90 km to clear the atmosphere.
 
 1. Select **Vehicle Assembly**. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
 2. Press **Enter** to move the vehicle to the pad. Drag with the right mouse button to look around the rocket.
@@ -251,7 +251,7 @@ You can launch and land on all 16 solid bodies. At low altitude, use **AGL M** f
 | Veld, Veil | Both giants have an atmosphere. You lose the vehicle if it reaches the lower limit of the cloud layer. |
 | Vesper | Contact with the star destroys the vehicle. |
 
-On **Anvil**, match the speed of the ground before landing. At the equator, the ground moves at about 1,047 m/s. A vehicle at rest on the pad has zero surface speed. The apparent gravity at the reference radius is 1.03 m/s² at the equator and 12 m/s² at the poles. **Lift TWR** in the bay uses 12 m/s². For a low-cost ascent, fly manually in the direction of rotation, opposite the zero-degree course.
+On **Anvil**, match the speed of the ground before landing. At the equator, the ground moves at about 1,047 m/s. A vehicle at rest on the pad has zero surface speed. The apparent gravity at the reference radius is 1.03 m/s² at the equator and 12 m/s² at the poles. **Lift TWR** uses the effective gravity at the pad. For an ascent in the direction of rotation, select a course of 180° in the bay. Check for a heading of 270°.
 
 On an airless body, **Terrain Limit** marks the maximum terrain height. The solar chart stops at this height. Live flight uses the actual terrain. A hard impact can break the vehicle into parts. A vehicle at rest moves with the body until a force disturbs it.
 
@@ -431,7 +431,11 @@ Press **.** to increase the time multiplier and **,** to decrease it. Press **/*
 
 A **red multiplier** shows the rate achieved when the last update fell short. The selected rate stays in effect. The game tries to reach it again on the next frame. Pause to check the selected rate.
 
-A manual maneuver node lets time warp continue through ignition. At 1,000,000×, one 16 ms update can advance the clock by 4 hours and 26 minutes. Reduce the rate well before ignition.
+Above 1×, the game pauses 60 seconds before the first manual ignition on any flight. If less time remains, the game pauses immediately. Check the flight number and the node number. Select **Resume at 1×**. Switch to that flight if necessary. The selected rate stays on the display until you resume.
+
+The pause applies to a free vehicle under manual control. An active flight script controls the flight clock through its callbacks. Disable all active scripts to get the manual warning.
+
+A docked assembly can coast after the joints settle. Each flight must have one body in a parking orbit. Release attitude hold and stop thrust. Steering, thrust or a close approach starts detailed simulation again.
 
 For a long coast, cut thrust and release attitude hold. Keep the active vehicle at low spin. The game can advance directly along the orbits when all bodies in flight can coast and turn freely. At 1,000× and above, the update ends when a coast changes to detailed flight. For a predicted close pass, it ends just before entry. The next update uses the same selected rate. Reduce the rate before a maneuver or landing.
 
@@ -778,7 +782,7 @@ undo, you cannot redo the discarded edits.
 | Ctrl+Y or Ctrl+Shift+Z | Redo an edit |
 | Esc | Cancel placement, clear the selection or close the stage list. When no tool or selection is active, return to the main menu. |
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
-| [ or ] | Change the guided launch direction in steps of 15°. Zero is east. Positive angles turn north. |
+| [ or ] | Change the course in 15° steps around a full circle. Zero is east. Positive angles turn north. **HDG** gives the heading from north. **INC** gives the planned inclination from the zero-course orbit. |
 | F | List and resume flights in this mission |
 | C | Start a new vehicle with one pod |
 | S | Save a design by name |
