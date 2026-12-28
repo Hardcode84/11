@@ -485,8 +485,9 @@ Retract the arrays before atmospheric entry. Air loads can break the
 mounts. Springs can deploy the arrays with an empty battery. If power
 fails during retraction, the springs open the arrays again.
 
-Each array moves out of its housing before it turns toward the star.
-During retraction, the plates return to the correct angle for the housing.
+The folded plates move out of the housing together. Then the array
+unfolds and turns toward the star. Each plate keeps its full width.
+During retraction, the plates align with the housing before they enter it.
 Press **0** during travel to reverse the selected array.
 Output increases in proportion to the exposed area.
 The game uses individual ticks during movement. Output decreases

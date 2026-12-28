@@ -10,22 +10,22 @@ on one body supply the load in proportion to their charge. They receive
 surplus energy in proportion to their free capacity. Damage disconnects
 the part. Docked vehicles keep separate circuits.
 
-Each [array](../src/render/wings.crs) has 12 hinged sections.
-Each section has five rigid plates. The plates move out of the housing
-as one stack during the first 10% of travel. Then the plates slide apart
-and the sections open. The array turns about its radial axis toward the
-star. During retraction, the array turns back to its initial angle
-before the stack enters the housing. A change of direction during travel
-keeps the current hinge angle.
+Each [array](../src/render/wings.crs) has 32 rigid plates.
+The width of each plate equals the height of the housing.
+The plates move out of the housing as one stack during the first 10%
+of travel. Then the plates unfold along the span. Opposite arrays
+start with their cells facing the same direction. Each array turns
+about its radial axis toward the star. During retraction, the array
+turns back to its initial angle before the stack enters the housing.
+A change of direction during travel keeps the current hinge angle.
 
 Before ignition, only the arrays move. The direction of the star stays
 fixed. The game can calculate the new hinge angle for the full frame.
 After ignition, a moving array requires individual ticks.
-At the start of each tick,
-multiply the [span fraction and width fraction](../src/sim/wing_motion.crs)
-to get the fraction of exposed area. Multiply the rated power by this
-fraction. Use the ideal tracker model for this area. Fixed panels keep
-their original orientation on the vehicle.
+At the start of each tick, multiply the rated power by the
+[open fraction of the span](../src/sim/wing_motion.crs).
+Use the ideal tracker model for the exposed area. Fixed panels
+keep their original orientation on the vehicle.
 
 The air load calculation uses the visible geometry. The contact model
 uses one elliptical section along the current span. The mass stays at
