@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record InwardInterval {
+    at: i32;
+    span: i32;
+    light: Insolation;
+}
+record InwardStep {
+    at: i32;
+    span: i32;
+    lightSpan: usize;
+}
+record InwardTrace {
+    steps: ThermalSteps;
+    intervals: Table!(InwardInterval);
+    count: usize;
+    schedule: Table!(InwardStep);
+    watts: Table!(f32);
+    shortCount: i32;
+    smallCount: i32;
+}
+fn checkInwardReplay(
+    source: read CoastHeat,
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    result: TreePeak
+) -> unit {
+    var event: TreePeak = atRead!(HeatTrack)(read source.tracks, 0usize).event;
+    expect(
+        result.steps == event.steps && result.first == event.first && result.node == event.node && result.hot == event.hot,
+        "Repeat the inward steps and select the same skin and tick"
+    );
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var n: read HeatNode = atRead!(HeatNode)(read nodes, i);
+        var expected: read HeatReading = atRead!(HeatReading)(read source.output, i);
+        expect(
+            n.temperature == expected.temperature && n.remainder == expected.remainder && atRead!(
+                ThermalPort
+            )(read ports, i).peak == expected.peak,
+            "Repeat the temperature, residual and peak of each node"
+        );
+        i = i + 1usize;
+    }
+}
+fn inwardPower(
+    nodes: mut Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    frame: read PanelRotationFrame,
+    light: read Insolation,
+    step: InwardStep,
+    stride: i32
+) -> unit {
+    if step.span > stride {
+        turnPower(
+            mut nodes,
+            read ports,
+            read frame,
+            read light,
+            step.at,
+            stride,
+            step.span
+        );
+    } else {
+        var t: f32 = (step.at as f32 + 0.5f32 * step.span as f32) / tickRate as f32;
+        treePower(
+            mut nodes,
+            read ports,
+            treeSun(read frame, read light, t),
+            light.ratio
+        );
+    }
+}
+fn recordInwardInterval(
+    trace: mut InwardTrace,
+    lightSpan: InwardInterval,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    frame: read PanelRotationFrame,
+    request: ThermalWindow,
+    result: mut TreePeak
+) -> unit {
+    putValue!(InwardInterval)(mut trace.intervals, trace.count, lightSpan);
+    var at: i32 = lightSpan.at;
+    var end: i32 = at + lightSpan.span;
+    var groups: bool = true;
+    while at < end && result.first < 0i32 {
+        var h: i32 = 0i32;
+        if groups {
+            h = turnChoice(
+                read nodes,
+                read ports,
+                request,
+                read frame,
+                read lightSpan.light,
+                at,
+                end,
+                trace.steps
+            );
+            groups = h > 0i32;
+        }
+        if !groups {
+            trace.shortCount = trace.shortCount + 1i32;
+            h = trace.steps.stride;
+            if h > end - at {
+                h = end - at;
+            }
+        } else if h < turnSpan(trace.steps, end - at) {
+            trace.smallCount = trace.smallCount + 1i32;
+        }
+        var step: InwardStep = make InwardStep {
+            at: at,
+            span: h,
+            lightSpan: trace.count
+        };
+        putValue!(InwardStep)(mut trace.schedule, result.steps as usize, step);
+        inwardPower(
+            mut nodes,
+            read ports,
+            read frame,
+            read lightSpan.light,
+            step,
+            trace.steps.stride
+        );
+        var count: usize = tableCapacity!(HeatNode)(read nodes) / 2usize;
+        var j: usize = 0usize;
+        while j < count {
+            putValue!(f32)(
+                mut trace.watts,
+                result.steps as usize * count + j,
+                atRead!(HeatNode)(read nodes, 2usize * j + 1usize).watts
+            );
+            j = j + 1usize;
+        }
+        treeStep(mut nodes, mut ports, mut result, request, at, h);
+        at = at + h;
+    }
+    trace.count = trace.count + 1usize;
+}
+fn recordInward(game: mut Game, source: read CoastHeat, request: ThermalWindow) -> InwardTrace {
+    var track: read HeatTrack = atRead!(HeatTrack)(read source.tracks, 0usize);
+    var nodes: Table!(HeatNode) = seededTree(read game.w, read source.seeds, 0usize);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+    var steps: ThermalSteps = thermalSteps(
+        read nodes,
+        read ports,
+        read track.frame,
+        read track.path,
+        request.mode,
+        track.fluxLimit
+    );
+    var trace: InwardTrace = make InwardTrace {
+        steps: steps,
+        intervals: sizedTable!(InwardInterval)(track.event.probes as usize),
+        count: 0usize,
+        schedule: sizedTable!(InwardStep)(track.event.steps as usize),
+        watts: sizedTable!(f32)(track.event.steps as usize * game.w.n as usize),
+        shortCount: 0i32,
+        smallCount: 0i32
+    };
+    var result: TreePeak = emptyTreePeak();
+    var c: LightCursor = startScan(steps, request.ticks);
+    while c.at < request.commit && result.first < 0i32 {
+        var lightSpan: InwardInterval = make InwardInterval {
+            at: c.at,
+            span: c.span,
+            light: treeLight(
+                read game.planet,
+                mut game.w,
+                read track.path,
+                c.at,
+                c.span,
+                c.only
+            )
+        };
+        result.probes = result.probes + 1i32;
+        if advanceScan(mut c, steps, request, read lightSpan.light) {
+            recordInwardInterval(
+                mut trace,
+                lightSpan,
+                mut nodes,
+                mut ports,
+                read track.frame,
+                request,
+                mut result
+            );
+        }
+    }
+    expect(
+        result.probes == track.event.probes,
+        "Record all light probes through the selected tick"
+    );
+    checkInwardReplay(read source, read nodes, read ports, result);
+    return move trace;
+}
+const timeSearch: usize = 0usize;
+const timeGroups: usize = 1usize;
+const timeAngles: usize = 2usize;
+const timeSteps: usize = 3usize;
+const timeRequest: usize = 4usize;
+const timeKeys: usize = 5usize;
+const timeRepeat: usize = 6usize;
+const timeRepeatKeys: usize = 7usize;
+
+fn replayInward(
+    game: mut Game,
+    trace: read InwardTrace,
+    track: read HeatTrack,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    request: ThermalWindow,
+    stage: usize
+) -> TreePeak {
+    if stage == timeSearch {
+        return treeFrom(
+            read game.planet,
+            mut game.w,
+            mut nodes,
+            mut ports,
+            request,
+            track.path,
+            track.frame,
+            track.fluxLimit
+        );
+    }
+    var result: TreePeak = emptyTreePeak();
+    var i: usize = 0usize;
+    if stage == timeGroups {
+        var body: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+        var mean: OrbitInput = orbitInput(
+            read track.path.arc,
+            trace.steps.maximum,
+            read track.frame,
+            request
+        );
+        while i < trace.count {
+            var window: read InwardInterval = atRead!(InwardInterval)(read trace.intervals, i);
+            treeInterval(
+                mut nodes,
+                mut ports,
+                mut result,
+                request,
+                read track.frame,
+                mut body,
+                game.w.ticks,
+                read window.light,
+                window.at,
+                window.span,
+                trace.steps,
+                mut mean
+            );
+            i = i + 1usize;
+        }
+        return result;
+    }
+    var count: usize = tableCapacity!(HeatNode)(read nodes) / 2usize;
+    while i < tableCapacity!(InwardStep)(read trace.schedule) {
+        var step: InwardStep = tableValue!(InwardStep)(read trace.schedule, i);
+        if stage == timeAngles {
+            var window: read InwardInterval = atRead!(InwardInterval)(
+                read trace.intervals,
+                step.lightSpan
+            );
+            inwardPower(
+                mut nodes,
+                read ports,
+                read track.frame,
+                read window.light,
+                step,
+                trace.steps.stride
+            );
+        } else {
+            var j: usize = 0usize;
+            while j < count {
+                atMut!(HeatNode)(mut nodes, 2usize * j + 1usize).watts = tableValue!(f32)(
+                    read trace.watts,
+                    i * count + j
+                );
+                j = j + 1usize;
+            }
+        }
+        treeStep(mut nodes, mut ports, mut result, request, step.at, step.span);
+        i = i + 1usize;
+    }
+    return result;
+}
+fn inwardCost(
+    game: mut Game,
+    source: read CoastHeat,
+    trace: read InwardTrace,
+    request: ThermalWindow,
+    stage: usize
+) -> u64 {
+    var track: read HeatTrack = atRead!(HeatTrack)(read source.tracks, 0usize);
+    var nodes: Table!(HeatNode) = seededTree(read game.w, read source.seeds, 0usize);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+    var begin: u64 = clockUs();
+    var result: TreePeak = replayInward(
+        mut game,
+        read trace,
+        read track,
+        mut nodes,
+        mut ports,
+        request,
+        stage
+    );
+    var elapsedUs: u64 = clockUs() - begin;
+    checkInwardReplay(read source, read nodes, read ports, result);
+    return elapsedUs;
+}
+fn profileRow(samples: read Table!(u64), stage: usize) -> unit {
+    var ordered: Table!(u64) = sizedTable!(u64)(20usize);
+    var j: usize = 0usize;
+    while j < 20usize {
+        recordHeatTime(
+            mut ordered,
+            j,
+            tableValue!(u64)(read samples, stage * 20usize + j)
+        );
+        j = j + 1usize;
+    }
+    report("Median us", tableValue!(u64)(read ordered, 9usize) as f32, 0i32);
+    report("P95 us", tableValue!(u64)(read ordered, 18usize) as f32, 0i32);
+}
+fn profileInward(jobs: read Executor, game: mut Game, source: read CoastHeat) -> unit {
+    var request: ThermalWindow = source.request;
+    request.mode = stopHeat;
+    var trace: InwardTrace = recordInward(mut game, read source, request);
+    var trial: CoastHeat = thermalStorage(read game, noEdge, source.request);
+    report("Rotation sample ticks", trace.steps.stride as f32, 0i32);
+    report(
+        "Reduced group capacity in samples",
+        (smallTurnSpan(trace.steps) / trace.steps.stride) as f32,
+        0i32
+    );
+    heatPrint("Inward profile");
+    report(
+        "Committed ticks",
+        atRead!(HeatTrack)(read source.tracks, 0usize).retainedTick as f32,
+        0i32
+    );
+    report("Light intervals", trace.count as f32, 0i32);
+    report(
+        "Temperature steps",
+        tableCapacity!(InwardStep)(read trace.schedule) as f32,
+        0i32
+    );
+    report("Short steps", trace.shortCount as f32, 0i32);
+    report("Reduced groups", trace.smallCount as f32, 0i32);
+    var stages: usize = timeSteps + 1usize;
+    var samples: Table!(u64) = sizedTable!(u64)((timeRepeatKeys + 1usize) * 20usize);
+    var i: usize = 0usize;
+    while i < 22usize {
+        var j: usize = 0usize;
+        while j < stages {
+            var stage: usize = (j + i) % stages;
+            var elapsedUs: u64 = inwardCost(mut game, read source, read trace, request, stage);
+            if i >= 2usize {
+                putValue!(u64)(mut samples, stage * 20usize + i - 2usize, elapsedUs);
+            }
+            j = j + 1usize;
+        }
+        var first: RecoveryTime = measureRecovery(
+            read jobs,
+            mut game,
+            read source,
+            mut trial,
+            keepResults
+        );
+        sameHeatReadings(read trial.output, read source.output);
+        var again: RecoveryTime = measureRecovery(
+            read jobs,
+            mut game,
+            read source,
+            mut trial,
+            keepResults
+        );
+        sameHeatReadings(read trial.output, read source.output);
+        if i >= 2usize {
+            putValue!(u64)(mut samples, timeRequest * 20usize + i - 2usize, first.totalUs);
+            putValue!(u64)(mut samples, timeKeys * 20usize + i - 2usize, first.keysUs);
+            putValue!(u64)(mut samples, timeRepeat * 20usize + i - 2usize, again.totalUs);
+            putValue!(u64)(mut samples, timeRepeatKeys * 20usize + i - 2usize, again.keysUs);
+        }
+        i = i + 1usize;
+    }
+    heatPrint("Request after serial work");
+    profileRow(read samples, timeRequest);
+    heatPrint("Light keys after serial work");
+    profileRow(read samples, timeKeys);
+    heatPrint("Repeated request");
+    profileRow(read samples, timeRepeat);
+    heatPrint("Repeated light keys");
+    profileRow(read samples, timeRepeatKeys);
+    heatPrint("Search with prepared keys");
+    profileRow(read samples, timeSearch);
+    heatPrint("Replay light intervals");
+    profileRow(read samples, timeGroups);
+    heatPrint("Replay rotation groups");
+    profileRow(read samples, timeAngles);
+    heatPrint("Replay skin power");
+    profileRow(read samples, timeSteps);
+}

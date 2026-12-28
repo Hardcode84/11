@@ -1192,3 +1192,84 @@ exceeded 1 ms with eight workers. The last complete request took
 The first overheat also exceeded 1 ms at the fastest rotation.
 Measure the cost of the short steps near the temperature limit
 separately from the cost of light and rotation samples.
+
+### Cost of the last two requests
+
+Run `APSIDES_THERMAL_DIRECT=1 make experiment-thermal` for the
+continuous 60 Hz reference. The [profile](../experiments/thermal/inward_profile.crs)
+uses the ninth and tenth detailed requests on both rotating flights.
+The ninth request ends after one million ticks. The tenth request
+ends at the first overheat. Both requests start with a forecast
+interval of one million ticks.
+
+Record the accepted light intervals, the duration of each temperature
+step and the absorbed power of each skin. Use the same initial orbit,
+temperatures and rounding residuals for each calculation. Time four
+calculations in turn. Change the starting calculation on each pass.
+
+1. Search with the light keys available.
+2. Use the recorded light intervals. Select groups again.
+3. Use the recorded step times. Calculate the projected areas again.
+4. Use the recorded power for each step. Calculate all temperatures.
+
+After these four serial calculations, time two complete requests in
+succession. Measure light key preparation inside each request. Discard
+the first two passes and keep 20. Check the first hot skin, event tick,
+temperature, peak and residual of every replay against the original
+search. All checks gave equal results.
+
+The table gives median times in ms with eight workers. The two columns
+for keys give the time included in the applicable request.
+
+| Rotation | End | First request | First keys | Repeat | Repeat keys | Repeat P95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 0.038 rad/s | Full | 1.679 | 0.566 | 1.358 | 0.253 | 1.629 |
+| 0.038 rad/s | Overheat | 0.372 | 0.221 | 0.365 | 0.214 | 0.374 |
+| One turn per sample | Full | 2.017 | 0.502 | 1.769 | 0.259 | 2.014 |
+| One turn per sample | Overheat | 1.545 | 0.502 | 1.294 | 0.251 | 1.313 |
+
+For the three slow requests, key preparation took 0.243 to 0.313 ms
+longer after serial work. In a separate run the increase was 0.093
+to 0.320 ms. In both runs the difference in total time was within
+0.008 ms of the difference in key preparation time. With one worker,
+the medians for key preparation were 1.424 to 1.476 ms in the final
+run. These measurements include task execution and waits. Measure
+worker activity separately to find the cause of the delay.
+
+The next table gives the median search time in ms with the keys
+available. Subtract the median of each successive replay from the
+previous median to estimate the cost of each operation. The light
+column includes orbit evaluation and eclipse checks. The temperature
+column includes the cost of reading the recorded power. Changes in
+loop and memory access costs affect these estimates.
+
+| Rotation | End | Search | Light | Group selection | Projection | Temperature |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 0.038 rad/s | Full | 1.014 | 0.330 | 0.024 | 0.129 | 0.531 |
+| 0.038 rad/s | Overheat | 0.150 | 0.036 | 0.006 | 0.020 | 0.088 |
+| One turn per sample | Full | 1.454 | 0.274 | 0.195 | 0.469 | 0.516 |
+| One turn per sample | Overheat | 0.989 | 0.074 | 0.071 | 0.208 | 0.636 |
+
+At 0.038 rad/s the rotation sample interval was 78 ticks. No complete
+sample fit in the reduced group. When the initial temperature check
+rejected a group, all remaining samples in that light interval used
+short steps. The full request used 7,936 short steps out of 8,737.
+The overheat request used 1,406 short steps.
+
+At the faster rotation the sample interval was 19 ticks. Three samples
+fit in a reduced group. The full request used 7,566 reduced groups
+out of 8,847 steps and no short steps. The overheat request used 7,770
+short steps and 2,313 reduced groups out of 10,149 steps.
+
+Compare all six nodes with continuous 60 Hz flight at the same end
+tick, including a stop before or after the reference crossing.
+The largest end error was 0.00247 K. The largest peak error was
+0.00494 K. Both searches selected the motor skin. The slower rotation
+gave a stop nine ticks early. The faster rotation gave a stop four
+ticks late.
+
+Keep the temperature and event rules for the next test. Even with
+all light keys available, both full searches exceeded 1 ms. Test
+reuse of the rotation coefficients within each light interval.
+Measure the full request and the first overheat separately. Require
+the same step times, node readings and first hot skin.
