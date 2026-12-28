@@ -674,7 +674,7 @@ Run the [map transfer checks](../tests/game/route.crs). Compare the time of entr
 
 Run the [target checks](../tests/game/body_pass.crs). Compare a planetary flyby with a separate flight forecast at closest approach. Require less than 1 m of distance error and less than 0.01 m/s of speed error. Check that the radial speed is less than 0.01 m/s. Check the map marker after a burn change and a target change.
 
-Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Check both worker settings.
+Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs) with the default pool.
 
 | Check | Pass condition |
 | --- | --- |

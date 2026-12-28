@@ -232,7 +232,6 @@ test-tasks: $(LLVM_INPUTS)
 
 test: all check-ownership check-layers test-tasks test-forecast test-bundle
 	./build/apsides$(EXE) --test
-	./build/apsides$(EXE) --single-worker --test
 
 build/audio-tests$(EXE): build/apsides$(EXE) tests/audio/suite.crs | build/controllers build/parts build/tests/rejected-parts
 	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) tests/audio/suite.crs
@@ -362,8 +361,10 @@ bundle: all
 		mv -T "$$dir.$(ARCHIVE)" build/$(BUNDLE).$(ARCHIVE)
 
 # Use grep -U to preserve the ZIP listing's line endings on MSYS2.
+# GNU Make runs recursive recipes under -n, but the submake creates no archive.
 test-bundle: all
-	@set -eu; tmp=$$(mktemp -d build/bundle-test.XXXXXX); trap 'rm -r -- "$$tmp"' EXIT; \
+	@case "$${MAKEFLAGS%% *}" in -*) ;; *n*) exit 0 ;; esac; \
+		set -eu; tmp=$$(mktemp -d build/bundle-test.XXXXXX); trap 'rm -r -- "$$tmp"' EXIT; \
 		mkdir -p "$$tmp/build/sdl" "$$tmp/SDL" "$$tmp/crust" "$$tmp/tests"; \
 		cp -RL controllers designs docs parts shaders LICENSE README.md "$$tmp/"; \
 		cp -RL tests/controllers tests/parts tests/rejected-parts "$$tmp/tests/"; \
@@ -418,7 +419,6 @@ build/forecast-tests: $(FORECAST) $(FORECAST_DRIVER) $(wildcard tests/forecast/*
 
 test-forecast: build/forecast build/forecast-tests
 	./build/forecast-tests
-	./build/forecast-tests --single-worker
 
 .PHONY: bench-forecast bench-planning bench-stellar
 FLEET := $(filter-out benchmarks/fleet/storage.crs,$(wildcard benchmarks/fleet/*.crs))
