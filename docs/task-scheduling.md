@@ -10,6 +10,35 @@ The test checks the number of bodies, the tick count, the mount condition, both 
 
 All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. Earlier tests used 7,500 ticks before the change in planet size. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
 
+## Crust d981a09
+
+The scheduling test reports the [pool width](development.md#task-execution).
+On Linux, a test with an affinity mask of two CPUs started seven worker
+threads before the change. With `available_parallelism()`, the game starts
+one worker thread for this mask. With one CPU, the host runs all tasks.
+
+The [pressure calculation](../src/aero/native/reduction.crs) keeps a task
+handle for each child until the parent takes its event. The root has no
+parent. The host drops the root handle and waits for the scope to finish.
+This wait also protects the input and output buffers if submission fails.
+GPU uploads still require an external event for the Vulkan fence.
+
+### Child task completion
+
+Use `make bench-aero` to check the [adaptive trees](aerodynamic-adaptive.md).
+For each child, the test calls `task_poll!` once before it adds a dependency.
+A completed child needs no event. A pending child needs an event even
+if the child finishes before the parent starts. Crust checks the event
+again when it registers the parent.
+
+On CPUs 16–23, the single booster and six booster tests gave zero early
+completions for 12,801 children in the timed passes. A separate flight
+test used the eight tiles of the flight grid. It checked the first child
+of each pair after submission of the second child. No first child had
+finished in 19,920 passes during pressure, script, staging, landing and
+impact checks. Thus the flight code uses the dependency check in Crust
+and omits the extra poll.
+
 ## Crust 43985ee
 
 The [game build](../compile.crs) uses the Crust LLVM task adapter at

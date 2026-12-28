@@ -349,10 +349,22 @@ fn adaptiveTask(data: *u8, index: usize, ctx: read Context) -> Step {
     adaptiveCompute(read(data as *AdaptiveBatch)[0usize], index);
     return done();
 }
-fn adaptiveSubmit(ctx: read Context, batch: read AdaptiveBatch, index: usize) -> Result!(
-    Event,
-    usize
-) {
+record AdaptiveCounts {
+    children: usize;
+    completed: usize;
+}
+fn emptyAdaptiveCounts() -> AdaptiveCounts {
+    return make AdaptiveCounts {
+        children: 0usize,
+        completed: 0usize
+    };
+}
+fn adaptiveSubmit(
+    ctx: read Context,
+    batch: read AdaptiveBatch,
+    index: usize,
+    counts: mut AdaptiveCounts
+) -> Result!(Task!(Lane), usize) {
     var deps: Dependencies = deps_new();
     var plan: read AdaptiveStore = read batch.plan[0usize];
     var first: usize = plan.nodes.base[index].children;
@@ -360,12 +372,20 @@ fn adaptiveSubmit(ctx: read Context, batch: read AdaptiveBatch, index: usize) ->
         var i: usize = first;
         while i < first + plan.fan {
             if plan.nodes.base[i].count > 0usize {
-                let value(child) = adaptiveSubmit(read ctx, read batch, i) else error(code) {
-                    return err!(Event, usize)(code);
+                let value(child) = adaptiveSubmit(read ctx, read batch, i, mut counts) else error(
+                    code
+                ) {
+                    return err!(Task!(Lane), usize)(code);
                 }
-                var status: usize = deps_add(mut deps, move child);
+                counts.children = counts.children + 1usize;
+                var status: usize = task_poll!(Lane)(read child);
+                if status == TASK_PENDING {
+                    status = deps_add(mut deps, task_event!(Lane)(read child));
+                } else if status == TASK_OK {
+                    counts.completed = counts.completed + 1usize;
+                }
                 if status != TASK_OK {
-                    return err!(Event, usize)(status);
+                    return err!(Task!(Lane), usize)(status);
                 }
             }
             i = i + 1usize;
@@ -377,37 +397,42 @@ fn adaptiveSubmit(ctx: read Context, batch: read AdaptiveBatch, index: usize) ->
         run: adaptiveTask
     };
     let value(handle) = spawn!(Lane)(read ctx, move lane, runLane, move deps) else error(rejected) {
-        return err!(Event, usize)(rejected.error);
+        return err!(Task!(Lane), usize)(rejected.error);
     }
-    return ok!(Event, usize)(task_event!(Lane)(read handle));
+    return ok!(Task!(Lane), usize)(move handle);
 }
-fn adaptiveStart(ctx: read Context, batch: read AdaptiveBatch) -> usize {
-    let value(finished) = adaptiveSubmit(read ctx, read batch, 0usize) else error(code) {
+fn adaptiveStart(ctx: read Context, batch: read AdaptiveBatch, counts: mut AdaptiveCounts) -> usize {
+    let value(root) = adaptiveSubmit(read ctx, read batch, 0usize, mut counts) else error(code) {
         return code;
     }
-    drop finished;
+    drop root;
     return TASK_OK;
 }
-fn adaptiveExecute(jobs: read Executor, batch: read AdaptiveBatch) -> Result!(bool, usize) {
+fn adaptiveExecute(jobs: read Executor, batch: read AdaptiveBatch) -> Result!(
+    AdaptiveCounts,
+    usize
+) {
     let value(scope) = scope_open(read jobs.pool) else error(code) {
-        return err!(bool, usize)(code);
+        return err!(AdaptiveCounts, usize)(code);
     }
+    var counts: AdaptiveCounts = emptyAdaptiveCounts();
     var fault: usize = TASK_OK;
     {
         var ctx: Context = scope_context(read scope);
-        fault = adaptiveStart(read ctx, read batch);
+        fault = adaptiveStart(read ctx, read batch, mut counts);
     }
     var finish: Event = scope_finish(mut scope);
     var status: usize = event_join(read jobs.host, read finish);
     if fault != TASK_OK {
-        return err!(bool, usize)(fault);
+        return err!(AdaptiveCounts, usize)(fault);
     }
     if status != TASK_OK {
-        return err!(bool, usize)(status);
+        return err!(AdaptiveCounts, usize)(status);
     }
-    return ok!(bool, usize)(true);
+    return ok!(AdaptiveCounts, usize)(counts);
 }
 record AdaptiveStats {
+    counts: AdaptiveCounts;
     samples: usize;
     leaves: usize;
     depth: usize;
@@ -430,6 +455,7 @@ fn adaptiveRun(
         var ready: u64 = clockUs();
         airTreePass(read jobs, mut work, mut store, airFan);
         return make AdaptiveStats {
+            counts: emptyAdaptiveCounts(),
             samples: work.raster.width * work.raster.rows,
             leaves: work.raster.across * work.raster.down,
             depth: 0usize,
@@ -463,12 +489,14 @@ fn adaptiveRun(
             loads: store.loads.base
         }
     };
+    var counts: AdaptiveCounts = emptyAdaptiveCounts();
     var prepared: u64 = clockUs();
     if parallel {
         let value(finished) = adaptiveExecute(read jobs, read batch) else error(code) {
             report("Adaptive tasks failed", code as f32, 0i32);
             trap;
         }
+        counts = finished;
     } else {
         var i: usize = plan.used;
         while i > 0usize {
@@ -479,6 +507,7 @@ fn adaptiveRun(
         }
     }
     return make AdaptiveStats {
+        counts: counts,
         samples: plan.width * plan.rows * plan.leaves,
         leaves: plan.leaves,
         depth: plan.deepest,

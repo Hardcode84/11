@@ -182,7 +182,9 @@ The [station tests](../tests/game/station.crs) connect two Tandems to adjacent r
 
 ## Task execution
 
-The application starts one Crust task pool. The pool width is the number of logical CPUs, up to eight. This count includes the host. At width eight, seven worker threads can take tasks from the host queue. Use `--single-worker` as the first argument to run all tasks on the host.
+At startup, the application calls `available_parallelism()` to count the logical CPUs in the affinity mask. On Linux, Crust reads the mask of the calling thread. On Windows, Crust reads the process mask in the primary processor group. CPU time quotas can further limit the available CPU time.
+
+The game uses up to eight CPUs. The forecast tool uses up to two. The pool width includes the host. A change to CPU affinity after startup leaves the pool width unchanged. If the query fails, startup stops with an error. To skip the query and run all tasks on the host, use `--single-worker` as the first argument.
 
 The host reads files, processes SDL events and controls the order of simulation steps. When the host joins a group, it can run ready tasks from the pool. It uses the results after all tasks in the group finish. Keep the input and output buffers until all tasks in the group finish. This rule also applies if the pool rejects a task.
 
