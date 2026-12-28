@@ -99,3 +99,108 @@ fn planTrees(
         "Complete the thermal tree forecasts"
     );
 }
+
+fn swapLight(planet: mut FlightPlanet, debt: mut CoastHeat) -> unit {
+    var a: *Table!(SunKey) = &planet.light;
+    var b: *Table!(SunKey) = &debt.light;
+    var old: Table!(SunKey) = move a[0usize];
+    a[0usize] = move b[0usize];
+    b[0usize] = move old;
+}
+record DeferredBatch {
+    planet: *FlightPlanet;
+    active: *World;
+    stored: *StoredFlight;
+    tracks: *HeatTrack;
+    seeds: *Table!(HeatSeed);
+    output: *HeatReading;
+    request: ThermalWindow;
+    start: usize;
+    search: bool;
+}
+opaque;
+fn recoverTrack(work: read DeferredBatch, w: mut World, track: mut HeatTrack) -> unit {
+    var request: ThermalWindow = work.request;
+    if work.search {
+        if track.bound < request.limit {
+            return;
+        }
+        request.mode = eventHeat;
+    } else if request.mode == recoverHeat && track.bound >= request.limit {
+        request.mode = contactHeat;
+    }
+    var nodes: Table!(HeatNode) = seededTree(
+        read w,
+        read work.seeds[0usize],
+        track.offset
+    );
+    var ports: Table!(ThermalPort) = treePorts(read w, read nodes);
+    var event: TreePeak = treeFrom(
+        read work.planet[0usize],
+        mut w,
+        mut nodes,
+        mut ports,
+        request,
+        track.path,
+        track.frame
+    );
+    if work.search {
+        track.event = event;
+        return;
+    }
+    var j: usize = 0usize;
+    while j < nodes.capacity {
+        expect(
+            ports.base[j].peak <= track.bound,
+            "Keep every recovered node inside the thermal bound"
+        );
+        work.output[track.offset + j] = make HeatReading {
+            temperature: nodes.base[j].temperature,
+            remainder: nodes.base[j].remainder,
+            peak: ports.base[j].peak
+        };
+        j = j + 1usize;
+    }
+}
+fn deferredTask(raw: *u8, j: usize) -> unit {
+    var work: read DeferredBatch = read(raw as *DeferredBatch)[0usize];
+    var i: usize = work.start + j;
+    if i == 0usize {
+        recoverTrack(read work, mut work.active[0usize], mut work.tracks[i]);
+    } else {
+        recoverTrack(read work, mut work.stored[i - 1usize].w, mut work.tracks[i]);
+    }
+}
+fn solvePending(
+    jobs: read Executor,
+    game: mut Game,
+    debt: mut CoastHeat,
+    start: usize,
+    count: usize,
+    search: bool
+) -> unit {
+    expect(start + count <= debt.tracks.capacity, "Request a range of coasting vehicles");
+    swapLight(mut game.planet, mut debt);
+    var work: DeferredBatch = make DeferredBatch {
+        planet: &game.planet,
+        active: &game.w,
+        stored: game.mission.others.items,
+        tracks: debt.tracks.base,
+        seeds: &debt.seeds,
+        output: debt.output.base,
+        request: debt.request,
+        start: start,
+        search: search
+    };
+    expect(
+        runBatch(read jobs, count, &work as *u8, deferredTask) == TASK_OK,
+        "Complete the deferred thermal tasks"
+    );
+    swapLight(mut game.planet, mut debt);
+}
+
+fn storedHeatBytes(debt: read CoastHeat) -> usize {
+    return debt.light.capacity * sizeof(SunKey) + debt.tracks.capacity * sizeof(HeatTrack) + debt.seeds.capacity * sizeof(
+        HeatSeed
+    ) + debt.output.capacity * sizeof(HeatReading);
+}

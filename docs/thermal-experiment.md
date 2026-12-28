@@ -386,6 +386,93 @@ replay. Times give the median and P95 in milliseconds.
 
 Keep this solver in the experiment. At maximum warp, both modes exceed
 the 1 ms target even with eight workers. Mode 1 also gives an incorrect
-stop time. Test the bound B to exclude coasts that cannot reach
-any skin limit. Measure the cost to recover the temperatures of these
-vehicles when flight resumes. Include that cost in the budget.
+stop time. The next test includes the cost to recover the temperatures
+of vehicles that can coast safely.
+
+## Deferred temperature calculation
+
+The [screening test](../experiments/thermal/deferred.crs) uses the same
+100 vehicles. Set the skin limit to 355 K. Use one coast interval of up
+to 1,000,000 ticks. Keep the vehicle order and part trees fixed. All
+vehicles must follow independent elliptical orbits about the same body.
+Each vehicle must have one freely rotating rigid body. Only sunlight,
+radiation and conduction change the temperatures.
+
+### Exclude safe vehicles
+
+Use the cubic interpolation from the solar power system. Project the
+vector from the host to the star on its initial unit direction. At each
+light key, let x be the projected distance and v the projected velocity.
+For a key spacing h, the two adjacent Bézier control values are
+x − hv/3 and x + hv/3. Each cubic stays between its smallest and largest
+control values. Take the minimum of x − h|v|/3 over all keys. This gives
+a lower bound on the distance from the host to the star.
+
+Decrease the bound by 0.01% for rounding. Subtract the apoapsis radius
+of each vehicle. Use this distance for the maximum solar flux. Include
+the initial temperature of every node in B, including the engine core.
+Add 0.01 K to B for rounding. These margins apply to the test orbits.
+Skip the event search only if the result is below the skin limit.
+
+Keep the initial temperatures, rounding residuals, conics, rotation data
+and light keys. The retained arrays, including output space, used
+183,648 bytes. The [recovery tests](../experiments/thermal/deferred_cases.crs)
+advance flight and replace the light keys in the game before they read
+the temperatures. Use the original sampling intervals for an event
+search and its replay. Use longer steps only for a vehicle that passed
+the bound check.
+
+### Accuracy
+
+The cold fleet required zero event searches. The bound for the active
+vehicle was 297.012 K. A separate trial set the motor core of background
+vehicle 37 to 480 K. Only that vehicle required a search. The reference
+reached the limit at tick 1886. The forecast selected the same skin
+at tick 1889. Replay at tick 1888 kept the skin below the limit.
+
+Compare each core and skin in the fleet with mode 4 over the first
+1,000,000 ticks. Reject a recovery setting if the largest peak or final
+error reaches 0.25 K.
+
+| Maximum rotation (rad) | Eclipse step limit (s) | Max peak error (K) | Max final error (K) |
+| ---: | ---: | ---: | ---: |
+| 0.4 | 8 | 0.15829 | 0.33513 |
+| 0.4 | 4 | 0.15616 | 0.27879 |
+| 0.3 | 4 | 0.07874 | 0.16522 |
+
+Use 0.3 rad and 4 s for recovery. A separate comparison with 60 Hz
+steps on the active eccentric orbit gave errors of 0.02966 K at the
+peak and 0.02739 K at the end. Before the next interval, recover the
+full fleet. Carry the temperatures and residuals forward separately
+for the test and mode 4. Battery depletion stopped the second request
+after 295,999 ticks. The maximum peak and final errors for the second
+interval were 0.06479 K and 0.14651 K.
+
+### Timing and decision
+
+Use the same processor, worker counts and sample counts as in the
+previous trial. Times give the median and P95 in milliseconds. Each
+request includes light preparation, screening and the indicated
+queries. The mixed trial includes the search, replay of the hot motor
+and a query for the active vehicle at the stop. Exclude flight
+advancement and the initial allocation of the fleet arrays.
+
+| Work per request | One worker (ms) | Eight workers (ms) |
+| --- | ---: | ---: |
+| Light preparation alone | 1.417 / 1.432 | 0.198 / 0.209 |
+| Cold fleet, no queries | 1.429 / 1.437 | 0.215 / 0.218 |
+| Cold fleet, one mode 2 query | 2.215 / 2.245 | 1.000 / 1.007 |
+| Cold fleet, one recovery | 2.005 / 2.008 | 0.796 / 0.799 |
+| Cold fleet, eight recoveries | 4.779 / 4.789 | 0.800 / 0.807 |
+| Cold fleet, full recovery | 40.176 / 40.236 | 5.316 / 5.368 |
+| One hot motor | 1.442 / 1.448 | 0.241 / 0.249 |
+
+Eight workers met the 1 ms target for up to eight queries in this
+trial. Repeated maximum warp still exceeds the budget. The next
+interval needs the state of all vehicles before it can replace the
+stored interval. Delaying that work across more intervals would
+increase memory use and the time for a later query. Test a method to
+combine the heat input across successive orbits. Check the same peak,
+stop and final temperatures over consecutive requests. For one worker,
+measure the cost of calculating the host and star keys separately.
+Light preparation alone exceeds the budget for that worker count.

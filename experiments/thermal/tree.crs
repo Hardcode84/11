@@ -5,6 +5,8 @@ const sparseHeat: u32 = 1u32;
 const contactHeat: u32 = 2u32;
 const fineHeat: u32 = 3u32;
 const resolvedHeat: u32 = 4u32;
+const eventHeat: u32 = 5u32;
+const recoverHeat: u32 = 6u32;
 const maxTreeFlux: f32 = 2f32;
 
 record ThermalWindow {
@@ -69,7 +71,11 @@ fn treePorts(w: read World, nodes: read Table!(HeatNode)) -> Table!(ThermalPort)
     }
     return move ports;
 }
-fn treeCeiling(nodes: read Table!(HeatNode), ports: read Table!(ThermalPort)) -> f32 {
+fn treeCeiling(
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    ratio: f32
+) -> f32 {
     var upperK: f32 = 0f32;
     var i: usize = 0usize;
     while i < tableCapacity!(HeatNode)(read nodes) {
@@ -79,7 +85,7 @@ fn treeCeiling(nodes: read Table!(HeatNode), ports: read Table!(ThermalPort)) ->
         if n.emission > 0f32 {
             upperK = max(
                 upperK,
-                sqrt(sqrt(maxTreeFlux * norm32(port.cap, port.side) / n.emission))
+                sqrt(sqrt(ratio * norm32(port.cap, port.side) / n.emission))
             );
         }
         i = i + 1usize;
@@ -89,12 +95,13 @@ fn treeCeiling(nodes: read Table!(HeatNode), ports: read Table!(ThermalPort)) ->
 fn treeStride(
     nodes: read Table!(HeatNode),
     ports: read Table!(ThermalPort),
-    frame: read PanelRotationFrame
+    frame: read PanelRotationFrame,
+    angleLimit: f32
 ) -> i32 {
-    var upperK: f32 = treeCeiling(read nodes, read ports);
+    var upperK: f32 = treeCeiling(read nodes, read ports, maxTreeFlux);
     var dt: f32 = 96f32;
     if frame.top.rate > 0f64 {
-        dt = min(dt, 0.2f32 / frame.top.rate as f32);
+        dt = min(dt, angleLimit / frame.top.rate as f32);
     }
     var i: usize = 0usize;
     while i < tableCapacity!(HeatNode)(read nodes) {
@@ -256,28 +263,69 @@ fn treeForecast(
 ) -> TreePeak {
     var path: PanelPath = panelPath(read planet, read w, 0usize);
     var frame: PanelRotationFrame = arrayFrame(read w, 0usize);
+    return treeFrom(read planet, mut w, mut nodes, mut ports, request, path, frame);
+}
+record ThermalSteps {
+    block: i32;
+    stride: i32;
+    resolution: i32;
+}
+fn thermalSteps(
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    frame: read PanelRotationFrame,
+    path: read PanelPath,
+    mode: u32
+) -> ThermalSteps {
+    var angleLimit: f32 = 0.2f32;
+    var resolution: i32 = 2i32 * tickRate;
+    if mode == recoverHeat {
+        angleLimit = 0.3f32;
+        resolution = 4i32 * tickRate;
+    }
+    var stride: i32 = treeStride(read nodes, read ports, read frame, angleLimit);
+    var block: i32 = (path.limit * tickRate as f64) as i32;
+    if mode == tickHeat {
+        block = 1i32;
+    }
+    if mode == resolvedHeat {
+        block = block / 4i32;
+        stride = stride / 4i32;
+        expect(block > 0i32 && stride > 0i32, "Resolve the thermal step on the flight clock");
+    }
+    if mode == fineHeat || mode == resolvedHeat {
+        resolution = 8i32;
+    }
+    return make ThermalSteps {
+        block: block,
+        stride: stride,
+        resolution: resolution
+    };
+}
+fn treeFrom(
+    planet: read FlightPlanet,
+    w: mut World,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    request: ThermalWindow,
+    path: PanelPath,
+    frame: PanelRotationFrame
+) -> TreePeak {
     var body: Body = tableValue!(Body)(read w.bodies, 0usize);
     expect(
         path.coast && body.track.mode == freeOrbit && w.nb == 1i32,
         "Use a free rigid body on a conic"
     );
     var result: TreePeak = emptyTreePeak();
-    var stride: i32 = treeStride(read nodes, read ports, read frame);
-    var block: i32 = (path.limit * tickRate as f64) as i32;
-    if request.mode == tickHeat {
-        block = 1i32;
-    }
+    var steps: ThermalSteps = thermalSteps(
+        read nodes,
+        read ports,
+        read frame,
+        read path,
+        request.mode
+    );
     var at: i32 = 0i32;
-    var resolution: i32 = 2i32 * tickRate;
-    if request.mode == resolvedHeat {
-        block = block / 4i32;
-        stride = stride / 4i32;
-        expect(block > 0i32 && stride > 0i32, "Resolve the thermal step on the flight clock");
-    }
-    if request.mode >= fineHeat {
-        resolution = 8i32;
-    }
-    var span: i32 = block;
+    var span: i32 = steps.block;
     var only: usize = 0usize;
     var until: i32 = 0i32;
     while at < request.commit {
@@ -289,7 +337,7 @@ fn treeForecast(
         }
         var light: Insolation = treeLight(read planet, mut w, read path, at, span, only);
         result.probes = result.probes + 1i32;
-        if request.mode >= contactHeat && light.refine && span > resolution {
+        if request.mode >= contactHeat && light.refine && span > steps.resolution {
             if only == 0usize {
                 only = light.candidate;
                 until = at + span;
@@ -308,12 +356,15 @@ fn treeForecast(
             read light,
             at,
             span,
-            stride
+            steps.stride
         );
+        if request.mode == eventHeat && result.first >= 0i32 {
+            break;
+        }
         at = at + span;
         span = span * 2i32;
-        if span > block {
-            span = block;
+        if span > steps.block {
+            span = steps.block;
         }
     }
     return result;
