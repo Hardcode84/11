@@ -88,6 +88,47 @@ A separate test used 200 vehicles with fixed orbits. One check of twelve interva
 
 Two parked rovers on Pip took 0.003 ms per batch. With one powered vehicle among 200 flights on separate radii, the scheduler advanced one tick in 0.735 ms. The [map](../src/ui/route.crs) can use 8 ms per frame. A 60 Hz frame has 16.67 ms in total. Measure the complete frame with the map open before increasing the forecast budget. Repeat the [crossing debris test](aerodynamic-debris.md#breakup-with-a-second-flight) for a large breakup.
 
+### Parking orbits around other bodies
+
+The [live forecast](../src/forecast/live.crs) gives the minimum and maximum
+radius of a [parking orbit](../src/forecast/parking.crs). Use these limits
+only if the orbit starts at or before the time of the request. An orbit
+that starts after a change of reference body cannot give clearance for
+the approach to that body.
+
+For two free vehicles around one body, the gap between the radial intervals
+is a lower bound on separation. For different bodies, add the distances
+from each apoapsis to the outer boundary of its gravity region.
+The [moon check](../src/forecast/ephemeris.crs) keeps these regions apart
+at all orbital phases. The [planet check](../src/forecast/world.crs) keeps
+each system inside a separate radial interval. A stellar parking orbit
+stays outside all planetary systems. Use zero for its contribution to
+the gap.
+
+The [traffic check](../src/sim/solar.crs) requires a gap greater than
+25 m and greater than the sum of the hull radii plus 1 m. Add a numerical
+margin of 0.000001 m or one trillionth of the sum of the apoapsis radii,
+whichever is larger. Use 64-bit radii. At 90 billion metres, adjacent
+32-bit values differ by 8,192 m.
+
+If two radial intervals around one body overlap or come too close,
+use the [separation rate](../src/forecast/core/sweep.crs). A common
+rotation preserves distance. Subtract this rotation and bound the
+remaining speed with the difference in angular velocity and the
+eccentricity of each orbit. Allow for position error in the mission
+frame. Divide the remaining gap by this speed to get a safe duration.
+Use the longer of this duration and the clearance from the acceleration
+bound. For a transfer, use only the acceleration bound.
+
+The [parking tests](../tests/game/parking_traffic.crs) check radial gaps
+of 24 m and 26 m around a moon and around the star. They also check
+separate systems, a burn after reload and a detached stage that leaves
+its gravity region. For two circular orbits with 20 m between radii,
+the first batch must stop before conjunction with 25 to 35 m between
+the vehicles. In the collision test, both the
+single-tick and maximum-warp runs must detect impact on tick 20.
+Compare the [100-flight results](solar-power.md#mission-scheduler).
+
 ## Coverage by system
 
 | Area | Evidence | Next acceptance check |

@@ -83,9 +83,9 @@ fn reportClearance(game: read Game) -> unit {
     }
     report("Shortest initial Loom clearance ticks", shortest as f32, 0i32);
 }
-fn scheduledPower(jobs: read Executor, pool: read LiveCache) -> unit {
+fn scheduledPower(jobs: read Executor, pool: read LiveCache, spacing: f64) -> unit {
     var probes: ProbeSet = probeSet();
-    fillProbes(mut probes, combinedLight, 10usize);
+    fillProbes(mut probes, combinedLight, 10usize, spacing);
     var game: Game = powerMission(read jobs, read pool, mut probes);
     reportClearance(read game);
     var runs: Table!(PowerRun) = sizedTable!(PowerRun)(100usize);
@@ -95,58 +95,66 @@ fn scheduledPower(jobs: read Executor, pool: read LiveCache) -> unit {
         i = i + 1usize;
     }
     var ticks: i32 = rates(maxWarpIndex as usize);
+    var elapsed: f64 = 42f64 * ticks as f64 / tickRate as f64;
     var windows: Table!(SkyWindow) = sizedTable!(SkyWindow)(
-        2usize + (ticks as f64 / tickRate as f64 / powerWindow) as usize
+        2usize + (elapsed / powerWindow) as usize
     );
     var full: Table!(PowerRun) = copyTable!(PowerRun)(read runs);
     var begin: u64 = clockUs();
-    runPowerFleet(
+    var blocks: usize = runPowerFleet(
         read jobs,
         read pool,
         read probes,
         mut full,
         mut windows,
         0f64,
-        ticks as f64 / tickRate as f64,
+        elapsed,
         0.125f64,
         combinedLight
     );
     report("Whole request us", (clockUs() - begin) as f32, 0i32);
-    var timeSpent: u64 = 0u64;
-    var advancedTicks: i32 = 0i32;
-    var calls: usize = 0usize;
-    var first: i32 = ticks;
-    var start: u64 = clockUs();
-    while advancedTicks < ticks {
-        var span: i32 = scheduledAdvance(read jobs, mut game, ticks - advancedTicks);
-        expect(span > 0i32 && span <= ticks - advancedTicks, "Unexpected batch length");
-        if calls == 0usize {
-            first = span;
-            expect(span > 1i32, "Expected a free coast");
-        }
-        var a: u64 = clockUs();
+    profilePowerLanes(read probes, read windows, blocks, read runs, read full);
+    var schedule: Table!(u64) = sizedTable!(u64)(40usize);
+    var power: Table!(u64) = sizedTable!(u64)(40usize);
+    var total: Table!(u64) = sizedTable!(u64)(40usize);
+    var powerTime: u64 = 0u64;
+    var frame: usize = 0usize;
+    while frame < 42usize {
+        var start: u64 = clockUs();
+        var span: i32 = scheduledAdvance(read jobs, mut game, ticks);
+        var middle: u64 = clockUs();
+        expect(span == ticks, "Separated parking orbits split the mission batch");
         runPowerFleet(
             read jobs,
             read pool,
             read probes,
             mut runs,
             mut windows,
-            advancedTicks as f64 / tickRate as f64,
-            (advancedTicks + span) as f64 / tickRate as f64,
+            frame as f64 * ticks as f64 / tickRate as f64,
+            (frame + 1usize) as f64 * ticks as f64 / tickRate as f64,
             0.125f64,
             combinedLight
         );
-        timeSpent = timeSpent + clockUs() - a;
-        advancedTicks = advancedTicks + span;
-        calls = calls + 1usize;
+        var end: u64 = clockUs();
+        powerTime = powerTime + (end - middle);
+        if frame >= 2usize {
+            recordPowerTime(mut schedule, frame - 2usize, middle - start);
+            recordPowerTime(mut power, frame - 2usize, end - middle);
+            recordPowerTime(mut total, frame - 2usize, end - start);
+        }
+        frame = frame + 1usize;
     }
-    var total: u64 = clockUs() - start;
-    report("First scheduled ticks", first as f32, 0i32);
-    report("Mission batches", calls as f32, 0i32);
-    report("Scheduler us", (total - timeSpent) as f32, 0i32);
-    report("Batched power us", timeSpent as f32, 0i32);
-    report("Total us", total as f32, 0i32);
-    var elapsed: f64 = ticks as f64 / tickRate as f64;
+    report("Ticks per batch", ticks as f32, 0i32);
+    report("Mission batches", frame as f32, 0i32);
+    report("All scheduled power calls us", powerTime as f32, 0i32);
+    powerTitle("Scheduler");
+    reportPowerTimes(read schedule, 40usize);
+    powerTitle("Scheduled power");
+    reportPowerTimes(read power, 40usize);
+    powerTitle("Scheduler and power");
+    reportPowerTimes(read total, 40usize);
+    var fullSamples: u64 = 0u64;
+    var batchSamples: u64 = 0u64;
     i = 0usize;
     while i < 100usize {
         if i == 99usize {
@@ -161,6 +169,8 @@ fn scheduledPower(jobs: read Executor, pool: read LiveCache) -> unit {
         }
         var a: read PowerRun = atRead!(PowerRun)(read runs, i);
         var b: read PowerRun = atRead!(PowerRun)(read full, i);
+        fullSamples = fullSamples + b.samples;
+        batchSamples = batchSamples + a.samples;
         validateRun(read a.battery, read b.battery);
         expect(
             absolute(a.battery.energy - b.battery.energy) < 0.001f64 && absolute(
@@ -170,4 +180,6 @@ fn scheduledPower(jobs: read Executor, pool: read LiveCache) -> unit {
         );
         i = i + 1usize;
     }
+    report("Whole request evaluations", fullSamples as f32, 0i32);
+    report("Scheduled evaluations", batchSamples as f32, 0i32);
 }

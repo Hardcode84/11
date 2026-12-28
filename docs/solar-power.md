@@ -8,8 +8,9 @@ has its own executable. It makes no changes to a flight.
 
 **Decision.** Keep the experiment separate from the game. With eight
 workers the mixed fleet meets the 1 ms power budget at 100,000×.
-At 1,000,000× its P95 is 4.37 ms. The flight scheduler also divides
-one request into 1,329 batches in the [mission test](#mission-scheduler).
+At 1,000,000× its P95 is 4.37 ms. The [mission test](#mission-scheduler)
+now advances each request in one batch. At this speed, the power P95
+for the two mission tests was 2.67 to 2.69 ms with eight workers.
 
 ## Test conditions
 
@@ -201,31 +202,81 @@ flights. Each vehicle has a capsule, a tank and an engine. At the spin
 rates in the table, 54 vehicles fail the structural check for free
 rotation. Reduce all spin rates to one tenth for this test. Use the
 inertia of each assembled vehicle. Switch off attitude control.
-Advance one million ticks from the start of the warm-up interval.
-Call the power calculation after each flight batch. The batteries
-have no effect on flight controls.
+Advance 42 consecutive requests of one million ticks each. Run the
+test again with all ten Loom vehicles on one circle of radius 250 km.
+Use 0.6 rad between successive starting positions in both tests. Call
+the power calculation after each flight batch. The batteries have no
+effect on flight controls.
 
-| Workers | Power in one request ms | Flight scheduler ms | Power in 1,329 batches ms | Total with batches ms |
-|---:|---:|---:|---:|---:|
-| 8 | 1.640 | 354.529 | 45.482 | 400.011 |
-| 1 | 7.514 | 311.322 | 39.153 | 350.475 |
+Before the change, the first batch advanced 1,995 ticks. This matched
+the shortest initial [clearance](../src/sim/solar.crs) for the 45 Loom
+pairs. The [traffic check](../src/sim/traffic.crs) used the current gap,
+relative speed and an acceleration bound. The [scheduler](../src/game/scheduler.crs)
+applied the shortest interval to all flights. Each new batch checked
+4,950 pairs again and started 100 new power tasks.
 
-These times cover one request per worker configuration. Compare the
-end position with the circular orbit to 0.1 m and the panel normal with
-the flight attitude to 0.000001 in vector length. For every vehicle,
-check the event counts and first event times. Check final charge and
-total generation to 0.001 J against the single power request.
+The [parking check](mission-audit.md#parking-orbits-around-other-bodies)
+can now prove separation for the full request. These measurements use
+the same initial million ticks and eight workers.
 
-The first batch advances 1,995 ticks. This matches the shortest initial
-[clearance](../src/sim/solar.crs) for the 45 Loom pairs. For a pair
-on a solar coast, the [traffic check](../src/sim/traffic.crs) uses the
-current gap, relative speed and an acceleration bound. It must repeat
-the check when this time expires. The [scheduler](../src/game/scheduler.crs)
-applies the shortest interval to all flights. Each new batch checks
-4,950 pairs again and starts 100 new power tasks in this test.
+| Loom orbits | Check | Batches | Scheduler ms | Power ms | Total ms |
+|---|---|---:|---:|---:|---:|
+| Separate radii | Closing speed and acceleration | 1,329 | 350.172 | 41.195 | 391.367 |
+| Separate radii | Radial gap | 1 | 0.260 | 1.466 | 1.726 |
+| One circle | Radial gap only | 506 | 123.830 | 26.525 | 150.355 |
+| One circle | Radial gap and separation rate | 1 | 0.284 | 1.388 | 1.672 |
 
-Test radial separation for two parking orbits around the same body.
-Use a bound only until the first change of orbit or reference body.
-Test reuse of the power forecast across traffic checks while the
-orbit, rotation, panel configuration and load stay the same. Retain
-the times of battery events so that a load change can stop the forecast.
+In the first trial with one worker, the 1,329 batches took 311.322 ms
+for the scheduler and 39.153 ms for power. One power call for the same
+interval took 7.514 ms.
+
+For the longer test, require one batch per request. Exclude the first
+two requests from the timing statistics. Measure each total directly.
+The game tests ran on the same machine during these measurements.
+
+| Loom orbits | Workers | Scheduler median ms | P95 ms | Power median ms | P95 ms | Total median ms | P95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Separate radii | 8 | 0.250 | 0.271 | 1.436 | 2.693 | 1.687 | 2.946 |
+| One circle | 8 | 0.251 | 0.264 | 1.446 | 2.668 | 1.697 | 2.919 |
+| Separate radii | 1 | 0.256 | 0.302 | 8.150 | 18.930 | 8.427 | 19.252 |
+| One circle | 1 | 0.257 | 0.283 | 8.186 | 16.771 | 8.442 | 17.027 |
+
+After 700,000 s, compare the end position with the circular orbit to
+0.1 m and the panel normal with the flight attitude to 0.000001 in
+vector length. For every vehicle, compare all 42 requests with one
+continuous power calculation. Require equal loss and recovery counts.
+Require the first loss and recovery times to agree to one tick.
+Check final charge and total generation to 0.001 J.
+
+Compare the cost of the power calls with eight workers. Include the
+two initial requests in both totals.
+
+| Loom orbits | One call ms | 42 calls ms | Samples in one call | Samples in 42 calls |
+|---|---:|---:|---:|---:|
+| Separate radii | 61.493 | 67.946 | 8,800,772 | 8,809,130 |
+| One circle | 62.942 | 68.222 | 8,803,060 | 8,812,006 |
+
+The request boundaries added at most 0.102% to the sample count.
+Even one continuous calculation exceeded the 42 ms budget for this
+interval. Do not add a cache for these boundaries.
+
+### Panel cost by group
+
+The [serial replay](../experiments/power/host.crs) uses the same
+ephemeris and initial charges as the continuous calculation. Run each
+panel task once on the calling thread. Exclude ephemeris preparation
+and task scheduling. Check that the sample count, final charge and
+total generation match the parallel result exactly.
+
+| Group | Vehicles | Separate radii ms | One circle ms |
+|---|---:|---:|---:|
+| Lyra trackers | 40 | 76.395 | 76.850 |
+| Loom trackers | 10 | 22.543 | 24.791 |
+| Lyra precession | 10 | 169.333 | 170.540 |
+| Lyra axial spin | 40 | 117.191 | 117.948 |
+
+The ten vehicles with precession used 44% of the serial time in
+both tests. This includes all shadow calculations for these vehicles.
+To isolate the cost of precession, repeat the same ten orbits with
+fixed spin axes. Compare the time in full light with the time in
+partial shadow.

@@ -224,15 +224,74 @@ fn restoreSky(w: mut World) -> Result!(bool, Label) {
     }
     return ok!(bool, Label)(true);
 }
+fn coastParking(b: read Body) -> ParkingBand {
+    if b.track.mode != freeOrbit || b.grounded || b.localFrame != 0usize {
+        return noParking();
+    }
+    if b.track.solar {
+        return b.sky.parking;
+    }
+    if b.track.airStep >= 0f64 {
+        return noParking();
+    }
+    var limits: RadialLimits = conicLimits(read b.track.arc);
+    var host: CelestialBody = worldMember(homeBody).body;
+    if limits.high >= host.inner {
+        return noParking();
+    }
+    return make ParkingBand {
+        periapsis: limits.low,
+        rate: limits.rate,
+        room: host.outer - limits.high
+    };
+}
+fn parkingHost(b: read Body) -> usize {
+    if b.track.solar {
+        return b.sky.reference;
+    }
+    return homeBody;
+}
+fn parkingClearance(a: read Body, b: read Body) -> u64 {
+    var x: ParkingBand = coastParking(read a);
+    var y: ParkingBand = coastParking(read b);
+    if x.rate.apo == 0f64 || y.rate.apo == 0f64 {
+        return solarClearance(read a, read b);
+    }
+    var same: bool = parkingHost(read a) == parkingHost(read b);
+    var gap: f64 = x.room + y.room;
+    if same {
+        gap = greater64(x.periapsis - y.rate.apo, y.periapsis - x.rate.apo);
+    }
+    var tolerance: f64 = greater64(
+        rangeTolerance,
+        1e-12f64 * (x.rate.apo + y.rate.apo)
+    );
+    var limit: f64 = trafficDistance(read a, read b) + tolerance;
+    if gap > limit {
+        return forever;
+    }
+    var safe: u64 = solarClearance(read a, read b);
+    if same {
+        var distance: f64 = mag(sub(a.pos, b.pos));
+        var slack: f64 = distance - limit - 1e-12f64 * (mag(a.pos) + mag(b.pos));
+        if slack > 0f64 {
+            var ticks: f64 = slack * tickRate as f64 / separationRate(x.rate, y.rate);
+            if ticks > safe as f64 {
+                return lesser64(ticks, maxSolarSpan as f64) as u64;
+            }
+        }
+    }
+    return safe;
+}
+fn trafficDistance(a: read Body, b: read Body) -> f64 {
+    return greater64(approachDistance, a.hullRadius + b.hullRadius + 1f64);
+}
 // Bound the closing distance over a coast. The greatest acceleration at a
 // Vesper surface is below 84 m/s2. Allow 128 m/s2 per trajectory.
 fn solarClearance(a: read Body, b: read Body) -> u64 {
     var x: State = missionMotionState(read a);
     var y: State = missionMotionState(read b);
-    var gap: f64 = mag(sub(x.pos, y.pos)) - greater64(
-        approachDistance,
-        a.hullRadius + b.hullRadius + 1f64
-    );
+    var gap: f64 = mag(sub(x.pos, y.pos)) - trafficDistance(read a, read b);
     if gap <= 0f64 {
         return 0u64;
     }
