@@ -69,7 +69,7 @@ Specify entry loads, buoyancy, drag, flotation, flooding and sinking. A craft ca
 ### Atmospheric flight and propulsion
 
 - **Aerodynamics.** Include lift, stability, shielding, control surfaces and parachute loads. Account for air density and speed changes during entry. Decide whether to model wind, compressibility and stall.
-- **Heat.** Specify heating, cooling, shielding and damage during entry and close stellar passes. Show the difference between a safe aerobrake, an escape and a destructive entry.
+- **Heat.** Model [airflow and propulsion heat, passive cooling, shielding and damage](flight-heat.md). Keep stellar heating separate. Show the difference between a safe aerobrake, an escape and a destructive entry.
 - **Real burn limits.** Include vehicle turning time, available torque, engine start and shutdown, throttle range, propellant supply and changes in mass. Support long periods of low thrust. A forecast must identify any assumption of an instantaneous burn.
 - **Resources over time.** Decide whether power, eclipses, fuel boil-off and consumables can interrupt a mission. If enabled, predict depletion and restoration during warp.
 

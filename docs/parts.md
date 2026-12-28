@@ -104,6 +104,22 @@ To make a tapered tank, call `fuelTank` or `monopropellantTank` after `adapter`.
 
 For a given length, the cylindrical [stock tanks](../parts/stock/tanks.crs) and [solid boosters](../parts/stock/solids.crs) use the 2 m version as a reference. Multiply the dry mass, fuel capacity and mount limits by the square of the diameter ratio. For example, a 3 m tank has 2.25 times the fuel capacity of a 2 m tank of the same length. The solid motor thrust uses the same factor. The burn time stays constant.
 
+## Heat shields
+
+Use a cylinder with the barrel or striped mesh. Set both feature bits.
+This example has the dimensions and mass of the stock shield.
+
+```crs
+var plate: Blueprint = uninit;
+cylinder(&plate, 220f32, 0.25f64, 1.12f64);
+plate.features = openStack | heatShield;
+registerPart("custom.shield", "RETURN SHIELD", &plate);
+```
+
+The shield has a higher heat capacity per unit of area and a temperature
+limit of 1,800 K. Its projected shape determines which parts it protects.
+See [heat during flight](player-guide.md#heat-during-flight).
+
 ## Electrical equipment
 
 After `cylinder`, set `p.electric.storageWh` for battery capacity in Wh

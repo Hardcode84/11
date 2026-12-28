@@ -3,8 +3,8 @@
 # Flight readiness before thermal damage
 
 This review records the failures at `69fbfd8`. The [mission audit](mission-audit.md#loom-round-trip)
-gives the new results for the powered lander and the fleet. Use
-atmospheric return to decide which heat calculations the game needs.
+gives the new results for the powered lander and the fleet. See the
+[flight heat tests](flight-heat.md) for the results after integration.
 Pause optimization of solar projection until a flight test shows that
 the calculation prevents the game from meeting its frame time target.
 
@@ -62,10 +62,8 @@ Keel captures passed with the revised lander.
 
 ## What heat must change for the player
 
-[Heat](flight-requirements.md#atmospheric-flight-and-propulsion) is a
-proposed capability. The game already calculates drag, mount loads,
-breakup and recovery. The [pressure calculation](../src/aero/pressure.crs)
-in the game has no heat input. The [thermal experiment](thermal-experiment.md)
+At the time of this review, the flight simulation calculated drag, mount
+loads, breakup and recovery without heat. The [thermal experiment](thermal-experiment.md)
 adds heat to the same pressure pass and uses a test shield. A temperature
 crossing in that program records a time. The vehicle stays intact.
 
@@ -84,7 +82,7 @@ only one surface with coating per tree. The Loom return uses a 1 m
 probe with a tank, engine, legs and parachute. A pod test cannot
 predict which of those parts fails.
 
-## Order of work after the mission checks
+## Original priorities before integration
 
 1. **Test a complete return.** Keep the maneuver preview boundary at
    atmospheric entry. Use the existing pressure pass and the actual

@@ -459,6 +459,28 @@ Allow time to turn and stop the rotation between burns. The script cuts liquid t
 
 Each flight keeps its plan in the mission save. Retry clears the plan for that flight.
 
+## Heat during flight
+
+Hold **Tab** to see the part closest to its temperature limit. **SKIN** or
+**CORE** identifies the hotter surface or interior. The display gives the
+temperature in kelvin. The bar shows the rise from 290 K to the limit.
+It appears automatically at 40%. It turns amber at 75% and red at 90%.
+Press **F3** to find **HIGH TEMPERATURE** and **OVERHEATED** in the flight
+log. Each entry identifies the part.
+
+- For a fast return, install a **HEAT SHIELD** below the 2 m crew pod.
+  Put the separator below the shield and the parachute above the pod.
+  Keep the shield on the pod when you release the propulsion stage.
+- Retract the legs. Hold retrograde so the shield faces the airflow.
+  Parts outside its outline can still overheat. For a shallower approach,
+  allow time for another orbit. The vehicle cools between passes.
+- If the engine core gets too hot, reduce thrust or press **X** to cut
+  the throttle. The surface can continue to get hotter after cutoff.
+
+Ordinary parts fail at 1,100 K. The reusable shield fails at 1,800 K.
+An overheated part can break away with the parts attached to it.
+If the command module fails, you lose control.
+
 ## Electrical power
 
 Each stock command module starts with 60 Wh of charge and uses 10 W.
@@ -957,7 +979,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS20`. The game rejects earlier missions. Version 20 stores the array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS20`. The game rejects earlier missions. Version 20 stores part temperatures, heat warnings, thermal damage, the array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

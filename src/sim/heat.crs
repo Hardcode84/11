@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const logHeatWarning: u32 = 47u32;
+const logOverheat: u32 = 48u32;
+const ambientK: f32 = 290f32;
+const heatAlert: f32 = 0.75f32;
+
+// Temperatures are rises above ambient in kelvin. Watts is the current aerodynamic input.
+record PartHeat {
+    skin: f32;
+    core: f32;
+    watts: f32;
+    warned: bool;
+    ruined: bool;
+}
+fn peakExcess(p: read Part) -> f32 {
+    return max(p.heat.skin, p.heat.core);
+}
+fn thermalMargin(p: read Part) -> f32 {
+    if (p.features & heatShield) != 0i32 {
+        return 1800f32 - ambientK;
+    }
+    return 1100f32 - ambientK;
+}
+fn skinCapacity(p: read Part) -> f32 {
+    var r: f32 = p.width as f32;
+    var side: f32 = 4f32 * r * p.half as f32;
+    if p.mesh == capsuleMesh {
+        side = 0.78f32 * side;
+    }
+    var face: f32 = 330f32 * max(pi * r * r, side);
+    if (p.features & heatShield) != 0i32 {
+        face = 1900f32 * r * r;
+    }
+    return 48f32 * max(p.dryMass, face);
+}
+// Add only the input for an accepted interval. Force trials can repeat.
+fn addHeat(p: mut Part, seconds: f32) -> unit {
+    if p.heat.ruined {
+        return;
+    }
+    if p.heat.watts > 0f32 {
+        p.heat.skin = p.heat.skin + p.heat.watts * seconds / skinCapacity(read p);
+    }
+    var throttle: f32 = p.power;
+    if p.mesh == rcsMesh {
+        throttle = ab(p.jets.axial as f32) + ab(p.jets.tangent as f32);
+    }
+    if throttle > 0f32 {
+        var internal: f32 = 0.003f32 * throttle * p.engine.thrust * p.engine.exhaust;
+        p.heat.core = p.heat.core + internal * seconds / (752f32 * p.dryMass);
+    }
+}
+record Cooling {
+    loss: f32;
+    exchange: f32;
+}
+fn coolingOver(dt: f32) -> Cooling {
+    return make Cooling {
+        loss: exp32(-dt / 240f32),
+        exchange: 1f32 - exp32(-dt / 34f32)
+    };
+}
+fn coolPart(p: mut Part, cooling: Cooling) -> unit {
+    var skin: f32 = skinCapacity(read p);
+    var share: f32 = skin / (skin + 752f32 * p.dryMass);
+    var transfer: f32 = (p.heat.skin - p.heat.core) * cooling.exchange;
+    p.heat.skin = (p.heat.skin - transfer * (1f32 - share)) * cooling.loss;
+    p.heat.core = (p.heat.core + transfer * share) * cooling.loss;
+    if peakExcess(read p) < 1e-20f32 {
+        p.heat.skin = 0f32;
+        p.heat.core = 0f32;
+    }
+    if peakExcess(read p) < 0.65f32 * thermalMargin(read p) {
+        p.heat.warned = false;
+    }
+}
+fn coastCooling(w: mut World, dt: f32) -> unit {
+    var cooling: Cooling = coolingOver(dt);
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        if peakExcess(read p) > 0f32 {
+            coolPart(mut p, cooling);
+        }
+        i = i + 1usize;
+    }
+}
+fn heatDamage(p: mut Part, history: mut FlightLog, time: f64, index: usize) -> bool {
+    var limit: f32 = thermalMargin(read p);
+    if p.heat.ruined || peakExcess(read p) < heatAlert * limit {
+        return false;
+    }
+    if !p.heat.warned {
+        timedEvent(mut history, time, logHeatWarning, index as i32);
+        p.heat.warned = true;
+    }
+    if peakExcess(read p) < limit {
+        return false;
+    }
+    timedEvent(mut history, time, logOverheat, index as i32);
+    p.heat.ruined = true;
+    p.heat.skin = min(limit, p.heat.skin);
+    p.heat.core = min(limit, p.heat.core);
+    p.damaged = true;
+    p.lit = false;
+    p.power = 0f32;
+    if p.features == recovery {
+        p.chute = chuteSpent;
+        p.inflation = 0u8;
+    }
+    return true;
+}
+fn finishHeat(w: mut World, dt: f32) -> bool {
+    var cooling: Cooling = coolingOver(dt);
+    var i: usize = 0usize;
+    var broken: bool = false;
+    var lost: bool = false;
+    while i < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        if peakExcess(read p) > 0f32 {
+            coolPart(mut p, cooling);
+            if heatDamage(mut p, mut w.history, w.elapsed, i) {
+                lost = true;
+                recordBreak(mut w.breaks, w.ticks + 1u64, i);
+                if p.parent >= 0i32 {
+                    p.fail = true;
+                    broken = true;
+                } else if i == 0usize {
+                    loseControl(mut w);
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+    if broken {
+        release(mut w, false);
+        if !w.crashed {
+            w.event = logOverheat;
+        }
+        w.failureTime = w.elapsed;
+    }
+    return lost;
+}

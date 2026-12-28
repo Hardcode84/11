@@ -169,7 +169,9 @@ At 105,100 s the test saves the mission. It flies the capture, loads the save, l
 | Landing | First load on a foot (s) | Speed before contact (m/s) | Mass (kg) | Fuel left (kg) | Damaged parts on the lander |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Loom | 107,078.333 | 0.647 | 1,482.85 | 704.85 | 0 of 12 |
-| Lyra | 129,143.567 | 3.693 | 1,102.10 | 324.10 | 0 of 12 |
+| Lyra | 129,133.650 | 3.693 | 1,102.10 | 324.10 | 0 of 12 |
+
+The lander retracts its legs at 128,500 s before atmospheric entry. It extends them at 128,850 s for landing. The highest part temperature during the [return](flight-heat.md) was 987.2 K. The radar height was 4.54 m at first contact on Lyra.
 
 Three results changed the flight controls and simulation.
 
@@ -183,4 +185,4 @@ The [departure experiment](transfer-experiment.md) tests four parking states and
 
 The [Keel experiment](keel-experiment.md) checks escape, course correction and capture in the binary system. Use Anvil for surface rotation and Flint for long burns. The [transfer estimates](system-scale.md#interplanetary-transfers) check stellar arcs. They exclude finite burns and landing control.
 
-Keep new worlds, interstellar travel, entry heating, water dynamics and player construction separate from these checks.
+Keep new worlds, interstellar travel, water dynamics and player construction separate from these checks.
