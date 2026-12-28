@@ -2,45 +2,51 @@
 
 // These contacts apply to the circular equatorial Lyra and Loom fixtures.
 record LimbPass {
-    angle: f64;
-    width: f64;
+    angle: f32;
+    width: f32;
 }
-fn limbPass(p: read Probe, w: read SkyWindow, t: f64, limb: f64) -> LimbPass {
+fn limbPass(p: read Probe, w: read SkyWindow, t: f64, limb: f32) -> LimbPass {
     var f: f64 = (t - w.epoch) / powerWindow;
     var toStar: Vec = skyCurve(w.a.star, w.b.star, f);
     var pos: Vec = probePosition(read p, t, false);
-    var projection: f64 = norm(toStar.x, toStar.y);
-    var angle: f64 = atan2_64(
-        pos.x * toStar.y - pos.y * toStar.x,
-        -inner(pos, toStar)
-    );
-    var r: f64 = mag(toStar);
-    var u: f64 = p.localRadius / p.path.radius;
-    var v: f64 = (p.localRadius + limb * p.starRadius) / r;
-    var c: f64 = sqrt64((1f64 - u * u) * (1f64 - v * v)) - u * v;
+    var star: Vec32 = narrow(toStar);
+    var v: Vec32 = narrow(pos);
+    var projection: f32 = norm32(star.x, star.y);
+    var angle: f32 = atan2(v.x * star.y - v.y * star.x, -dot32(v, star));
+    var r: f32 = length32(star);
+    var x: f32 = p.localRadius / p.path.radius as f32;
+    var y: f32 = (p.localRadius + limb * p.starRadius) / r;
+    var c: f32 = sqrt((1f32 - x * x) * (1f32 - y * y)) - x * y;
+    var z: f32 = c * r / projection;
     return make LimbPass {
         angle: angle,
-        width: arcCosine(c * r / projection)
+        width: atan2(sqrt(max(0f32, 1f32 - z * z)), z)
     };
 }
-fn limbTime(p: read Probe, w: read SkyWindow, t: f64, side: f64, limb: f64) -> f64 {
+fn limbTime(p: read Probe, w: read SkyWindow, t: f64, side: f32, limb: f32) -> f64 {
     var pass: LimbPass = limbPass(read p, read w, t, limb);
-    t = t + (side * pass.width - pass.angle) / p.angular;
+    t = t + (side * pass.width - pass.angle) as f64 / p.angular;
     pass = limbPass(read p, read w, t, limb);
-    return t + (side * pass.width - pass.angle) / p.angular;
+    return t + (side * pass.width - pass.angle) as f64 / p.angular;
 }
 fn otherPossible(p: read Probe, w: read SkyWindow) -> bool {
-    var u: Vec = normal(w.a.star.pos);
-    var v: Vec = w.a.other.pos;
-    var reach: f64 = p.path.radius + p.otherRadius + 1000f64 * powerWindow + 0.013f64 * mag(v);
-    if inner(u, v) < -reach || mag(wedge(u, v)) > reach {
+    var u: Vec32 = normal32(narrow(w.a.star.pos));
+    var v: Vec32 = narrow(w.a.other.pos);
+    var reach: f32 = p.path.radius as f32 + p.otherRadius + 1000f32 * powerWindow as f32 + 0.013f32 * length32(
+        v
+    );
+    if dot32(u, v) < -reach || length32(cross32(u, v)) > reach {
         return false;
     }
     var t: f64 = w.epoch + 0.5f64 * powerWindow;
     var mid: Vec = probePosition(read p, t, false);
-    var fromProbe: Vec = sub(skyCurve(w.a.other, w.b.other, 0.5f64), mid);
-    var travel: f64 = (1000f64 + p.angular * p.path.radius) * 0.5f64 * powerWindow;
-    return mag(wedge(u, fromProbe)) <= travel + p.otherRadius + 0.013f64 * mag(fromProbe);
+    var fromProbe: Vec32 = narrow(
+        sub(skyCurve(w.a.other, w.b.other, 0.5f64), mid)
+    );
+    var travel: f32 = (1000f32 + p.angular as f32 * p.path.radius as f32) * 0.5f32 * powerWindow as f32;
+    return length32(cross32(u, fromProbe)) <= travel + p.otherRadius + 0.013f32 * length32(
+        fromProbe
+    );
 }
 fn constantLight(
     p: read Probe,
@@ -63,7 +69,7 @@ fn constantLight(
             skyCurve(w.a.star, w.b.star, f),
             probePosition(read p, t, false)
         );
-        var watts: f64 = p.rated / inner(toStar, toStar);
+        var watts: f32 = p.rated / dot32(narrow(toStar), narrow(toStar));
         if precessingPanel(read p) {
             topInterval(
                 read p,
@@ -71,15 +77,21 @@ fn constantLight(
                 mut r,
                 a,
                 b,
-                normal(toStar),
+                normal32(narrow(toStar)),
                 watts,
                 clearSky()
             );
             return;
         }
-        wave = constantFlux(watts);
+        wave = constantFlux(watts as f64);
         if !p.tracking {
-            wave = panelWave(p.axis, p.spin, p.face, normal(toStar), watts);
+            wave = panelWave(
+                narrow(p.axis),
+                p.spin,
+                narrow(p.face),
+                normal32(narrow(toStar)),
+                watts
+            );
         }
     }
     integrateWave(mut r.battery, read wave, lo, hi - lo);
@@ -101,13 +113,26 @@ fn penumbra(p: read Probe, w: read SkyWindow, r: mut PowerRun, a: f64, b: f64) -
             var f: f64 = (t - w.epoch) / powerWindow;
             var pos: Vec = probePosition(read p, t, false);
             var v: Vec = sub(skyCurve(w.a.star, w.b.star, f), pos);
-            var sun: Vec = normal(v);
-            var mask: Disc = apparentDisc(mul(pos, -1f64), p.localRadius, sun);
-            var share: f64 = 1f64 - discCoverage(mask, discRadius(p.starRadius, mag(v)));
-            var watts: f64 = share * p.rated / inner(v, v);
-            var wave: Flux = constantFlux(watts);
+            var sun: Vec32 = normal32(narrow(v));
+            var mask: Disc = apparentDisc(
+                mul32(narrow(pos), -1f32),
+                p.localRadius,
+                sun
+            );
+            var share: f32 = 1f32 - discCoverage(
+                mask,
+                discRadius(p.starRadius, length32(narrow(v)))
+            );
+            var watts: f32 = share * p.rated / dot32(narrow(v), narrow(v));
+            var wave: Flux = constantFlux(watts as f64);
             if !p.tracking {
-                wave = panelWave(p.axis, p.spin, p.face, sun, watts);
+                wave = panelWave(
+                    narrow(p.axis),
+                    p.spin,
+                    narrow(p.face),
+                    sun,
+                    watts
+                );
             }
             integrateWave(mut r.battery, read wave, lo, hi - lo);
             r.samples = r.samples + 1u64;
@@ -117,7 +142,7 @@ fn penumbra(p: read Probe, w: read SkyWindow, r: mut PowerRun, a: f64, b: f64) -
 }
 fn contactPower(p: read Probe, w: read SkyWindow, r: mut PowerRun) -> unit {
     if otherPossible(read p, read w) {
-        if w.method == combinedLight {
+        if w.method == combinedLight || w.method == resolvedLight {
             eclipseInterval(read p, read w, mut r, w.epoch, powerWindow);
             return;
         }
@@ -127,25 +152,27 @@ fn contactPower(p: read Probe, w: read SkyWindow, r: mut PowerRun) -> unit {
     var a: f64 = w.epoch;
     var b: f64 = a + powerWindow;
     var t: f64 = (a + b) * 0.5f64;
-    var pass: LimbPass = limbPass(read p, read w, t, 0f64);
-    var gap: f64 = absolute(pass.angle) - pass.width;
+    var pass: LimbPass = limbPass(read p, read w, t, 0f32);
+    var gap: f32 = ab(pass.angle) - pass.width;
     r.samples = r.samples + 1u64;
-    if absolute(gap) > p.angular * 0.5f64 * powerWindow + 0.014f64 {
-        constantLight(read p, read w, mut r, a, b, gap < 0f64);
+    if ab(gap) > p.angular as f32 * 0.5f32 * powerWindow as f32 + 0.014f32 {
+        constantLight(read p, read w, mut r, a, b, gap < 0f32);
         return;
     }
-    var side: f64 = 1f64;
-    if pass.angle < 0f64 {
-        side = -1f64;
+    var side: f32 = 1f32;
+    if pass.angle < 0f32 {
+        side = -1f32;
     }
-    var crossAt: f64 = t - side * gap / p.angular;
+    var crossAt: f64 = t - (side * gap) as f64 / p.angular;
     var begin: f64 = limbTime(read p, read w, crossAt, side, -side);
     var finish: f64 = limbTime(read p, read w, crossAt, side, side);
     var first: f64 = lesser64(b, greater64(a, begin));
     var last: f64 = lesser64(b, greater64(a, finish));
     expect(first <= last, "Reversed stellar limb contacts");
-    constantLight(read p, read w, mut r, a, first, side > 0f64);
-    if w.method == combinedLight && precessingPanel(read p) {
+    constantLight(read p, read w, mut r, a, first, side > 0f32);
+    if w.method == combinedLight && !p.tracking && p.spin > 0f64 {
+        profileTop(read p, read w, mut r, begin, finish, side);
+    } else if w.method == resolvedLight {
         if first < last {
             eclipseInterval(read p, read w, mut r, first, last - first);
         }
@@ -156,5 +183,5 @@ fn contactPower(p: read Probe, w: read SkyWindow, r: mut PowerRun) -> unit {
     } else {
         penumbra(read p, read w, mut r, first, last);
     }
-    constantLight(read p, read w, mut r, last, b, side < 0f64);
+    constantLight(read p, read w, mut r, last, b, side < 0f32);
 }

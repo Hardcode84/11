@@ -1,26 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const combinedLight: u32 = 4u32;
+const resolvedLight: u32 = 5u32;
 
 record CoverageCurve {
-    centerValue: f64;
-    slope: f64;
-    curve: f64;
+    centerValue: f32;
+    slope: f32;
+    curve: f32;
 }
 fn clearSky() -> CoverageCurve {
     return make CoverageCurve {
-        centerValue: 1f64,
-        slope: 0f64,
-        curve: 0f64
+        centerValue: 1f32,
+        slope: 0f32,
+        curve: 0f32
     };
 }
-fn fractionAt(v: CoverageCurve, x: f64) -> f64 {
-    return lesser64(
-        1f64,
-        greater64(0f64, v.centerValue + x * (v.slope + x * v.curve))
-    );
+fn fractionAt(v: CoverageCurve, x: f32) -> f32 {
+    return min(1f32, max(0f32, v.centerValue + x * (v.slope + x * v.curve)));
 }
-fn visibilityAt(p: read Probe, w: read SkyWindow, t: f64) -> f64 {
+fn visibilityAt(p: read Probe, w: read SkyWindow, t: f64) -> f32 {
     var s: LightSample = midLight(read p, read w, t);
     return sunlight(s.near, s.other, s.star, s.sun);
 }
@@ -32,22 +30,22 @@ fn partialLight(
     h: f64,
     s: read LightSample
 ) -> unit {
-    var left: f64 = visibilityAt(read p, read w, a);
-    var mid: f64 = sunlight(s.near, s.other, s.star, s.sun);
-    var right: f64 = visibilityAt(read p, read w, a + h);
+    var left: f32 = visibilityAt(read p, read w, a);
+    var mid: f32 = sunlight(s.near, s.other, s.star, s.sun);
+    var right: f32 = visibilityAt(read p, read w, a + h);
     var light: CoverageCurve = make CoverageCurve {
         centerValue: mid,
-        slope: 0.5f64 * (right - left),
-        curve: 0.5f64 * (left + right) - mid
+        slope: 0.5f32 * (right - left),
+        curve: 0.5f32 * (left + right) - mid
     };
     r.samples = r.samples + 2u64;
     if !p.tracking && p.spin > 0f64 {
         topInterval(read p, read w, mut r, a, a + h, s.sun, s.watts, light);
         return;
     }
-    var watts: f64 = s.watts;
+    var watts: f32 = s.watts;
     if !p.tracking {
-        watts = watts * greater64(0f64, inner(p.face, s.sun));
+        watts = watts * max(0f32, dot32(narrow(p.face), s.sun));
     }
     var q: PanelArc = make PanelArc {
         curve: watts * light.curve,
@@ -63,8 +61,8 @@ fn partialLight(
         lesser64(1f64, (w.end - q.at) / q.scale)
     );
 }
-fn smoothDisc(gap: f64, travel: f64, star: f64) -> bool {
-    return gap >= travel + star || (absolute(gap) + travel < star && travel <= 0.09f64 * star);
+fn smoothDisc(gap: f32, travel: f32, star: f32, limit: f32) -> bool {
+    return gap >= travel + star || (ab(gap) + travel < star && travel <= limit * star);
 }
 fn eclipseInterval(p: read Probe, w: read SkyWindow, r: mut PowerRun, a: f64, h: f64) -> unit {
     if a >= w.end || a + h <= w.start {
@@ -73,16 +71,22 @@ fn eclipseInterval(p: read Probe, w: read SkyWindow, r: mut PowerRun, a: f64, h:
     var t: f64 = a + 0.5f64 * h;
     var s: LightSample = midLight(read p, read w, t);
     r.samples = r.samples + 1u64;
-    var u: f64 = (p.angular + 0.00001f64) * 0.5f64 * h;
-    var v: f64 = (s.speed + 0.00001f64) * 0.5f64 * h;
-    var localGap: f64 = s.near.gap - s.near.radius;
-    var otherGap: f64 = s.other.gap - s.other.radius;
+    var u: f32 = (p.angular as f32 + 0.00001f32) * 0.5f32 * h as f32;
+    var v: f32 = (s.speed + 0.00001f32) * 0.5f32 * h as f32;
+    var limit: f32 = 0.18f32;
+    var contact: f64 = 0.03125f64;
+    if w.method == resolvedLight {
+        limit = 0.09f32;
+        contact = 0.015625f64;
+    }
+    var localGap: f32 = s.near.gap - s.near.radius;
+    var otherGap: f32 = s.other.gap - s.other.radius;
     if localGap < -s.star - u || otherGap < -s.star - v {
         constantLight(read p, read w, mut r, a, a + h, true);
     } else if localGap > s.star + u && otherGap > s.star + v {
         constantLight(read p, read w, mut r, a, a + h, false);
-    } else if h <= 0.015625f64 || (
-        smoothDisc(localGap, u, s.star) && smoothDisc(otherGap, v, s.star)
+    } else if h <= contact || (
+        smoothDisc(localGap, u, s.star, limit) && smoothDisc(otherGap, v, s.star, limit)
     ) {
         partialLight(read p, read w, mut r, a, h, read s);
     } else {

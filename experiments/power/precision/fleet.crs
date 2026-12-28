@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn tracePanelBlock(
+    p: read Probe,
+    w: SkyWindow,
+    r: mut PowerRun,
+    times: mut Table!(f64)
+) -> unit {
+    var prior: PowerRun = r;
+    r.battery.firstOut = -1f64;
+    r.battery.firstUp = -1f64;
+    powerBlock(read p, read w, mut r);
+    if r.battery.outages > prior.battery.outages + 1u64 || r.battery.recoveries > prior.battery.recoveries + 1u64 {
+        var mid: f64 = 0.5f64 * (w.start + w.end);
+        expect(mid > w.start && mid < w.end, "Unresolved power transitions");
+        var first: SkyWindow = w;
+        first.end = mid;
+        w.start = mid;
+        r = prior;
+        tracePanelBlock(read p, first, mut r, mut times);
+        tracePanelBlock(read p, w, mut r, mut times);
+        return;
+    }
+    ensureTable!(f64)(mut times, (r.battery.outages + r.battery.recoveries) as usize);
+    recordPowerTimes(mut times, read prior.battery, read r.battery);
+}
+fn tracePanel(
+    p: read Probe,
+    windows: read Table!(SkyWindow),
+    count: usize,
+    times: mut Table!(f64),
+    method: u32
+) -> Battery {
+    var r: PowerRun = startPowerRun(10f64, 45f64);
+    var i: usize = 0usize;
+    while i < count {
+        var w: SkyWindow = tableValue!(SkyWindow)(read windows, i);
+        w.start = w.epoch;
+        w.method = method;
+        if p.host != homeBody {
+            w.a = neighbourSky(w.a);
+            w.b = neighbourSky(w.b);
+        }
+        w.end = lesser64(w.epoch + powerWindow, w.end);
+        tracePanelBlock(read p, w, mut r, mut times);
+        i = i + 1usize;
+    }
+    return r.battery;
+}
+fn fleetCost(
+    jobs: read Executor,
+    pool: read LiveCache,
+    probes: read ProbeSet,
+    expected: read Table!(Battery),
+    offset: usize
+) -> unit {
+    var runs: Table!(PowerRun) = sizedTable!(PowerRun)(100usize);
+    var frame: f64 = rates(maxWarpIndex as usize) as f64 / tickRate as f64;
+    var windows: Table!(SkyWindow) = sizedTable!(SkyWindow)(
+        2usize + (frame / powerWindow) as usize
+    );
+    var times: Table!(u64) = sizedTable!(u64)(120usize);
+    var repeat: usize = 0usize;
+    while repeat < 3usize {
+        var i: usize = 0usize;
+        while i < 100usize {
+            putValue!(PowerRun)(mut runs, i, startPowerRun(10f64, 45f64));
+            i = i + 1usize;
+        }
+        i = 0usize;
+        while i < 42usize {
+            var start: u64 = clockUs();
+            runPowerFleet(
+                read jobs,
+                read pool,
+                read probes,
+                mut runs,
+                mut windows,
+                frame * i as f64,
+                frame * (i + 1usize) as f64,
+                0.125f64,
+                combinedLight
+            );
+            var us: u64 = clockUs() - start;
+            if i >= 2usize {
+                recordPowerTime(mut times, repeat * 40usize + i - 2usize, us);
+            }
+            i = i + 1usize;
+        }
+        i = 0usize;
+        var checkedCount: usize = 10usize;
+        if probes.items[0usize].phaseStep == panelStep {
+            checkedCount = 100usize;
+        }
+        while i < checkedCount {
+            var a: read PowerRun = atRead!(PowerRun)(read runs, i);
+            var b: read Battery = atRead!(Battery)(read expected, offset + i);
+            expect(
+                a.battery.outages == b.outages && a.battery.recoveries == b.recoveries,
+                "Timed fleet changed transition counts"
+            );
+            expect(
+                absolute(a.battery.joules - b.joules) < 0.001f64 && absolute(
+                    a.battery.energy - b.energy
+                ) < 0.001f64,
+                "Timed fleet changed integrated energy"
+            );
+            i = i + 1usize;
+        }
+        repeat = repeat + 1usize;
+    }
+    reportPowerTimes(read times, 120usize);
+}
+fn compareFleet(jobs: read Executor, pool: read LiveCache, probes: mut ProbeSet) -> unit {
+    var end: f64 = 42f64 * rates(maxWarpIndex as usize) as f64 / tickRate as f64;
+    var windows: Table!(SkyWindow) = sizedTable!(SkyWindow)(
+        2usize + (end / powerWindow) as usize
+    );
+    var count: usize = fillSkyWindows(
+        read pool,
+        read probes,
+        mut windows,
+        0f64,
+        end,
+        0.125f64,
+        combinedLight
+    );
+    var expected: Table!(Battery) = sizedTable!(Battery)(stepCount * 100usize);
+    var errors: Table!(PanelError) = sizedTable!(PanelError)(stepCount);
+    var i: usize = 0usize;
+    while i < stepCount {
+        putValue!(PanelError)(mut errors, i, startError());
+        i = i + 1usize;
+    }
+    var others: PanelError = startError();
+    compareSpin(read probes, read windows, count);
+    var id: usize = 0usize;
+    while id < 100usize {
+        var p: Probe = probes.items[id];
+        expect(precessingPanel(read p) == (id < 10usize), "Unexpected fleet rotation");
+        var baseline: Table!(f64) = emptyTable!(f64)();
+        p.phaseStep = 0.08f32;
+        var ref: Battery = tracePanel(
+            read p,
+            read windows,
+            count,
+            mut baseline,
+            resolvedLight
+        );
+        i = 0usize;
+        while i < stepCount {
+            if id >= 10usize && testStep(i) != panelStep {
+                i = i + 1usize;
+                continue;
+            }
+            var observed: Table!(f64) = emptyTable!(f64)();
+            p.phaseStep = testStep(i);
+            var actual: Battery = tracePanel(
+                read p,
+                read windows,
+                count,
+                mut observed,
+                combinedLight
+            );
+            putValue!(Battery)(mut expected, i * 100usize + id, actual);
+            if id >= 10usize {
+                panelError(mut others, read ref, read actual, read baseline, read observed);
+            } else {
+                panelError(
+                    atMut!(PanelError)(mut errors, i),
+                    read ref,
+                    read actual,
+                    read baseline,
+                    read observed
+                );
+            }
+            i = i + 1usize;
+        }
+        id = id + 1usize;
+    }
+    powerTitle("Axial and tracking");
+    reportError(panelStep, read others);
+    powerTitle("Long mission");
+    i = 0usize;
+    while i < stepCount {
+        reportError(testStep(i), atRead!(PanelError)(read errors, i));
+        id = 0usize;
+        while id < 100usize {
+            probes.items[id].phaseStep = testStep(i);
+            id = id + 1usize;
+        }
+        fleetCost(read jobs, read pool, read probes, read expected, i * 100usize);
+        i = i + 1usize;
+    }
+}

@@ -6,11 +6,15 @@ Run `make experiment-power`. For one worker, run
 `./build/power-bench --single-worker --test`. The [experiment](../experiments/power/run.crs)
 has its own executable. It makes no changes to a flight.
 
-**Decision.** Keep the experiment separate from the game. With eight
-workers the mixed fleet meets the 1 ms power budget at 100,000×.
-At 1,000,000× its P95 is 4.37 ms. The [mission test](#mission-scheduler)
-now advances each request in one batch. At this speed, the power P95
-for the two mission tests was 2.67 to 2.69 ms with eight workers.
+**Decision.** Keep the experiment separate from the game. Use a
+0.50 rad limit in full light and 0.16 rad in partial shadow. The
+[precision test](#precision-and-battery-events) kept all 18,272
+transitions within one tick. At 1,000,000× the two scheduled missions
+took 1.73 to 1.77 ms at P95 for power alone. The target is 1 ms.
+The fast spin test met that target at 100,000×.
+
+The results up to the precision test describe the original experiments.
+Use the final section for the current settings and measurements.
 
 ## Test conditions
 
@@ -141,7 +145,7 @@ Use the [two angles of a symmetric top](../experiments/power/precession.crs).
 For an initial spin (x, y, z) and inertia ratio k = Iy / Ix, rotate the
 panel about Y at (1 − k)y. Rotate the result about (x, ky, z) at the
 magnitude of this vector. Keep the sum of the two absolute angle changes
-at or below 0.65 rad per interval. Use the same angle grid if a request
+at or below 0.65 rad in the initial test. Use the same angle grid if a request
 ends inside an interval.
 
 Fit a quadratic to signed power at the start, centre and end. Integrate
@@ -277,6 +281,158 @@ total generation match the parallel result exactly.
 
 The ten vehicles with precession used 44% of the serial time in
 both tests. This includes all shadow calculations for these vehicles.
-To isolate the cost of precession, repeat the same ten orbits with
-fixed spin axes. Compare the time in full light with the time in
-partial shadow.
+
+## Precision and battery events
+
+Run `make experiment-power-precision`. For one worker, run
+`./build/power-precision --single-worker --test`. Use the same build
+and worker count for all steps. The [sweep](../experiments/power/precision/run.crs)
+changes the sum of the two absolute rotation angles per interval in
+full light. The table gives the upper limit for that sum.
+
+Set the limit to **0.50 rad**. The largest step that passed the
+precession tests was 0.55 rad. At 0.60 rad, one vehicle had a different event count.
+For the long mission, a check of total generation alone would accept
+steps up to 1.60 rad.
+
+### Method
+
+Use the middle samples of the adjacent intervals to correct the
+integral in full light. For sample positions −2, −1, 0, 1 and 2, the
+difference between the polynomial of degree four and the central
+quadratic has the form `d(x³ − x) + e(x⁴ − x²)`. The integral of the
+difference from −1 to 1 is −4e/15. Add `e(x² − 1)/5` to the quadratic
+to give the same integral and keep both end values. Near a possible
+power or load crossing, use two half intervals. Use the cubic term
+to adjust their middle values in opposite directions. Apply the
+charge limits separately on each side of a crossing.
+
+Advance the sine and cosine of each angle in `f32`. Calculate both
+angles from elapsed time every 32 intervals. Start each short request
+at the same preceding multiple of 32. Integrate only the requested
+portion. This keeps the samples equal when the caller splits a request.
+
+For a single host eclipse, use the stored curve between the two
+[contact times](../experiments/power/contacts.crs). Use at least 32
+intervals for a precessing panel. Limit the angle step to 0.16 rad
+in partial shadow. When both bodies can block the star, use both
+discs. Permit each limb to move up to 18% of the stellar radius
+from the middle to either end of a partial interval. Subdivide near
+contact to 1/32 s. Without the separate angle limit, one event in
+the long test moved by 22.37 ms.
+
+### Test results
+
+Use the assembled vehicles and separate Loom radii from the mission
+test. For the ten precessing probes, [record](../experiments/power/precision/fleet.crs)
+each loss and recovery for 700,000 s. Split a request if it contains
+two events of the same type. Compare with a 0.08 rad run that calculates
+the host shadow from disc geometry. Use 9% and 1/64 s for that run.
+Both runs use the same ephemeris and 128 s windows. This comparison
+measures the effect of the integration settings. It cannot detect
+errors common to both runs.
+
+Require the same event counts, less than one tick (16.67 ms) per
+event and less than 0.1% generation error for the selected step.
+For each vehicle with equal counts, compare events in time order.
+Exclude vehicles with different counts from the time error column.
+Report the maximum generation error over all ten vehicles.
+
+Time the full 100-vehicle power calculation with eight workers. Run
+three sets of 42 requests at 1,000,000×. Exclude the first two times
+in each set. Check the event counts and energy of the ten probes
+against the detailed replay after each set. At the selected step,
+repeat those checks for the other 90 vehicles.
+
+| Step rad | Max error ppm | Vehicles with different counts | Max time error ms | Median ms | P95 ms |
+|---:|---:|---:|---:|---:|---:|
+| 0.16 | 0.75 | 0 | 1.80 | 1.405 | 2.152 |
+| 0.32 | 1.02 | 0 | 3.44 | 1.094 | 1.804 |
+| 0.50 | 4.90 | 0 | 9.02 | 0.958 | 1.678 |
+| 0.55 | 5.79 | 0 | 11.21 | 0.929 | 1.669 |
+| 0.60 | 8.53 | 1 | 28.44 | 0.909 | 1.671 |
+| 0.65 | 10.76 | 1 | 39.07 | 0.891 | 1.654 |
+| 1.00 | 71.27 | 3 | 177.48 | 0.861 | 1.563 |
+| 1.60 | 681.89 | 4 | 1487.64 | 0.779 | 1.487 |
+| 2.00 | 2007.48 | 7 | 2818.81 | 0.747 | 1.428 |
+
+At 0.50 rad, all 14,615 precession events matched. The maximum final charge
+difference was 0.289 J for a 36,000 J battery. With the original
+quadratic and 0.65 rad step, three vehicles had different counts.
+That control took 1.417 ms at the median and 2.569 ms at P95.
+
+With one worker, the 0.50 rad run took 4.967 ms at the median and
+9.698 ms at P95. It gave the same counts and maximum errors. A
+separate check used the original `f64` geometry and quadratic at
+0.04 rad for the ten precessing vehicles. All 14,615 events agreed
+within 7.34 ms.
+
+Check all fixed-axis and tracking panels at the selected step.
+With linear power between samples, vehicle 81 had the correct count
+but its first loss differed by 19.18 ms. Use the same quadratic fit
+for all rotating panels during a host eclipse. The 3,657 events on
+these 90 vehicles then matched within 2.55 ms. This gives 18,272
+events across the fleet.
+
+The short tests use the game orbit and attitude at 1/256 s intervals.
+They also check that half-second requests give the same result as one
+request to 0.00001 J. These results use the 0.50 rad limit.
+
+| Test | Duration s | Events | Max time error ms | Generation error ppm |
+|---|---:|---:|---:|---:|
+| Lyra, 2.5 rad/s | 2,400 | 4 | 1.59 | 2.63 |
+| Loom, reverse roll and two shadows | 3,200 | 303 | 1.96 | 1.28 |
+| First assembled vehicle, 0.25 rad/s | 3,200 | 1 | 2.61 | 0.97 |
+
+### Cost by shadow condition
+
+[Repeat the ten orbits](../experiments/power/precision/cost.crs) with
+the same initial spin and an inertia ratio of one for the axial test.
+Classify each window at one-second sample points before timing it.
+The times include the full window and timer calls. Short contacts
+between sample points can escape this classification.
+
+| Condition | Windows | Axial ms | Precession ms |
+|---|---:|---:|---:|
+| Clear | 33,098 | 11.077 | 56.028 |
+| Host covers the star throughout | 14,494 | 1.509 | 1.444 |
+| Host contact only | 6,972 | 8.999 | 13.248 |
+| Neighbour only | 71 | 1.860 | 1.892 |
+| Shadows overlap | 52 | 1.040 | 1.040 |
+| Two separate transits | 3 | 0.093 | 0.092 |
+
+With direct disc calculations at each host contact, the precession
+column for host contact took 83.896 ms. The stored curve reduced this
+time to 13.248 ms. Full light now accounts for most of the difference
+between axial rotation and precession.
+
+With the scheduler, power P95 fell from 2.693 to 1.728 ms for separate
+radii and from 2.668 to 1.768 ms on one circle. The fast spin stress
+test increased from 4.370 to 4.605 ms at 1,000,000×. It took 0.513 ms
+at 100,000×. Even a 2 rad step failed the 1 ms target at maximum warp.
+Keep the experiment separate. Measure the slow requests by vehicle
+and shadow condition before changing the angle step again.
+
+### Precision limits
+
+Use `f32` for relative light vectors after subtraction, apparent discs,
+shared area, contact angles, irradiance, projections, local rotations,
+profile interpolation, polynomial coefficients and threshold roots.
+Keep the following quantities in `f64`.
+
+* Use the [flight reference frames](precision.md) for the ephemeris,
+  orbit, pose and relative position differences. A coordinate of
+  10 billion metres has 1,024 m spacing in `f32`. The mission test
+  requires agreement with the flight orbit to 0.1 m.
+* At 700,000 s the time spacing is 62.5 ms. An angle of 175,000 rad
+  has 0.015625 rad spacing. At 0.25 rad/s this is also 62.5 ms.
+  Rounding a rate of 0.15 rad/s to `f32` changes the phase after
+  700,000 s by 0.00417 rad, equivalent to 27.8 ms. Keep rates, time
+  bounds and phase reduction in `f64`. Convert the reduced angles
+  before the local trigonometric calculations.
+* Keep the energy integral, net charge increments and sums in `f64`.
+  Even one 128 s window at 200 W gives 25,600 J. The spacing there is
+  0.001953 J. At full charge of 10 Wh it is 0.003906 J. Both exceed
+  the 0.00001 J tolerance for split requests. The analytic cycle
+  integral must also reproduce 2,000,000,000/π J to 0.0001 J in the
+  ten-million-turn test. The spacing at that energy is 64 J.

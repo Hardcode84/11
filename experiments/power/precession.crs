@@ -1,32 +1,44 @@
 // SPDX-License-Identifier: Apache-2.0
 
 record TopMotion {
-    axis: Vec;
+    axis: Vec32;
     rate: f64;
     roll: f64;
 }
 fn topMotion(p: read Probe) -> TopMotion {
     var v: Vec = mul(p.axis, p.spin);
     var roll: f64 = (1f64 - p.inertiaRatio) * v.y;
-    v.y = v.y - roll;
+    v.y = p.inertiaRatio * v.y;
+    var rate: f64 = mag(v);
     return make TopMotion {
-        axis: normal(v),
-        rate: mag(v),
+        axis: mul32(narrow(v), 1f32 / rate as f32),
+        rate: rate,
         roll: roll
     };
 }
+record PanelRotation {
+    c: f32;
+    s: f32;
+}
+fn panelRotation(angle: f64) -> PanelRotation {
+    var a: f32 = (angle - fullCircle * ceiling(angle / fullCircle - 0.5f64)) as f32;
+    return make PanelRotation {
+        c: cos(a),
+        s: sin(a)
+    };
+}
 record TopPhase {
-    sweep: Rotation;
-    roll: Rotation;
+    sweep: PanelRotation;
+    roll: PanelRotation;
 }
 fn topPhase(top: TopMotion, t: f64) -> TopPhase {
     return make TopPhase {
-        sweep: rotation(top.rate * t),
-        roll: rotation(top.roll * t)
+        sweep: panelRotation(top.rate * t),
+        roll: panelRotation(top.roll * t)
     };
 }
-fn addPhase(a: Rotation, b: Rotation) -> Rotation {
-    return make Rotation {
+fn addPhase(a: PanelRotation, b: PanelRotation) -> PanelRotation {
+    return make PanelRotation {
         c: a.c * b.c - a.s * b.s,
         s: a.c * b.s + a.s * b.c
     };
@@ -38,61 +50,72 @@ fn nextPhase(a: TopPhase, b: TopPhase) -> TopPhase {
     };
 }
 record TopLight {
-    axial: Vec;
-    lateral: Vec;
-    tangent: Vec;
-    face: Vec;
+    axial: Vec32;
+    lateral: Vec32;
+    tangent: Vec32;
+    face: Vec32;
 }
-fn topLight(top: TopMotion, face: Vec, star: Vec) -> TopLight {
-    var along: Vec = mul(top.axis, inner(top.axis, star));
+fn topLight(top: TopMotion, face: Vec32, star: Vec32) -> TopLight {
+    var along: Vec32 = mul32(top.axis, dot32(top.axis, star));
     return make TopLight {
         axial: along,
-        lateral: sub(star, along),
-        tangent: wedge(star, top.axis),
+        lateral: sub32(star, along),
+        tangent: cross32(star, top.axis),
         face: face
     };
 }
-fn topProjection(basis: read TopLight, angle: TopPhase) -> f64 {
-    var face: Vec = vec(
+fn topProjection(basis: read TopLight, angle: TopPhase) -> f32 {
+    var face: Vec32 = vec32(
         basis.face.x * angle.roll.c + basis.face.z * angle.roll.s,
         basis.face.y,
         basis.face.z * angle.roll.c - basis.face.x * angle.roll.s
     );
-    var sun: Vec = add(
+    var sun: Vec32 = add32(
         basis.axial,
-        add(
-            mul(basis.lateral, angle.sweep.c),
-            mul(basis.tangent, angle.sweep.s)
+        add32(
+            mul32(basis.lateral, angle.sweep.c),
+            mul32(basis.tangent, angle.sweep.s)
         )
     );
-    return inner(face, sun);
+    return dot32(face, sun);
 }
 
 record PanelArc {
-    curve: f64;
-    slope: f64;
-    value: f64;
+    curve: f32;
+    slope: f32;
+    value: f32;
     at: f64;
     scale: f64;
 }
+fn fitPanel(at: f64, h: f64, left: f32, mid: f32, right: f32) -> PanelArc {
+    return make PanelArc {
+        curve: (left + right) * 0.5f32 - mid,
+        slope: (right - left) * 0.5f32,
+        value: mid,
+        at: at,
+        scale: 0.5f64 * h
+    };
+}
 fn arcArea(q: read PanelArc, a: f64, b: f64) -> f64 {
     return (b - a) * q.scale * (
-        q.value + 0.5f64 * (a + b) * q.slope + q.curve * (a * a + a * b + b * b) / 3f64
+        q.value as f64 + 0.5f64 * (a + b) * q.slope as f64 + q.curve as f64 * (
+            a * a + a * b + b * b
+        ) / 3f64
     );
 }
 record ArcCuts {
     left: f64;
     right: f64;
 }
-fn arcCuts(q: read PanelArc, v: f64, disc: f64, a: f64, b: f64) -> ArcCuts {
-    var root: f64 = sqrt64(disc);
-    if q.slope >= 0f64 {
+fn arcCuts(q: read PanelArc, v: f32, disc: f32, a: f64, b: f64) -> ArcCuts {
+    var root: f32 = sqrt(disc);
+    if q.slope >= 0f32 {
         root = -root;
     }
-    var u: f64 = 0.5f64 * (root - q.slope);
-    var x: f64 = lesser64(b, greater64(a, v / u));
-    if q.curve == 0f64 {
-        if q.slope > 0f64 {
+    var u: f32 = 0.5f32 * (root - q.slope);
+    var x: f64 = lesser64(b, greater64(a, (v / u) as f64));
+    if q.curve == 0f32 {
+        if q.slope > 0f32 {
             return make ArcCuts {
                 left: a,
                 right: x
@@ -103,7 +126,7 @@ fn arcCuts(q: read PanelArc, v: f64, disc: f64, a: f64, b: f64) -> ArcCuts {
             right: b
         };
     }
-    var y: f64 = lesser64(b, greater64(a, u / q.curve));
+    var y: f64 = lesser64(b, greater64(a, (u / q.curve) as f64));
     return make ArcCuts {
         left: lesser64(x, y),
         right: greater64(x, y)
@@ -111,19 +134,19 @@ fn arcCuts(q: read PanelArc, v: f64, disc: f64, a: f64, b: f64) -> ArcCuts {
 }
 // Return the integrated generation for the front face of the panel.
 fn frontArea(q: read PanelArc, a: f64, b: f64) -> f64 {
-    var spread: f64 = absolute(q.slope) + absolute(q.curve);
+    var spread: f32 = ab(q.slope) + ab(q.curve);
     if q.value >= spread {
         return arcArea(read q, a, b);
     }
     if q.value <= -spread {
         return 0f64;
     }
-    var disc: f64 = sq(q.slope) - 4f64 * q.curve * q.value;
-    if disc <= 0f64 {
+    var disc: f32 = sq32(q.slope) - 4f32 * q.curve * q.value;
+    if disc <= 0f32 {
         return greater64(0f64, arcArea(read q, a, b));
     }
     var cuts: ArcCuts = arcCuts(read q, q.value, disc, a, b);
-    if q.curve < 0f64 {
+    if q.curve < 0f32 {
         return arcArea(read q, cuts.left, cuts.right);
     }
     return arcArea(read q, a, cuts.left) + arcArea(read q, cuts.right, b);
@@ -161,16 +184,16 @@ fn applyArc(cell: mut Battery, q: read PanelArc, a: f64, b: f64) -> unit {
 }
 fn storeArc(cell: mut Battery, q: read PanelArc, a: f64, b: f64) -> unit {
     var span: f64 = (b - a) * q.scale;
-    var spread: f64 = absolute(q.slope) + absolute(q.curve);
-    var v: f64 = q.value - cell.demand;
-    if absolute(v) >= spread || (
-        cell.joules > cell.demand * span && cell.capacity - cell.joules > (spread + v) * span
+    var spread: f32 = ab(q.slope) + ab(q.curve);
+    var v: f32 = q.value - cell.demand as f32;
+    if ab(v) >= spread || (
+        cell.joules > cell.demand * span && cell.capacity - cell.joules > (spread + v) as f64 * span
     ) {
         applyArc(mut cell, read q, a, b);
         return;
     }
-    var disc: f64 = sq(q.slope) - 4f64 * q.curve * v;
-    if disc <= 0f64 {
+    var disc: f32 = sq32(q.slope) - 4f32 * q.curve * v;
+    if disc <= 0f32 {
         applyArc(mut cell, read q, a, b);
         return;
     }
@@ -179,54 +202,117 @@ fn storeArc(cell: mut Battery, q: read PanelArc, a: f64, b: f64) -> unit {
     applyArc(mut cell, read q, cuts.left, cuts.right);
     applyArc(mut cell, read q, cuts.right, b);
 }
+// Preserve the signed integral of the five samples when the panel stays lit.
+fn correctedArc(
+    cell: mut Battery,
+    q: PanelArc,
+    lo: f64,
+    hi: f64,
+    before: f32,
+    after: f32
+) -> unit {
+    var fourth: f32 = (0.5f32 * (after + before) - q.value - 4f32 * q.curve) / 12f32;
+    var spread: f32 = ab(q.slope) + ab(q.curve);
+    if ab(q.value) > spread && ab(q.value - cell.demand as f32) > spread {
+        q.value = q.value - fourth * 0.2f32;
+        q.curve = q.curve + fourth * 0.2f32;
+        storeArc(mut cell, read q, lo, hi);
+        return;
+    }
+    var third: f32 = (after - before - 4f32 * q.slope) / 12f32;
+    var middle: f32 = q.value + 0.25f32 * q.curve - 0.2f32 * fourth;
+    var slope: f32 = 0.5f32 * q.slope - 0.375f32 * third;
+    var half: PanelArc = make PanelArc {
+        scale: q.scale * 0.5f64,
+        at: q.at - 0.5f64 * q.scale,
+        value: middle - slope,
+        slope: 0.5f32 * (q.slope - q.curve),
+        curve: 0.25f32 * q.curve + 0.2f32 * fourth - 0.375f32 * third
+    };
+    if lo < 0f64 {
+        storeArc(mut cell, read half, lo * 2f64 + 1f64, lesser64(1f64, hi * 2f64 + 1f64));
+    }
+    if hi > 0f64 {
+        half.at = q.at + 0.5f64 * q.scale;
+        half.value = middle + slope;
+        half.slope = 0.5f32 * (q.slope + q.curve);
+        half.curve = 0.25f32 * q.curve + 0.2f32 * fourth + 0.375f32 * third;
+        storeArc(
+            mut cell,
+            read half,
+            greater64(-1f64, lo * 2f64 - 1f64),
+            hi * 2f64 - 1f64
+        );
+    }
+}
 fn topInterval(
     p: read Probe,
     w: read SkyWindow,
     r: mut PowerRun,
     a: f64,
     b: f64,
-    sun: Vec,
-    watts: f64,
+    sun: Vec32,
+    watts: f32,
     lightCurve: CoverageCurve
 ) -> unit {
     var top: TopMotion = topMotion(read p);
-    var light: TopLight = topLight(top, p.face, mul(sun, watts));
-    var count: f64 = ceiling((b - a) * (top.rate + absolute(top.roll)) / 0.65f64);
+    var light: TopLight = topLight(top, narrow(p.face), mul32(sun, watts));
+    var fullSun: bool = lightCurve.centerValue == 1f32 && lightCurve.curve == 0f32 && lightCurve.slope == 0f32;
+    var limit: f32 = p.phaseStep;
+    if !fullSun {
+        limit = min(limit, 0.16f32);
+    }
+    var count: f64 = ceiling((b - a) * (top.rate + absolute(top.roll)) / limit as f64);
     var h: f64 = (b - a) / count;
     var stride: TopPhase = topPhase(top, h * 0.5f64);
     var first: usize = (greater64(0f64, w.start - a) / h) as usize;
-    var turn: TopPhase = topPhase(top, a + first as f64 * h);
-    var left: f64 = topProjection(read light, turn) * fractionAt(
+    var i: usize = first - first % 32usize;
+    var begin: usize = i;
+    var turn: TopPhase = topPhase(top, a + i as f64 * h);
+    var back: TopPhase = stride;
+    back.sweep.s = -back.sweep.s;
+    back.roll.s = -back.roll.s;
+    var before: f32 = topProjection(read light, nextPhase(turn, back));
+    var halfTurn: TopPhase = nextPhase(turn, stride);
+    var following: f32 = topProjection(read light, halfTurn);
+    var left: f32 = topProjection(read light, turn) * fractionAt(
         lightCurve,
-        2f64 * first as f64 / count - 1f64
+        2f32 * i as f32 / count as f32 - 1f32
     );
-    var i: usize = first;
     while i < count as usize && a + i as f64 * h < w.end {
         var t: f64 = a + (i as f64 + 0.5f64) * h;
-        turn = nextPhase(turn, stride);
-        var mid: f64 = topProjection(read light, turn) * fractionAt(
+        var projectedMid: f32 = following;
+        var mid: f32 = projectedMid * fractionAt(
             lightCurve,
-            (2f64 * i as f64 + 1f64) / count - 1f64
+            (2f32 * i as f32 + 1f32) / count as f32 - 1f32
         );
-        turn = nextPhase(turn, stride);
-        var right: f64 = topProjection(read light, turn) * fractionAt(
+        if (i + 1usize) % 32usize == 0usize {
+            turn = topPhase(top, a + (i + 1usize) as f64 * h);
+        } else {
+            turn = nextPhase(halfTurn, stride);
+        }
+        var right: f32 = topProjection(read light, turn) * fractionAt(
             lightCurve,
-            2f64 * (i as f64 + 1f64) / count - 1f64
+            2f32 * (i as f32 + 1f32) / count as f32 - 1f32
         );
-        var q: PanelArc = make PanelArc {
-            curve: (left + right) * 0.5f64 - mid,
-            slope: (right - left) * 0.5f64,
-            value: mid,
-            at: t,
-            scale: h * 0.5f64
-        };
+        halfTurn = nextPhase(turn, stride);
+        following = topProjection(read light, halfTurn);
+        var q: PanelArc = fitPanel(t, h, left, mid, right);
         var lo: f64 = greater64(-1f64, (w.start - t) / q.scale);
         var hi: f64 = lesser64(1f64, (w.end - t) / q.scale);
         if hi > lo {
-            storeArc(mut r.battery, read q, lo, hi);
+            if count > 1f64 && fullSun {
+                correctedArc(mut r.battery, q, lo, hi, before, following);
+            } else {
+                storeArc(mut r.battery, read q, lo, hi);
+            }
+        }
+        before = projectedMid;
+        if (i + 1usize) % 32usize == 0usize {
+            before = topProjection(read light, nextPhase(turn, back));
         }
         left = right;
         i = i + 1usize;
     }
-    r.samples = r.samples + (i - first) as u64 * 2u64 + 1u64;
+    r.samples = r.samples + (i - begin) as u64 * 2u64 + 3u64 + ((i - begin) / 32usize) as u64;
 }

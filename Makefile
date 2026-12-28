@@ -305,6 +305,14 @@ build/power-bench$(EXE): build/apsides$(EXE) $(POWER_EXPERIMENT) | build/control
 experiment-power: build/power-bench$(EXE)
 	./build/power-bench$(EXE) --test
 
+POWER_PRECISION := $(filter-out experiments/power/run.crs,$(POWER_EXPERIMENT)) $(wildcard experiments/power/precision/*.crs)
+build/power-precision$(EXE): build/apsides$(EXE) $(POWER_PRECISION) | build/controllers build/parts
+	$(CRUST) --power -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(filter-out experiments/power/host.crs,$(POWER_PRECISION))
+
+.PHONY: experiment-power-precision
+experiment-power-precision: build/power-precision$(EXE)
+	./build/power-precision$(EXE) --test
+
 KEEL_EXPERIMENT := $(wildcard experiments/keel/*.crs) benchmarks/scale/transfers.crs $(filter-out experiments/transfers/loom.crs,$(TRANSFER_EXPERIMENT))
 build/keel-bench$(EXE): build/apsides$(EXE) $(KEEL_EXPERIMENT) | build/controllers build/parts build/designs
 	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(KEEL_EXPERIMENT)
@@ -326,7 +334,7 @@ audit-loom: build/loom-bench$(EXE)
 smoke: all
 	./build/apsides$(EXE) --smoke
 
-PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench mission-bench loom-bench power-bench transfer-bench keel-bench lyra
+PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench mission-bench loom-bench power-bench power-precision transfer-bench keel-bench lyra
 clean:
 	rm -f $(addprefix build/,$(addsuffix $(EXE),$(PROGRAMS))) $(RUNTIME)
 	rm -f build/launch.wav build/coast-script.o build/coast-interface.crs build/aero-simd.o $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))
