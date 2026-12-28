@@ -49,8 +49,14 @@ fn measureRecovery(
     );
     return timeUs;
 }
-fn compareRecovery(jobs: read Executor, game: mut Game, source: read CoastHeat) -> unit {
-    var baseline: CoastHeat = thermalStorage(read game, noEdge, source.request);
+fn compareRecovery(
+    jobs: read Executor,
+    game: mut Game,
+    original: read CoastHeat,
+    source: read CoastHeat,
+    stage: u32
+) -> unit {
+    var baseline: CoastHeat = thermalStorage(read game, noEdge, original.request);
     var trial: CoastHeat = thermalStorage(read game, noEdge, source.request);
     var replayed: Table!(u64) = sizedTable!(u64)(20usize);
     var kept: Table!(u64) = sizedTable!(u64)(20usize);
@@ -59,24 +65,31 @@ fn compareRecovery(jobs: read Executor, game: mut Game, source: read CoastHeat) 
         var a: u64 = 0u64;
         var b: u64 = 0u64;
         if i % 2usize == 0usize {
-            a = measureRecovery(read jobs, mut game, read source, mut baseline, searchOnly);
+            a = measureRecovery(read jobs, mut game, read original, mut baseline, stage);
             b = measureRecovery(read jobs, mut game, read source, mut trial, keepResults);
         } else {
             b = measureRecovery(read jobs, mut game, read source, mut trial, keepResults);
-            a = measureRecovery(read jobs, mut game, read source, mut baseline, searchOnly);
+            a = measureRecovery(read jobs, mut game, read original, mut baseline, stage);
         }
-        sameHeatReadings(read trial.output, read baseline.output);
+        if stage == searchOnly {
+            sameHeatReadings(read trial.output, read baseline.output);
+        }
         if i >= 2usize {
             recordHeatTime(mut replayed, i - 2usize, a);
             recordHeatTime(mut kept, i - 2usize, b);
         }
         i = i + 1usize;
     }
+    if stage == searchOnly {
+        heatPrint("Replay versus reuse");
+    } else {
+        heatPrint("Short versus grouped steps");
+    }
     report("Committed ticks", trial.request.commit as f32, 0i32);
-    report("Replay median us", tableValue!(u64)(read replayed, 9usize) as f32, 0i32);
-    report("Replay P95 us", tableValue!(u64)(read replayed, 18usize) as f32, 0i32);
-    report("Reuse median us", tableValue!(u64)(read kept, 9usize) as f32, 0i32);
-    report("Reuse P95 us", tableValue!(u64)(read kept, 18usize) as f32, 0i32);
+    report("Control median us", tableValue!(u64)(read replayed, 9usize) as f32, 0i32);
+    report("Control P95 us", tableValue!(u64)(read replayed, 18usize) as f32, 0i32);
+    report("Trial median us", tableValue!(u64)(read kept, 9usize) as f32, 0i32);
+    report("Trial P95 us", tableValue!(u64)(read kept, 18usize) as f32, 0i32);
 }
 fn checkBatteryReplay(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
     var bus: Circuit = circuit(read game.w, 0usize);
@@ -85,7 +98,14 @@ fn checkBatteryReplay(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
     expect(charge > 0f64 && charge < bus.capacity, "Use a partial battery for the hot orbit");
     atMut!(Part)(mut game.w.parts, 0usize).joules = charge;
     var trial: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
-    var baseline: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    trial.request.groupTurns = true;
+    var baseline: CoastHeat = thermalStorage(read game, noEdge, trial.request);
+    var shortSteps: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    expect(
+        screenFleet(read jobs, mut game, mut shortSteps) == 1usize,
+        "Search the battery cutoff with short steps"
+    );
+    finishCoast(read jobs, mut game, mut shortSteps, cutoff);
     expect(
         screenFleet(read jobs, mut game, mut trial) == 1usize && searchFleet(
             read jobs,
@@ -107,6 +127,10 @@ fn checkBatteryReplay(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
     trial.request.commit = used;
     recoverRange(read jobs, mut game, mut trial, 0usize, 1usize);
     sameHeatReadings(read trial.output, read baseline.output);
+    expect(
+        compareHeatAnswers(read trial.output, read shortSteps.output) == 0usize,
+        "Recover temperatures at the battery cutoff with grouped steps"
+    );
     var deltaK: f32 = ab(
         atRead!(HeatReading)(read full, 1usize).temperature - atRead!(HeatReading)(
             read trial.output,

@@ -67,6 +67,7 @@ fn inboundStop(
             edge.first < 0i32 && flight.first < 0i32 && flight.hot < debt.request.limit,
             "Exclude a false thermal stop in intermittent light"
         );
+        checkTreePeaks(mut game, false, debt.request.ticks, flight.hot, true);
         var used: i32 = debt.request.ticks;
         finishCoast(read jobs, mut game, mut debt, used);
         checkReadings(read debt, 0usize, read direct, read ports);
@@ -104,6 +105,7 @@ fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
     var game: Game = inboundGame(read jobs, spin);
     var ticks: i32 = 1000000i32;
     var debt: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    var standard: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
     var fine: Table!(HeatNode) = initialTree(read game.w, false);
     var cold: i32 = 0i32;
     var pass: i32 = 0i32;
@@ -115,18 +117,22 @@ fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
             trap;
         }
         debt.request = treeWindow(span, sampledHeat, 355f32);
+        standard.request = debt.request;
+        debt.request.groupTurns = true;
         var begin: u64 = clockUs();
         var pending: usize = screenFleet(read jobs, mut game, mut debt);
         var cost: u64 = clockUs() - begin;
         var track: HeatTrack = tableValue!(HeatTrack)(read debt.tracks, 0usize);
         expect(track.path.host == 0usize, "Coast directly around the star");
+        expect(
+            screenFleet(read jobs, mut game, mut standard) == pending,
+            "Select the same requests for the inward comparison"
+        );
         if pending == 0usize {
             cold = cold + 1i32;
         } else {
             searchUs = searchUs + cost;
-            if pass == cold || track.event.first >= 0i32 {
-                compareRecovery(read jobs, mut game, read debt);
-            }
+            compareTurns(read jobs, mut game, read standard, read debt, pass == cold);
         }
         var previous: Table!(HeatNode) = copyTable!(HeatNode)(read fine);
         var ports: Table!(ThermalPort) = treePorts(read game.w, read fine);
@@ -138,6 +144,9 @@ fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
             mut ports,
             treeWindow(span, referenceMode, debt.request.limit)
         );
+        if pass == cold && pending > 0usize {
+            checkInwardPeak(mut game, read previous, span, reference, referenceMode);
+        }
         if track.event.first >= 0i32 || reference.first >= 0i32 {
             report("Safe requests", cold as f32, 0i32);
             report("Full requests", (pass - cold) as f32, 0i32);
@@ -160,6 +169,7 @@ fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
             "Commit the inward coast through any battery cutoff"
         );
         finishCoast(read jobs, mut game, mut debt, used);
+        finishCoast(read jobs, mut game, mut standard, used);
         if pending == 0usize {
             var recovered: Table!(HeatNode) = seededTree(
                 read game.w,
@@ -194,6 +204,7 @@ fn flintHeat(jobs: read Executor, phase: f32) -> unit {
     );
     var ticks: i32 = 3600i32 * tickRate;
     var debt: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    debt.request.groupTurns = true;
     expect(
         screenFleet(read jobs, mut game, mut debt) == 1usize,
         "Search the hot planetary orbit"
@@ -248,4 +259,66 @@ fn inwardTrials(jobs: read Executor) -> unit {
     var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
     var stride: i32 = treeStride(read nodes, read ports, strideCalibration);
     inwardCase(read jobs, 4f32 * pi * tickRate as f32 / stride as f32, mode);
+}
+fn compareTurns(
+    jobs: read Executor,
+    game: mut Game,
+    standard: read CoastHeat,
+    trial: read CoastHeat,
+    first: bool
+) -> unit {
+    var detail: TreePeak = atRead!(HeatTrack)(read standard.tracks, 0usize).event;
+    var grouped: TreePeak = atRead!(HeatTrack)(read trial.tracks, 0usize).event;
+    report("Short steps", detail.steps as f32, 0i32);
+    report("Grouped steps", grouped.steps as f32, 0i32);
+    expect(detail.probes == grouped.probes, "Keep the same light samples");
+    if grouped.first < 0i32 {
+        expect(detail.first < 0i32, "Detect the same overheats with grouped steps");
+        expect(
+            compareHeatAnswers(read trial.output, read standard.output) == 0usize,
+            "Keep all peak and end errors below 0.25 K during the inward flight"
+        );
+    } else {
+        report("Short step crossing", detail.first as f32, 0i32);
+        expect(
+            detail.first > 0i32 && detail.node == grouped.node && ab(
+                (detail.first - grouped.first) as f32
+            ) < tickRate as f32,
+            "Select the same first skin within one second"
+        );
+    }
+    if first || grouped.first >= 0i32 {
+        compareRecovery(read jobs, mut game, read trial, read trial, searchOnly);
+    }
+    compareRecovery(read jobs, mut game, read standard, read trial, keepResults);
+}
+fn inwardPeakSearch(game: mut Game, start: read Table!(HeatNode), request: ThermalWindow) -> TreePeak {
+    var nodes: Table!(HeatNode) = copyTable!(HeatNode)(read start);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+    return treeForecast(read game.planet, mut game.w, mut nodes, mut ports, request);
+}
+fn checkInwardPeak(
+    game: mut Game,
+    start: read Table!(HeatNode),
+    ticks: i32,
+    reference: TreePeak,
+    mode: u32
+) -> unit {
+    var request: ThermalWindow = treeWindow(ticks, tickHeat, 355f32);
+    if mode != tickHeat {
+        reference = inwardPeakSearch(mut game, read start, request);
+    }
+    request.mode = eventHeat;
+    request.groupTurns = true;
+    request.limit = reference.hot - 0.005f32;
+    var low: TreePeak = inwardPeakSearch(mut game, read start, request);
+    request.limit = reference.hot + 0.005f32;
+    var high: TreePeak = inwardPeakSearch(mut game, read start, request);
+    report("Inward peak K", reference.hot, 5i32);
+    report("Below peak tick", low.first as f32, 0i32);
+    report("Above peak tick", high.first as f32, 0i32);
+    expect(
+        low.first > 0i32 && high.first < 0i32,
+        "Resolve inward limits 0.005 K either side of the flight peak"
+    );
 }

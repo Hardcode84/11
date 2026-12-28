@@ -964,3 +964,79 @@ flight advancement. All readings matched in these three tests.
   The other 98 vehicles used average heating. Both warm cores cooled
   below the limit. All 100 vehicles used average heating on the next
   request.
+
+### Rotation during a detailed search
+
+Use the [rotation test](../experiments/thermal/turns.crs) for the
+detailed search and for replay. Keep the same light intervals and
+rotation sample times as mode 4. For each group, calculate the mean
+projected area of the ends and the side separately. Use the duration
+of each sample as its weight. Advance the sine and cosine components
+by a fixed rotation between samples. Use one temperature calculation
+for the group. Use f32 for the rotation and temperature calculations.
+
+Limit each group to 32 samples and one eighth of the thermal step
+limit. End the group at a light boundary. In the first test, groups
+of up to 64 samples and one quarter of the thermal step limit gave
+a peak error of 0.601 K at Flint. The final error was only 0.018 K.
+
+Before each group, take the highest temperature T of all skins and
+cores. For each skin, calculate the rate of temperature increase
+at T with the maximum projected area and the incident flux in this
+light interval. Use the largest positive rate, or zero if all rates
+are negative. Conduction cannot heat the hottest node. Radiation
+increases as the temperature increases. Add the rate times the group
+duration to T. This estimate applies to the constant flux model in
+the interval. The 0.25 K margin is an experimental tolerance.
+
+If the estimate is within 0.25 K of the limit or above it, use the
+short steps of mode 4 for the rest of the light interval. Also use
+short steps for the last group if an external stop cuts it short.
+Keep the original sample times for the partial step.
+
+Use the same initial vehicle for both flights. Carry each method's
+temperatures and residuals into its next request. Use the paired
+timing procedure above on each detailed request. Both methods reuse
+completed searches. Use the full 60 Hz reference with eight workers.
+
+The table gives times in ms. The first two columns of times give the
+median of the nine request medians for complete coasts of one million
+ticks. The last three columns show the grouped method on the ninth
+complete request and the subsequent request with the first overheat.
+
+| Rotation | Short steps | Grouped | Ninth median | Ninth P95 | Overheat median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 0.628 | 0.628 | 0.628 | 0.632 | 0.653 |
+| 0.038 rad/s | 1.553 | 0.835 | 1.284 | 1.392 | 0.495 |
+| One turn per sample | 4.498 | 1.048 | 3.159 | 3.393 | 2.820 |
+
+At one turn per sample, the first eight complete requests each used
+2,083 temperature steps instead of 53,125. The ninth used 30,333.
+The overheat search used all 15,096 short steps. With one worker the
+median for the nine complete requests decreased from 5.410 ms to
+2.044 ms. Halving the rotation sample count in long groups gave
+little further improvement. Keep the original sample times.
+
+The largest differences from short steps across the complete inward
+requests were 0.05423 K at the end and 0.06128 K at a peak. The table
+compares the first overheat with the continuous 60 Hz reference.
+
+| Rotation | Grouped tick | Flight tick | Error (s) |
+| --- | ---: | ---: | ---: |
+| Fixed | 531147 | 531157 | −0.167 |
+| 0.038 rad/s | 107966 | 107975 | −0.150 |
+| One turn per sample | 282746 | 282742 | +0.067 |
+
+All three searches selected the motor skin. At Flint the tank skin
+reached the limit at tick 25,350, two ticks early. The battery cutoff
+test gave a maximum peak difference of 0.00504 K from short steps.
+Set the limit 0.005 K below and above the 60 Hz peak in separate
+tests. The first detailed inward request, the orbit at Flint's
+apoapsis and the precessing vehicle at Lyra each gave a stop only
+at the lower limit.
+
+Keep this method in the experiment. The ninth request exceeds the
+1 ms budget for both rotating vehicles. The estimate permits the
+maximum projected area for the entire group. Test a tighter estimate
+that uses the absorbed energy up to each rotation sample. Check the
+first hot skin and its time again before changing the game.
