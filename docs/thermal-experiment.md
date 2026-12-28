@@ -784,3 +784,71 @@ At Loom, 29 of 131 intervals required a check for other bodies.
 The light calculation alone took 2.138 ms at P95. Test longer
 intervals inside a partial eclipse. Keep the one-second contact
 limit and check both the integrated flux and the crossing times.
+
+## Average solar heating on safe coasts
+
+Use the upper temperature bound for the full request before selecting
+the heating method. Include the hottest core and the maximum incident
+power on each skin in full sunlight. If the bound reaches the limit,
+use the detailed event search and replay. Keep the solar panel power
+calculation independent of this choice.
+
+The [coarse heating tests](../experiments/thermal/uniform.crs) apply
+only to vehicles below the limit. Keep the same heat capacities,
+conduction, radiation and temperature residuals. Use the maximum
+temperature step for the assembly (79.92 s in these tests).
+
+- Mode 20 uses one star distance at the middle of the coast. Apply
+  uniform heat to the surface during the entire coast. For a cylinder,
+  the mean projected area over all directions is one quarter of the
+  surface area. This gives a factor of 1/2 for the end area and π/4
+  for the side projection.
+- Mode 21 uses the same area. Sample the star distance and visible
+  fraction once at the middle of each temperature step.
+- Mode 22 samples the visible fraction, star distance and vehicle
+  orientation at one quarter and three quarters of each step. Average
+  the two incident powers before the temperature solve.
+
+Use the same million-tick timing test and mode 4 reference as for
+mode 18. At Lyra, carry the temperatures across four successive
+requests. Then run all methods with mode 4 for another 60 s from
+their respective final temperatures. At Loom, use one request.
+
+| Host | Mode | P95, one worker (ms) | P95, eight workers (ms) | Max peak error (K) | Max final error (K) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lyra | 20 | 2.678 | 0.395 | 31.98 | 48.99 |
+| Lyra | 21 | 3.678 | 0.572 | 7.42 | 12.72 |
+| Lyra | 22 | 5.492 | 0.809 | 4.16 | 4.78 |
+| Loom | 20 | 2.812 | 0.414 | 27.82 | 45.08 |
+| Loom | 21 | 3.937 | 0.609 | 6.33 | 6.33 |
+| Loom | 22 | 5.715 | 0.854 | 0.81 | 1.21 |
+
+After 60 s of detailed heating, the maximum final errors at Lyra
+were 36.47 K, 7.42 K and 4.75 K respectively. A change of method
+preserves the temperature error in the initial state. The separate
+test with a hot motor used detailed heating for vehicle 37. It stopped
+at tick 1889. The 60 Hz reference stopped at tick 1886.
+
+Mode 22 met the 1 ms target on both fleets with eight workers. Use
+it as the candidate for a safe coast if errors of several kelvin are
+acceptable. These tests give measured errors for the specified spins.
+A spin period equal to the sample interval can put every sample at
+the same angle. Keep the 0.25 K tests for the detailed methods.
+Use the separate contact calculation when an event needs an eclipse
+time. The coarse samples can miss a short eclipse.
+
+### Change to detailed heating
+
+Base the decision on the highest possible flux during the request
+and the temperature limit of each part. For the cold test vehicle
+the bound at Lyra was 297.012 K. The equilibrium temperature varies
+with the fourth root of flux. A bound of 355 K would occur at about
+2.04 times the flux at Lyra for that vehicle.
+
+The current experiment stops at twice the flux at Lyra. This limit
+also sets the step size in `treeStride`. Flint receives approximately
+3.40 to 9.05 times the flux at Lyra over its orbit. To test that
+range, use the distance bound for each request in both the event
+check and the step size calculation. Compare the first overheat
+time after a change of method with a detailed flight from the same
+initial state.
