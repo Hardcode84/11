@@ -472,10 +472,12 @@ of Lyra with the cells toward the star.
 | ORBIT ARRAY | 220 kg | 3,200 W | 9.6 m | 8 s |
 
 Press **P** in the assembly bay to see all arrays at full extension.
-They start folded at launch. In flight, press **9** to select each
-array in turn and return to **ALL ARRAYS**. Press **0** to deploy or
-retract the selection. If the selection has mixed positions, **0**
-deploys all selected arrays. The bar shows mean extension.
+The arrays start folded when you move to the pad. On the pad or in
+flight, press **9** to select each array in turn and return to **ALL ARRAYS**.
+Press **0** to deploy or retract the selection. If the selection has
+mixed positions, **0** deploys all selected arrays. The bar shows mean
+extension. Before ignition, the arrays can move while the mission clock
+and battery charge stay fixed. The **NET W** display starts at ignition.
 A script can change the setting on its next call. Use **1** to **8**
 to stop the applicable script before manual control.
 

@@ -18,7 +18,10 @@ star. During retraction, the array turns back to its initial angle
 before the stack enters the housing. A change of direction during travel
 keeps the current hinge angle.
 
-A moving array requires individual ticks. At the start of each tick,
+Before ignition, only the arrays move. The direction of the star stays
+fixed. The game can calculate the new hinge angle for the full frame.
+After ignition, a moving array requires individual ticks.
+At the start of each tick,
 multiply the [span fraction and width fraction](../src/sim/wing_motion.crs)
 to get the fraction of exposed area. Multiply the rated power by this
 fraction. Use the ideal tracker model for this area. Fixed panels keep
