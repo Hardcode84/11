@@ -509,7 +509,7 @@ remaining fraction of a window.
 
 Use these averages only if the upper temperature bound is below the
 limit. Keep one window per vehicle during calculation. Discard its
-sums after use. The retained arrays use 183,648 bytes for this fleet
+sums after use. The retained arrays used 183,648 bytes for this fleet
 at maximum warp, independent of the number of requests.
 
 ### Accuracy over four requests
@@ -791,8 +791,8 @@ limit and check both the integrated flux and the crossing times.
 Use the upper temperature bound for the full request before selecting
 the heating method. Include the hottest core and the maximum incident
 power on each skin in full sunlight. If the bound reaches the limit,
-use the detailed event search and replay. Keep the solar panel power
-calculation independent of this choice.
+use the detailed event search. Replay it if the coast ends early.
+Keep the solar panel power calculation independent of this choice.
 
 The [coarse heating tests](../experiments/thermal/uniform.crs) apply
 only to vehicles below the limit. Keep the same heat capacities,
@@ -902,11 +902,8 @@ With eight workers, the mean time per request for the ten detailed
 searches was 0.98 ms with fixed orientation, 1.67 ms at 0.038 rad/s
 and 4.40 ms with one turn per sample. These times include the light
 keys and the bound check for one vehicle. They exclude the reference,
-flight advancement and replay. A request without an event still
-repeats the solve when the caller asks for the final temperature.
-Measure the cost of retaining the search result for a full request.
-If another event shortens the request, replay the shorter interval
-from the original state.
+flight advancement and replay. In this test, a request without
+an event required a second calculation for the final temperature.
 
 ### Orbits around Flint
 
@@ -917,3 +914,53 @@ was 66.58 s. The peak temperature was 331.81 K. Both calculations
 completed the hour without a thermal stop. At periapsis the bound
 was 9.057 and the maximum step was 42.05 s. The tank skin reached
 the limit at tick 25,351. The 60 Hz reference gave tick 25,352.
+
+### Reuse of completed searches
+
+Keep the final temperature, peak and rounding residual of each node
+in the output array when a search finishes without a thermal stop.
+Use these values only if flight completes the full request. Clear the
+mark for each vehicle at the start of the next request. The arrays
+for 100 vehicles increased from 183,648 to 184,448 bytes.
+
+If flight stops early, start again with the original temperatures,
+residuals, orbits, rotation data and light keys. Keep the original
+sampling intervals. Apply only the part of the last temperature
+change that precedes the stop. Discard the mark for the full result
+when the shorter calculation overwrites it.
+
+The [comparison](../experiments/thermal/reuse.crs) used the first
+detailed request and the first overheat on each inward flight. Start
+both methods from the same state. Alternate their order and discard
+the first two pairs. Measure 20 more pairs. Include light preparation,
+the bound check, the search, event selection, recovery and transfer
+of the temperatures and residuals to the next request. Exclude flight
+advancement and the reference. Times are in ms with eight workers.
+
+| Rotation | Ticks used | Replay median | Replay P95 | Reuse median | Reuse P95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 1,000,000 | 1.030 | 1.048 | 0.627 | 0.636 |
+| 0.038 rad/s | 1,000,000 | 2.863 | 3.146 | 1.649 | 1.890 |
+| One turn per sample | 1,000,000 | 8.747 | 9.070 | 4.639 | 4.845 |
+| Fixed | 531,147 | 0.652 | 0.659 | 0.651 | 0.656 |
+| 0.038 rad/s | 107,966 | 0.494 | 0.500 | 0.495 | 0.499 |
+| One turn per sample | 282,747 | 2.817 | 2.933 | 2.870 | 2.974 |
+
+Reuse decreased the median time by 39% to 47% for full requests
+with eight workers. With one worker, the decreases were 14%, 33%
+and 43% in the same order. Only the fixed vehicle with eight workers
+completed the full request within 1 ms. Both methods selected the
+same skin and tick. All temperatures, peaks and residuals were equal.
+
+Compare the values after flight advancement with a replay before
+flight advancement. All readings matched in these three tests.
+
+- At Flint, battery depletion stopped the vehicle at tick 72,000 of
+  216,000. The full result would have given a skin error of 52.42 K.
+- In the fleet of 100 vehicles, the motor on vehicle 37 stopped
+  the coast at tick 1,885. The full result would have given a core
+  error of 83.54 K on the active vehicle.
+- On a full coast, vehicles 0 and 2 required detailed searches.
+  The other 98 vehicles used average heating. Both warm cores cooled
+  below the limit. All 100 vehicles used average heating on the next
+  request.

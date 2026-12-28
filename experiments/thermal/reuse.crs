@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn sameHeatReadings(a: read Table!(HeatReading), b: read Table!(HeatReading)) -> unit {
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatReading)(read a) {
+        var x: HeatReading = tableValue!(HeatReading)(read a, i);
+        var y: HeatReading = tableValue!(HeatReading)(read b, i);
+        expect(
+            x.temperature == y.temperature && x.peak == y.peak && x.remainder == y.remainder,
+            "Match all temperatures, peaks and rounding residuals after replay"
+        );
+        i = i + 1usize;
+    }
+}
+fn measureRecovery(
+    jobs: read Executor,
+    game: mut Game,
+    source: read CoastHeat,
+    trial: mut CoastHeat,
+    stage: u32
+) -> u64 {
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatSeed)(read source.seeds) {
+        putValue!(HeatSeed)(
+            mut trial.seeds,
+            i,
+            tableValue!(HeatSeed)(read source.seeds, i)
+        );
+        i = i + 1usize;
+    }
+    var begin: u64 = clockUs();
+    var pending: usize = searchFleet(read jobs, mut game, mut trial, stage);
+    var winner: usize = fleetHeatEvent(read trial.tracks);
+    var used: i32 = trial.request.ticks;
+    if winner != noEdge {
+        used = atRead!(HeatTrack)(read trial.tracks, winner).event.first;
+    }
+    finishCoast(read jobs, mut game, mut trial, used);
+    var timeUs: u64 = clockUs() - begin;
+    var track: read HeatTrack = atRead!(HeatTrack)(read trial.tracks, 0usize);
+    var forecast: TreePeak = atRead!(HeatTrack)(read source.tracks, 0usize).event;
+    expect(
+        pending == 1usize && track.event.first == forecast.first && track.event.node == forecast.node,
+        "Repeat the inward event search from the same state"
+    );
+    expect(
+        track.retained == (stage == keepResults && winner == noEdge),
+        "Keep only uninterrupted search output"
+    );
+    return timeUs;
+}
+fn compareRecovery(jobs: read Executor, game: mut Game, source: read CoastHeat) -> unit {
+    var baseline: CoastHeat = thermalStorage(read game, noEdge, source.request);
+    var trial: CoastHeat = thermalStorage(read game, noEdge, source.request);
+    var replayed: Table!(u64) = sizedTable!(u64)(20usize);
+    var kept: Table!(u64) = sizedTable!(u64)(20usize);
+    var i: usize = 0usize;
+    while i < 22usize {
+        var a: u64 = 0u64;
+        var b: u64 = 0u64;
+        if i % 2usize == 0usize {
+            a = measureRecovery(read jobs, mut game, read source, mut baseline, searchOnly);
+            b = measureRecovery(read jobs, mut game, read source, mut trial, keepResults);
+        } else {
+            b = measureRecovery(read jobs, mut game, read source, mut trial, keepResults);
+            a = measureRecovery(read jobs, mut game, read source, mut baseline, searchOnly);
+        }
+        sameHeatReadings(read trial.output, read baseline.output);
+        if i >= 2usize {
+            recordHeatTime(mut replayed, i - 2usize, a);
+            recordHeatTime(mut kept, i - 2usize, b);
+        }
+        i = i + 1usize;
+    }
+    report("Committed ticks", trial.request.commit as f32, 0i32);
+    report("Replay median us", tableValue!(u64)(read replayed, 9usize) as f32, 0i32);
+    report("Replay P95 us", tableValue!(u64)(read replayed, 18usize) as f32, 0i32);
+    report("Reuse median us", tableValue!(u64)(read kept, 9usize) as f32, 0i32);
+    report("Reuse P95 us", tableValue!(u64)(read kept, 18usize) as f32, 0i32);
+}
+fn checkBatteryReplay(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
+    var bus: Circuit = circuit(read game.w, 0usize);
+    var cutoff: i32 = ticks / 3i32;
+    var charge: f64 = (cutoff as f64 - 0.25f64) * bus.loadW as f64 / tickRate as f64;
+    expect(charge > 0f64 && charge < bus.capacity, "Use a partial battery for the hot orbit");
+    atMut!(Part)(mut game.w.parts, 0usize).joules = charge;
+    var trial: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    var baseline: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    expect(
+        screenFleet(read jobs, mut game, mut trial) == 1usize && searchFleet(
+            read jobs,
+            mut game,
+            mut baseline,
+            searchOnly
+        ) == 1usize,
+        "Search the full interval before power loss"
+    );
+    expect(
+        atRead!(HeatTrack)(read trial.tracks, 0usize).retained,
+        "Retain a complete high flux orbit"
+    );
+    var full: Table!(HeatReading) = copyTable!(HeatReading)(read trial.output);
+    finishCoast(read jobs, mut game, mut baseline, cutoff);
+    var used: i32 = scheduledAdvance(read jobs, mut game, ticks);
+    expect(used == cutoff && game.w.blackout, "Stop the hot orbit at battery depletion");
+    requireSuccess(prepareLight(read jobs, mut game, ticks));
+    trial.request.commit = used;
+    recoverRange(read jobs, mut game, mut trial, 0usize, 1usize);
+    sameHeatReadings(read trial.output, read baseline.output);
+    var deltaK: f32 = ab(
+        atRead!(HeatReading)(read full, 1usize).temperature - atRead!(HeatReading)(
+            read trial.output,
+            1usize
+        ).temperature
+    );
+    report("Battery cutoff difference K", deltaK, 4i32);
+    expect(
+        deltaK > 1f32 && !atRead!(HeatTrack)(read trial.tracks, 0usize).retained,
+        "Discard the old end state after prefix replay"
+    );
+    trial.request.commit = ticks;
+    recoverRange(read jobs, mut game, mut trial, 0usize, 1usize);
+    sameHeatReadings(read trial.output, read full);
+}
+fn checkPeerReplay(jobs: read Executor) -> unit {
+    var game: Game = rotatingFleet(read jobs);
+    var hot: usize = 37usize;
+    var request: ThermalWindow = treeWindow(1000000i32, sampledHeat, 355f32);
+    var trial: CoastHeat = thermalStorage(read game, hot, request);
+    var baseline: CoastHeat = thermalStorage(read game, hot, request);
+    atMut!(HeatSeed)(mut trial.seeds, 0usize).temperature = 356f32;
+    atMut!(HeatSeed)(mut baseline.seeds, 0usize).temperature = 356f32;
+    expect(
+        screenFleet(read jobs, mut game, mut trial) == 2usize && searchFleet(
+            read jobs,
+            mut game,
+            mut baseline,
+            searchOnly
+        ) == 2usize,
+        "Search the warm core and the hot motor"
+    );
+    expect(
+        fleetHeatEvent(read trial.tracks) == hot && fleetHeatEvent(read baseline.tracks) == hot,
+        "Stop at the other vehicle's hot motor"
+    );
+    expect(
+        atRead!(HeatTrack)(read trial.tracks, 0usize).retained && !atRead!(HeatTrack)(
+            read trial.tracks,
+            hot
+        ).retained,
+        "Keep only the completed vehicle"
+    );
+    var full: f32 = atRead!(HeatReading)(read trial.output, 0usize).temperature;
+    var event: TreePeak = atRead!(HeatTrack)(read trial.tracks, hot).event;
+    var expected: TreePeak = atRead!(HeatTrack)(read baseline.tracks, hot).event;
+    expect(
+        event.first == expected.first && event.node == expected.node,
+        "Match the motor and its stop tick"
+    );
+    var stop: i32 = event.first;
+    finishCoast(read jobs, mut game, mut baseline, stop);
+    var used: i32 = scheduledAdvance(read jobs, mut game, stop);
+    expect(used == stop, "Advance to the hot motor");
+    finishCoast(read jobs, mut game, mut trial, used);
+    sameHeatReadings(read trial.output, read baseline.output);
+    var deltaK: f32 = ab(
+        full - atRead!(HeatReading)(read trial.output, 0usize).temperature
+    );
+    report("Peer cutoff difference K", deltaK, 4i32);
+    expect(deltaK > 1f32, "Replace the warm vehicle's full reading with its earlier state");
+}
+fn mixedHeatTrial(game: read Game, ticks: i32) -> CoastHeat {
+    var trial: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    var first: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var offset: usize = 2usize * (game.w.n as usize + first.w.n as usize);
+    atMut!(HeatSeed)(mut trial.seeds, 0usize).temperature = 356f32;
+    atMut!(HeatSeed)(mut trial.seeds, offset).temperature = 356f32;
+    return move trial;
+}
+fn checkMixedReuse(jobs: read Executor) -> unit {
+    var game: Game = rotatingFleet(read jobs);
+    var ticks: i32 = 1000000i32;
+    var trial: CoastHeat = mixedHeatTrial(read game, ticks);
+    var baseline: CoastHeat = mixedHeatTrial(read game, ticks);
+    expect(
+        screenFleet(read jobs, mut game, mut trial) == 2usize && searchFleet(
+            read jobs,
+            mut game,
+            mut baseline,
+            searchOnly
+        ) == 2usize,
+        "Search only the two warm vehicles"
+    );
+    expect(
+        fleetHeatEvent(read trial.tracks) == noEdge && fleetHeatEvent(read baseline.tracks) == noEdge,
+        "Complete both searches without a thermal stop"
+    );
+    finishCoast(read jobs, mut game, mut baseline, ticks);
+    var used: i32 = scheduledAdvance(read jobs, mut game, ticks);
+    expect(used == ticks, "Complete the mixed fleet coast");
+    finishCoast(read jobs, mut game, mut trial, used);
+    sameHeatReadings(read trial.output, read baseline.output);
+    expect(
+        atRead!(HeatTrack)(read trial.tracks, 0usize).retained && !atRead!(HeatTrack)(
+            read trial.tracks,
+            1usize
+        ).retained && atRead!(HeatTrack)(read trial.tracks, 2usize).retained,
+        "Reuse both warm vehicles across a cold vehicle"
+    );
+    trialScreen(read jobs, mut game, mut trial);
+    trialScreen(read jobs, mut game, mut baseline);
+    expect(
+        !atRead!(HeatTrack)(read trial.tracks, 0usize).retained && !atRead!(HeatTrack)(
+            read trial.tracks,
+            2usize
+        ).retained,
+        "Clear both readings for the next request"
+    );
+    used = scheduledAdvance(read jobs, mut game, ticks);
+    expect(used > 0i32, "Advance the cooled fleet");
+    finishCoast(read jobs, mut game, mut trial, used);
+    finishCoast(read jobs, mut game, mut baseline, used);
+    sameHeatReadings(read trial.output, read baseline.output);
+}

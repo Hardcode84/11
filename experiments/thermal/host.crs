@@ -128,18 +128,24 @@ record DeferredBatch {
     output: *HeatReading;
     request: ThermalWindow;
     start: usize;
-    search: bool;
+    stage: u32;
 }
 opaque;
 fn recoverTrack(work: read DeferredBatch, w: mut World, track: mut HeatTrack) -> unit {
     var request: ThermalWindow = work.request;
-    if work.search {
+    if work.stage != readResults {
         if track.bound < request.limit {
             return;
         }
         request.mode = eventHeat;
-    } else if track.bound >= request.limit {
-        request.mode = resolvedHeat;
+    } else {
+        if track.retained && request.commit == request.ticks {
+            return;
+        }
+        track.retained = false;
+        if track.bound >= request.limit {
+            request.mode = resolvedHeat;
+        }
     }
     var nodes: Table!(HeatNode) = seededTree(
         read w,
@@ -147,9 +153,26 @@ fn recoverTrack(work: read DeferredBatch, w: mut World, track: mut HeatTrack) ->
         track.offset
     );
     var ports: Table!(ThermalPort) = treePorts(read w, read nodes);
-    var event: TreePeak = emptyTreePeak();
+    var event: TreePeak = solveTrack(
+        read work,
+        mut w,
+        read track,
+        mut nodes,
+        mut ports,
+        request
+    );
+    publishTrack(read work, mut track, read nodes, read ports, request, event);
+}
+fn solveTrack(
+    work: read DeferredBatch,
+    w: mut World,
+    track: read HeatTrack,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    request: ThermalWindow
+) -> TreePeak {
     if coarseSun(request.mode) {
-        event = uniformTree(
+        return uniformTree(
             read work.planet[0usize],
             mut w,
             mut nodes,
@@ -157,29 +180,38 @@ fn recoverTrack(work: read DeferredBatch, w: mut World, track: mut HeatTrack) ->
             request,
             read track,
             read work.slots[0usize]
-        );
-    } else if sharedLight(request.mode) {
-        event = shadowTree(
-            read work.planet[0usize],
-            mut w,
-            mut nodes,
-            mut ports,
-            request,
-            read track,
-            read work.slots[0usize]
-        );
-    } else {
-        event = treeFrom(
-            read work.planet[0usize],
-            mut w,
-            mut nodes,
-            mut ports,
-            request,
-            track.path,
-            track.frame,
-            track.fluxLimit
         );
     }
+    if sharedLight(request.mode) {
+        return shadowTree(
+            read work.planet[0usize],
+            mut w,
+            mut nodes,
+            mut ports,
+            request,
+            read track,
+            read work.slots[0usize]
+        );
+    }
+    return treeFrom(
+        read work.planet[0usize],
+        mut w,
+        mut nodes,
+        mut ports,
+        request,
+        track.path,
+        track.frame,
+        track.fluxLimit
+    );
+}
+fn publishTrack(
+    work: read DeferredBatch,
+    track: mut HeatTrack,
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    request: ThermalWindow,
+    event: TreePeak
+) -> unit {
     if track.bound < request.limit {
         expect(event.first < 0i32, "Keep screened vehicles below the limit");
         track.event = event;
@@ -199,9 +231,12 @@ fn recoverTrack(work: read DeferredBatch, w: mut World, track: mut HeatTrack) ->
         expect(event.probes > 0i32 && event.steps == 0i32, "Measure just the light samples");
         return;
     }
-    if work.search {
+    if work.stage != readResults {
         track.event = event;
-        return;
+        if work.stage == searchOnly || event.first >= 0i32 {
+            return;
+        }
+        track.retained = true;
     }
     var j: usize = 0usize;
     while j < nodes.capacity {
@@ -226,17 +261,21 @@ fn deferredTask(raw: *u8, j: usize) -> unit {
         recoverTrack(read work, mut work.stored[i - 1usize].w, mut work.tracks[i]);
     }
 }
-fn solvePending(
+fn runDeferred(
     jobs: read Executor,
     game: mut Game,
     debt: mut CoastHeat,
     start: usize,
     count: usize,
-    search: bool
+    stage: u32
 ) -> unit {
     expect(start + count <= debt.tracks.capacity, "Request a range of coasting vehicles");
     swapLight(mut game.planet, mut debt);
-    var slots: Table!(ShadowSlot) = shadowSlots(read game.planet, read debt, search);
+    var slots: Table!(ShadowSlot) = shadowSlots(
+        read game.planet,
+        read debt,
+        stage != readResults
+    );
     var work: DeferredBatch = make DeferredBatch {
         slots: &slots,
         planet: &game.planet,
@@ -247,7 +286,7 @@ fn solvePending(
         output: debt.output.base,
         request: debt.request,
         start: start,
-        search: search
+        stage: stage
     };
     expect(
         runBatch(read jobs, count, &work as *u8, deferredTask) == TASK_OK,
