@@ -2,6 +2,9 @@
 
 # Mission audit after the addition of Veil
 
+See the [flight readiness review](flight-audit.md) for the effect of
+electrical power on the Loom flight and the fleet test.
+
 The baseline is `c13a92d`. Use the [flight requirements](flight-requirements.md) to check the results. The [Loom round trip](#loom-round-trip) starts on Lyra and ends after the return landing. This report compares the original failures with the results after correction.
 
 ## Repeat the audit

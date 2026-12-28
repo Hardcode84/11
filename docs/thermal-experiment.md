@@ -2,6 +2,9 @@
 
 # Thermal flight experiment
 
+See the [flight readiness review](flight-audit.md) for the current
+priorities. The steps proposed below belong to individual trials.
+
 Run `make experiment-thermal`. For one worker, run
 `./build/thermal-bench --single-worker --test`. The [experiment](../experiments/thermal/run.crs)
 uses a separate part directory. The game has no thermal damage system.
