@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record LightProbe {
+    seconds: f64;
+    width: f64;
+    only: usize;
+    observer: State;
+}
+fn recordProbes(
+    planet: read FlightPlanet,
+    w: mut World,
+    track: read HeatTrack,
+    request: ThermalWindow
+) -> Table!(LightProbe) {
+    var trace: Table!(LightProbe) = sizedTable!(LightProbe)(track.event.probes as usize);
+    var nodes: Table!(HeatNode) = initialTree(read w, false);
+    var ports: Table!(ThermalPort) = treePorts(read w, read nodes);
+    var steps: ThermalSteps = thermalSteps(
+        read nodes,
+        read ports,
+        read track.frame,
+        read track.path,
+        request.mode
+    );
+    var c: LightCursor = startScan(steps, request.ticks);
+    var i: usize = 0usize;
+    while c.at < request.commit {
+        var t: f64 = (c.at as f64 + 0.5f64 * c.span as f64) / tickRate as f64;
+        var h: f64 = c.span as f64 / tickRate as f64;
+        var observer: State = heatObserver(read planet, mut w, read track.path, t);
+        putValue!(LightProbe)(
+            mut trace,
+            i,
+            make LightProbe {
+                seconds: t,
+                width: h,
+                only: c.only,
+                observer: observer
+            }
+        );
+        var light: Insolation = panelExposure(read planet, observer, t, h, c.only);
+        advanceScan(mut c, steps, request, read light);
+        i = i + 1usize;
+    }
+    expect(i == tableCapacity!(LightProbe)(read trace), "Replay every adaptive sample");
+    return move trace;
+}
+fn tracePositionError(
+    planet: read FlightPlanet,
+    track: read HeatTrack,
+    trace: read Table!(LightProbe)
+) -> f32 {
+    var o: ShadowOrbit = shadowOrbit(read planet, read track.path);
+    var worst: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < tableCapacity!(LightProbe)(read trace) {
+        var q: read LightProbe = atRead!(LightProbe)(read trace, i);
+        var host: State = lightPosition(read planet, track.path.host, q.seconds);
+        var p: Vec32 = narrow(sub(q.observer.pos, host.pos));
+        var delta: f32 = length32(
+            sub32(p, localShadowPosition(read o, q.seconds as f32))
+        );
+        worst = max(worst, delta);
+        i = i + 1usize;
+    }
+    expect(worst <= o.padding, "Keep position errors within the contact margin");
+    return worst;
+}
+record ProbeStats {
+    worst: f32;
+    total: usize;
+    orbitUs: u64;
+    shadowUs: u64;
+}
+fn replayProbes(
+    planet: read FlightPlanet,
+    w: mut World,
+    track: read HeatTrack,
+    request: ThermalWindow,
+    stats: mut ProbeStats
+) -> unit {
+    var trace: Table!(LightProbe) = recordProbes(read planet, mut w, read track, request);
+    stats.worst = max(
+        stats.worst,
+        tracePositionError(read planet, read track, read trace)
+    );
+    stats.total = stats.total + tableCapacity!(LightProbe)(read trace);
+    var k: usize = 0usize;
+    var checksum: f32 = 0f32;
+    while k < 22usize {
+        var j: usize = 0usize;
+        var begin: u64 = clockUs();
+        while j < tableCapacity!(LightProbe)(read trace) {
+            var item: mut LightProbe = atMut!(LightProbe)(mut trace, j);
+            item.observer = heatObserver(read planet, mut w, read track.path, item.seconds);
+            j = j + 1usize;
+        }
+        var mid: u64 = clockUs();
+        var sum: f32 = 0f32;
+        j = 0usize;
+        while j < tableCapacity!(LightProbe)(read trace) {
+            var q: read LightProbe = atRead!(LightProbe)(read trace, j);
+            var light: Insolation = panelExposure(
+                read planet,
+                q.observer,
+                q.seconds,
+                q.width,
+                q.only
+            );
+            sum = sum + light.ratio + light.candidate as f32;
+            if light.refine {
+                sum = sum + 1f32;
+            }
+            j = j + 1usize;
+        }
+        var end: u64 = clockUs();
+        if k >= 2usize {
+            expect(sum == checksum && sum > 0f32, "Repeat the light trace");
+            stats.orbitUs = stats.orbitUs + (mid - begin);
+            stats.shadowUs = stats.shadowUs + (end - mid);
+        }
+        checksum = sum;
+        k = k + 1usize;
+    }
+}
+fn replayPeer(
+    planet: read FlightPlanet,
+    peer: mut StoredFlight,
+    track: read HeatTrack,
+    request: ThermalWindow,
+    stats: mut ProbeStats
+) -> unit {
+    replayProbes(read planet, mut peer.w, read track, request, mut stats);
+}
+fn profileLight(game: mut Game, debt: mut CoastHeat) -> unit {
+    swapLight(mut game.planet, mut debt);
+    var stats: ProbeStats = make ProbeStats {
+        worst: 0f32,
+        total: 0usize,
+        orbitUs: 0u64,
+        shadowUs: 0u64
+    };
+    replayProbes(
+        read game.planet,
+        mut game.w,
+        atRead!(HeatTrack)(read debt.tracks, 0usize),
+        debt.request,
+        mut stats
+    );
+    var i: usize = 1usize;
+    while i < tableCapacity!(HeatTrack)(read debt.tracks) {
+        replayPeer(
+            read game.planet,
+            editFlight(mut game.mission.others, i - 1usize),
+            atRead!(HeatTrack)(read debt.tracks, i),
+            debt.request,
+            mut stats
+        );
+        i = i + 1usize;
+    }
+    swapLight(mut game.planet, mut debt);
+    var ns: f32 = 1000f32 / (20f32 * stats.total as f32);
+    report("Max position error m", stats.worst, 4i32);
+    report("Profile probes", stats.total as f32, 0i32);
+    report("Observer ns", stats.orbitUs as f32 * ns, 2i32);
+    report("Exposure ns", stats.shadowUs as f32 * ns, 2i32);
+}

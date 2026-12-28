@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn shadowFixture(jobs: read Executor, moon: bool) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    dispatch(read jobs, mut game, press(actManual));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    if moon {
+        game.mission.ticks = 1997340u64 * tickRate as u64;
+    }
+    addOrbiter(read jobs, mut game, 0usize);
+    var host: usize = homeBody;
+    if moon {
+        host = 4usize;
+    }
+    var at: Epoch = liveEpoch(read game.w);
+    var origin: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(host, 0u32),
+        at.ticks
+    );
+    var star: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(0usize, 0u32),
+        at.ticks
+    );
+    var basis: Axes = horizontalFrame(sub(star.pos, origin.pos));
+    var r: f32 = worldRadius() as f32 + 100000f32;
+    var angle: f32 = discRadius(worldRadius() as f32, r);
+    var axis: Vec = add(
+        mul(basis.y, -cos(angle) as f64),
+        mul(basis.z, sin(angle) as f64)
+    );
+    var tangent: Vec = basis.x;
+    var phase: f32 = -0.5f32;
+    if moon {
+        r = 250000f32;
+        axis = vec(1f64, 0f64, 0f64);
+        tangent = vec(0f64, 1f64, 0f64);
+        phase = 2f32;
+    }
+    var direction: Vec = add(
+        mul(axis, cos(phase) as f64),
+        mul(tangent, sin(phase) as f64)
+    );
+    var along: Vec = sub(
+        mul(tangent, cos(phase) as f64),
+        mul(axis, sin(phase) as f64)
+    );
+    var seed: State = motionState(
+        add(origin.pos, mul(direction, r as f64)),
+        add(origin.vel, mul(along, sqrt64(worldMember(host).body.mu / r as f64)))
+    );
+    placeParking(mut game.w, 0usize, seed);
+    requireSuccess(updateSky(mut game.w));
+    expect(
+        scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+        "Initialize the eclipse orbit"
+    );
+    return move game;
+}
+record Crossing {
+    count: i32;
+    when: i32;
+    shaded: bool;
+}
+fn countEdge(c: mut Crossing, at: i32, shaded: bool) -> unit {
+    if shaded != c.shaded {
+        c.count = c.count + 1i32;
+        c.when = at;
+        c.shaded = shaded;
+    }
+}
+fn reportSlots(slots: read Table!(ShadowSlot)) -> unit {
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    while i < tableCapacity!(ShadowSlot)(read slots) {
+        if atRead!(ShadowSlot)(read slots, i).remote {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    report("Shared intervals", i as f32, 0i32);
+    report("Multiple body intervals", count as f32, 0i32);
+}
+fn shadowEdges(planet: read FlightPlanet, w: mut World, debt: read CoastHeat, moon: bool) -> unit {
+    var slots: Table!(ShadowSlot) = shadowSlots(read planet, read debt, false);
+    var track: read HeatTrack = atRead!(HeatTrack)(read debt.tracks, 0usize);
+    var o: ShadowOrbit = shadowOrbit(read planet, read track.path);
+    var ticks: i32 = debt.request.ticks;
+    var shadowCursor: ShadowScan = startShadow();
+    reportSlots(read slots);
+    var actual: Crossing = make Crossing {
+        count: 0i32,
+        when: 0i32,
+        shaded: false
+    };
+    var predicted: Crossing = actual;
+    var worst: f32 = 0f32;
+    var trial: f32 = 0f32;
+    var overlap: i32 = 0i32;
+    var darkest: f32 = 1f32;
+    var at: i32 = 0i32;
+    while at < ticks {
+        if at == shadowCursor.at {
+            trial = shadowSpan(
+                read planet,
+                mut w,
+                read track.path,
+                read slots,
+                read o,
+                ticks,
+                mut shadowCursor
+            ).ratio;
+        }
+        var t: f64 = (at as f64 + 0.5f64) / tickRate as f64;
+        var observer: State = heatObserver(read planet, mut w, read track.path, t);
+        var fullLight: f32 = sq32(
+            worldMember(homeBody).semimajor as f32 / length32(
+                narrow(sub(lightPosition(read planet, 0usize, t).pos, observer.pos))
+            )
+        );
+        var ratio: f32 = panelExposure(read planet, observer, t, 0f64, 0usize).ratio;
+        if moon && panelExposure(read planet, observer, t, 0f64, homeBody).ratio < 0.99f32 * fullLight && panelExposure(
+            read planet,
+            observer,
+            t,
+            0f64,
+            track.path.host
+        ).ratio < 0.99f32 * fullLight {
+            overlap = overlap + 1i32;
+        }
+        darkest = min(darkest, ratio / fullLight);
+        countEdge(mut actual, at, ratio < 0.9f32 * fullLight);
+        countEdge(mut predicted, at, trial < 0.9f32 * fullLight);
+        expect(
+            ab((actual.count - predicted.count) as f32) <= 1f32,
+            "Match successive contacts in order"
+        );
+        if actual.count == predicted.count {
+            worst = max(worst, ab((actual.when - predicted.when) as f32));
+        }
+        at = at + 1i32;
+    }
+    report("Lowest visibility", darkest, 4i32);
+    report("Double shadow seconds", overlap as f32 / tickRate as f32, 3i32);
+    report("Direct transitions", actual.count as f32, 0i32);
+    report("Forecast transitions", predicted.count as f32, 0i32);
+    expect(
+        actual.count == predicted.count && actual.count >= 2i32,
+        "Find every 10 percent shadow crossing"
+    );
+    if moon {
+        expect(
+            track.path.host == 4usize && overlap > 600i32 * tickRate,
+            "Cross both shadows"
+        );
+    } else {
+        expect(darkest > 0f32 && darkest < 0.9f32, "Resolve a grazing eclipse");
+    }
+    report("Max transition error ticks", worst, 0i32);
+    expect(worst < tickRate as f32, "Keep contact time errors below one second");
+}
+fn contactCase(jobs: read Executor, moon: bool) -> unit {
+    var game: Game = shadowFixture(read jobs, moon);
+    var ticks: i32 = 3200i32 * tickRate;
+    var debt: CoastHeat = orbitHeatTrial(read game, ticks, slotHeat);
+    trialScreen(read jobs, mut game, mut debt);
+    swapLight(mut game.planet, mut debt);
+    shadowEdges(read game.planet, mut game.w, read debt, moon);
+    var nodes: Table!(HeatNode) = initialTree(read game.w, false);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+    var direct: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut nodes,
+        mut ports,
+        treeWindow(ticks, tickHeat, 355f32)
+    );
+    expect(direct.first < 0i32, "Coast safely through the eclipse");
+    swapLight(mut game.planet, mut debt);
+    solvePending(read jobs, mut game, mut debt, 0usize, 1usize, false);
+    checkReadings(read debt, 0usize, read nodes, read ports);
+}

@@ -559,3 +559,112 @@ by 42% and the eight-worker P95 by 11%. Mode 10 still exceeded the
 shadow checks separately. Test whether eclipse entry and exit times
 can limit the number of samples. Include grazing contacts and shadows
 from multiple bodies in that test.
+
+## Eclipse intervals for a fleet
+
+### Cost of the two light calculations
+
+[Record the mode 10 samples](../experiments/thermal/light_profile.crs)
+for one vehicle at a time. Keep the time, interval length and body
+selection for each sample. Include the samples that caused a shorter
+step. Replay each sequence on the same vehicle. First write all
+observer states. Then use those states to calculate the light.
+Check the sum of the results on each repeat.
+
+The first maximum warp request used 63,484 samples. After two warm-up
+runs, 20 serial repeats gave a mean of 188.59 ns per observer state and
+158.51 ns per exposure on the single-worker run. The exposure cost
+includes the star position, distance, shadow fraction and decision to
+subdivide. These times include the reads and writes of the sample
+array. Exclude the recording pass from the timings.
+
+### Calculation
+
+Mode 11 uses the temperature windows from mode 9. Mode 12 measures
+the same search for eclipse intervals without rotation samples or
+temperature steps. Apply mode 11 only to vehicles that passed the
+temperature bound. Keep the full event search and replay for each
+vehicle that can reach the limit.
+
+[Share one record](../experiments/thermal/shadow_slots.crs) across
+the fleet for each 128 s interval between light keys. Subtract the
+host state from the other states before conversion to f32. Use the
+four control points of each cubic to bound the displacement from
+its first position. Include the largest orbital radius of the fleet
+and the radius of the star in the bound on the direction of incoming
+light. Check the distance of each other body from that cone. If any
+body can enter the cone, use the full shadow calculation for that
+interval. This preserves the combined coverage of multiple bodies.
+The temporary table has at most 131 records per request. Release it
+when all tasks finish.
+
+For [host-only intervals](../experiments/thermal/contacts.crs),
+calculate the position relative to the host in f32. This trial
+requires eccentricity at most 0.25 and less than 100 rad of mean
+orbital motion per million ticks. Use four Newton steps for the
+eccentric anomaly change x. With mean anomaly change m, solve
+`x − (1 − alpha) sin(x) + radial sqrt(alpha) (1 − cos(x)) = m`.
+Use x = m directly if the sum of the absolute values of the two
+coefficients is at most 0.000001.
+
+At the midpoint, compare the distance from the host to the ray
+toward the star with the host radius. Include the maximum travel at
+periapsis speed, the motion of the star and the angular size of its
+disc. Add 0.01% of the initial orbital radius for position error.
+The largest position difference from the game across the recorded
+samples was 4.9012 m. The margin is an experimental setting. This
+measurement covers only the test orbits.
+
+Accept intervals of full sunlight or full shadow outside the contact
+band. Halve uncertain intervals until their length is at most 1 s.
+Use the visible disc area at the midpoint for partial light. Keep
+each interval inside one pair of light keys.
+
+### Checks at 60 Hz
+
+The [contact tests](../experiments/thermal/contact_cases.crs) compare
+the times when the obscured fraction crosses 10% in either direction.
+Both tests cover 3,200 s. The grazing pass kept at least 49.58% of the
+star visible. In the moon orbit, Loom and Lyra each covered more than
+1% of the disc at the same time for 664.167 s. All 25 intervals in
+that test required the full shadow calculation.
+
+| Orbit | Crossings found / reference | Max time error (ticks) | Max peak error (K) | Max final error (K) |
+| --- | ---: | ---: | ---: | ---: |
+| Grazing | 4 / 4 | 26 | 0.00040 | 0.00040 |
+| Overlapping shadows | 2 / 2 | 21 | 0.16698 | 0.00299 |
+
+On the active elliptical orbit, the first million ticks gave a peak
+error of 0.02142 K and a final error of 0.01955 K. In a separate
+partial eclipse, power loss stopped the flight at tick 66,975. The
+peak error at that stop was 0.01129 K and the final error was 0.00894 K.
+The hot motor on vehicle 37 still caused the first stop at tick 1889,
+three ticks after the 60 Hz result.
+
+### Fleet cost and decision
+
+Repeat the four requests from the previous test. The host was the
+only possible source of shadow in all four requests. All 600 nodes
+stayed within 0.25 K of mode 4. The maximum peak error was 0.08026 K.
+The maximum final error was 0.18431 K at battery depletion on the
+second request. One and eight workers gave the same reported errors
+and crossing times.
+
+Use the same timing boundaries and repeat counts as for mode 9.
+The table gives median and P95 times for the first million ticks.
+Include the preparation of shared intervals in modes 11 and 12.
+
+| Mode | Light samples | Temperature steps | One worker (ms) | Eight workers (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 10, original light pass | 63,484 | 0 | 23.818 / 23.851 | 3.128 / 3.155 |
+| 12, shared intervals | 104,061 | 0 | 5.946 / 5.957 | 0.852 / 0.859 |
+| 9, original recovery | 63,484 | 113,749 | 35.735 / 35.751 | 4.686 / 4.715 |
+| 11, recovery with shared intervals | 104,061 | 119,145 | 18.486 / 18.567 | 2.483 / 2.525 |
+
+The shorter contact steps increased the sample count. Local position
+calculations and the shared exclusion of other bodies reduced the cost
+per sample. The eight-worker P95 for full recovery decreased by 46%.
+It still exceeds the 1 ms target. Keep this method in the experiment.
+Measure the cost of rotation samples and the temperature solve
+separately before changing their resolution. Measure fleet cost during
+a second body's shadow separately from the host-only result.

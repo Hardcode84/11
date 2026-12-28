@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const slotHeat: u32 = 11u32;
+const slotCost: u32 = 12u32;
+
+record SkyArc {
+    origin: Vec32;
+    delta: Vec32;
+    tangent: Vec32;
+    last: Vec32;
+}
+record ShadowSlot {
+    star: SkyArc;
+    drift: f32;
+    remote: bool;
+}
+fn skyArc(planet: read FlightPlanet, k: usize, host: usize, id: usize) -> SkyArc {
+    var a: State = relativeState(
+        atRead!(SunKey)(read planet.light, k + host).state,
+        atRead!(SunKey)(read planet.light, k + id).state
+    );
+    k = k + planet.members;
+    var b: State = relativeState(
+        atRead!(SunKey)(read planet.light, k + host).state,
+        atRead!(SunKey)(read planet.light, k + id).state
+    );
+    return make SkyArc {
+        origin: narrow(a.pos),
+        delta: narrow(sub(b.pos, a.pos)),
+        tangent: mul32(narrow(a.vel), sunInterval as f32),
+        last: mul32(narrow(b.vel), sunInterval as f32)
+    };
+}
+fn slotPosition(a: read SkyArc, f: f32) -> Vec32 {
+    var v: Vec32 = sub32(mul32(a.tangent, 1f32 - f), mul32(a.last, f));
+    return add32(
+        a.origin,
+        add32(mul32(a.delta, f * f * (3f32 - 2f32 * f)), mul32(v, f * (1f32 - f)))
+    );
+}
+fn slotTravel(a: read SkyArc) -> f32 {
+    return max(
+        length32(a.tangent) / 3f32,
+        length32(a.delta) + length32(a.last) / 3f32
+    );
+}
+fn slotDrift(a: read SkyArc) -> f32 {
+    var mid: Vec32 = sub32(mul32(a.delta, 3f32), add32(a.tangent, a.last));
+    return max(length32(mid), max(length32(a.tangent), length32(a.last))) / sunInterval as f32;
+}
+fn remoteShadow(
+    planet: read FlightPlanet,
+    k: usize,
+    host: usize,
+    apo: f32,
+    star: read SkyArc
+) -> bool {
+    var distance: f32 = length32(star.origin);
+    var cone: f32 = (
+        slotTravel(read star) + apo + atRead!(SunKey)(read planet.light, 0usize).radius
+    ) / distance;
+    expect(cone < 0.1f32, "Keep the stellar disc and its motion within 0.1 rad");
+    var sun: Vec32 = normal32(star.origin);
+    var i: usize = 1usize;
+    while i < planet.members {
+        if i != host {
+            var a: SkyArc = skyArc(read planet, k, host, i);
+            var d: f32 = length32(a.origin);
+            var reach: f32 = slotTravel(read a) + apo + atRead!(SunKey)(read planet.light, i).radius + 0.00001f32 * d;
+            if dot32(a.origin, sun) >= -reach && length32(cross32(a.origin, sun)) <= reach + d * cone {
+                return true;
+            }
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn shadowSlots(planet: read FlightPlanet, debt: read CoastHeat, search: bool) -> Table!(
+    ShadowSlot
+) {
+    var request: ThermalWindow = debt.request;
+    if search || (request.mode != slotHeat && request.mode != slotCost) {
+        return emptyTable!(ShadowSlot)();
+    }
+    var host: usize = atRead!(HeatTrack)(read debt.tracks, 0usize).path.host;
+    var apo: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatTrack)(read debt.tracks) {
+        var track: read HeatTrack = atRead!(HeatTrack)(read debt.tracks, i);
+        apo = max(apo, conicLimits(read track.path.arc).high as f32);
+        i = i + 1usize;
+    }
+    var block: i32 = sunInterval as i32 * tickRate;
+    var n: usize = ((request.commit + block - 1i32) / block) as usize;
+    var slots: Table!(ShadowSlot) = sizedTable!(ShadowSlot)(n);
+    i = 0usize;
+    while i < n {
+        var k: usize = i * planet.members;
+        var star: SkyArc = skyArc(read planet, k, host, 0usize);
+        putValue!(ShadowSlot)(
+            mut slots,
+            i,
+            make ShadowSlot {
+                star: star,
+                drift: slotDrift(read star),
+                remote: remoteShadow(read planet, k, host, apo, read star)
+            }
+        );
+        i = i + 1usize;
+    }
+    return move slots;
+}

@@ -12,7 +12,7 @@ const shortMeanHeat: u32 = 8u32;
 const spinMeanHeat: u32 = 9u32;
 const eclipseCost: u32 = 10u32;
 fn recoveryScheme(mode: u32) -> bool {
-    return mode == recoverHeat || averagedScheme(mode);
+    return mode == recoverHeat || mode == slotHeat || averagedScheme(mode);
 }
 fn averagedScheme(mode: u32) -> bool {
     return mode == orbitMeanHeat || mode == shortMeanHeat || mode == spinMeanHeat;
@@ -234,13 +234,68 @@ fn treeLight(
     only: usize
 ) -> Insolation {
     var seconds: f64 = (at as f64 + 0.5f64 * span as f64) / tickRate as f64;
+    var observer: State = heatObserver(read planet, mut w, read path, seconds);
+    return panelExposure(read planet, observer, seconds, span as f64 / tickRate as f64, only);
+}
+fn heatObserver(
+    planet: read FlightPlanet,
+    w: mut World,
+    path: read PanelPath,
+    seconds: f64
+) -> State {
     let value(observer) = panelObserver(read planet, mut w, 0usize, read path, seconds) else error(
         e
     ) {
         requireSuccess(err!(bool, Label)(move e));
         trap;
     }
-    return panelExposure(read planet, observer, seconds, span as f64 / tickRate as f64, only);
+    return observer;
+}
+record LightCursor {
+    at: i32;
+    span: i32;
+    only: usize;
+    until: i32;
+}
+fn startScan(steps: ThermalSteps, ticks: i32) -> LightCursor {
+    var block: i32 = steps.block;
+    if block > ticks {
+        block = ticks;
+    }
+    return make LightCursor {
+        at: 0i32,
+        span: block,
+        only: 0usize,
+        until: 0i32
+    };
+}
+fn advanceScan(
+    c: mut LightCursor,
+    steps: ThermalSteps,
+    request: ThermalWindow,
+    light: read Insolation
+) -> bool {
+    var accept: bool = request.mode < contactHeat || !light.refine || c.span <= steps.resolution;
+    if accept {
+        c.at = c.at + c.span;
+        c.span = c.span * 2i32;
+        if c.span > steps.block {
+            c.span = steps.block;
+        }
+        if c.span > request.ticks - c.at {
+            c.span = request.ticks - c.at;
+        }
+        if c.at + c.span > c.until {
+            c.only = 0usize;
+        }
+    } else {
+        if c.only == 0usize {
+            c.only = light.candidate;
+            c.until = c.at + c.span;
+        }
+        c.span = c.span / 2i32;
+    }
+    return accept;
 }
 fn treeInterval(
     nodes: mut Table!(HeatNode),
@@ -369,7 +424,6 @@ fn treeFrom(
         read path,
         request.mode
     );
-    var at: i32 = 0i32;
     var mean: OrbitInput = orbitInput(
         read path.arc,
         read nodes,
@@ -377,24 +431,20 @@ fn treeFrom(
         read frame,
         request
     );
-    var span: i32 = steps.block;
-    var only: usize = 0usize;
-    var until: i32 = 0i32;
-    while at < request.commit {
-        if span > request.ticks - at {
-            span = request.ticks - at;
-        }
-        if at + span > until {
-            only = 0usize;
-        }
-        var light: Insolation = treeLight(read planet, mut w, read path, at, span, only);
+    var cursor: LightCursor = startScan(steps, request.ticks);
+    while cursor.at < request.commit {
+        var at: i32 = cursor.at;
+        var span: i32 = cursor.span;
+        var light: Insolation = treeLight(
+            read planet,
+            mut w,
+            read path,
+            at,
+            span,
+            cursor.only
+        );
         result.probes = result.probes + 1i32;
-        if request.mode >= contactHeat && light.refine && span > steps.resolution {
-            if only == 0usize {
-                only = light.candidate;
-                until = at + span;
-            }
-            span = span / 2i32;
+        if !advanceScan(mut cursor, steps, request, read light) {
             continue;
         }
         if request.mode != eclipseCost {
@@ -415,11 +465,6 @@ fn treeFrom(
         }
         if request.mode == eventHeat && result.first >= 0i32 {
             break;
-        }
-        at = at + span;
-        span = span * 2i32;
-        if span > steps.block {
-            span = steps.block;
         }
     }
     return result;
