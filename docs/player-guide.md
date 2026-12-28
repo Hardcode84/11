@@ -112,7 +112,7 @@ In flight, **ALT M** gives the altitude of the centre of mass above the referenc
 ## Fly to Loom and back
 
 1. Start a new mission on Lyra. Use the first launch for this flight. In the assembly bay, press **L**, select **Stock Loom** and press **Enter**.
-2. Keep the saved heading, stages and three scripts. Press **Enter** to go to the pad. Press **Space** once.
+2. Keep the four fixed solar panels, saved heading, stages and three scripts. Press **Enter** to go to the pad. Press **Space** once.
 3. Press **M**. Zoom out and hold **Alt** while you click the moon **Loom**. Select the moon before 610 s of flight time. Keep it as the target until the return burn ends.
 4. Press **F3** to check for **LOOM TRANSFER**. Use **.** to accelerate time during coasts. Leave the maneuver nodes and controls unchanged. The [flight program](../controllers/loom.crs) uses the launch time and the stock parking orbit to set the departure.
 5. Watch the lander enter low orbit around Loom and extend its legs. After landing, the vehicle waits until flight time 109,000 s before liftoff. It returns to Lyra and opens the parachute below 1 km above terrain.
@@ -413,12 +413,17 @@ Read the values for the selected node.
 | TIME T+ S | Time of the burn centre in seconds after launch |
 | DV M/S | Requested velocity change in m/s |
 | IGN IN S | Seconds to ignition |
+| IGN S NEEDS SUN | Seconds to ignition. The vehicle needs solar energy before cutoff. |
 | BURN S | Time from ignition to cutoff in seconds |
 | PROP KG | Total mass of fuel and oxidizer necessary for this burn in kg |
 | FINAL AP KM, FINAL PE KM | Predicted altitudes after the last burn in km |
 | AIR IN S | Seconds to atmospheric entry |
 
 The prediction uses the active liquid engines at full thrust. It reduces thrust on the last step if necessary. It includes gravity and the decrease in mass. Each burn uses the fuel that remains after the previous burn. The vehicle must point in the specified direction at ignition and keep that direction through cutoff.
+
+The map checks the charge from the current time through each cutoff. **NO ELECTRIC POWER** means that the present configuration cannot supply power through the burn. Move the node to an earlier time or extend the panels. For a new flight, add a battery or solar panels in the bay.
+
+**NEEDS SUN** means that the batteries alone cannot supply the full interval. The map keeps the planned path. The available sunlight depends on the panel direction, distance from the star and eclipses. Check the charge again before ignition. If the maneuver script stopped scheduling after a power warning, edit the node or switch the script off and on after you restore power.
 
 You can fly manually or use a script. The map uses the actual vehicle state after the node time. Check the orbit after each burn.
 

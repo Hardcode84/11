@@ -41,26 +41,26 @@ to 17 km above the reference surface of Keel.
 
 ## Results
 
-The parking orbit was 80.001 × 87.434 km. Both date searches selected
+The parking orbit was 80.005 × 87.382 km. Both date searches selected
 day 176 and a flight time of 39 days. The estimate was 1,356.63 m/s.
 With the first escape burn alone, the predicted distance to Keel at
-the scheduled arrival time was 25,380 km.
+the scheduled arrival time was 30,677 km.
 
 | Measurement | First departure | Revised departure |
 |---|---:|---:|
-| Escape (m/s) | 1,062.839 | 1,050.390 |
-| Correction (m/s) | 33.128 | 13.237 |
-| Capture (m/s) | 332.373 | 334.814 |
-| Total planned velocity change (m/s) | 1,428.339 | 1,398.441 |
-| Incoming periapsis (m) | 16,991 | 16,742 |
-| Periapsis after separation (m) | 17,085 | 16,488 |
-| Predicted orbit after capture (m) | 17,032.1 × 17,472.0 | 16,432.0 × 16,887.9 |
-| Flight orbit after capture (m) | 17,032.3 × 17,473.4 | 16,432.2 × 16,889.3 |
-| Fuel used from parking (kg) | 1,397.469 | 1,368.536 |
-| Fuel released with the stage (kg) | 214.531 | 244.660 |
-| Fuel left (kg) | 828.307 | 827.111 |
+| Escape (m/s) | 1,062.933 | 1,050.037 |
+| Correction (m/s) | 34.268 | 13.184 |
+| Capture (m/s) | 332.358 | 334.741 |
+| Total planned velocity change (m/s) | 1,429.558 | 1,397.962 |
+| Incoming periapsis (m) | 16,990 | 16,993 |
+| Periapsis after separation (m) | 17,129 | 16,711 |
+| Predicted orbit after capture (m) | 17,071.8 × 17,539.7 | 16,653.5 × 17,133.1 |
+| Flight orbit after capture (m) | 17,071.9 × 17,539.7 | 16,653.5 × 17,133.0 |
+| Fuel used from parking (kg) | 1,410.046 | 1,379.424 |
+| Fuel released with the stage (kg) | 180.510 | 212.332 |
+| Fuel left (kg) | 823.551 | 822.351 |
 
-The revised departure saved 29.90 m/s. The vehicle released 30.13 kg
+The revised departure saved 31.60 m/s. The vehicle released 31.82 kg
 more fuel with the stage. The lander then used 1.20 kg more fuel for
 capture. Compare the fuel left after capture when a plan includes a
 stage change.
@@ -73,32 +73,31 @@ change in sign of the radial velocity relative to Keel within 6,000 s
 of the planned arrival. Reduce the time interval to 0.1 s or less.
 
 For the first two flights, the closest distances from the centre of
-Keel were 269.6 and 279.6 km. The passes were 1,167 and 1,161 s early.
-Both missed the inner region of radius 190 km. The revised correction
-vectors differed from the original vectors by only 0.044 m/s.
+Keel were 95.7 and 95.0 km. The passes were 51 and 59 s early.
+Both entered the inner region of radius 190 km. The revised correction
+vectors differed from the original vectors by 0.00210 and 0.00186 m/s.
 The remaining flight time was about 35 days.
 
 Repeat the revised departure with a launch at 27,000 s and a target
 height of 12 km. Keep the same dates for departure and arrival in
 system time. The incoming periapsis was 11,993 m. Separation reduced
-it to 11,722 m. The final orbit was 11,669 × 12,147 m.
-The original correction gave a closest radius of 277.9 km, 1,151 s early.
+it to 11,703 m. The final orbit was 11,653 × 12,149 m.
+The original correction gave a closest radius of 90.0 km, 51 s early.
 
 ## Cost and decision
 
 The measurements are elapsed times on Linux with a Threadripper PRO
-7995WX. The worker pool ran the flight. A second flight with one worker
-ran at the same time. All flight values agreed to the printed precision.
+7995WX. The worker pool used eight available CPUs. The second run used one worker. All flight values agreed to the printed precision.
 The test has no time limit for a pass.
 
 | Operation | Time (ms) |
 |---|---:|
-| Full search, 265,716 date pairs | 955–968 |
-| Short search, 12,444 date pairs | 65.8–66.1 |
-| Longest row of the short search | 0.21–0.32 |
-| Escape adjustment | 13.7–14.9 |
-| Correction from parking, including approach check | 99.8–100.5 |
-| Correction after escape, including approach check | 57.7–60.2 |
+| Full search, 265,716 date pairs | 1,022–1,026 |
+| Short search, 12,444 date pairs | 70.9–71.2 |
+| Longest row of the short search | 0.21–0.22 |
+| Escape adjustment | 14.0–20.5 |
+| Correction from parking, including approach check | 104.4–105.8 |
+| Correction after escape, including approach check | 59.2–59.7 |
 
 The [short search](../experiments/keel/window.crs) keeps all 366
 departure dates. Calculate half the period of the transfer ellipse from

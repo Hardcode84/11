@@ -2,7 +2,8 @@
 
 # Flight readiness before thermal damage
 
-Review of `69fbfd8`. **Restore the stock round trip first.** Then use
+This review records the failures at `69fbfd8`. The [mission audit](mission-audit.md#loom-round-trip)
+gives the new results for the powered lander and the fleet. Use
 atmospheric return to decide which heat calculations the game needs.
 Pause optimization of solar projection until a flight test shows that
 the calculation prevents the game from meeting its frame time target.
@@ -10,7 +11,7 @@ the calculation prevents the game from meeting its frame time target.
 ## Status against the flight requirements
 
 The [requirements](flight-requirements.md) specify results for the player.
-The [mission audit](mission-audit.md) gives the earlier test results.
+The [mission audit](mission-audit.md) gives the flight results after correction.
 
 | Requirements | Available in the game | Test that matters for the next release |
 | --- | --- | --- |
@@ -20,17 +21,16 @@ The [mission audit](mission-audit.md) gives the earlier test results.
 | F11. Time warp | One scheduler checks flights for commands, approaches and electrical events. | Check the first warning on a background flight while the selected flight approaches ignition. Give the player time to act. |
 | F12–F13. Scale and celestial motion | One system with prescribed paths, six planets and twelve moons | Check a powered arrival at a distant body. Travel to a second star requires another system. |
 
-## What fails today
+## Failures at the review revision
 
-On Linux, `make test` passed. The single-worker runs of
+At the review revision, `make test` passed on Linux. The single-worker runs of
 `build/loom-bench --single-worker --test` and
 `build/mission-bench --single-worker --test` both failed.
 
 The [Loom flight](player-guide.md#fly-to-loom-and-back) exercises assembly,
 launch, a planned departure, capture during another flight, a save and
 reload, two landings and a return through air. It is the best available
-check of these systems together. The [previous results](mission-audit.md#loom-round-trip)
-precede the addition of electrical power.
+check of these systems together. The first successful flight preceded the addition of electrical power.
 
 | Priority | Finding | Check for a correction |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ precede the addition of electrical power.
 | 1 | In `make audit-mission`, the [fleet test](../benchmarks/mission/coast.crs) expects every call to advance 960,000 ticks. The second call stops after 335,990 ticks. The docked flight reaches 21,600 s and loses power. The scheduler correctly ends the batch. The assertion prevents the subsequent contact and launch tests from running. | Check power loss and the next batch separately. Measure uninterrupted coasts in a period with sufficient charge. Keep the thrust check after the timed runs. |
 | 2 | The [panel path](../src/game/panel.crs) uses the local gravity parameter. [Conic limits](../src/sim/encounters.crs) use the home value for periapsis and angular rate. A circular orbit of radius 450 km around Flint gives 81 km before the surface clamp and 310 km after it. | Use the gravity parameter of the conic. Check circular and eccentric orbits around bodies with lower and higher gravity parameters than Lyra. Check the light sampling interval and the encounter bounds. |
 
-To isolate the first two failures, use the [Loom replay](../benchmarks/loom/run.crs)
+To reproduce the first two failures at `69fbfd8`, use the [Loom replay](../benchmarks/loom/run.crs)
 with one worker. At 620 s, read the circuit and the first planned burn.
 The probe had 58.278 Wh left. The scheduler reported zero charge at
 about 21,600 s. Ignition was due at 82,668 s. At 82,722 s the vehicle
@@ -50,17 +50,15 @@ throttle and steering. The orbit continues.
 At a constant 10 W, the previous touchdown time of 129,308 s requires
 359.19 Wh. One [300 Wh battery](../parts/stock/electric.crs) and the
 probe give 360 Wh if both stay connected. That leaves less than five
-minutes of reserve before accounting for the extra 80 kg. Check the
-revised trajectory before selecting a battery or solar panels.
+minutes of reserve before accounting for the extra 80 kg. The revised
+lander carries four fixed panels with a total mass of 48 kg.
 
-The [transfer](../experiments/transfers/run.crs) and
-[Keel](../experiments/keel/run.crs) tests also load this vehicle.
-Repeat them after a design change. Their results were not checked here.
-The [regular flight tests](../tests/game/suite.crs) include power loss
-during a coast. The [package checks](../.github/workflows/build.yaml)
-fly a short smoke test. Neither runs the complete stock return.
-Add a short stock mission power check to the regular tests. Keep the
-complete trip as a separate acceptance test.
+The [regular flight tests](../tests/game/electric.crs) now check the stock
+power supply and the first burn that needs more charge than is available.
+Use `make audit-loom` for the complete return. Repeat the
+[transfer](transfer-experiment.md) and [Keel](keel-experiment.md) tests
+after each change to the stock vehicle. All six transfer cases and three
+Keel captures passed with the revised lander.
 
 ## What heat must change for the player
 

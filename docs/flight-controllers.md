@@ -332,11 +332,14 @@ Call `nodeCount()` to get the number of nodes, including past nodes. Use `nodeId
 
 Declare `var n: NodeInfo = uninit;` and call `readNode(id, &n)`. Check the Boolean result before you use the output. A false result indicates an absent ID. Read `id`, `index`, `revision`, `epoch`, `remaining` and `deltaV`. The two times are in seconds. The velocity components are prograde, normal and radial out in m/s. If `reachable` is true, the prediction also supplies `position`, `velocity` and `inertialDeltaV` in the mission frame. The first two values give the state at the node time if the vehicle coasts through this node. The forecast includes all earlier burns. The game uses velocity and position relative to the reference body at the node to calculate the three burn axes. Use `inertialDeltaV` for steering across a change of reference body.
 
+For a ready burn, `requiresSolar` is true if the battery needs a contribution from the panels. The forecast checks the current load from now through cutoff. It includes the coasts between burns. The forecast makes no assumption about the light during that time. A vehicle in eclipse can recover before ignition. Read the node again after recovery. Check `flight.powered` before you issue commands.
+
 Check `burnStatus` separately. A vehicle can reach the node and have insufficient fuel for the burn. Use `ignition`, `cutoff` and `fuel` only for `BURN_READY`. The two times are absolute flight times in seconds. Subtract `flight.time` from `ignition` to get the time to ignition. Subtract `ignition` from `cutoff` to get the duration. The `fuel` field for a burn gives the total mass of fuel and oxidizer in kg.
 
 | Status | Meaning |
 | --- | --- |
-| `BURN_READY` | The current liquid stage can supply the velocity change. A zero change requires no thrust. |
+| `BURN_READY` | The current liquid stage can supply the velocity change. Check `requiresSolar` for the power condition. A zero change requires no thrust. |
+| `BURN_NO_POWER` | The current circuit cannot supply power through the burn. The forecast stops at this node. |
 | `BURN_UNREACHABLE_NODE` | The node is in the past, beyond the coast path or after a blocked maneuver. |
 | `BURN_NO_ACTIVE_ENGINE`, `BURN_INSUFFICIENT_FUEL` | No active liquid engine or insufficient fuel in the connected tanks. |
 | `BURN_INDIVIDUAL_THROTTLES`, `BURN_BOOSTERS_FIRING` | The common throttle cannot control all the engines. |

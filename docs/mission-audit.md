@@ -22,7 +22,7 @@ The checks below use the stock system unless the test specifies another system. 
 | F1–F3. Surface and atmosphere | [Local flight](../tests/game/worlds.crs) checks landing, rest through 1.25 turns of Anvil and lift-off. [Rolling](../tests/game/rolling.crs) checks energy loss. [Pressure](../tests/game/pressure.crs) checks drag after a reload. | Land on a slope with an asymmetric vehicle. Compare wheel clearance and contact loads before and after a reload. |
 | F4–F6. Contact, damage and continuity | [Debris tests](../tests/game/ground_strike.crs) check simultaneous contact with the ground and a motor. A single vehicle retains its attitude and spin across the rotating boundary. The [boundary tests](../tests/game/mission_warp.crs) check contact in both launch orders. | Check a rotating vehicle with several parts at the boundary. |
 | F7. Parking | [Live flight](../tests/game/clock.crs) checks phase after 90 days. A [forecast](../tests/forecast/plans.crs) covers 95 years of parking without force integration. | Check phase after a sequence of focus changes, saves and reloads near the edge of the parking region. |
-| F8–F9. Burns and encounters | At 45 s after the node, the [long burn](../tests/game/burn.crs) had a position error of 0.306 m and a velocity error of 0.00561 m/s. A [rendezvous](../tests/game/auto_meet.crs) gave 49.966 m of separation against a plan of 49.936 m. | Repeat the [Loom encounter](#loom-round-trip) with a correction during the transfer. |
+| F8–F9. Burns and encounters | At 45 s after the node, the [long burn](../tests/game/burn.crs) had a position error of 0.143 m and a velocity error of 0.000118 m/s. A [rendezvous](../tests/game/auto_meet.crs) gave 49.966 m of separation against a plan of 49.962 m. | Repeat the [Loom encounter](#loom-round-trip) with a correction during the transfer. |
 | F10. Lagrange points | The [chart](player-guide.md#target-a-lagrange-point) distinguishes exact and nominal points. The [target checks](../tests/game/lagrange.crs) include a custom system. | Fly a correction near L1 and measure the drift near L4 in the rotating view. |
 | F11. Time warp | Warp stops at the first manual burn cue. A settled station can coast. | Repeat the [capture replay](#loom-round-trip) with a second active burn. |
 | F12–F13. Scale and celestial motion | Vesper has six planets and twelve moons. The [ephemeris](../src/forecast/ephemeris.crs) evaluates the prescribed orbits at the requested time. Work depends on the system size and is independent of the number of revolutions. | Verify a distant arrival and a short correction at Veil. A flight to another star requires a second stellar system. |
@@ -68,13 +68,15 @@ The [course selector](../src/game/assembly.crs) has 24 positions at intervals of
 
 ### Docked assemblies
 
-In the baseline, two vehicles with two locked ports limited a third vehicle to one tick. The [coast test](../benchmarks/mission/coast.crs) now measures the settling interval before the third launch. The joints settled in eight ticks. All three flights then advanced 960,000 ticks in one batch.
+In the baseline, two vehicles with two locked ports limited a third vehicle to one tick. The [coast test](../benchmarks/mission/coast.crs) now measures the settling interval before the third launch. The joints settled in eight ticks. All three flights then advanced 12 times by 96,000 ticks. The next request for 960,000 ticks stopped after 143,990 ticks. Both station members lost power at 21,600 s. The third vehicle lost power ten ticks later. All three then advanced 960,000 ticks in one batch.
 
 The [station model](../src/sim/dock_coast.crs) uses the orbit of the centre of mass. It keeps a constant angular velocity for the small residual spin. Each member must have one body. The complete orbit must clear the local physics boundary and stay inside the inner gravity region. Include the offset of each member in the orbit and approach limits. A visitor can enter the 25 m range of a member before it reaches the station centre. The [tests](../tests/game/mission_warp.crs) compare a short coast with 60 physical ticks. They check port separation, steering, thrust, approach, atmospheric entry risk, reload and momentum at release.
 
 ### Fleet cost depends on the orbits
 
-Each case starts with separate launches in circular orbits. The first set starts at a radius of 690 km with 1 km between radii. The second set has equal angular spacing on one circle of radius 690 km. No craft enters the 25 m approach range. Each call requests 960,000 ticks. Discard the first call and time the next 11. The table gives median times on a Threadripper PRO 7995WX under Linux. It excludes drawing, input and sound.
+Each case starts with separate launches in circular orbits. The first set starts at a radius of 690 km with 1 km between radii. The second set has equal angular spacing on one circle of radius 690 km. No craft enters the 25 m approach range. Each call now requests 96,000 ticks. Discard the first call and time the next 11. This keeps all samples within the six hours of stored power. At 200 flights, apply full thrust to one vehicle and check that each batch advances one tick.
+
+The table gives earlier median times for 960,000 ticks per call on a Threadripper PRO 7995WX under Linux. It excludes drawing, input and sound.
 
 | Flights | Pairs | Separate radii (ms) | Same circle (ms) | Same circle, baseline (ms) |
 | ---: | ---: | ---: | ---: | ---: |
@@ -151,25 +153,29 @@ The test uses the flight scheduler and the [map forecast](../benchmarks/loom/bur
 
 | Burn | Ignition (s) | Cutoff (s) | Predicted fuel (kg) | Fuel left (kg) | Periapsis (m) | Error (m) | Apoapsis (m) | Error (m) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Leave Lyra orbit | 82,668.067 | 82,719.933 | 899.025 | 1,541.28 | 82,620.9 | 0.0 | 8,533,097 | +643 |
-| Capture at Loom | 105,390.017 | 105,407.167 | 297.130 | 1,244.15 | 16,936.4 | +0.5 | 17,027.2 | +0.5 |
-| Start descent | 106,843.767 | 106,856.233 | 215.989 | 1,028.16 | −150,718.2 | +0.1 | 16,978.3 | 0.0 |
-| Adjust Lyra entry | 128,088.333 | 128,091.683 | 11.577 | 352.86 | 20,000.1 | 0.0 | 10,203,094 | −3 |
+| Leave Lyra orbit | 82,663.667 | 82,715.833 | 904.048 | 1,510.06 | 82,696.0 | 0.0 | 8,535,527 | −24 |
+| Capture at Loom | 105,394.717 | 105,411.967 | 298.766 | 1,211.29 | 16,938.0 | +0.2 | 17,025.1 | −0.2 |
+| Start descent | 106,844.183 | 106,855.817 | 201.462 | 1,009.83 | −145,442.0 | 0.0 | 16,979.5 | 0.0 |
+| Adjust Lyra entry | 128,087.700 | 128,092.300 | 15.874 | 324.10 | 20,000.4 | 0.0 | 11,067,538 | 0.0 |
 
-The parking orbit left 2,440.31 kg of fuel. All four burns started on the predicted tick. The departure burn ended one tick early. The other three ended on the predicted tick. The largest fuel error was 0.0026 kg. Before departure the forecast gave an incoming Loom periapsis of 17,705.3 m. At 105,000 s the actual approach gave 16,963.5 m. The 741.8 m difference is important for a low pass. The program uses a new forecast at arrival to find the time of closest approach and the capture speed.
+The 60 Wh probe supplies its 10 W load for six hours in darkness. Four fixed panels on the lander tank add 48 kg. They can supply power after separation. The replay checks for at least one hour of stored power at the end of each scheduled batch on the active lander. The map marks the departure as dependent on sunlight. The probe had 57.72 Wh after landing on Loom and 60.00 Wh after landing on Lyra.
 
-At 105,100 s the test saves the mission. It flies the capture, loads the save, launches a rover on Lyra and keeps the rover in focus through capture. At 106,000 s it selects the lander again. Both passes gave a 16,936.9 m periapsis and a 17,027.7 m apoapsis. The position difference was below 0.1 mm. The test compares event types, subjects and times, and the remaining fuel.
+The revised vehicle reached a parking orbit of 80.005 × 87.382 km with 2,414.11 kg of propellant. The program commands 762.6744 m/s at 82,689.75 s. A descent burn of 222 m/s fits the remaining propellant in the transfer stage. The previous 240 m/s burn exceeded that supply.
+
+All four burns started and ended on the predicted ticks. Each fuel error was below 0.001 kg. The forecast uses the local acceleration at each end of the burn for the half-tick velocity correction. On a control flight with a 762.6772 m/s departure, use of ignition gravity at both ends gave an approach error of 1,032 m. With the correction, the error was 23 m. On the stock flight, the predicted incoming periapsis was 16,939.2 m. At 105,000 s the measured value was 16,962.6 m.
+
+At 105,100 s the test saves the mission. It flies the capture, loads the save, launches a rover on Lyra and keeps the rover in focus through capture. At 106,000 s it selects the lander again. Both passes gave a 16,938.3 m periapsis and a 17,024.9 m apoapsis. The position difference was below 0.1 mm. The test compares event types, subjects and times, and the remaining fuel.
 
 | Landing | First load on a foot (s) | Speed before contact (m/s) | Mass (kg) | Fuel left (kg) | Damaged parts on the lander |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Loom | 107,076.917 | 0.647 | 1,451.07 | 721.07 | 0 of 8 |
-| Lyra | 129,307.683 | 3.659 | 1,082.86 | 352.86 | 0 of 8 |
+| Loom | 107,078.333 | 0.647 | 1,482.85 | 704.85 | 0 of 12 |
+| Lyra | 129,143.567 | 3.693 | 1,102.10 | 324.10 | 0 of 12 |
 
 Three results changed the flight controls and simulation.
 
 - With speed feedback alone the lander hit Loom at 9.869 m/s. The descent program now includes the 2 m/s² deceleration of the target speed curve. It uses height above terrain for the last part of the descent.
-- At 107,200 s two pieces of the released stage still moved at 79 and 105 m/s. Physical ticks continued until the debris came to rest. At 107,432.75 s the mission advanced 60,000 ticks in one batch. The [two-rover test](../tests/game/worlds.crs) isolates a second cause of slow warp. With both vehicles at rest on different worlds, the approach check reduced 60,000 ticks to 15,958. A pair of fixed sites now permits the complete batch. The lander lifted off at 109,000 s.
-- The return path had a periapsis of 20,012 m at 128,500 s. The lander entered the atmosphere at approximately 128,881 s. In the first recovery test, full parachute drag at deployment put 139 kN on a joint with a limit of 125 kN. The canopy now opens over three seconds. The [recovery test](../tests/game/recovery.crs) saves after one second and checks the remaining travel after a load.
+- In the earlier flight, two pieces of the released stage still moved at 79 and 105 m/s at 107,200 s. Physical ticks continued until the debris came to rest. With the panels, at 107,869.817 s the mission advanced 60,000 ticks in one batch. The [two-rover test](../tests/game/worlds.crs) isolates a second cause of slow warp. With both vehicles at rest on different worlds, the approach check reduced 60,000 ticks to 15,958. A pair of fixed sites now permits the complete batch. The lander lifted off at 109,000 s.
+- The return path had a periapsis of 20,000.4 m at 128,500 s. The lander entered the atmosphere at approximately 128,730 s. In the first recovery test, full parachute drag at deployment put 139 kN on a joint with a limit of 125 kN. The canopy now opens over three seconds. The [recovery test](../tests/game/recovery.crs) saves after one second and checks the remaining travel after a load.
 
 ## Next flight checks
 

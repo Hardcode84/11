@@ -15,7 +15,7 @@ departure. Launch the vehicle and start the search at 620 s of flight.
 Use the position, velocity, mass, active engine and fuel from the flight.
 
 Use the stock departure as a control in each case. The control applies
-762.55 m/s along the velocity vector at 82,694 s of flight. At launch time
+762.6744 m/s along the velocity vector at 82,689.75 s of flight. At launch time
 zero, fly the control and the new plans from the same saved parking orbit.
 For the other launch times, check the control with the same forecast.
 
@@ -51,7 +51,11 @@ Check the fuel for both original burns within 0.1 kg.
    both finite burns. Let the maneuver controller fly the plan. Save the
    approach 300 s before the predicted periapsis. Fly the capture, then
    load the save. Use the measured approach to change the time and
-   magnitude of the second node. Fly the capture again.
+   magnitude of the second node. Test times up to four ticks before and
+   after the new periapsis. Test speed changes within 0.030 m/s of the
+   circular speed correction in steps of 0.005 m/s. Select the finite
+   burn with the smallest predicted difference between the apsides.
+   Fly the capture again.
 
 ## Flight results
 
@@ -62,37 +66,37 @@ in all three cases with a later launch.
 
 | Launch (s) | Heading | Plan | Departure (s) | Arrival (s) | Planned delta V (m/s) | Fuel used (kg) |
 | ---: | ---: | --- | ---: | ---: | ---: | ---: |
-| 0 | 180° | Fixed departure | 82,694.00 | 105,400.06 | 1,063.95 | 1,196.15 |
-| 0 | 180° | Shortest flight | 38,619.90 | 55,440.48 | 1,060.83 | 1,192.89 |
-| 0 | 180° | Minimum delta V | 36,525.76 | 54,870.33 | 1,038.51 | 1,172.28 |
-| 27,000 | 180° | Minimum delta V | 9,871.82 | 28,182.68 | 1,038.44 | 1,172.22 |
-| 604,800 | 180° | Minimum delta V | 16,047.99 | 34,223.25 | 1,038.79 | 1,172.54 |
-| 604,800 | 165° | Minimum delta V | 1,393.18 | 19,756.88 | 1,042.72 | 1,176.21 |
+| 0 | 180° | Fixed departure | 82,689.75 | 105,403.32 | 1,064.33 | 1,202.84 |
+| 0 | 180° | Shortest flight | 38,617.86 | 55,437.76 | 1,060.78 | 1,199.49 |
+| 0 | 180° | Minimum delta V | 36,523.85 | 54,868.44 | 1,038.45 | 1,178.36 |
+| 27,000 | 180° | Minimum delta V | 9,871.34 | 28,182.25 | 1,038.39 | 1,178.30 |
+| 604,800 | 180° | Minimum delta V | 16,047.16 | 34,222.33 | 1,038.71 | 1,178.61 |
+| 604,800 | 165° | Minimum delta V | 1,393.22 | 19,760.45 | 1,042.72 | 1,182.35 |
 
-At launch time zero, the shortest flight took 1,524 s less than the
-minimum delta V flight. It arrived 570 s later. Show the arrival date
-and the duration separately. The lowest entry speed was 548.98 m/s.
-The minimum delta V plan gave 549.02 m/s.
+At launch time zero, the shortest flight took 1,525 s less than the
+minimum delta V flight. It arrived 569 s later. Show the arrival date
+and the duration separately. The lowest entry speed was 548.99 m/s.
+The minimum delta V plan gave 549.03 m/s.
 
 | Launch (s), heading | Plan | Incoming error (m) | Original periapsis / apoapsis (m) | Revised periapsis / apoapsis (m) |
 | --- | --- | ---: | ---: | ---: |
-| 0, 180° | Fixed departure | −742 | 16,380 / 17,942 | 16,937 / 17,027 |
-| 0, 180° | Shortest flight | +500 | 17,077 / 17,716 | 17,475 / 17,558 |
-| 0, 180° | Minimum delta V | −735 | 15,355 / 17,580 | 16,216 / 16,288 |
-| 27,000, 180° | Minimum delta V | −748 | 15,336 / 17,583 | 16,202 / 16,278 |
-| 604,800, 180° | Minimum delta V | −730 | 15,291 / 17,530 | 16,156 / 16,235 |
-| 604,800, 165° | Minimum delta V | −785 | 15,362 / 17,543 | 16,189 / 16,273 |
+| 0, 180° | Fixed departure | +23 | 16,944 / 17,008 | 16,955 / 16,969 |
+| 0, 180° | Shortest flight | −14 | 16,957 / 17,055 | 16,981 / 16,994 |
+| 0, 180° | Minimum delta V | +17 | 16,970 / 17,009 | 16,973 / 16,985 |
+| 27,000, 180° | Minimum delta V | +18 | 16,982 / 17,019 | 16,984 / 16,995 |
+| 604,800, 180° | Minimum delta V | +17 | 16,980 / 17,017 | 16,988 / 16,988 |
+| 604,800, 165° | Minimum delta V | +18 | 17,007 / 17,051 | 17,015 / 17,021 |
 
 The error is the incoming periapsis from the live orbit minus the forecast
 before departure. Its sign changed with the transfer. Recalculate the
 capture from the measured state. This reduced the difference between
-the two apsides to less than 100 m in all six flights. To change the
+the two apsides to less than 14 m in all six flights. To change the
 height of the incoming pass, make a correction before periapsis.
 
 ## Time to search
 
 The Linux test used an AMD Ryzen Threadripper PRO 7995WX. The search
-ran on one thread. The flight used the default worker pool. The timer
+ran on one thread. The flight used the worker pool with eight available CPUs. The timer
 includes the copy of the flight and the search. It excludes launch,
 the final forecast of both nodes and flight replay.
 
@@ -103,20 +107,20 @@ at the end of a call and the time to finish all windows.
 
 | Launch (s), heading | Windows | Trials | Pairs | First pair (ms) | Total (ms) | Calls | 95th percentile (ms) | Maximum (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0, 180° | 8 | 130 | 16 | 12.9 | 201.5 | 174 | 1.26 | 1.30 |
-| 27,000, 180° | 8 | 129 | 14 | 14.4 | 201.7 | 174 | 1.27 | 1.33 |
-| 604,800, 180° | 8 | 127 | 14 | 26.8 | 205.1 | 176 | 1.31 | 1.33 |
-| 604,800, 165° | 6 | 99 | 12 | 10.3 | 154.1 | 135 | 1.27 | 1.33 |
+| 0, 180° | 8 | 131 | 16 | 14.3 | 214.5 | 184 | 1.29 | 1.32 |
+| 27,000, 180° | 8 | 131 | 14 | 13.7 | 215.0 | 184 | 1.29 | 1.32 |
+| 604,800, 180° | 8 | 127 | 14 | 26.5 | 208.4 | 179 | 1.29 | 1.33 |
+| 604,800, 165° | 6 | 98 | 12 | 11.7 | 160.9 | 137 | 1.28 | 1.31 |
 
 The run with one worker gave the same printed flight results and trial
-counts. The longest call in that run took 1.35 ms. The timing values
+counts. The longest call in that run took 1.32 ms. The timing values
 are measurements for these flights. They can change with system load.
 
 ## Decision
 
 Use the result to test an incremental planner for a transfer to a moon.
 At one call per frame and 60 frames per second, the full search would
-take 2.25 to 2.93 s. Show the first feasible pair while the search
+take 2.28 to 3.07 s. Show the first feasible pair while the search
 continues. Check the selected pair with both finite burns before use.
 Measure frame time with the map open before setting a frame budget.
 

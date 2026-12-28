@@ -13,6 +13,9 @@ fn burnStatus(code: u32) -> Label {
     if code == BURN_NO_ACTIVE_ENGINE {
         return caption("NO ACTIVE ENGINE");
     }
+    if code == BURN_NO_POWER {
+        return caption("NO ELECTRIC POWER");
+    }
     if code == BURN_INSUFFICIENT_FUEL {
         return caption("INSUFFICIENT PROPELLANT");
     }
@@ -60,6 +63,7 @@ record BurnPlan {
     budget: BurnBudget;
     finish: State;
     status: u32;
+    supply: u32;
 }
 fn burnDrive(w: read World, used: f64) -> Result!(BurnDrive, u32) {
     var drive: BurnDrive = make BurnDrive {
@@ -167,6 +171,28 @@ fn burnDuration(w: read World, plan: mut BurnPlan, requested: f64) -> Result!(f6
     plan.budget = budget;
     return ok!(f64, u32)(ceiling(elapsed * tickRate as f64 - 0.5f64));
 }
+const storedPower: u32 = 0u32;
+const solarRequired: u32 = 1u32;
+const noPower: u32 = 2u32;
+
+// The final throttle command reads the circuit one tick before cutoff.
+fn burnSupply(w: read World, bus: read Circuit, plan: read BurnPlan) -> u32 {
+    if bus.loadW == 0f32 {
+        return storedPower;
+    }
+    if bus.joules > 0f64 {
+        var ticks: f64 = powerTicks(bus.joules / bus.loadW as f64);
+        if plan.cutoff * tickRate as f64 - w.ticks as f64 <= ticks + 0.5f64 {
+            return storedPower;
+        }
+    } else if plan.ignition <= flightSeconds(read w) {
+        return noPower;
+    }
+    if bus.capacity > 0f64 && (bus.fixedW + bus.trackingW > 0f32 || wingsMoving(read w)) {
+        return solarRequired;
+    }
+    return noPower;
+}
 fn timeBurn(w: read World, item: ImpulseNode, start: f64, budget: BurnBudget) -> BurnPlan {
     var plan: BurnPlan = make BurnPlan {
         ignition: item.epoch,
@@ -174,6 +200,7 @@ fn timeBurn(w: read World, item: ImpulseNode, start: f64, budget: BurnBudget) ->
         budget: budget,
         fuel: 0f64,
         finish: motionState(zero(), zero()),
+        supply: storedPower,
         status: BURN_READY
     };
     if item.epoch < start {
@@ -201,6 +228,12 @@ fn timeBurn(w: read World, item: ImpulseNode, start: f64, budget: BurnBudget) ->
         if start == flightSeconds(read w) {
             plan.status = BURN_IGNITION_PASSED;
         }
+    } else {
+        var bus: Circuit = circuit(read w, 0usize);
+        plan.supply = burnSupply(read w, read bus, read plan);
+        if plan.supply == noPower {
+            plan.status = BURN_NO_POWER;
+        }
     }
     return plan;
 }
@@ -212,8 +245,7 @@ fn queueBurn(
     c: mut RouteCursor,
     plan: read BurnPlan,
     used: f64,
-    direction: Vec,
-    gravity: Vec
+    direction: Vec
 ) -> Result!(bool, Label) {
     var at: Epoch = burnEpoch(read w, plan.ignition);
     var finish: Epoch = burnEpoch(read w, plan.cutoff);
@@ -245,7 +277,8 @@ fn queueBurn(
             finish: until,
             force: force,
             exhaust: exhaust,
-            offset: mul(add(gravity, mul(force, 1f64 / midpoint)), halfTick)
+            offset: mul(force, halfTick / midpoint),
+            halfTick: halfTick
         };
         let value(added) = powerRoute(mut c, thrust) else error(e) {
             return err!(bool, Label)(move e);
@@ -280,14 +313,9 @@ fn sampleBurn(
         plan.status = BURN_ENTERS_AIR;
         return ok!(bool, Label)(false);
     }
-    let value(added) = queueBurn(
-        read w,
-        mut cursor,
-        read plan,
-        budget.used,
-        direction,
-        fix.live.gravity
-    ) else error(e) {
+    let value(added) = queueBurn(read w, mut cursor, read plan, budget.used, direction) else error(
+        e
+    ) {
         return err!(bool, Label)(move e);
     }
     trace.points[0usize] = plan.finish.pos;
