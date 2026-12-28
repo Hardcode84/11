@@ -7,6 +7,16 @@ const fineHeat: u32 = 3u32;
 const resolvedHeat: u32 = 4u32;
 const eventHeat: u32 = 5u32;
 const recoverHeat: u32 = 6u32;
+const orbitMeanHeat: u32 = 7u32;
+const shortMeanHeat: u32 = 8u32;
+const spinMeanHeat: u32 = 9u32;
+const eclipseCost: u32 = 10u32;
+fn recoveryScheme(mode: u32) -> bool {
+    return mode == recoverHeat || averagedScheme(mode);
+}
+fn averagedScheme(mode: u32) -> bool {
+    return mode == orbitMeanHeat || mode == shortMeanHeat || mode == spinMeanHeat;
+}
 const maxTreeFlux: f32 = 2f32;
 
 record ThermalWindow {
@@ -92,17 +102,9 @@ fn treeCeiling(
     }
     return upperK;
 }
-fn treeStride(
-    nodes: read Table!(HeatNode),
-    ports: read Table!(ThermalPort),
-    frame: read PanelRotationFrame,
-    angleLimit: f32
-) -> i32 {
+fn treeStride(nodes: read Table!(HeatNode), ports: read Table!(ThermalPort)) -> i32 {
     var upperK: f32 = treeCeiling(read nodes, read ports, maxTreeFlux);
     var dt: f32 = 96f32;
-    if frame.top.rate > 0f64 {
-        dt = min(dt, angleLimit / frame.top.rate as f32);
-    }
     var i: usize = 0usize;
     while i < tableCapacity!(HeatNode)(read nodes) {
         var n: read HeatNode = atRead!(HeatNode)(read nodes, i);
@@ -116,6 +118,16 @@ fn treeStride(
         "Resolve the shortest thermal time constant at flight rate"
     );
     return (dt * tickRate as f32) as i32;
+}
+fn rotationStride(stride: i32, frame: read PanelRotationFrame, angleLimit: f32) -> i32 {
+    if frame.top.rate > 0f64 {
+        var ticks: f32 = angleLimit / frame.top.rate as f32 * tickRate as f32;
+        expect(ticks >= 1f32, "Resolve the rotation at flight rate");
+        if ticks < stride as f32 {
+            return ticks as i32;
+        }
+    }
+    return stride;
 }
 fn treeSun(frame: read PanelRotationFrame, light: read Insolation, seconds: f32) -> f32 {
     var star: Vec32 = vec32(
@@ -137,12 +149,19 @@ fn treePower(
     ratio: f32
 ) -> unit {
     var lateral: f32 = sqrt(max(0f32, 1f32 - axialCos * axialCos));
+    incidentPower(mut nodes, read ports, axialCos, lateral, ratio);
+}
+fn incidentPower(
+    nodes: mut Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    cap: f32,
+    side: f32,
+    ratio: f32
+) -> unit {
     var i: usize = 1usize;
     while i < tableCapacity!(HeatNode)(read nodes) {
         var port: read ThermalPort = atRead!(ThermalPort)(read ports, i);
-        atMut!(HeatNode)(mut nodes, i).watts = ratio * (
-            axialCos * port.cap + lateral * port.side
-        );
+        atMut!(HeatNode)(mut nodes, i).watts = ratio * (cap * port.cap + side * port.side);
         i = i + 2usize;
     }
 }
@@ -234,7 +253,8 @@ fn treeInterval(
     light: read Insolation,
     at: i32,
     span: i32,
-    stride: i32
+    stride: i32,
+    mean: mut OrbitInput
 ) -> unit {
     expect(light.ratio <= maxTreeFlux, "Keep the trial inside the solar power bound");
     var end: i32 = at + span;
@@ -249,8 +269,29 @@ fn treeInterval(
             sampleRotation(mut body, epochTick + at as u64, 0.5f64 / tickRate as f64);
             projection = ab(dot32(narrow(body.pose.y), light.sun));
         }
-        treePower(mut nodes, read ports, projection, light.ratio);
-        treeStep(mut nodes, mut ports, mut result, request, at, h);
+        if at < mean.until {
+            var portion: i32 = h;
+            if portion > mean.until - at {
+                portion = mean.until - at;
+            }
+            accumulateInput(
+                mut mean,
+                mut nodes,
+                mut ports,
+                mut result,
+                request,
+                at,
+                portion,
+                projection,
+                light.ratio
+            );
+            at = at + portion;
+            h = h - portion;
+        }
+        if h > 0i32 {
+            treePower(mut nodes, read ports, projection, light.ratio);
+            treeStep(mut nodes, mut ports, mut result, request, at, h);
+        }
         at = at + h;
     }
 }
@@ -279,11 +320,15 @@ fn thermalSteps(
 ) -> ThermalSteps {
     var angleLimit: f32 = 0.2f32;
     var resolution: i32 = 2i32 * tickRate;
-    if mode == recoverHeat {
+    if recoveryScheme(mode) || mode == eclipseCost {
         angleLimit = 0.3f32;
         resolution = 4i32 * tickRate;
     }
-    var stride: i32 = treeStride(read nodes, read ports, read frame, angleLimit);
+    var stride: i32 = rotationStride(
+        treeStride(read nodes, read ports),
+        read frame,
+        angleLimit
+    );
     var block: i32 = (path.limit * tickRate as f64) as i32;
     if mode == tickHeat {
         block = 1i32;
@@ -325,6 +370,13 @@ fn treeFrom(
         request.mode
     );
     var at: i32 = 0i32;
+    var mean: OrbitInput = orbitInput(
+        read path.arc,
+        read nodes,
+        read ports,
+        read frame,
+        request
+    );
     var span: i32 = steps.block;
     var only: usize = 0usize;
     var until: i32 = 0i32;
@@ -345,19 +397,22 @@ fn treeFrom(
             span = span / 2i32;
             continue;
         }
-        treeInterval(
-            mut nodes,
-            mut ports,
-            mut result,
-            request,
-            read frame,
-            mut body,
-            w.ticks,
-            read light,
-            at,
-            span,
-            steps.stride
-        );
+        if request.mode != eclipseCost {
+            treeInterval(
+                mut nodes,
+                mut ports,
+                mut result,
+                request,
+                read frame,
+                mut body,
+                w.ticks,
+                read light,
+                at,
+                span,
+                steps.stride,
+                mut mean
+            );
+        }
         if request.mode == eventHeat && result.first >= 0i32 {
             break;
         }

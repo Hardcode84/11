@@ -476,3 +476,86 @@ combine the heat input across successive orbits. Check the same peak,
 stop and final temperatures over consecutive requests. For one worker,
 measure the cost of calculating the host and star keys separately.
 Light preparation alone exceeds the budget for that worker count.
+
+## Heat input over successive orbits
+
+Use the [four-request trial](../experiments/thermal/accumulation_cases.crs)
+to check the cost of replacing one stored interval. Use the same 100
+rotating vehicles and the 355 K skin limit. Each method starts with
+the same temperatures. After each request, keep its temperatures and
+rounding corrections for the next request. Advance the fleet once per
+request. Use the actual stop tick for all methods.
+
+### Test conditions
+
+Use mode 6 as the timing control. Keep its sunlight samples and
+rotation samples for modes 7 to 9. For each vehicle, measure the orbital
+period to the nearest tick at the start of the request. Keep the last
+complete orbit and the final fraction of an orbit at mode 6 resolution.
+For earlier orbits, [accumulate](../experiments/thermal/accumulate.crs)
+the incident energy per unit area on the ends and the sides of each
+cylinder. Split a sample at each window boundary in proportion to time.
+Apply the mean power during each complete window. Use mode 6 for any
+remaining fraction of a window.
+
+- Mode 7 uses one window per orbit. Keep the thermal step limit within
+  each orbit.
+- Mode 8 uses the thermal step limit as the window length.
+- Mode 9 also limits the rotation in each window to 0.6 rad.
+- Mode 10 measures the cost of light preparation, screening, tree
+  setup, orbit propagation and eclipse checks. Omit the rotation
+  samples and all temperature steps.
+
+Use these averages only if the upper temperature bound is below the
+limit. Keep one window per vehicle during calculation. Discard its
+sums after use. The retained arrays use 183,648 bytes for this fleet
+at maximum warp, independent of the number of requests.
+
+### Accuracy over four requests
+
+Battery depletion stopped the second request at tick 295,999. Each
+other request used 1,000,000 ticks. Compare the peak and final
+temperatures of all 600 nodes with mode 4 for each request. Count a
+node once if either error reaches 0.25 K. Both worker counts gave the
+same temperatures to the precision shown.
+
+| Mode | Max peak error (K) | Max final error (K) | Nodes outside tolerance by request |
+| --- | ---: | ---: | --- |
+| 6 | 0.10602 | 0.16522 | 0, 0, 0, 0 |
+| 7 | 1.96048 | 1.46729 | 0, 143, 480, 470 |
+| 8 | 0.30356 | 0.15511 | 0, 0, 1, 1 |
+| 9 | 0.10532 | 0.16347 | 0, 0, 0, 0 |
+
+Mode 7 passed the first request. The average removes the timing of
+sunlight and cooling within each orbit. Errors increased when the
+test continued from the recovered temperatures. In mode 8 the tank
+skin exceeded the peak error limit on vehicle 1 in request 3 and
+vehicle 30 in request 4. Mode 9 kept both peaks within tolerance.
+
+On the active elliptical orbit, compare mode 9 with 60 Hz steps for
+the first request. The peak error was 0.03073 K. The final error was
+0.02876 K. With a motor core at 480 K on vehicle 37, only that vehicle
+required an event search. The motor skin reached the limit at tick
+1889 in the forecast and tick 1886 at 60 Hz. The error was 0.05 s.
+Replay stopped below the limit at tick 1888 and reached it at tick 1889.
+
+### Cost and decision
+
+Repeat the first request 20 times after two warm-up requests. Use
+the same timing boundaries as for deferred recovery. Times give the
+median and P95 in milliseconds. Each method uses 63,484 light samples.
+
+| Mode | Thermal steps | One worker (ms) | Eight workers (ms) |
+| --- | ---: | ---: | ---: |
+| 6 | 197,715 | 39.671 / 39.714 | 5.212 / 5.260 |
+| 7 | 60,420 | 31.694 / 31.711 | 4.175 / 4.228 |
+| 8 | 60,528 | 31.916 / 31.946 | 4.210 / 4.248 |
+| 9 | 113,749 | 35.157 / 35.181 | 4.644 / 4.678 |
+| 10 | 0 | 23.797 / 23.826 | 3.147 / 3.176 |
+
+Keep the methods in the experiment. Mode 9 reduced the step count
+by 42% and the eight-worker P95 by 11%. Mode 10 still exceeded the
+1 ms target. Measure the cost of vehicle position calculations and
+shadow checks separately. Test whether eclipse entry and exit times
+can limit the number of samples. Include grazing contacts and shadows
+from multiple bodies in that test.

@@ -107,14 +107,20 @@ fn coldRecovery(jobs: read Executor) -> unit {
     requireSuccess(prepareLight(read jobs, mut game, request.ticks));
     solvePending(read jobs, mut game, mut debt, 0usize, 1usize, false);
     checkReadings(read debt, 0usize, read nodes, read ports);
+    heatPrint("Rotation window at flight rate");
+    debt.request.mode = spinMeanHeat;
+    solvePending(read jobs, mut game, mut debt, 0usize, 1usize, false);
+    checkReadings(read debt, 0usize, read nodes, read ports);
+    debt.request.mode = recoverHeat;
     compareRecoveredFleet(read jobs, mut game, mut debt);
 }
-fn mixedRecovery(jobs: read Executor) -> unit {
+fn mixedRecovery(jobs: read Executor, mode: u32) -> unit {
     var game: Game = rotatingFleet(read jobs);
     var hot: usize = 37usize;
-    var request: ThermalWindow = treeWindow(1000000i32, recoverHeat, 355f32);
+    var request: ThermalWindow = treeWindow(1000000i32, mode, 355f32);
     var debt: CoastHeat = thermalStorage(read game, hot, request);
     heatPrint("One hot motor");
+    report("Recovery mode", mode as f32, 0i32);
     timeDeferred(read jobs, mut game, mut debt, 1usize, hot);
     expect(screenFleet(read jobs, mut game, mut debt) == 1usize, "Search only the hot tree");
     var event: TreePeak = atRead!(HeatTrack)(read debt.tracks, hot).event;
@@ -154,7 +160,8 @@ fn mixedRecovery(jobs: read Executor) -> unit {
 }
 fn deferredTrials(jobs: read Executor) -> unit {
     coldRecovery(read jobs);
-    mixedRecovery(read jobs);
+    mixedRecovery(read jobs, recoverHeat);
+    mixedRecovery(read jobs, spinMeanHeat);
 }
 fn timeLightOnly(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
     var samples: Table!(u64) = sizedTable!(u64)(20usize);
@@ -176,7 +183,10 @@ fn compareRecoveredFleet(jobs: read Executor, game: mut Game, debt: mut CoastHea
     var coarse: Table!(HeatReading) = copyTable!(HeatReading)(read debt.output);
     debt.request.mode = resolvedHeat;
     solvePending(read jobs, mut game, mut debt, 0usize, count, false);
-    compareHeatAnswers(read coarse, read debt.output);
+    expect(
+        compareHeatAnswers(read coarse, read debt.output) == 0usize,
+        "Recover the first coast across all vehicles"
+    );
     var reference: CoastHeat = thermalStorage(read game, noEdge, debt.request);
     carryHeat(mut reference.seeds, read debt.output);
     carryHeat(mut debt.seeds, read coarse);
@@ -199,7 +209,10 @@ fn compareRecoveredFleet(jobs: read Executor, game: mut Game, debt: mut CoastHea
     reference.request.commit = used;
     solvePending(read jobs, mut game, mut debt, 0usize, count, false);
     solvePending(read jobs, mut game, mut reference, 0usize, count, false);
-    compareHeatAnswers(read debt.output, read reference.output);
+    expect(
+        compareHeatAnswers(read debt.output, read reference.output) == 0usize,
+        "Recover all vehicles at battery depletion"
+    );
 }
 fn carryHeat(seeds: mut Table!(HeatSeed), output: read Table!(HeatReading)) -> unit {
     var i: usize = 0usize;
@@ -219,18 +232,30 @@ fn carryHeat(seeds: mut Table!(HeatSeed), output: read Table!(HeatReading)) -> u
 fn compareHeatAnswers(
     coarse: read Table!(HeatReading),
     reference: read Table!(HeatReading)
-) -> unit {
+) -> usize {
+    var missed: usize = 0usize;
+    var worst: usize = 0usize;
     var i: usize = 0usize;
     var endError: f32 = 0f32;
     var highError: f32 = 0f32;
     while i < tableCapacity!(HeatReading)(read coarse) {
         var a: read HeatReading = atRead!(HeatReading)(read coarse, i);
         var b: read HeatReading = atRead!(HeatReading)(read reference, i);
-        endError = max(endError, ab(a.temperature - b.temperature));
-        highError = max(highError, ab(a.peak - b.peak));
+        var finalK: f32 = ab(a.temperature - b.temperature);
+        var peakK: f32 = ab(a.peak - b.peak);
+        if peakK > highError {
+            worst = i;
+        }
+        if finalK >= 0.25f32 || peakK >= 0.25f32 {
+            missed = missed + 1usize;
+        }
+        endError = max(endError, finalK);
+        highError = max(highError, peakK);
         i = i + 1usize;
     }
     report("All recovered end error K", endError, 5i32);
     report("All recovered peak error K", highError, 5i32);
-    expect(endError < 0.25f32 && highError < 0.25f32, "Bound the error across all vehicles");
+    report("Largest peak error index", worst as f32, 0i32);
+    report("Nodes outside tolerance", missed as f32, 0i32);
+    return missed;
 }
