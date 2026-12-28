@@ -67,7 +67,7 @@ fn inboundStop(
             edge.first < 0i32 && flight.first < 0i32 && flight.hot < debt.request.limit,
             "Exclude a false thermal stop in intermittent light"
         );
-        checkTreePeaks(mut game, false, debt.request.ticks, flight.hot, true);
+        checkTreePeaks(mut game, false, debt.request.ticks, flight.hot, energyTurns);
         var used: i32 = debt.request.ticks;
         finishCoast(read jobs, mut game, mut debt, used);
         checkReadings(read debt, 0usize, read direct, read ports);
@@ -106,6 +106,8 @@ fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
     var ticks: i32 = 1000000i32;
     var debt: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
     var standard: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    var ungrouped: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    var split: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
     var fine: Table!(HeatNode) = initialTree(read game.w, false);
     var cold: i32 = 0i32;
     var pass: i32 = 0i32;
@@ -117,8 +119,12 @@ fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
             trap;
         }
         debt.request = treeWindow(span, sampledHeat, 355f32);
+        ungrouped.request = debt.request;
+        split.request = debt.request;
+        split.request.rotationTest = skinTurns;
         standard.request = debt.request;
-        debt.request.groupTurns = true;
+        standard.request.rotationTest = peakTurns;
+        debt.request.rotationTest = energyTurns;
         var begin: u64 = clockUs();
         var pending: usize = screenFleet(read jobs, mut game, mut debt);
         var cost: u64 = clockUs() - begin;
@@ -128,11 +134,22 @@ fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
             screenFleet(read jobs, mut game, mut standard) == pending,
             "Select the same requests for the inward comparison"
         );
+        expect(
+            screenFleet(read jobs, mut game, mut split) == pending,
+            "Compare the same requests with a separate bound per skin"
+        );
+        expect(
+            screenFleet(read jobs, mut game, mut ungrouped) == pending,
+            "Select the same requests with short steps"
+        );
         if pending == 0usize {
             cold = cold + 1i32;
         } else {
             searchUs = searchUs + cost;
+            heatPrint("Check against short steps");
+            checkTurnReadings(read ungrouped, read debt);
             compareTurns(read jobs, mut game, read standard, read debt, pass == cold);
+            compareSkinBound(read jobs, mut game, read split, read debt);
         }
         var previous: Table!(HeatNode) = copyTable!(HeatNode)(read fine);
         var ports: Table!(ThermalPort) = treePorts(read game.w, read fine);
@@ -170,6 +187,8 @@ fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
         );
         finishCoast(read jobs, mut game, mut debt, used);
         finishCoast(read jobs, mut game, mut standard, used);
+        finishCoast(read jobs, mut game, mut split, used);
+        finishCoast(read jobs, mut game, mut ungrouped, used);
         if pending == 0usize {
             var recovered: Table!(HeatNode) = seededTree(
                 read game.w,
@@ -204,7 +223,7 @@ fn flintHeat(jobs: read Executor, phase: f32) -> unit {
     );
     var ticks: i32 = 3600i32 * tickRate;
     var debt: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
-    debt.request.groupTurns = true;
+    debt.request.rotationTest = energyTurns;
     expect(
         screenFleet(read jobs, mut game, mut debt) == 1usize,
         "Search the hot planetary orbit"
@@ -269,24 +288,10 @@ fn compareTurns(
 ) -> unit {
     var detail: TreePeak = atRead!(HeatTrack)(read standard.tracks, 0usize).event;
     var grouped: TreePeak = atRead!(HeatTrack)(read trial.tracks, 0usize).event;
-    report("Short steps", detail.steps as f32, 0i32);
-    report("Grouped steps", grouped.steps as f32, 0i32);
+    report("Peak area steps", detail.steps as f32, 0i32);
+    report("Sampled energy steps", grouped.steps as f32, 0i32);
     expect(detail.probes == grouped.probes, "Keep the same light samples");
-    if grouped.first < 0i32 {
-        expect(detail.first < 0i32, "Detect the same overheats with grouped steps");
-        expect(
-            compareHeatAnswers(read trial.output, read standard.output) == 0usize,
-            "Keep all peak and end errors below 0.25 K during the inward flight"
-        );
-    } else {
-        report("Short step crossing", detail.first as f32, 0i32);
-        expect(
-            detail.first > 0i32 && detail.node == grouped.node && ab(
-                (detail.first - grouped.first) as f32
-            ) < tickRate as f32,
-            "Select the same first skin within one second"
-        );
-    }
+    checkTurnReadings(read standard, read trial);
     if first || grouped.first >= 0i32 {
         compareRecovery(read jobs, mut game, read trial, read trial, searchOnly);
     }
@@ -309,16 +314,57 @@ fn checkInwardPeak(
         reference = inwardPeakSearch(mut game, read start, request);
     }
     request.mode = eventHeat;
-    request.groupTurns = true;
+    request.rotationTest = energyTurns;
     request.limit = reference.hot - 0.005f32;
     var low: TreePeak = inwardPeakSearch(mut game, read start, request);
     request.limit = reference.hot + 0.005f32;
     var high: TreePeak = inwardPeakSearch(mut game, read start, request);
     report("Inward peak K", reference.hot, 5i32);
+    report("Peak error K", high.hot - reference.hot, 6i32);
     report("Below peak tick", low.first as f32, 0i32);
     report("Above peak tick", high.first as f32, 0i32);
     expect(
         low.first > 0i32 && high.first < 0i32,
         "Resolve inward limits 0.005 K either side of the flight peak"
     );
+}
+
+fn compareSkinBound(
+    jobs: read Executor,
+    game: mut Game,
+    split: read CoastHeat,
+    trial: read CoastHeat
+) -> unit {
+    var a: TreePeak = atRead!(HeatTrack)(read split.tracks, 0usize).event;
+    var b: TreePeak = atRead!(HeatTrack)(read trial.tracks, 0usize).event;
+    report("Skin maximum steps", a.steps as f32, 0i32);
+    expect(
+        a.node == b.node && (a.first < 0i32) == (b.first < 0i32) && ab(
+            (a.first - b.first) as f32
+        ) < tickRate as f32,
+        "Match the first hot skin with either bound"
+    );
+    if a.steps != b.steps {
+        compareRecovery(read jobs, mut game, read split, read trial, keepResults);
+    }
+}
+
+fn checkTurnReadings(standard: read CoastHeat, trial: read CoastHeat) -> unit {
+    var detail: TreePeak = atRead!(HeatTrack)(read standard.tracks, 0usize).event;
+    var grouped: TreePeak = atRead!(HeatTrack)(read trial.tracks, 0usize).event;
+    if grouped.first < 0i32 {
+        expect(detail.first < 0i32, "Detect the same overheats with grouped steps");
+        expect(
+            compareHeatAnswers(read trial.output, read standard.output) == 0usize,
+            "Keep all peak and end errors below 0.25 K during the inward flight"
+        );
+    } else {
+        report("Control crossing", detail.first as f32, 0i32);
+        expect(
+            detail.first > 0i32 && detail.node == grouped.node && ab(
+                (detail.first - grouped.first) as f32
+            ) < tickRate as f32,
+            "Select the same first skin within one second"
+        );
+    }
 }

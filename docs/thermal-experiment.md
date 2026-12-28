@@ -1040,3 +1040,93 @@ Keep this method in the experiment. The ninth request exceeds the
 maximum projected area for the entire group. Test a tighter estimate
 that uses the absorbed energy up to each rotation sample. Check the
 first hot skin and its time again before changing the game.
+
+### Energy during a short group
+
+The [energy test](../experiments/thermal/energy.crs) keeps the
+maximum area check for each group. If this check requires short
+steps, try a smaller group first. Limit its duration to 1/64 of the
+thermal step limit. Use a whole number of rotation samples for
+this limit. If fewer than two samples fit, use short steps.
+
+Let G be the skin limit minus 0.25 K. Use short steps if any core
+or skin is at or above G. Otherwise, check each skin separately.
+For a skin at temperature T with heat capacity C, the energy to
+reach G is C (G − T). Use the following procedure.
+
+1. Calculate the radiation loss at T. Subtract the maximum heat
+   flow from the core at G to the skin at T. Call the result Q.
+2. If the maximum projected area gives too little net energy to
+   reach G, continue to the next skin.
+3. Start with zero energy. At each rotation sample, add the incident
+   power minus Q, multiplied by the sample duration. If the sum
+   becomes negative, set it to zero. If the sum reaches C (G − T)
+   at any sample, use short steps for the rest of the light interval.
+
+Above T, radiation increases and the maximum heat flow from the
+core decreases. Below T, the zero floor cancels any credit for
+cooling. This check applies until the first node reaches G. The
+cores have no heat source in this test. They can receive heat only
+from other nodes. All energy comparisons use f32.
+
+The check cannot correct errors from earlier groups. With the
+original group length the predicted peak at Flint was 0.03037 K
+too low. Increasing the margin to 1 K still gave a 0.03091 K error.
+A duration limit of 1/16 of the thermal step limit gave a 0.02518 K
+error. At 1/32, the test at Flint passed but the precessing vehicle
+at Lyra missed the lower threshold by predicting a peak 0.01686 K
+too low. Keep the tests at 0.005 K on each side of the reference
+peak for all changes to the group length.
+
+Compare four calculations from the same initial conditions. Carry
+each set of temperatures and residuals independently.
+
+- Use short steps for the temperature reference during detailed
+  heating. Use the continuous 60 Hz simulation for the event times.
+- Use the original groups and maximum area check for the timing
+  control.
+- Use smaller groups with the maximum incident power for each skin.
+- Use smaller groups with the energy sum if maximum incident power
+  could cause a crossing.
+
+The [inward tests](../experiments/thermal/inward.crs) time the
+control and the energy sum on all ten detailed requests. If the
+two methods with smaller groups use different step counts, also
+time these methods together. Each pair uses the same procedure as
+the reuse test.
+
+The table gives median times in ms with eight workers. The first
+two columns of times give the median of the nine complete request
+medians. The next two columns give the time for the last complete
+request. The final two columns include recovery at the first
+overheat.
+
+| Rotation | Control | Energy | Last control | Last energy | Stop control | Stop energy |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 0.629 | 0.629 | 0.629 | 0.630 | 0.659 | 0.658 |
+| 0.038 rad/s | 0.800 | 0.801 | 1.283 | 1.283 | 0.497 | 0.497 |
+| One turn per sample | 0.949 | 0.947 | 3.128 | 1.885 | 2.793 | 2.329 |
+
+Only the fastest rotation gave fewer steps. On the last complete
+request both methods with smaller groups reduced the step count
+from 30,333 to 8,847. On the overheat request, the control used
+15,096 steps. The maximum power test for each skin used 11,092.
+The energy sum used 10,224. In a separate paired measurement of
+these last two methods, the median decreased from 2.371 to 2.315 ms.
+With one worker, the corresponding times were 3.146 and 3.062 ms.
+
+The event times and first hot skins matched the original grouped
+method for all three inward flights. The maximum time error was
+0.167 s against continuous 60 Hz flight. The tests at Flint and Lyra
+distinguished the limits 0.005 K above and below each measured peak.
+For the fast precession test at Lyra, the vehicle needed 13 additional
+flight ticks to reach free rotation after startup. The forecast
+selected the tank skin at tick 230,191. Flight gave tick 230,190.
+
+Keep the smaller groups in the experiment. Most of the saving came
+from the change in group duration. The energy sum saved only 0.056 ms
+in the paired test at the stop. Two complete requests still exceed
+1 ms. The stop also requires a second calculation from the start
+of the request. Test the cost of retaining all node readings at the
+first crossing. Check for an earlier stop on another vehicle before
+using those readings.
