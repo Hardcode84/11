@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const tickHeat: u32 = 0u32;
+const sparseHeat: u32 = 1u32;
+const contactHeat: u32 = 2u32;
+const fineHeat: u32 = 3u32;
+const resolvedHeat: u32 = 4u32;
+const maxTreeFlux: f32 = 2f32;
+
+record ThermalWindow {
+    ticks: i32;
+    commit: i32;
+    mode: u32;
+    limit: f32;
+}
+record TreePeak {
+    hot: f32;
+    first: i32;
+    node: usize;
+    steps: i32;
+    probes: i32;
+}
+fn treeWindow(ticks: i32, mode: u32, limit: f32) -> ThermalWindow {
+    return make ThermalWindow {
+        ticks: ticks,
+        commit: ticks,
+        mode: mode,
+        limit: limit
+    };
+}
+fn emptyTreePeak() -> TreePeak {
+    return make TreePeak {
+        hot: 0f32,
+        first: -1i32,
+        node: noEdge,
+        steps: 0i32,
+        probes: 0i32
+    };
+}
+record ThermalPort {
+    cap: f32;
+    side: f32;
+    links: f32;
+    peak: f32;
+}
+fn treePorts(w: read World, nodes: read Table!(HeatNode)) -> Table!(ThermalPort) {
+    var ports: Table!(ThermalPort) = sizedTable!(ThermalPort)(
+        tableCapacity!(HeatNode)(read nodes)
+    );
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var n: read HeatNode = atRead!(HeatNode)(read nodes, i);
+        var port: ThermalPort = make ThermalPort {
+            cap: 0f32,
+            side: 0f32,
+            links: n.conductance,
+            peak: n.temperature
+        };
+        if i % 2usize == 1usize {
+            var p: read Part = atRead!(Part)(read w.parts, i / 2usize);
+            var radius: f32 = p.width as f32;
+            port.cap = 1250f32 * pi * radius * radius;
+            port.side = 1250f32 * 4f32 * radius * p.half as f32;
+        }
+        putValue!(ThermalPort)(mut ports, i, port);
+        var parent: mut ThermalPort = atMut!(ThermalPort)(mut ports, n.parent);
+        parent.links = parent.links + n.conductance;
+        i = i + 1usize;
+    }
+    return move ports;
+}
+fn treeCeiling(nodes: read Table!(HeatNode), ports: read Table!(ThermalPort)) -> f32 {
+    var upperK: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var n: read HeatNode = atRead!(HeatNode)(read nodes, i);
+        var port: read ThermalPort = atRead!(ThermalPort)(read ports, i);
+        upperK = max(upperK, n.temperature);
+        if n.emission > 0f32 {
+            upperK = max(
+                upperK,
+                sqrt(sqrt(maxTreeFlux * norm32(port.cap, port.side) / n.emission))
+            );
+        }
+        i = i + 1usize;
+    }
+    return upperK;
+}
+fn treeStride(
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    frame: read PanelRotationFrame
+) -> i32 {
+    var upperK: f32 = treeCeiling(read nodes, read ports);
+    var dt: f32 = 96f32;
+    if frame.top.rate > 0f64 {
+        dt = min(dt, 0.2f32 / frame.top.rate as f32);
+    }
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var n: read HeatNode = atRead!(HeatNode)(read nodes, i);
+        var links: f32 = atRead!(ThermalPort)(read ports, i).links;
+        var rate: f32 = (links + 4f32 * n.emission * upperK * upperK * upperK) / n.capacity;
+        dt = min(dt, 1.5f32 / rate);
+        i = i + 1usize;
+    }
+    expect(
+        dt * tickRate as f32 >= 1f32,
+        "Resolve the shortest thermal time constant at flight rate"
+    );
+    return (dt * tickRate as f32) as i32;
+}
+fn treeSun(frame: read PanelRotationFrame, light: read Insolation, seconds: f32) -> f32 {
+    var star: Vec32 = vec32(
+        dot32(narrow(frame.pose.x), light.sun),
+        dot32(narrow(frame.pose.y), light.sun),
+        dot32(narrow(frame.pose.z), light.sun)
+    );
+    var axis: Vec32 = frame.top.axis;
+    var angle: f32 = frame.top.rate as f32 * seconds;
+    var along: f32 = axis.y * dot32(axis, star);
+    return ab(
+        along + (star.y - along) * cos(angle) + cross32(star, axis).y * sin(angle)
+    );
+}
+fn treePower(
+    nodes: mut Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    axialCos: f32,
+    ratio: f32
+) -> unit {
+    var lateral: f32 = sqrt(max(0f32, 1f32 - axialCos * axialCos));
+    var i: usize = 1usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var port: read ThermalPort = atRead!(ThermalPort)(read ports, i);
+        atMut!(HeatNode)(mut nodes, i).watts = ratio * (
+            axialCos * port.cap + lateral * port.side
+        );
+        i = i + 2usize;
+    }
+}
+// Return the first tick in the step with a skin at or above the limit.
+fn hotTick(old: f32, carry: f32, change: f32, span: i32, limit: f32) -> i32 {
+    var low: i32 = 0i32;
+    var high: i32 = span;
+    while high - low > 1i32 {
+        var mid: i32 = (low + high) / 2i32;
+        var fraction: f32 = mid as f32 / span as f32;
+        if old + (change * fraction + carry) >= limit {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    return high;
+}
+// The coast trial has no ablation. Inputs are constant for one thermal step.
+fn treeStep(
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    result: mut TreePeak,
+    request: ThermalWindow,
+    at: i32,
+    span: i32
+) -> unit {
+    var dt: f32 = span as f32 / tickRate as f32;
+    var scale: f32 = 2f32;
+    if request.mode == tickHeat {
+        scale = 1f32;
+    }
+    heatSources(mut nodes, dt / scale, 0f32, true);
+    solveHeatTree(mut nodes, dt / scale);
+    var fraction: f32 = 1f32;
+    if at + span > request.commit {
+        fraction = (request.commit - at) as f32 / span as f32;
+    }
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var n: mut HeatNode = atMut!(HeatNode)(mut nodes, i);
+        var old: f32 = n.temperature;
+        var change: f32 = scale * n.energy;
+        var carry: f32 = n.remainder;
+        heatCommit(mut n, change * fraction);
+        var port: mut ThermalPort = atMut!(ThermalPort)(mut ports, i);
+        port.peak = max(port.peak, n.temperature);
+        if i % 2usize == 0usize {
+            i = i + 1usize;
+            continue;
+        }
+        result.hot = max(result.hot, n.temperature);
+        if old < request.limit && n.temperature >= request.limit {
+            var crossing: i32 = at + hotTick(old, carry, change, span, request.limit);
+            if result.first < 0i32 || crossing < result.first {
+                result.first = crossing;
+                result.node = i;
+            }
+        }
+        i = i + 1usize;
+    }
+    result.steps = result.steps + 1i32;
+}
+fn treeLight(
+    planet: read FlightPlanet,
+    w: mut World,
+    path: read PanelPath,
+    at: i32,
+    span: i32,
+    only: usize
+) -> Insolation {
+    var seconds: f64 = (at as f64 + 0.5f64 * span as f64) / tickRate as f64;
+    let value(observer) = panelObserver(read planet, mut w, 0usize, read path, seconds) else error(
+        e
+    ) {
+        requireSuccess(err!(bool, Label)(move e));
+        trap;
+    }
+    return panelExposure(read planet, observer, seconds, span as f64 / tickRate as f64, only);
+}
+fn treeInterval(
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    result: mut TreePeak,
+    request: ThermalWindow,
+    frame: read PanelRotationFrame,
+    body: mut Body,
+    epochTick: u64,
+    light: read Insolation,
+    at: i32,
+    span: i32,
+    stride: i32
+) -> unit {
+    expect(light.ratio <= maxTreeFlux, "Keep the trial inside the solar power bound");
+    var end: i32 = at + span;
+    while at < end && at < request.commit {
+        var h: i32 = stride;
+        if h > end - at {
+            h = end - at;
+        }
+        var t: f32 = (at as f32 + 0.5f32 * h as f32) / tickRate as f32;
+        var projection: f32 = treeSun(read frame, read light, t);
+        if request.mode == tickHeat {
+            sampleRotation(mut body, epochTick + at as u64, 0.5f64 / tickRate as f64);
+            projection = ab(dot32(narrow(body.pose.y), light.sun));
+        }
+        treePower(mut nodes, read ports, projection, light.ratio);
+        treeStep(mut nodes, mut ports, mut result, request, at, h);
+        at = at + h;
+    }
+}
+fn treeForecast(
+    planet: read FlightPlanet,
+    w: mut World,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    request: ThermalWindow
+) -> TreePeak {
+    var path: PanelPath = panelPath(read planet, read w, 0usize);
+    var frame: PanelRotationFrame = arrayFrame(read w, 0usize);
+    var body: Body = tableValue!(Body)(read w.bodies, 0usize);
+    expect(
+        path.coast && body.track.mode == freeOrbit && w.nb == 1i32,
+        "Use a free rigid body on a conic"
+    );
+    var result: TreePeak = emptyTreePeak();
+    var stride: i32 = treeStride(read nodes, read ports, read frame);
+    var block: i32 = (path.limit * tickRate as f64) as i32;
+    if request.mode == tickHeat {
+        block = 1i32;
+    }
+    var at: i32 = 0i32;
+    var resolution: i32 = 2i32 * tickRate;
+    if request.mode == resolvedHeat {
+        block = block / 4i32;
+        stride = stride / 4i32;
+        expect(block > 0i32 && stride > 0i32, "Resolve the thermal step on the flight clock");
+    }
+    if request.mode >= fineHeat {
+        resolution = 8i32;
+    }
+    var span: i32 = block;
+    var only: usize = 0usize;
+    var until: i32 = 0i32;
+    while at < request.commit {
+        if span > request.ticks - at {
+            span = request.ticks - at;
+        }
+        if at + span > until {
+            only = 0usize;
+        }
+        var light: Insolation = treeLight(read planet, mut w, read path, at, span, only);
+        result.probes = result.probes + 1i32;
+        if request.mode >= contactHeat && light.refine && span > resolution {
+            if only == 0usize {
+                only = light.candidate;
+                until = at + span;
+            }
+            span = span / 2i32;
+            continue;
+        }
+        treeInterval(
+            mut nodes,
+            mut ports,
+            mut result,
+            request,
+            read frame,
+            mut body,
+            w.ticks,
+            read light,
+            at,
+            span,
+            stride
+        );
+        at = at + span;
+        span = span * 2i32;
+        if span > block {
+            span = block;
+        }
+    }
+    return result;
+}

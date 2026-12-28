@@ -271,9 +271,121 @@ The test repeats each forecast up to the predicted crossing to check
 the temperature at the stop. The extra median cost of full requests
 stayed below 1 ms with both worker counts.
 
-Keep the test separate from the game. The cost increases with the
-number of orbits. Each test vehicle has only one pair of temperatures
-and the star direction is fixed. For an actual part tree, calculate
-the rate bound from all incident heat sources and links. Test the
-contact times with eccentric motion and changes in attitude before
-use of these events in a mission.
+The cost increases with the number of orbits. Each vehicle in this
+test has only one pair of temperatures and the star direction is fixed.
+Use the attachment tree trials below to assess these assumptions.
+
+## Coast with an attachment tree
+
+The [tree trials](../experiments/thermal/tree_cases.crs) use the 15-part
+stock rocket and a command pod with one long tank and one engine.
+Start at a periapsis of 100 km on the day side. Run each trial for
+6,000 s. Set each node to 210 K for the cold trials. For the hot trial,
+set the last liquid engine core to 480 K and all other nodes to 290 K.
+Use low skin thresholds to measure the time of the first event.
+
+Use the actual dry masses and attachment links. Give each part a core
+and a skin. Use 800 J/(kg·K) and put 6% of the heat capacity in the
+skin. Use 450 W/K between skin and core and 100 W/K across each joint.
+Use a cylinder for each part. Keep all cylinder axes parallel to the
+vehicle axis. Multiply the projected area by 1,250 W/m² and the solar
+flux ratio from the power system. Include the distance to the star and
+the shadows of celestial bodies. Exclude shadows from other parts,
+internal power dissipation and engine operation.
+
+The reference uses 360,000 implicit steps. At each step, sample the
+orbit, the attitude and the light at the middle of the tick. The
+[forecast](../experiments/thermal/tree.crs) uses the same conic and
+light data. Calculate the direction of the cylinder axis from the
+rotation of the rigid body. The compact vehicle has an initial angular
+velocity of (0.04, 0.03, 0.02) rad/s. Its axis precesses. The stock
+rocket has zero spin in the coast trials. A separate test gives it
+0.015 rad/s about the Z axis. The inertia tensor and the spin fail
+the free rotation conditions. The scheduler then advances one tick.
+
+### Step limits
+
+Use f32 for heat transfer and integer ticks for events. The orbit,
+light and rotation interfaces use the flight clock and its f64 state.
+Use a maximum flux ratio of 2 for these orbits. Check each sample
+against this value. For each skin, calculate the maximum input from the
+length of the vector of the two power coefficients for the end and
+side. Multiply this length by the maximum flux ratio.
+
+Let B be the highest initial temperature or radiative equilibrium
+temperature at maximum input, whichever is higher. At B, the hottest
+node cannot receive net heat from its neighbours. For each node with
+heat capacity C and radiation coefficient E, add all incident
+conductances to get G. Limit the step to 1.5 C / (G + 4 E B³), 96 s
+and 0.2 rad of axis rotation. Use the smallest limit in the tree.
+Solve the linearized system for half the step and apply twice the
+temperature change. Check the accuracy against the reference.
+
+Mode 1 samples the light once per orbit interval of at most 128 s.
+Mode 2 divides intervals with possible eclipse contacts until their
+duration is at most 2 s. Mode 3 uses eight ticks for this limit.
+Mode 4 also divides the maximum orbit interval and thermal step by four.
+
+| Trial | Eccentricity | Limit (K) | Reference tick | Mode 2 tick | Max peak error (K) | Max final error (K) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 0 | 234 | 278513 | 278511 | 0.0031 | 0.0004 |
+| Stock | 0.23 | 234 | 205729 | 205730 | 0.0008 | 0.0005 |
+| Compact | 0.23 | 240 | 221728 | 221722 | 0.0060 | 0.0054 |
+| Hot engine | 0.23 | 355 | 1929 | 1929 | 0.0055 | 0.0004 |
+
+The errors include each core and each skin. Mode 2 found the same
+first skin in all four trials. Mode 1 gave a stop 110,619 ticks too
+early on the circular orbit. For the compact vehicle, mode 3 increased
+the error in the first event from 6 to 45 ticks. Smaller eclipse steps
+alone cannot correct the sampling error during rotation. Mode 2
+overestimated the compact vehicle and hot engine peaks by more than
+0.005 K. Mode 4 kept the peak skin error below 0.0025 K. It found
+all four crossings at 0.005 K below the reference peaks. It gave no
+events at 0.005 K above the peaks.
+
+### Stops during warp
+
+Keep the original sampling intervals when the scheduler shortens a
+request. Interpolate the temperature change in the last step. Use the
+same rounding and residual heat for the tick search and the replay.
+The [stop tests](../experiments/thermal/tree_stop.crs) check the tick
+before the event and the event tick. On the eccentric stock orbit,
+a new request that ended at tick 205730 gave 233.99992 K and lost
+the event. Replay gave 234.00003 K. At the hot engine stop, the
+adjacent core was 0.864 K warmer than in a control with zero
+conductance at the engine joint.
+
+Set the charge of the compact vehicle for power loss at tick 66975.
+At this tick the flux ratio was 0.7402 during a partial eclipse.
+The flight scheduler stopped at this tick. The maximum node error was
+0.0043 K. Resume from the interrupted state. At 6,000 s the maximum
+error was 0.0135 K relative to continuous flight.
+
+### Cost for 100 rotating vehicles
+
+The [fleet trial](../experiments/thermal/tree_fleet.crs) uses 100 compact
+vehicles. Put the active vehicle on an ellipse with eccentricity 0.23
+and a periapsis of 189 km. Put the other 99 vehicles on circular orbits
+from 90 to 188 km. Vary the spin about X from 0.01 to 0.0394 rad/s.
+At a limit of 215 K, both methods selected the same skin on background
+vehicle 99. The first crossing occurred at tick 1910 in the reference
+and tick 1908 in mode 2. The scheduler advanced the fleet to tick 1908.
+Replay to tick 1907 gave no event.
+
+Measure 20 full requests after two warm-up requests on a Threadripper
+PRO 7995WX. Use a 500 K limit and the same initial conditions for each
+request. Include solar ephemeris preparation, task dispatch, allocation
+and all thermal calculations. Exclude flight advancement and event
+replay. Times give the median and P95 in milliseconds.
+
+| Mode | Ticks | Thermal steps | Light samples | One worker (ms) | Eight workers (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,000,000 | 275,954 | 13,100 | 29.134 / 29.260 | 3.825 / 3.897 |
+| 2 | 60,000 | 17,824 | 5,469 | 2.996 / 3.004 | 0.406 / 0.415 |
+| 2 | 1,000,000 | 294,253 | 80,912 | 52.101 / 52.120 | 6.798 / 6.848 |
+
+Keep this solver in the experiment. At maximum warp, both modes exceed
+the 1 ms target even with eight workers. Mode 1 also gives an incorrect
+stop time. Test the bound B to exclude coasts that cannot reach
+any skin limit. Measure the cost to recover the temperatures of these
+vehicles when flight resumes. Include that cost in the budget.
