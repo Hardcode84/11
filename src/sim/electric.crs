@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const evPowerLost: u32 = 45u32;
+const evPowerBack: u32 = 46u32;
+record Circuit {
+    joules: f64;
+    capacity: f64;
+    loadW: f32;
+    trackingW: f32;
+    fixedW: f32;
+    fixedCount: usize;
+    face: Vec32;
+}
+fn circuit(w: read World, id: usize) -> Circuit {
+    var bus: Circuit = make Circuit {
+        joules: 0f64,
+        capacity: 0f64,
+        loadW: 0f32,
+        trackingW: 0f32,
+        fixedW: 0f32,
+        fixedCount: 0usize,
+        face: zero32()
+    };
+    var rows: MemberRange = atRead!(Body)(read w.bodies, id).members;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read w.members, mut rows);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.damaged {
+            continue;
+        }
+        var e: Electrical = p.electric;
+        bus.joules = bus.joules + p.joules;
+        bus.capacity = bus.capacity + e.storageWh as f64 * 3600f64;
+        bus.loadW = bus.loadW + e.loadW;
+        if e.tracking != 0u32 {
+            bus.trackingW = bus.trackingW + e.solarW;
+        } else if e.solarW > 0f32 {
+            bus.fixedCount = bus.fixedCount + 1usize;
+            bus.fixedW = bus.fixedW + e.solarW;
+            bus.face = narrow(p.radialDir);
+        }
+    }
+    return bus;
+}
+record ChargePlan {
+    fraction: f64;
+    watts: f32;
+}
+fn chargePlan(bus: read Circuit, cell: read Battery, span: i32) -> ChargePlan {
+    var delta: f64 = cell.joules - bus.joules;
+    var fraction: f64 = 0f64;
+    if delta < 0f64 {
+        fraction = delta / bus.joules;
+    } else if delta > 0f64 {
+        fraction = delta / (bus.capacity - bus.joules);
+    }
+    return make ChargePlan {
+        fraction: fraction,
+        watts: (cell.energy * tickRate as f64 / span as f64) as f32
+    };
+}
+fn applyCharge(w: mut World, id: usize) -> unit {
+    var plan: ChargePlan = atRead!(Body)(read w.bodies, id).electricPlan;
+    if id == 0usize {
+        w.generationW = plan.watts;
+    }
+    if plan.fraction == 0f64 {
+        return;
+    }
+    var rows: MemberRange = atRead!(Body)(read w.bodies, id).members;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read w.members, mut rows);
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        if p.damaged || p.electric.storageWh == 0f32 {
+            continue;
+        }
+        var capacity: f64 = p.electric.storageWh as f64 * 3600f64;
+        if plan.fraction < 0f64 {
+            p.joules = greater64(0f64, p.joules + p.joules * plan.fraction);
+        } else {
+            p.joules = lesser64(
+                capacity,
+                p.joules + (capacity - p.joules) * plan.fraction
+            );
+        }
+    }
+}
+fn busOffline(bus: read Circuit) -> bool {
+    return bus.loadW > 0f32 && bus.joules == 0f64;
+}

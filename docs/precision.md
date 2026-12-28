@@ -117,4 +117,12 @@ These are Crust `sizeof` results in bytes for the Linux x86-64 build. The atlas 
 | GroundPoint | 56 | 48 |
 | Atlas | 12,681,416 | 6,340,708 |
 
-The [mission format](development.md) stores the part and pilot data in version `APSMIS17`. The [vehicle file format](vehicle-files.md) uses one byte for the tank mixture.
+Use `f32` for panel ratings, projections, disc geometry, light levels
+and the HUD. Use the flight clock and orbit precision for the surface
+frame, ephemeris and rotation phase. At 216,000 J, the spacing between
+`f32` values is 0.015625 J. One tick of a 10 W load uses 0.166667 J.
+Rounding each subtraction to 0.171875 J would increase demand by
+3.125 percent. Keep the energy integral and stored charge in `f64`.
+See [solar power](solar-power.md#precision-limits) for phase tests.
+
+The [mission format](development.md) stores the part and pilot data in version `APSMIS18`. The [vehicle file format](vehicle-files.md) uses one byte for the tank mixture.

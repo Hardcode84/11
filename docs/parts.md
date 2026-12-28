@@ -104,6 +104,18 @@ To make a tapered tank, call `fuelTank` or `monopropellantTank` after `adapter`.
 
 For a given length, the cylindrical [stock tanks](../parts/stock/tanks.crs) and [solid boosters](../parts/stock/solids.crs) use the 2 m version as a reference. Multiply the dry mass, fuel capacity and mount limits by the square of the diameter ratio. For example, a 3 m tank has 2.25 times the fuel capacity of a 2 m tank of the same length. The solid motor thrust uses the same factor. The burn time stays constant.
 
+## Electrical equipment
+
+After `cylinder`, set `p.electric.storageWh` for battery capacity in Wh
+and `p.electric.loadW` for continuous demand in W. Both default to zero.
+A vehicle with a load needs battery capacity before launch.
+Include a battery on each branch that must operate after separation.
+Use `solarPanel(&p, watts, tracking)` for a radial panel. Supply a
+positive `f32` rating in W and a Boolean. Use `false` for an outward
+face or `true` for an ideal tracker. The reference distance is the
+semimajor axis of the home planet. Each rating has a maximum of
+10,000,000. See the [stock parts](../parts/stock/electric.crs).
+
 ## Mount limits
 
 Each part sets the limits for its attachment to its parent. The root part has no parent. Set the limits after `cylinder` or `adapter` and before `registerPart`. Use a positive, finite value for each limit.

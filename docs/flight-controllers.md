@@ -107,6 +107,8 @@ Use `fn() -> unit` for clock handlers. Use `fn(*FlightEvent) -> unit` for event 
 | Registration | When the game calls the handler |
 | --- | --- |
 | `eachNthTick(n, handler)` | Steps `n`, `2n`, `3n` and so on. Use a `u32` period. |
+| `onEvent(POWER_LOST, handler)` | On the first step after the battery becomes empty under load. |
+| `onEvent(POWER_RESTORED, handler)` | On the first step after charge returns. |
 | `onEvent(FUEL_EMPTY, handler)` | Once per step for each attached source that runs out of a propellant. |
 | `onEvent(SCRIPT_RESUMED, handler)` | On the first step after you enable the script again. |
 | `onEvent(NODE_ADDED, handler)` | On the first step after insertion. |
@@ -206,6 +208,16 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `e -> part`, `e -> engine` | `i32` | Source and engine indices. A solid motor supplies its own fuel. A monopropellant tank gives −1 for the engine. |
 
 If both `flight.targetId` and `flight.targetBody` are zero, there is no target. All three readings are zero without a target. Both vectors use the same inertial axes as `flight.position`. The vehicle and target use the same mission time. Use `mag(&flight.relativePosition)` for range and `mag(&flight.relativeVelocity)` for relative speed. The relative velocity ring on the attitude indicator points along your velocity minus the target velocity. This is the negative of `flight.relativeVelocity`. The **V** key changes the display and the holds. Script values keep the same axes and sign.
+
+Read `flight.powered` before you issue commands. Power events follow
+fuel events and precede node events. During an outage, scripts can
+read data and log messages. The vehicle rejects control commands and
+node edits. Commands expire at the end of the step.
+
+The fields `batteryWh`, `capacityWh`, `loadW` and `solarW` use `f32`.
+On `flight`, they give the charge, capacity, demand and mean generation
+for the last interval. On `PartInfo`, they give the charge, capacity,
+demand and rated panel output of one part.
 
 Use `readPart(i, &info)` to copy the current data for one part into a `PartInfo` variable. Use this call in place of `flight.parts[i]` in older scripts. The index must be less than `flight.partCount as usize`. An invalid index causes a script fault. The copy stays in the memory of the script. Call the function again to get new data.
 

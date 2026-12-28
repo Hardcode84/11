@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn powerCut(w: mut World, auto: mut Autopilot) -> unit {
+    revokeOwners(mut w, mut auto, ~0u32);
+    auto.direct = false;
+    auto.steering = false;
+    var i: usize = 0usize;
+    while i < auto.count {
+        auto.slots[i].steering = false;
+        i = i + 1usize;
+    }
+    w.throttle = 0f32;
+    w.stick = zero32();
+    w.command = zero();
+    w.controlMode = 0u32;
+    w.hold = 0i32;
+    w.invertSas = false;
+    w.wheelCommand = zero();
+    w.rcs.enabled = false;
+    w.rcs.translation = zero();
+    w.rcs.pulse = zero();
+    w.ports.armed = false;
+}
+fn checkPower(w: mut World, auto: mut Autopilot) -> unit {
+    var bus: Circuit = circuit(read w, 0usize);
+    var down: bool = busOffline(read bus);
+    if down == w.blackout {
+        return;
+    }
+    w.blackout = down;
+    if down {
+        powerCut(mut w, mut auto);
+        w.gridEvent = POWER_LOST;
+        announce(mut w, evPowerLost);
+    } else {
+        w.gridEvent = POWER_RESTORED;
+        announce(mut w, evPowerBack);
+    }
+}
+fn checkOtherPower(craft: mut StoredFlight) -> unit {
+    checkPower(mut craft.w, mut craft.auto);
+}
+fn planCircuit(planet: read FlightPlanet, w: mut World, id: usize, span: i32) -> Result!(
+    i32,
+    Label
+) {
+    var bus: Circuit = circuit(read w, id);
+    var cell: Battery = charged(0f64, bus.loadW as f64);
+    cell.capacity = bus.capacity;
+    cell.joules = bus.joules;
+    var dt: f64 = span as f64 / tickRate as f64;
+    if bus.fixedW + bus.trackingW > 0f32 {
+        let value(illuminated) = supplySolar(read planet, mut w, id, read bus, mut cell, dt) else error(
+            e
+        ) {
+            return err!(i32, Label)(move e);
+        }
+    } else if bus.loadW > 0f32 && bus.joules > 0f64 {
+        var duration: f64 = bus.joules / cell.demand;
+        cell.joules = greater64(0f64, bus.joules - dt * cell.demand);
+        if duration <= dt + 1e-8f64 {
+            cell.firstOut = duration;
+            cell.joules = 0f64;
+        }
+    }
+    var edge: f64 = cell.firstOut;
+    if bus.joules == 0f64 {
+        edge = cell.firstUp;
+    }
+    atMut!(Body)(mut w.bodies, id).electricPlan = chargePlan(read bus, read cell, span);
+    if id == 0usize && edge >= 0f64 && bus.loadW > 0f32 && bus.capacity > 0f64 {
+        var ticks: i32 = ceiling(edge * tickRate as f64 - 1e-6f64) as i32;
+        if ticks < 1i32 {
+            ticks = 1i32;
+        }
+        if ticks < span {
+            span = ticks;
+        }
+    }
+    return ok!(i32, Label)(span);
+}
+fn planPower(planet: read FlightPlanet, w: mut World, span: i32) -> Result!(i32, Label) {
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        let value(limit) = planCircuit(read planet, mut w, id, span) else error(e) {
+            return err!(i32, Label)(move e);
+        }
+        span = limit;
+        id = id + 1usize;
+    }
+    return ok!(i32, Label)(span);
+}
+fn commitPower(w: mut World) -> unit {
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        applyCharge(mut w, id);
+        id = id + 1usize;
+    }
+}
+fn commitMissionPower(game: mut Game) -> unit {
+    commitPower(mut game.w);
+    var i: usize = flightCount(read game.mission.others);
+    while i > 0usize {
+        i = i - 1usize;
+        commitStored(editFlight(mut game.mission.others, i));
+    }
+}
+fn preparePower(jobs: read Executor, game: mut Game, span: i32) -> Result!(i32, Label) {
+    var panels: bool = fleetPanels(read game);
+    if panels {
+        if span > 1000000i32 {
+            span = 1000000i32;
+        }
+        let value(keys) = prepareLight(read jobs, mut game, span) else error(e) {
+            return err!(i32, Label)(move e);
+        }
+    }
+    while true {
+        let value(limit) = fleetPower(
+            read jobs,
+            read game.planet,
+            mut game.w,
+            mut game.mission.others,
+            span,
+            panels
+        ) else error(e) {
+            return err!(i32, Label)(move e);
+        }
+        if limit == span {
+            return ok!(i32, Label)(span);
+        }
+        span = limit;
+    }
+}
+fn commitStored(craft: mut StoredFlight) -> unit {
+    commitPower(mut craft.w);
+}

@@ -24,7 +24,13 @@ fn controllerSample(planet: read FlightPlanet, w: read World, step: u64) -> Flig
     var orbit: Orbit = elements(read b);
     var perf: EnginePerformance = enginePerformance(read w);
     var sensor: Axes = partFrame(read w, 0i32);
+    var bus: Circuit = circuit(read w, 0usize);
     return make Flight {
+        batteryWh: (bus.joules / 3600f64) as f32,
+        capacityWh: (bus.capacity / 3600f64) as f32,
+        loadW: bus.loadW,
+        solarW: w.generationW,
+        powered: !w.blackout,
         missionTick: w.launchTick + w.ticks,
         time: flightSeconds(read w),
         position: state.pos,
@@ -75,7 +81,7 @@ fn controllerSample(planet: read FlightPlanet, w: read World, step: u64) -> Flig
         monopropellant: w.rcs.propellant,
         rcsBlocks: w.rcs.blocks,
         rcsEnabled: w.rcs.enabled,
-        canStage: canStage(read w),
+        canStage: !w.blackout && canStage(read w),
         grounded: b.grounded,
         legsDown: legStatus(read w) == gearDown,
         hasFuel: perf.thrust > 0f64
@@ -209,7 +215,10 @@ fn runControllers(
         return err!(bool, Label)(move e);
     }
     acknowledgeNodes(mut w.nodes);
-    resolveScriptPlans(mut w, mut auto);
+    if !w.blackout {
+        resolveScriptPlans(mut w, mut auto);
+    }
+    w.gridEvent = 0u32;
     w.emptyCount = 0usize;
     var i: usize = 0usize;
     while i < auto.count {
@@ -228,6 +237,10 @@ fn runControllers(
     }
     var commands: Request = acceptedCommands(mut auto);
     updatePilot(mut w, mut auto);
+    if w.blackout {
+        powerCut(mut w, mut auto);
+        return ok!(bool, Label)(true);
+    }
     applyRequest(mut w, mut auto, read commands, read sample);
     if commands.legs != 0i32 {
         setGear(planetData(read planet.atlas), mut w, commands.legs > 0i32);
@@ -236,7 +249,7 @@ fn runControllers(
 }
 // The handler for tick K reads the state after tick K - 1.
 fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
-    if w.linkCount != 0usize || w.emptyCount != 0usize || w.nodes.dirty {
+    if w.gridEvent != 0u32 || w.linkCount != 0usize || w.emptyCount != 0usize || w.nodes.dirty {
         return 0i32;
     }
     var i: usize = 0usize;
@@ -273,6 +286,7 @@ fn prepareControllers(
 ) -> Result!(i32, Label) {
     w.rcs.pulse = zero();
     if !w.pilot && w.linkCount == 0usize {
+        w.gridEvent = 0u32;
         acknowledgeNodes(mut w.nodes);
         return ok!(i32, Label)(left);
     }
@@ -310,6 +324,10 @@ fn partReading(w: read World, i: usize) -> PartInfo {
         lit = atRead!(Part)(read w.parts, p.consumer as usize).lit;
     }
     return make PartInfo {
+        batteryWh: (p.joules / 3600f64) as f32,
+        capacityWh: p.electric.storageWh,
+        loadW: p.electric.loadW,
+        solarW: p.electric.solarW,
         position: sub(
             partCenter(read p),
             atRead!(Body)(read w.bodies, p.body as usize).center

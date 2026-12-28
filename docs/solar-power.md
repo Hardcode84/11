@@ -2,19 +2,77 @@
 
 # Solar power during time warp
 
+## Flight simulation
+
+See the [player guide](player-guide.md#electrical-power) for part ratings
+and controls. Each intact battery keeps its own charge. The batteries
+on one body supply the load in proportion to their charge. They receive
+surplus energy in proportion to their free capacity. Damage disconnects
+the part. Docked vehicles keep separate circuits.
+
+The [scheduler](../src/game/scheduler.crs) asks each flight for the first
+tick of power loss or recovery. It uses the earliest tick for all flights.
+If the interval changes, it calculates charge again for the shorter
+interval. It applies the change once. A power event ends a batch.
+The selected warp rate stays in effect.
+
+For a constant load without panels, divide the charge by the load to
+get the time to power loss. For vehicles with panels, use a maximum of
+1,000,000 ticks per batch. A longer request uses more batches.
+The vehicles share a table of body positions and velocities at 128 s
+intervals. Each flight has its own orbit data. Separate tasks calculate
+the output of the panels on each flight.
+
+For one physics tick, use the initial positions. For a coast, sample
+the orbit and the direction to the star at the middle of each interval.
+Use the apparent discs of all bodies between the vehicle and the star.
+Reduce the interval near a shadow boundary to 0.25 s or less. If the
+battery can become empty in the interval, reduce this limit to 1/128 s.
+For three or more partial shadows, count the visible cells on a 64 by
+64 grid across the star.
+
+Use the [cycle integral](../src/sim/solar_cycles.crs) for one fixed
+panel that rotates about a principal axis. For mixed arrays and
+precession, add the output of the panels before you apply the battery
+limits. Use a maximum rotation step of 0.25 rad in full light and
+0.16 rad near a shadow boundary. Calculate the direction to the star
+in vehicle coordinates. Advance the two rotation angles in `f32`.
+Calculate the angles again from the clock every 32 steps.
+
+## Flight tests
+
+Run `make test` for the [flight checks](../tests/game/electric.crs).
+Over 60 s the charge difference between one batch and 3,600 individual
+ticks was 1.209 J for a rotating array of four fixed panels. With
+precession it was 0.041 J. For two trackers in a moon orbit it was
+0.0006 J. With a 10 W load and 1 J of charge in eclipse, power loss
+occurred at tick six. Power returned one tick earlier during warp.
+The script test saves the mission at power loss. After a reload, it
+checks the two power events and the throttle position.
+
 Run `make experiment-power`. For one worker, run
-`./build/power-bench --single-worker --test`. The [experiment](../experiments/power/run.crs)
-has its own executable. It makes no changes to a flight.
+`./build/power-bench --single-worker --test`. The first four cases
+use the [flight scheduler](../experiments/power/live.crs) with 100
+assembled vehicles in circular orbits. Each case uses two initial
+requests and 20 timed requests. These times include the scheduler
+and exclude rendering. The test used eight workers.
 
-**Decision.** Keep the experiment separate from the game. Use a
-0.50 rad limit in full light and 0.16 rad in partial shadow. The
-[precision test](#precision-and-battery-events) kept all 18,272
-transitions within one tick. At 1,000,000× the two scheduled missions
-took 1.73 to 1.77 ms at P95 for power alone. The target is 1 ms.
-The fast spin test met that target at 100,000×.
+| Equipment | Ticks per request | Median (ms) | P95 (ms) |
+| --- | ---: | ---: | ---: |
+| Batteries only | 1,000,000 | 0.261 | 0.267 |
+| Two trackers per vehicle | 100,000 | 1.390 | 1.514 |
+| Two trackers per vehicle | 1,000,000 | 11.036 | 11.768 |
+| Four fixed panels per vehicle at 0.12 rad/s | 1,000,000 | 14.108 | 14.968 |
 
-The results up to the precision test describe the original experiments.
-Use the final section for the current settings and measurements.
+The fixed array test took 40.939 ms at P95 when each sample required
+the full vehicle attitude. A second run with the new calculation took
+14.305 ms at P95. The paired trackers took 12.929 ms at P95 for the
+same number of ticks. Both exceed the 1 ms target for power.
+
+The tests below measure the separate [experiment](../experiments/power/run.crs).
+The [precision test](#precision-and-battery-events) checks the selected
+settings of that experiment. It uses a different shadow search from
+the flight simulation.
 
 ## Test conditions
 
@@ -79,7 +137,7 @@ each side separately to keep the battery limits in time order.
 
 ## Calculation
 
-* For a constant direction and distance, [panel power](../experiments/power/cycles.crs)
+* For a constant direction and distance, [panel power](../src/sim/solar_cycles.crs)
   is the positive part of `A + B cos(ωt + φ)`. Split at the illumination and
   load thresholds. For a complete turn with energy gain G followed by
   loss D, the result is `max(0, min(capacity, charge + G) - D)`.
@@ -290,7 +348,7 @@ and worker count for all steps. The [sweep](../experiments/power/precision/run.c
 changes the sum of the two absolute rotation angles per interval in
 full light. The table gives the upper limit for that sum.
 
-Set the limit to **0.50 rad**. The largest step that passed the
+The experiment uses **0.50 rad**. The largest step that passed the
 precession tests was 0.55 rad. At 0.60 rad, one vehicle had a different event count.
 For the long mission, a check of total generation alone would accept
 steps up to 1.60 rad.
@@ -410,8 +468,7 @@ With the scheduler, power P95 fell from 2.693 to 1.728 ms for separate
 radii and from 2.668 to 1.768 ms on one circle. The fast spin stress
 test increased from 4.370 to 4.605 ms at 1,000,000×. It took 0.513 ms
 at 100,000×. Even a 2 rad step failed the 1 ms target at maximum warp.
-Keep the experiment separate. Measure the slow requests by vehicle
-and shadow condition before changing the angle step again.
+The larger rotation step also increased the error in event times.
 
 ### Precision limits
 

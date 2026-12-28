@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const sunInterval: u64 = 128u64;
+record SunKey {
+    state: State;
+    radius: f32;
+}
+fn hasPanels(w: read World) -> bool {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        if atRead!(Part)(read w.parts, i).electric.solarW > 0f32 {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn fleetPanels(game: read Game) -> bool {
+    if hasPanels(read game.w) {
+        return true;
+    }
+    var i: usize = 0usize;
+    while i < flightCount(read game.mission.others) {
+        if hasPanels(read storedFlight(read game.mission.others, i).w) {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn prepareLight(jobs: read Executor, game: mut Game, span: i32) -> Result!(bool, Label) {
+    var epoch: Epoch = liveEpoch(read game.w);
+    var stride: u64 = sunInterval * tickRate as u64;
+    var count: usize = 1usize;
+    if span > 1i32 {
+        count = count + ((span as u64 + stride - 1u64) / stride) as usize;
+    }
+    var planet: mut FlightPlanet = mut game.planet;
+    let value(space) = growTable!(SunKey)(mut planet.light, count * planet.members) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    return fillSunKeys(
+        read jobs,
+        read planet.ephemeris,
+        mut planet.light,
+        planet.members,
+        epoch,
+        count
+    );
+}
+fn lightPosition(planet: read FlightPlanet, i: usize, t: f64) -> State {
+    var j: usize = (t / sunInterval as f64) as usize;
+    var a: State = atRead!(SunKey)(read planet.light, j * planet.members + i).state;
+    var f: f64 = t / sunInterval as f64 - j as f64;
+    if f == 0f64 {
+        return a;
+    }
+    var b: State = atRead!(SunKey)(read planet.light, (j + 1usize) * planet.members + i).state;
+    var slope: Vec = sub(mul(a.vel, 1f64 - f), mul(b.vel, f));
+    var dx: Vec = add(
+        mul(sub(b.pos, a.pos), f * f * (3f64 - 2f64 * f)),
+        mul(slope, sunInterval as f64 * f * (1f64 - f))
+    );
+    return motionState(
+        add(a.pos, dx),
+        add(a.vel, mul(sub(b.vel, a.vel), f))
+    );
+}
+record Insolation {
+    sun: Vec32;
+    ratio: f32;
+    refine: bool;
+    candidate: usize;
+}
+record SolarDisc {
+    sun: Vec32;
+    radius: f32;
+    distance: f32;
+    angular: f32;
+    observer: Vec;
+    at: f64;
+}
+// Use the union of the silhouettes when three or more limbs cross the star.
+fn manyShadows(planet: read FlightPlanet, s: read SolarDisc) -> f32 {
+    var frame: Axes = horizontalFrame(widen(s.sun));
+    var blank: [u64; 8] = {
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    };
+    var mask: [[u64; 8]; 8] = {
+        blank,
+        blank,
+        blank,
+        blank,
+        blank,
+        blank,
+        blank,
+        blank
+    };
+    var j: usize = 0usize;
+    var i: usize = 1usize;
+    while i < planet.members {
+        var offset: Vec32 = narrow(
+            sub(lightPosition(read planet, i, s.at).pos, s.observer)
+        );
+        var radius: f32 = atRead!(SunKey)(read planet.light, i).radius;
+        i = i + 1usize;
+        if length32(offset) >= s.distance {
+            continue;
+        }
+        var d: Disc = apparentDisc(offset, radius, s.sun);
+        if d.gap >= d.radius + s.radius {
+            continue;
+        }
+        var dx: f32 = dot32(d.direction, narrow(frame.x));
+        var dy: f32 = dot32(d.direction, narrow(frame.z));
+        var k: f32 = d.gap / max(1e-12f32, norm32(dx, dy));
+        j = 0usize;
+        while j < 64usize {
+            var y: f32 = (j as f32 - 31.5f32) * s.radius / 32f32 - k * dy;
+            var w: f32 = sq32(d.radius) - sq32(y);
+            var col: u64 = 0u64;
+            while col < 64u64 && w > 0f32 {
+                var x: f32 = (col as f32 - 31.5f32) * s.radius / 32f32 - k * dx;
+                if x * x < w {
+                    mask[j / 8usize][j % 8usize] = mask[j / 8usize][j % 8usize] | (1u64 << col);
+                }
+                col = col + 1u64;
+            }
+            j = j + 1usize;
+        }
+    }
+    var total: f32 = 0f32;
+    var visible: f32 = 0f32;
+    j = 0usize;
+    while j < 4096usize {
+        var x: f32 = (j % 64usize) as f32 - 31.5f32;
+        var y: f32 = (j / 64usize) as f32 - 31.5f32;
+        if x * x + y * y < 1024f32 {
+            total = total + 1f32;
+            if (
+                mask[j / 512usize][(j / 64usize) % 8usize] & (1u64 << (j % 64usize) as u64)
+            ) == 0u64 {
+                visible = visible + 1f32;
+            }
+        }
+        j = j + 1usize;
+    }
+    return visible / total;
+}
+fn shadowFraction(
+    planet: read FlightPlanet,
+    s: read SolarDisc,
+    velocity: Vec,
+    half: f32,
+    light: mut Insolation
+) -> f32 {
+    var first: Disc = make Disc {
+        direction: s.sun,
+        radius: 0f32,
+        gap: pi
+    };
+    var second: Disc = first;
+    var count: usize = 0usize;
+    var i: usize = 1usize;
+    var end: usize = planet.members;
+    if light.candidate != 0usize {
+        i = light.candidate;
+        end = i + 1usize;
+    }
+    var candidate: usize = 0usize;
+    while i < end {
+        var centerState: State = lightPosition(read planet, i, s.at);
+        var radius: f32 = atRead!(SunKey)(read planet.light, i).radius;
+        i = i + 1usize;
+        var r: Vec32 = narrow(sub(centerState.pos, s.observer));
+        var distance: f32 = length32(r);
+        var travel: f32 = half * (
+            length32(narrow(sub(centerState.vel, velocity))) + distance * s.angular
+        );
+        if outsideSun(read s, r, distance, travel) {
+            continue;
+        }
+        var separation: f32 = length32(cross32(r, s.sun));
+        if separation > radius + distance * s.radius + travel {
+            continue;
+        }
+        if candidate == 0usize {
+            candidate = i - 1usize;
+        } else {
+            candidate = planet.members;
+        }
+        var d: Disc = apparentDisc(r, radius, s.sun);
+        if contactPossible(read s, d, separation, radius, distance, travel) {
+            light.refine = true;
+        }
+        if d.gap <= d.radius - s.radius && distance < s.distance {
+            return 0f32;
+        }
+        if d.gap >= d.radius + s.radius || distance >= s.distance {
+            continue;
+        }
+        count = count + 1usize;
+        if count == 1usize {
+            first = d;
+        } else {
+            second = d;
+        }
+    }
+    if candidate < planet.members {
+        light.candidate = candidate;
+    }
+    if count == 0usize {
+        return 1f32;
+    }
+    if count > 2usize {
+        return manyShadows(read planet, read s);
+    }
+    return sunlight(first, second, s.radius, s.sun);
+}
+fn panelExposure(planet: read FlightPlanet, observer: State, t: f64, h: f64, only: usize) -> Insolation {
+    var star: State = lightPosition(read planet, 0usize, t);
+    var r: Vec32 = narrow(sub(star.pos, observer.pos));
+    var distance: f32 = length32(r);
+    var s: SolarDisc = make SolarDisc {
+        sun: normal32(r),
+        distance: distance,
+        angular: length32(narrow(sub(star.vel, observer.vel))) / distance,
+        radius: discRadius(
+            atRead!(SunKey)(read planet.light, 0usize).radius,
+            distance
+        ),
+        observer: observer.pos,
+        at: t
+    };
+    var light: Insolation = make Insolation {
+        sun: s.sun,
+        ratio: 0f32,
+        refine: false,
+        candidate: only
+    };
+    var visible: f32 = shadowFraction(
+        read planet,
+        read s,
+        observer.vel,
+        h as f32 * 0.65f32,
+        mut light
+    );
+    light.ratio = visible * sq32(worldMember(homeBody).semimajor as f32 / distance);
+    return light;
+}
+fn contactPossible(
+    s: read SolarDisc,
+    d: Disc,
+    separation: f32,
+    radius: f32,
+    distance: f32,
+    travel: f32
+) -> bool {
+    var room: f32 = travel / max(1f32, distance - travel);
+    return ab(d.gap - d.radius) <= s.radius + room || separation + travel >= radius - distance * s.radius || distance <= travel;
+}
+fn outsideSun(s: read SolarDisc, r: Vec32, distance: f32, travel: f32) -> bool {
+    return distance >= s.distance + travel || dot32(r, s.sun) < -travel - distance * s.radius;
+}

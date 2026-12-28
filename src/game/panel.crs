@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record PanelPath {
+    start: Epoch;
+    host: usize;
+    arc: Conic;
+    offset: Vec;
+    spin: Vec;
+    coast: bool;
+    transit: bool;
+    limit: f64;
+}
+fn panelPath(planet: read FlightPlanet, w: read World, id: usize) -> PanelPath {
+    var b: read Body = atRead!(Body)(read w.bodies, id);
+    var path: PanelPath = make PanelPath {
+        start: liveEpoch(read w),
+        host: referenceId(read b),
+        arc: b.track.arc,
+        offset: zero(),
+        spin: zero(),
+        coast: false,
+        transit: false,
+        limit: sunInterval as f64
+    };
+    var state: State = motionState(b.pos, b.vel);
+    if id == 0usize && joined(read w) {
+        path.spin = w.group.omega;
+        path.offset = sub(b.pos, w.group.motion.pos);
+        state = w.group.motion;
+    } else if b.track.mode == localMotion {
+        return path;
+    } else if b.track.solar && b.sky.parking.rate.apo == 0f64 {
+        path.transit = true;
+        return path;
+    } else if !b.track.solar {
+        path.host = homeBody;
+    }
+    var origin: State = lightPosition(read planet, path.host, 0f64);
+    path.coast = true;
+    path.arc = conic(
+        worldMember(path.host).body.mu,
+        path.start,
+        relativeState(origin, state)
+    );
+    if path.arc.alpha > 0f64 {
+        var hostBody: CelestialBody = worldMember(path.host).body;
+        var peri: f64 = greater64(hostBody.radius, conicLimits(read path.arc).low);
+        path.limit = lesser64(path.limit, 0.5f64 * peri * sqrt64(peri / hostBody.mu));
+    }
+    return path;
+}
+fn panelObserver(
+    planet: read FlightPlanet,
+    w: mut World,
+    id: usize,
+    path: read PanelPath,
+    t: f64
+) -> Result!(State, Label) {
+    var b: read Body = atRead!(Body)(read w.bodies, id);
+    if path.transit && t > 0f64 {
+        var q: LiveQuery = make LiveQuery {
+            start: b.track.arc.start,
+            now: path.start,
+            until: instant(path.start.ticks + (t * ticksPerSecond as f64) as u64),
+            initial: b.track.arc.initial,
+            interval: 0u64,
+            localFrame: 0usize
+        };
+        let value(fix) = liveQuery(mut w.solar, id, q) else error(e) {
+            return err!(State, Label)(move e);
+        }
+        return ok!(State, Label)(fix.motion);
+    }
+    var state: State = motionState(b.pos, b.vel);
+    if path.coast {
+        state = stateAtTerms(read path.arc, coastRoot(read path.arc, 0u64, t).terms);
+        state.pos = add(
+            state.pos,
+            rotate(deltaRotation(path.spin, t), path.offset)
+        );
+    } else if b.localFrame != 0usize {
+        state = inertialSite(
+            groundWorld(read b),
+            instant(path.start.ticks + (t * ticksPerSecond as f64) as u64),
+            state
+        );
+    } else {
+        return ok!(State, Label)(state);
+    }
+    var origin: State = lightPosition(read planet, path.host, t);
+    return ok!(State, Label)(
+        motionState(add(origin.pos, state.pos), add(origin.vel, state.vel))
+    );
+}
+record PanelRotationFrame {
+    pose: Axes;
+    top: TopMotion;
+}
+fn arrayFrame(w: read World, id: usize) -> PanelRotationFrame {
+    var b: read Body = atRead!(Body)(read w.bodies, id);
+    var pose: Axes = b.pose;
+    var rate: Vec = zero();
+    var ratio: f64 = 1f64;
+    if id == 0usize && joined(read w) {
+        rate = local(read pose, w.group.omega);
+    } else if b.localFrame != 0usize {
+        var member: SolarMember = groundWorld(read b);
+        var basis: Axes = surfaceAxes(member, liveEpoch(read w), 0f64);
+        pose = compose(read basis, read b.pose);
+        rate = local(read pose, surfaceRate(member));
+    } else if b.track.mode == freeOrbit {
+        rate = b.spin;
+        if symmetricTop(read b.inertia) && rate.y != 0f64 && (
+            rate.x != 0f64 || rate.z != 0f64
+        ) {
+            ratio = b.inertia.y.y / b.inertia.x.x;
+        }
+    }
+    return make PanelRotationFrame {
+        pose: pose,
+        top: arrayMotion(rate, ratio)
+    };
+}
+record ArrayLight {
+    axial: Vec32;
+    lateral: Vec32;
+    tangent: Vec32;
+    ratio: f32;
+}
+fn panelWatts(
+    w: read World,
+    id: usize,
+    bus: read Circuit,
+    light: read ArrayLight,
+    turn: TopPhase
+) -> f32 {
+    var direction: Vec32 = add32(
+        light.axial,
+        add32(
+            mul32(light.lateral, turn.sweep.c),
+            mul32(light.tangent, turn.sweep.s)
+        )
+    );
+    var sun: Vec32 = vec32(
+        direction.x * turn.roll.c - direction.z * turn.roll.s,
+        direction.y,
+        direction.z * turn.roll.c + direction.x * turn.roll.s
+    );
+    var watts: f32 = bus.trackingW;
+    var rows: MemberRange = atRead!(Body)(read w.bodies, id).members;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read w.members, mut rows);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.electric.solarW > 0f32 && p.electric.tracking == 0u32 && !p.damaged {
+            watts = watts + p.electric.solarW * max(
+                0f32,
+                dot32(narrow(p.radialDir), sun)
+            );
+        }
+    }
+    return watts * light.ratio;
+}
+fn panelInterval(
+    w: read World,
+    id: usize,
+    bus: read Circuit,
+    cell: mut Battery,
+    frame: read PanelRotationFrame,
+    light: read Insolation,
+    at: f64,
+    h: f64
+) -> unit {
+    if light.ratio == 0f32 || bus.fixedCount == 0usize {
+        var flat: Flux = constantFlux((bus.trackingW * light.ratio) as f64);
+        integrateWave(mut cell, read flat, at, h);
+        return;
+    }
+    var top: TopMotion = frame.top;
+    var star: Vec32 = narrow(local(read frame.pose, widen(light.sun)));
+    if bus.fixedCount == 1usize && bus.trackingW == 0f32 && top.roll == 0f64 {
+        var wave: Flux = panelWave(
+            top.axis,
+            top.rate,
+            bus.face,
+            star,
+            bus.fixedW * light.ratio
+        );
+        integrateWave(mut cell, read wave, at, h);
+        return;
+    }
+    var along: Vec32 = mul32(top.axis, dot32(top.axis, star));
+    var basis: ArrayLight = make ArrayLight {
+        axial: along,
+        lateral: sub32(star, along),
+        tangent: cross32(star, top.axis),
+        ratio: light.ratio
+    };
+    var rate: f64 = top.rate + absolute(top.roll);
+    var turn: TopPhase = topPhase(top, at);
+    var left: f32 = panelWatts(read w, id, read bus, read basis, turn);
+    if rate == 0f64 {
+        var steady: Flux = constantFlux(left as f64);
+        integrateWave(mut cell, read steady, at, h);
+        return;
+    }
+    var angle: f32 = 0.25f32;
+    if light.refine {
+        angle = 0.16f32;
+    }
+    var n: usize = 1usize + (rate as f32 * h as f32 / angle) as usize;
+    var dt: f64 = h / n as f64;
+    var halfStep: TopPhase = topPhase(top, dt * 0.5f64);
+    while n > 0usize {
+        turn = nextPhase(turn, halfStep);
+        var mid: f32 = panelWatts(read w, id, read bus, read basis, turn);
+        turn = nextPhase(turn, halfStep);
+        if n % 32usize == 0usize {
+            turn = topPhase(top, at + dt);
+        }
+        var right: f32 = panelWatts(read w, id, read bus, read basis, turn);
+        var q: PanelArc = fitPanel(at + dt * 0.5f64, dt, left, mid, right);
+        storeArc(mut cell, read q, -1f64, 1f64);
+        at = at + dt;
+        left = right;
+        n = n - 1usize;
+    }
+}
+fn supplySolar(
+    planet: read FlightPlanet,
+    w: mut World,
+    id: usize,
+    bus: read Circuit,
+    cell: mut Battery,
+    dt: f64
+) -> Result!(bool, Label) {
+    var frame: PanelRotationFrame = arrayFrame(read w, id);
+    if dt <= 1f64 / tickRate as f64 {
+        var b: read Body = atRead!(Body)(read w.bodies, id);
+        var light: Insolation = panelExposure(
+            read planet,
+            missionMotionState(read b),
+            0f64,
+            dt,
+            0usize
+        );
+        panelInterval(read w, id, read bus, mut cell, read frame, read light, 0f64, dt);
+        return ok!(bool, Label)(true);
+    }
+    var path: PanelPath = panelPath(read planet, read w, id);
+    var at: f64 = 0f64;
+    var h: f64 = lesser64(path.limit, dt);
+    var only: usize = 0usize;
+    var until: f64 = 0f64;
+    while at < dt {
+        if at + h > until {
+            only = 0usize;
+        }
+        var t: f64 = at + 0.5f64 * h;
+        let value(observer) = panelObserver(read planet, mut w, id, read path, t) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        var light: Insolation = panelExposure(read planet, observer, t, h, only);
+        var resolution: f64 = 0.25f64;
+        if cell.joules <= cell.demand * h {
+            resolution = 0.0078125f64;
+        }
+        if light.refine && h > resolution {
+            if only == 0usize {
+                only = light.candidate;
+                until = at + h;
+            }
+            h = 0.5f64 * h;
+            continue;
+        }
+        panelInterval(read w, id, read bus, mut cell, read frame, read light, at, h);
+        at = at + h;
+        if id == 0usize && dt - at > 1f64 / tickRate as f64 && transitionKnown(read cell) {
+            break;
+        }
+        h = lesser64(dt - at, lesser64(h * 2f64, path.limit));
+    }
+    return ok!(bool, Label)(true);
+}
+fn transitionKnown(cell: read Battery) -> bool {
+    return cell.demand > 0f64 && cell.capacity > 0f64 && (
+        cell.firstOut >= 0f64 || cell.firstUp >= 0f64
+    );
+}
