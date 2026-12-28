@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record ZonePeak {
+    hot: Vec32;
+    first: i32;
+}
+fn initialZones() -> ZonePeak {
+    return make ZonePeak {
+        hot: vec32(290f32, 290f32, 290f32),
+        first: -1i32
+    };
+}
+fn hottest(q: Vec32) -> f32 {
+    return max(q.x, max(q.y, q.z));
+}
+fn zoneReport(peak: ZonePeak) -> unit {
+    report("Base K", peak.hot.x, 2i32);
+    report("Barrel K", peak.hot.y, 2i32);
+    report("Nose K", peak.hot.z, 2i32);
+    report("Zone failure tick", peak.first as f32, 0i32);
+}
+fn zoneSkin(skin: HeatNode, share: f32) -> HeatNode {
+    skin.capacity = skin.capacity * share;
+    skin.emission = skin.emission * share;
+    skin.conductance = skin.conductance * share;
+    return skin;
+}
+// Split the pod skin between the base, barrel and nose. Keep all other links.
+fn splitSkin(nodes: read Table!(HeatNode)) -> Table!(HeatNode) {
+    var count: usize = tableCapacity!(HeatNode)(read nodes);
+    var zones: Table!(HeatNode) = sizedTable!(HeatNode)(count + 2usize);
+    var skin: HeatNode = tableValue!(HeatNode)(read nodes, 1usize);
+    putValue!(HeatNode)(mut zones, 0usize, tableValue!(HeatNode)(read nodes, 0usize));
+    putValue!(HeatNode)(mut zones, 1usize, zoneSkin(skin, 0.28f32));
+    putValue!(HeatNode)(mut zones, 2usize, zoneSkin(skin, 0.49f32));
+    putValue!(HeatNode)(mut zones, 3usize, zoneSkin(skin, 0.23f32));
+    if count > 2usize {
+        expect(count == 4usize, "Attach only the test shield");
+        var plate: HeatNode = tableValue!(HeatNode)(read nodes, 3usize);
+        plate.parent = 4usize;
+        putValue!(HeatNode)(
+            mut zones,
+            4usize,
+            tableValue!(HeatNode)(read nodes, 2usize)
+        );
+        putValue!(HeatNode)(mut zones, 5usize, plate);
+    }
+    return move zones;
+}
+fn zoneSource(n: mut HeatNode, skin: read HeatNode, watts: f32) -> unit {
+    n.watts = watts;
+    n.convection = skin.convection * (n.capacity / skin.capacity);
+}
+fn spreadHeat(zones: mut Table!(HeatNode), fraction: f32) -> unit {
+    var energy: f32 = 0f32;
+    var total: f32 = 0f32;
+    var i: usize = 1usize;
+    while i <= 3usize {
+        var n: read HeatNode = atRead!(HeatNode)(read zones, i);
+        energy = energy + n.capacity * n.temperature;
+        total = total + n.capacity;
+        i = i + 1usize;
+    }
+    var mean: f32 = energy / total;
+    i = 1usize;
+    while i <= 3usize {
+        var node: mut HeatNode = atMut!(HeatNode)(mut zones, i);
+        var delta: f32 = fraction * (mean - node.temperature);
+        heatCommit(mut node, delta);
+        i = i + 1usize;
+    }
+}
+fn zoneStep(
+    zones: mut Table!(HeatNode),
+    peak: mut ZonePeak,
+    nodes: read Table!(HeatNode),
+    watts: Vec32,
+    t: i32,
+    fraction: f32
+) -> unit {
+    var skin: read HeatNode = atRead!(HeatNode)(read nodes, 1usize);
+    expect(
+        ab(combinedHeat(watts) - skin.watts) <= 0.001f32 * skin.watts + 0.1f32,
+        "Match the total pod heating"
+    );
+    zoneSource(atMut!(HeatNode)(mut zones, 1usize), read skin, watts.x);
+    zoneSource(atMut!(HeatNode)(mut zones, 2usize), read skin, watts.y);
+    zoneSource(atMut!(HeatNode)(mut zones, 3usize), read skin, watts.z);
+    if tableCapacity!(HeatNode)(read nodes) > 2usize {
+        var plate: read HeatNode = atRead!(HeatNode)(read nodes, 3usize);
+        zoneSource(atMut!(HeatNode)(mut zones, 5usize), read plate, plate.watts);
+    }
+    implicitHeat(mut zones, 1f32 / tickRate as f32, 250f32);
+    if fraction > 0f32 {
+        spreadHeat(mut zones, fraction);
+    }
+    peak.hot.x = max(peak.hot.x, kelvin(read zones, 1usize));
+    peak.hot.y = max(peak.hot.y, kelvin(read zones, 2usize));
+    peak.hot.z = max(peak.hot.z, kelvin(read zones, 3usize));
+    if peak.first < 0i32 && hottest(peak.hot) >= skinLimit {
+        peak.first = t;
+    }
+}
+fn spanWatts(w: read World, index: usize, rho: f32) -> Vec32 {
+    var radius: f32 = atRead!(Part)(read w.parts, index).width as f32;
+    return mul32(thermalLoad(read w, index).heating, 0.0007f32 * sqrt(rho / radius));
+}
+fn spreadFraction(seconds: f32, dt: f32) -> f32 {
+    return 1f32 - exp32(-dt / seconds);
+}
+fn checkSpinHeat() -> unit {
+    var wind: PartWind = make PartWind {
+        center: vec32(2f32, 1f32, 0f32),
+        velocity: vec32(100f32, 0f32, 0f32),
+        rotation: vec32(0f32, 0f32, 10f32),
+        coefficient: pressureScale
+    };
+    var load: PressureLoad = pressureZero();
+    var push: Vec32 = vec32(-1f32, 0f32, 0f32);
+    var a: Vec32 = spanPressure(mut load, read wind, vec32(2f32, 2f32, 0f32), push, 1f32);
+    var b: Vec32 = spanPressure(mut load, read wind, vec32(2f32, 0f32, 0f32), push, 1f32);
+    expect(
+        load.heating.z == 729000f32 && load.heating.x == 1331000f32 && a.x > b.x,
+        "Use 90 and 110 m/s on opposite sides of the spin axis"
+    );
+}

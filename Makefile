@@ -297,7 +297,7 @@ experiment-transfers: build/transfer-bench$(EXE)
 	./build/transfer-bench$(EXE) --test
 
 THERMAL_EXPERIMENT := benchmarks/stack.crs $(wildcard experiments/thermal/*.crs)
-THERMAL_SOURCES := $(filter-out tests/game/suite.crs,$(SOURCES)) $(filter-out experiments/thermal/host.crs,$(THERMAL_EXPERIMENT))
+THERMAL_SOURCES := $(filter-out tests/game/suite.crs src/aero/pressure.crs,$(SOURCES)) $(filter-out experiments/thermal/host.crs,$(THERMAL_EXPERIMENT))
 build/thermal-bench$(EXE): build/apsides$(EXE) $(THERMAL_EXPERIMENT) experiments/thermal/parts/shield.crs benchmarks/parts/spacer.crs | bench-parts thermal-parts build/controllers build/parts build/designs
 	$(CRUST) --thermal -o $@ $(LIBS) $(THERMAL_SOURCES)
 

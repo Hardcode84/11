@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn spanSources(w: read World, nodes: mut Table!(HeatNode), rho: f32) -> unit {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var skin: mut HeatNode = atMut!(HeatNode)(mut nodes, 2usize * i + 1usize);
+        skin.watts = combinedHeat(spanWatts(read w, i, rho));
+        skin.convection = 15f32 * rho * (1f32 + thermalLoad(read w, i).area);
+        i = i + 1usize;
+    }
+}
+fn coldLaunch(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    var nodes: Table!(HeatNode) = trialNodes(read game.w, false, 0f32);
+    var t: i32 = 0i32;
+    var hot: f32 = 0f32;
+    var peakW: f32 = 0f32;
+    var launchSpeed: f32 = 0f32;
+    while t < 35i32 * tickRate {
+        var field: ForceField = forceField(read game.w, 0i32);
+        var before: usize = completedPressurePasses(read game.w);
+        var batch: i32 = scheduledAdvance(read jobs, mut game, 1i32);
+        expect(batch == 1i32 && game.w.nb == 1i32, "Keep the launch stack intact");
+        launchSpeed = length32(field.vel);
+        if completedPressurePasses(read game.w) > before {
+            spanSources(read game.w, mut nodes, field.rho);
+        } else {
+            expect(before == 0usize && launchSpeed < 1f32, "Get a new pressure pass in flight");
+        }
+        implicitHeat(mut nodes, 1f32 / tickRate as f32, 250f32);
+        var i: usize = 1usize;
+        while i < tableCapacity!(HeatNode)(read nodes) {
+            peakW = max(peakW, atRead!(HeatNode)(read nodes, i).watts);
+            hot = max(hot, kelvin(read nodes, i));
+            i = i + 2usize;
+        }
+        t = t + 1i32;
+    }
+    report("Launch maximum W", peakW, 2i32);
+    report("Launch speed m/s", launchSpeed, 2i32);
+    report("Launch maximum K", hot, 2i32);
+    expect(
+        launchSpeed > 200f32 && peakW > 1000f32 && hot > 250f32 && hot < skinLimit,
+        "Heat the starter rocket safely on ascent"
+    );
+}
+fn coolPass(nodes: mut Table!(HeatNode), gap: f32, mixed: bool) -> unit {
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var node: mut HeatNode = atMut!(HeatNode)(mut nodes, i);
+        node.watts = 0f32;
+        node.convection = 0f32;
+        i = i + 1usize;
+    }
+    while gap > 0f32 {
+        var dt: f32 = min(gap, 0.25f32);
+        implicitHeat(mut nodes, dt, 0f32);
+        if mixed {
+            spreadHeat(mut nodes, spreadFraction(10f32, dt));
+        }
+        gap = gap - dt;
+    }
+}
+fn nextPass(b: mut Body) -> f32 {
+    var arc: Conic = conic(mu(), instant(0u64), motionState(b.pos, b.vel));
+    var x: f64 = radialAnomaly(read arc, atmosphereRadius() / arc.radius, false, false);
+    expect(x > 0f64 && arc.alpha > 0f64, "Return to the atmosphere on a bound orbit");
+    var terms: Universal = conicTerms(arc.alpha, x);
+    var crossing: f64 = conicTime(read arc, x, terms) * arc.radius / arc.speed;
+    var dt: f64 = ceiling(crossing * tickRate as f64) / tickRate as f64;
+    var state: State = universalSample(read arc, dt * arc.speed / arc.radius);
+    b.vel = state.vel;
+    b.pos = state.pos;
+    return dt as f32;
+}
+fn podPass(
+    jobs: read Executor,
+    w: mut World,
+    nodes: mut Table!(HeatNode),
+    zones: mut Table!(HeatNode),
+    mixed: mut Table!(HeatNode),
+    rotating: bool
+) -> bool {
+    var t: i32 = 0i32;
+    var peak: ZonePeak = initialZones();
+    var spread: ZonePeak = initialZones();
+    var fraction: f32 = spreadFraction(10f32, 1f32 / tickRate as f32);
+    var whole: HeatPeak = initialPeak();
+    var spin: f32 = 0f32;
+    var exitAir: bool = false;
+    while t < 90000i32 {
+        var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+        var r: f64 = mag(b.pos);
+        exitAir = r > atmosphereRadius();
+        if exitAir || r <= worldRadius() || mag(b.vel) <= 290f64 {
+            break;
+        }
+        if !rotating {
+            setEntryPose(mut b, vec32(0f32, -1f32, 0f32));
+        }
+        spin = max(spin, mag(b.spin) as f32);
+        var rho: f32 = densityAt(groundWorld(read b).body, r);
+        drop b;
+        var dt: f64 = 1f64 / tickRate as f64;
+        var plan: TickPlan = beginStep(read w, dt);
+        requireSuccess(applyForces(read jobs, mut w, 0i32, mut plan));
+        totalForces(mut w, 0i32);
+        spanSources(read w, mut nodes, rho);
+        implicitHeat(mut nodes, dt as f32, 250f32);
+        t = t + 1i32;
+        recordEntry(mut whole, read nodes, t);
+        var watts: Vec32 = spanWatts(read w, 0usize, rho);
+        zoneStep(mut zones, mut peak, read nodes, watts, t, 0f32);
+        zoneStep(mut mixed, mut spread, read nodes, watts, t, fraction);
+        var body: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+        if rotating {
+            advance(mut body, dt);
+        } else {
+            var f: Vec = global(read body.pose, body.force);
+            advanceTranslation(mut body, f, dt);
+        }
+    }
+    expect(t > 0i32 && t < 90000i32, "Complete the atmospheric pass");
+    report("Peak angular speed rad/s", spin, 3i32);
+    report("Whole skin K", whole.skin, 2i32);
+    report("Plate peak K", whole.plate, 2i32);
+    zoneReport(peak);
+    report("10 s spread peak K", hottest(spread.hot), 2i32);
+    if rotating {
+        expect(
+            peak.first > 0i32 && peak.hot.z > whole.skin,
+            "Resolve the hot nose during free rotation"
+        );
+        expect(spin > 0.21f32, "Resolve rotation from aerodynamic torque");
+    }
+    return exitAir;
+}
+fn checkPasses(jobs: read Executor, game: mut Game, rotating: bool, plate: bool) -> unit {
+    entryRig(read jobs, mut game, plate);
+    var test: EntryTest = make EntryTest {
+        pitch: 0f32,
+        periapsis: 55000f32,
+        velocity: 2600f32,
+        ablator: 0f32
+    };
+    if rotating {
+        test.periapsis = 20000f32;
+        test.velocity = 2950f32;
+    }
+    var b: Body = entryBody(read game.w, test);
+    b.track.mode = localMotion;
+    b.grounded = false;
+    b.spin = zero();
+    if rotating {
+        b.spin = vec(0f64, 0f64, 0.2f64);
+    }
+    setEntryPose(mut b, vec32(0f32, -1f32, 0f32));
+    putValue!(Body)(mut game.w.bodies, 0usize, b);
+    var nodes: Table!(HeatNode) = trialNodes(read game.w, plate, 0f32);
+    var zones: Table!(HeatNode) = splitSkin(read nodes);
+    var mixed: Table!(HeatNode) = splitSkin(read nodes);
+    var left: bool = podPass(
+        read jobs,
+        mut game.w,
+        mut nodes,
+        mut zones,
+        mut mixed,
+        rotating
+    );
+    if !rotating {
+        expect(left, "Leave the atmosphere on the first pass");
+        var gap: f32 = nextPass(atMut!(Body)(mut game.w.bodies, 0usize));
+        report("Vacuum interval s", gap, 2i32);
+        expect(gap > 0f32 && gap < 86400f32, "Bound the cooling trial to one day");
+        coolPass(mut nodes, gap, false);
+        coolPass(mut zones, gap, false);
+        coolPass(mut mixed, gap, true);
+        report("Mixed base on return K", kelvin(read mixed, 1usize), 2i32);
+        report("Base on return K", kelvin(read zones, 1usize), 2i32);
+        var again: bool = podPass(
+            read jobs,
+            mut game.w,
+            mut nodes,
+            mut zones,
+            mut mixed,
+            false
+        );
+        if again {
+            heatPrint("Left atmosphere after second pass");
+        }
+    }
+}

@@ -89,6 +89,17 @@ fn entryBody(w: read World, test: EntryTest) -> Body {
     b.orbitJetStep = false;
     return b;
 }
+fn setEntryPose(body: mut Body, direction: Vec32) -> unit {
+    var along: Vec = normal(body.vel);
+    var left: Vec = vec(-along.y, along.x, 0f64);
+    var c: f64 = direction.x as f64;
+    var s: f64 = direction.y as f64;
+    body.pose = axes(
+        sub(mul(along, c), mul(left, s)),
+        add(mul(along, s), mul(left, c)),
+        vec(0f64, 0f64, 1f64)
+    );
+}
 fn freshEntry(
     jobs: read Executor,
     w: mut World,
@@ -97,18 +108,10 @@ fn freshEntry(
     direction: Vec32,
     v: f32
 ) -> Vec {
-    var along: Vec = normal(b.vel);
-    var left: Vec = vec(-along.y, along.x, 0f64);
-    var c: f64 = direction.x as f64;
-    var s: f64 = direction.y as f64;
     var body: mut Body = atMut!(Body)(mut w.bodies, 0usize);
     body.pos = b.pos;
     body.vel = b.vel;
-    body.pose = axes(
-        sub(mul(along, c), mul(left, s)),
-        add(mul(along, s), mul(left, c)),
-        vec(0f64, 0f64, 1f64)
-    );
+    setEntryPose(mut body, direction);
     drop body;
     var sampled: Vec32 = sampleHeat(read jobs, mut w, mut faces, direction, v);
     totalForces(mut w, 0i32);
@@ -118,6 +121,9 @@ fn freshEntry(
 }
 record EntryResult {
     exited: bool;
+    zones: ZonePeak;
+    slowSpread: ZonePeak;
+    rapidSpread: ZonePeak;
     explicit: HeatPeak;
     implicit: HeatPeak;
     fine: HeatPeak;
@@ -164,6 +170,11 @@ fn flyEntry(
     test: EntryTest
 ) -> EntryResult {
     var nodes: Table!(HeatNode) = trialNodes(read w, w.n == 2i32, test.ablator);
+    var zones: Table!(HeatNode) = splitSkin(read nodes);
+    var slowZones: Table!(HeatNode) = splitSkin(read nodes);
+    var rapidZones: Table!(HeatNode) = splitSkin(read nodes);
+    var slowRate: f32 = spreadFraction(60f32, 1f32 / tickRate as f32);
+    var rapidRate: f32 = spreadFraction(10f32, 1f32 / tickRate as f32);
     var backward: Table!(HeatNode) = copyTable!(HeatNode)(read nodes);
     var fine: Table!(HeatNode) = copyTable!(HeatNode)(read nodes);
     var cached: Table!(HeatNode) = copyTable!(HeatNode)(read nodes);
@@ -180,6 +191,9 @@ fn flyEntry(
     b.mass = initial + test.ablator as f64;
     var run: EntryResult = make EntryResult {
         exited: false,
+        zones: initialZones(),
+        slowSpread: initialZones(),
+        rapidSpread: initialZones(),
         explicit: initialPeak(),
         implicit: initialPeak(),
         fine: initialPeak(),
@@ -211,6 +225,10 @@ fn flyEntry(
         };
         entryStep(mut nodes, mut run.explicit, read w, read faces, air, false, 1i32);
         entryStep(mut backward, mut run.implicit, read w, read faces, air, true, 1i32);
+        var watts: Vec32 = spanWatts(read w, 0usize, rho);
+        zoneStep(mut zones, mut run.zones, read backward, watts, t, 0f32);
+        zoneStep(mut slowZones, mut run.slowSpread, read backward, watts, t, slowRate);
+        zoneStep(mut rapidZones, mut run.rapidSpread, read backward, watts, t, rapidRate);
         entryStep(mut fine, mut run.fine, read w, read faces, air, false, 8i32);
         entryStep(mut cached, mut run.frozen, read w, read frozen, air, false, 1i32);
         if w.n == 1i32 {
