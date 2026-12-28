@@ -10,6 +10,71 @@ The test checks the number of bodies, the tick count, the mount condition, both 
 
 All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. Earlier tests used 7,500 ticks before the change in planet size. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
 
+## Pool width and CPU placement
+
+The game uses up to 16 participants, including the host. The forecast
+tool still uses up to two. The control was game revision `01153c3`.
+Both builds used Crust `d981a09` on a Threadripper PRO 7995WX.
+Each group of eight adjacent physical cores on this CPU shares one
+L3 cache. All tests below used one hardware thread per physical core.
+
+### Fixed CPU placement
+
+The [affinity helper](../crust/benchmarks/tasks/affinity.py) assigned
+one core to each participant. The ascent test used the first case of
+[the scheduling benchmark](../benchmarks/scheduling.crs). The three
+processes ran at the same time. The table gives the median of five
+flights after one warm-up flight.
+
+| Participants | CPUs | L3 caches | Ascent time, s |
+| ---: | --- | ---: | ---: |
+| 8 | 0–7 | 1 | 7.206 |
+| 8 | 64–67 and 72–75 | 2 | 9.763 |
+| 16 | 80–95 | 2 | 9.636 |
+
+With two L3 caches, the median decreased by 1.3% at width 16.
+The ranges of the five flights overlapped. With eight participants
+on one L3 cache, all five flights finished in less than 7.27 s.
+
+The [vehicle benchmark](../benchmarks/vehicle.crs) used CPUs 0–7,
+0–3 and 8–11, or 0–15. Each row gives the median of six runs.
+The test reversed the order of the three configurations after each
+round. Each powered test measured 60 ticks. The pad drop used 300 ticks.
+
+| Measurement | 8 on one L3 | 8 on two L3 caches | 16 on two L3 caches |
+| --- | ---: | ---: | ---: |
+| Powered tick, 48 parts, µs | 237 | 279 | 279 |
+| Powered tick, 1,000 parts, µs | 591 | 668 | 662 |
+| First debris tick, 1,000 parts, ms | 4.77 | 5.60 | 4.77 |
+| Pad drop, ms | 164 | 200 | 201 |
+
+### Linux thread placement
+
+With the same CPU mask (48–63) and no individual thread assignments,
+the median ascent took 9.105 s at width 16 and 7.454 s at width 8.
+The test ran width 16 first. On CPUs 0–15, eight runs at each width
+in alternating order gave a median first debris tick of 4.27 ms
+at width 16 and 5.47 ms at width 8 for 1,000 parts. The median
+powered tick increased from 645 to 663 µs. No pad drop tick exceeded
+16.67 ms.
+
+The complete scheduling benchmark ran on separate CPU masks. Linux
+could move each thread within its mask. The two runs overlapped.
+These results include the effects of CPU placement. The order of
+the ascent times changed in the test with the same mask above.
+
+| Measurement | 8 on CPUs 16–31 | 16 on CPUs 32–47 |
+| --- | ---: | ---: |
+| Ascent only, median s | 9.190 | 7.426 |
+| Ascent and seven counters, median s | 9.183 | 7.399 |
+| Ascent and seven long callbacks, median s | 7.863 | 7.950 |
+| 200 ticks with one script, mean ms | 100.18 | 89.44 |
+| 200 ticks with eight scripts, mean ms | 96.15 | 89.08 |
+
+At both widths, all 900 updates at 200× exceeded the 16.67 ms frame
+budget. The larger pool alone cannot sustain this warp rate in powered
+flight.
+
 ## Crust d981a09
 
 The scheduling test reports the [pool width](development.md#task-execution).
