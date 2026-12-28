@@ -12,6 +12,9 @@ All tests exclude drawing, Vulkan, file access, compilation and script initializ
 
 ## Pool width and CPU placement
 
+See the [local wake experiment](scheduler-locality.md) for the comparison
+with oneTBB and the tests with fixed cache groups.
+
 The game uses up to 16 participants, including the host. The forecast
 tool still uses up to two. The control was game revision `01153c3`.
 Both builds used Crust `d981a09` on a Threadripper PRO 7995WX.

@@ -264,8 +264,8 @@ test-frame-loop: build/frame-control build/frame-local
 	./build/frame-control --test
 	./build/frame-local --test
 
-build/scheduling-bench: build/apsides$(EXE) benchmarks/scheduling.crs tests/game/smoke.crs | build/controllers build/parts
-	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs benchmarks/scheduling.crs
+build/ascent-bench build/scheduling-bench: build/%-bench: build/apsides$(EXE) benchmarks/%.crs benchmarks/replay.crs tests/game/smoke.crs | build/controllers build/parts
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/%,$(SOURCES)) tests/game/smoke.crs benchmarks/replay.crs benchmarks/$*.crs
 
 .PHONY: bench-scheduling
 bench-scheduling: build/scheduling-bench
