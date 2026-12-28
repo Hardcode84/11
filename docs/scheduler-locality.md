@@ -2,9 +2,10 @@
 
 # Cache locality during ascent
 
-Test the choice of the next idle worker first. Keep the current search
-order for work stealing. The two [scheduler experiments](../experiments/locality/)
-use a fixed CPU layout. Use them only for the test below.
+This experiment used Crust `d981a09`. The two [test patches](../experiments/locality/)
+require a fixed CPU layout. Use them only for the test below.
+Crust now selects an idle worker from CPU cache data. See the
+[measurements with Crust ba8945b](task-scheduling.md#crust-ba8945b).
 
 ## CPU placement
 
@@ -137,7 +138,7 @@ no estimate of the flight time with oneTBB.
 
 ## Repeat the flight test
 
-Use a separate checkout with the specified Crust revision. Check the
+Use a separate checkout of game revision `a35ece2` with Crust `d981a09`. Check the
 CPU groups with `lscpu -e=CPU,CORE,CACHE` and the allowed CPUs with
 `taskset -pc $$`. Select two groups of eight physical cores. The commands
 below assume that CPUs 64–71 share one L3 and CPUs 72–79 share another.
@@ -162,7 +163,7 @@ patch -p1 -d crust < experiments/locality/steal.txt
 # Build and test both changes.
 ```
 
-## Decision
+## Decision at the end of the experiment
 
 Keep 16 participants available. Test local wake in Crust before a change
 to work stealing or range assignment. Use the actual cache groups and

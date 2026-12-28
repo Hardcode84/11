@@ -256,6 +256,8 @@ Crust generates resource cleanup for the trusted adapters. The adapters must kee
 
 Run `make test-tasks` to check the Crust task library with the LLVM adapter and optimization level that the game uses. The `make test` command includes this check.
 
+On Windows, install `mingw-w64-ucrt-x86_64-libatomic` in the UCRT64 terminal before you run either test. The Crust task test links with `-latomic`.
+
 Run `make audit-scale` to measure launch mass, fuel use and transfer costs. See the [system scale audit](system-scale.md) for the vehicle configurations and assumptions.
 
 Run `make audit-loom` for the [Loom round trip](player-guide.md#fly-to-loom-and-back). It runs with one worker and with the default pool. It checks the four burns, mission reload, change of focus, both landings and time acceleration.

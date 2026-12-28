@@ -10,6 +10,98 @@ The test checks the number of bodies, the tick count, the mount condition, both 
 
 All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. Earlier tests used 7,500 ticks before the change in planet size. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
 
+## Crust ba8945b
+
+The test used game revision `a35ece2`, Linux, a Threadripper PRO 7995WX
+and LLVM at `-O3`. Only the Crust revision changed. The new
+[scheduler](../crust/lib/tasks/README.md) can select an idle worker
+that shares the L3 cache of the requesting thread. It can also delay
+the first steal if the owner completes short tasks quickly. This
+comparison includes two compiler changes to aggregate returns.
+
+Each row gives the median of two process medians for the one-script
+ascent. The order was old, new, new, old. The four CPU masks ran in
+parallel on separate physical cores. Each group of eight adjacent
+cores shares one L3 cache. The pool width includes the host.
+
+| Placement | CPUs | Width | d981a09, s | ba8945b, s | Time change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Fixed | 0–7 | 8 | 7.319 | 7.216 | −1.4% |
+| Fixed | 16–31 | 16 | 9.984 | 7.760 | −22.3% |
+| Fixed, alternate caches by thread | 48–63 | 16 | 9.873 | 7.781 | −21.2% |
+| OS placement on two caches | 32–47 | 16 | 7.507 | 7.682 | +2.3% |
+
+With fixed placement on CPUs 16–31, CPU time fell from 285 to 254 s.
+Voluntary context switches fell from 2.43 to 1.97 million. Both
+measurements include startup and all six flights. With OS placement
+on CPUs 32–47, the two new medians were 7.541 and 7.824 s. The old
+medians were 7.497 and 7.517 s. The change in this case was smaller
+than the spread between the two new results.
+
+With the full set of 192 logical CPUs available, the game selected
+16 participants. In the first pair, the median fell from 9.593 to
+9.129 s (4.8%). This pair ran during other benchmarks. After those
+benchmarks stopped, the test ran in reverse order. The median fell
+from 8.166 to 7.900 s (3.3%). Use these results for a launch with
+default CPU placement. The 22% reduction required fixed placement
+in this test.
+
+### Scripts and physical warp
+
+The two scheduling tests ran at the same time. The old build used
+CPUs 64–79. The new build used CPUs 80–95. Each participant had a
+fixed core. Each build ran once. Different cores can affect the result.
+
+| Case | d981a09 | ba8945b |
+| --- | ---: | ---: |
+| One script, median flight time | 10.201 s | 7.630 s |
+| Eight scripts with counters, median flight time | 10.248 s | 7.554 s |
+| Eight scripts with long callbacks, median flight time | 9.853 s | 7.375 s |
+| One script, mean time for 200 ticks | 100.75 ms | 81.86 ms |
+| Eight scripts with counters, mean time for 200 ticks | 104.91 ms | 78.82 ms |
+
+At 200× physical warp, all 900 updates in each build took more than
+16.67 ms. The two cases each used 450 updates. The simulation alone
+exceeded the time available for a frame at 60 Hz.
+
+### Vehicle and debris
+
+The [vehicle test](../benchmarks/vehicle.crs) used fixed placement on
+CPUs 64–79. There were eight pairs of runs. The new build ran first
+in the last four pairs. The table gives the median for each build.
+
+| Case | d981a09 | ba8945b |
+| --- | ---: | ---: |
+| 1,000 parts, mean powered tick over 60 ticks | 696 µs | 634 µs |
+| First tick after separation into 1,000 bodies | 5.118 ms | 4.522 ms |
+| Pad impact, 300 ticks | 205.76 ms | 170.99 ms |
+| Longest tick in each pad impact | 2.081 ms | 1.709 ms |
+
+All 16 pad tests ended with 11 bodies and 64 debris impacts.
+All 4,800 pad ticks took less than 16.67 ms each.
+
+### Task groups and oneTBB
+
+The [oneTBB comparison](scheduler-locality.md#comparison-with-onetbb)
+used the same clients and six runs per case with base CPU 80.
+The OS selected the core for each thread. Each value is the median
+time per group in µs, including a share of process startup.
+
+| Width | Tasks | d981a09 | ba8945b | oneTBB 2023.3.0 |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 8 | 0.849 | 0.499 | 0.393 |
+| 8 | 128 | 10.786 | 4.643 | 5.229 |
+| 16 | 8 | 1.597 | 0.296 | 0.803 |
+| 16 | 128 | 26.757 | 4.531 | 10.280 |
+
+The owner can complete all the empty tasks. A second test used the
+[callback benchmark](../crust/benchmarks/tasks/groups.py) with the
+game LLVM adapter, CPUs 8–15 and six runs. For eight tasks with 128
+integer iterations each, Crust `ba8945b` took 2.174 µs per group and
+oneTBB took 1.423 µs. At 2,048 iterations, the times were 4.370 and
+7.102 µs. These comparisons measure separate task groups. Use the
+flight tests to estimate the effect on simulation time.
+
 ## Pool width and CPU placement
 
 See the [local wake experiment](scheduler-locality.md) for the comparison
