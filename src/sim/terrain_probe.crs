@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const terrainSamples: usize = 24usize;
+const terrainRefinements: usize = 20usize;
+fn sampleGap(land: read Atlas, b: read Body, q: read GroundTrace, t: f64) -> f64 {
+    var trial: Body = b;
+    if t > 0f64 {
+        advance(mut trial, t);
+    }
+    var arm: Vec = global(
+        read trial.pose,
+        toLocal(read b.pose, q.start.shape.center)
+    );
+    var pos: Vec = add(trial.pos, arm);
+    var member: SolarMember = groundWorld(read b);
+    if inner(pos, pos) < sq(0.5f64 * member.body.radius) {
+        return -member.body.radius;
+    }
+    var plane: SurfacePlane = groundPlane(read land, member, pos);
+    var up: Vec = global(read b.pose, toLocal(read trial.pose, plane.up));
+    return plane.height - inner(arm, plane.up) - hullRange(
+        read q.start,
+        mul(up, -1f64),
+        q.shoe
+    );
+}
+fn sampleFloor(land: read Atlas, b: read Body, q: mut GroundTrace) -> unit {
+    var middle: Vec = q.start.shape.center;
+    var plane: SurfacePlane = groundPlane(
+        read land,
+        groundWorld(read b),
+        add(b.pos, middle)
+    );
+    var basis: Axes = horizontalFrame(b.pos);
+    var c: Contact = q.closest;
+    c.axis = toLocal(read b.pose, plane.up);
+    var i: usize = 0usize;
+    while i < ringSides * 2usize {
+        var arm: Vec = q.start.vertices[i];
+        if q.shoe {
+            arm = middle;
+        }
+        c.gap = (plane.height + inner(sub(arm, middle), plane.up)) as f32;
+        if c.gap <= supportSkin as f32 {
+            c.arm = toLocal(read b.pose, arm);
+            if preferContact(read b, read c, read q.closest) {
+                q.closest = c;
+            }
+            recordExtent(mut q, read b, c, read basis);
+        }
+        if q.shoe {
+            break;
+        }
+        i = i + 1usize;
+    }
+}
+fn sampleTrace(land: read Atlas, b: read Body, q: mut GroundTrace) -> unit {
+    if q.interval == 0f64 {
+        sampleFloor(read land, read b, mut q);
+        return;
+    }
+    var end: f64 = q.interval;
+    var distance2: f64 = inner(q.shift, q.shift);
+    var along: f64 = inner(b.pos, q.shift);
+    if along > 0f64 && along < distance2 {
+        var f: f64 = along / distance2;
+        if mag(sub(b.pos, mul(q.shift, f))) < 0.5f64 * groundWorld(read b).body.radius {
+            end = end * f;
+        }
+    }
+    var lo: f64 = 0f64;
+    var wasAbove: bool = sampleGap(read land, read b, read q, lo) > strikeSkin;
+    var i: usize = 1usize;
+    while i <= terrainSamples {
+        var hi: f64 = end * (i as f64 / terrainSamples as f64);
+        var above: bool = sampleGap(read land, read b, read q, hi) > strikeSkin;
+        if wasAbove && !above {
+            var j: usize = 0usize;
+            while j < terrainRefinements {
+                var mid: f64 = (lo + hi) * 0.5f64;
+                if sampleGap(read land, read b, read q, mid) > strikeSkin {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+                j = j + 1usize;
+            }
+            q.time = hi;
+            return;
+        }
+        wasAbove = above;
+        lo = hi;
+        i = i + 1usize;
+    }
+}

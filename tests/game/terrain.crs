@@ -48,6 +48,7 @@ fn checkRidge(jobs: read Executor) -> unit {
         read game.w,
         0i32
     );
+    beginGroundTick(groundMaps(mut game.planet.maps));
     checkReturnAcrossRidge(
         read land,
         bodyCache(mut game.planet.maps, 0usize),
@@ -56,6 +57,7 @@ fn checkRidge(jobs: read Executor) -> unit {
     );
     putValue!(Body)(mut game.w.bodies, 0usize, start);
     expect(left.gap > 0f32 && right.gap > 0f32, "Both endpoints clear the ridge");
+    beginGroundTick(groundMaps(mut game.planet.maps));
     var time: f64 = contactTime(
         read land,
         bodyCache(mut game.planet.maps, 0usize),
@@ -368,4 +370,83 @@ fn checkSlidingMotor(jobs: read Executor) -> unit {
         hit.gap >= -restDepth as f32 && hit.gap <= supportSkin as f32,
         "Keep the motor on its terrain patch"
     );
+}
+fn checkTerrainBudget(jobs: read Executor) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var land: read Atlas = planetData(read game.planet.atlas);
+    var basis: Axes = horizontalFrame(vec(-0.34713f64, 0.934f64, 0f64));
+    var home: Vec = surfaceHit(read land, worldMember(homeBody), basis.y).point;
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    b.pose = basis;
+    b.spin = zero();
+    b.torque = zero();
+    b.force = zero();
+    var bottom: f64 = b.center.y - game.w.bottom as f64;
+    var dt: f64 = 1f64 / tickRate as f64;
+    var index: usize = game.w.engine as usize;
+    var p: read Part = atRead!(Part)(read game.w.parts, index);
+    var maps: mut GroundMaps = groundMaps(mut game.planet.maps);
+    beginGroundTick(mut maps);
+    var cache: mut FloorCache = mut maps.blocks[0usize];
+    b.pos = add(home, mul(basis.y, bottom + 10f64));
+    b.vel = global(read basis, vec(12000f64, -1800f64, 12000f64));
+    var fast: GroundTrace = terrainTrace(read p, read b, index, dt, false);
+    scanGround(read land, mut cache, read b, mut fast);
+    expect(
+        cache.spent == 0usize && near(fast.time, 0.00338784f64, 0.0001f64),
+        "Find the diagonal impact within 0.1 ms without walking the swept rectangle"
+    );
+    b.vel = mul(basis.y, -100f64 * worldRadius() / dt);
+    var crossing: GroundTrace = terrainTrace(read p, read b, index, dt, false);
+    scanGround(read land, mut cache, read b, mut crossing);
+    expect(
+        cache.spent == 0usize && crossing.time > 0f64 && crossing.time < dt * 0.01f64,
+        "Detect a passage through a planet between two surface samples"
+    );
+    b.pos = add(home, mul(basis.y, bottom + 0.36f64));
+    b.vel = mul(basis.x, 780f64);
+    var ridge: GroundTrace = terrainTrace(read p, read b, index, dt, false);
+    scanGround(read land, mut cache, read b, mut ridge);
+    var cost: usize = cache.spent;
+    expect(
+        cost > 0usize && cost <= traceBlockLimit && near(ridge.time, 0.00212199f64, 1e-7f64),
+        "Keep detailed contact after an oversized query"
+    );
+    var i: usize = 0usize;
+    while i < laneBlockLimit / cost {
+        var next: GroundTrace = terrainTrace(read p, read b, index, dt, false);
+        scanGround(read land, mut cache, read b, mut next);
+        expect(
+            next.time > 0f64 && next.time < dt,
+            "Detect the ridge between clear endpoints under load"
+        );
+        i = i + 1usize;
+    }
+    expect(
+        cache.spent == laneBlockLimit / cost * cost,
+        "Charge only complete traces to the terrain lane"
+    );
+    b.pos = add(home, mul(basis.y, bottom - 0.1f64));
+    var spent: usize = cache.spent;
+    var repeat: GroundTrace = terrainTrace(read p, read b, index, 0f64, false);
+    i = 0usize;
+    while i <= cost {
+        spent = cache.spent;
+        repeat = terrainTrace(read p, read b, index, 0f64, false);
+        scanGround(read land, mut cache, read b, mut repeat);
+        if spent == cache.spent {
+            break;
+        }
+        i = i + 1usize;
+    }
+    report("Exhausted lane static gap", repeat.closest.gap, 6i32);
+    expect(
+        cache.spent == spent && spent <= laneBlockLimit && repeat.closest.gap < 0f32 && repeat.points[
+            0usize
+        ].gap < 0f32,
+        "Keep static support and penetration contacts after the lane runs out of blocks"
+    );
+    drop cache;
+    requireSuccess(tick(read land, mut maps, read jobs, mut game.w, dt));
+    expect(maps.blocks[0usize].spent < cost, "Reset terrain work at the next flight tick");
 }

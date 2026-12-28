@@ -71,7 +71,11 @@ For a rigid part on a body with ground support, check for sliding contact within
 
 For a supported body, calculate an upper bound on the speed of each rigid part. Include acceleration and rotation. If the bound is at most 0.3 m/s and the travel plus 2 mm fits within the overlap limit, check the end position directly. Keep the separate sweep for each extended foot.
 
-Each body has a separate [cache](../src/sim/terrain_cache.crs) of terrain blocks. Each block contains 4 by 4 cells. Its key includes the cube face and both grid coordinates. The motion tasks share the planet data. Each task can write only to the cache of its own body. The display has a separate tile cache.
+The solver has eight [terrain caches](../src/sim/terrain_cache.crs), one for each lane of the ground tasks. Each block contains 4 by 4 cells. Its key includes the cube face and both grid coordinates. The motion tasks share the planet data. The display has a separate tile cache.
+
+Before a search, count the blocks in the search area on all cube faces. The limit is 256 blocks per search and 2,048 blocks per lane per physics tick. Include blocks that are already in the cache. All vehicles in the same tick share these limits.
+
+If the search exceeds either limit, use [surface samples](../src/sim/terrain_probe.crs) for the entire search. At each sample, find the triangle below the centre of the part or the foot. Check the hull or foot against the plane of this triangle. For a stationary check, use the points on the rim to find the support area. For a sweep, divide the path into 24 time intervals. At the first change from clearance to contact, divide the interval in half 20 times to find the impact time. A narrow ridge between samples can escape detection. A change in slope across a part can also change the impact time. The block limit bounds the work on the terrain mesh. The number of sample checks still depends on the number of parts and motion steps.
 
 For a body in free flight, project the motion of the centre of each part onto the cube face. Visit the rows and columns of blocks in the direction of travel. An early strike reduces the time available for contact in the remaining cells. Keep the same set of blocks and the same order of cells in each block. Keep the grid order for a check at a single instant or for a body with ground support. For a check at a single instant, project the hull only once on each axis. Both ends of the interval have the same position and attitude.
 
@@ -91,7 +95,7 @@ For a roof landing, include rim points within 0.5 mm of the panel. Keep up to fo
 
 ## Verification
 
-Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket moves 13 m in one tick. Both ends of the step are clear of a ridge. Check that the engine rim hits the uphill slope before the tick ends. Repeat with the vehicle at the point of impact. Then start at the far end of the step. Reverse the velocity and add a sideways speed of 25 m/s and a roll rate of 2.87 rad/s. Check that the engine rim hits the other side of the ridge at 5.331 ms with a normal approach speed of 349.86 m/s. For a landing on a slope, check the load and position of each foot. Advance ten minutes and check that the vehicle stays at rest.
+Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket moves 13 m in one tick. Both ends of the step are clear of a ridge. Check that the engine rim hits the uphill slope before the tick ends. Repeat with the vehicle at the point of impact. Then start at the far end of the step. Reverse the velocity and add a sideways speed of 25 m/s and a roll rate of 2.87 rad/s. Check that the engine rim hits the other side of the ridge at 10.310 ms with a normal approach speed of 296.17 m/s. For a landing on a slope, check the load and position of each foot. Advance ten minutes and check that the vehicle stays at rest.
 
 The [launch site tests](../tests/game/site.crs) move a rocket through the tower at 900 m/s. Check that the first impact breaks a mount before the end of the tick. Check a strike on the beacon and a pass beside the mast. Slide the rocket into a barrier. Start 0.3 mm from the barrier at 20 m/s. Check that the impact occurs after 15 microseconds. Check that a detached motor rebounds from the tower. Hit a hangar wall with one extended foot. Check that the other legs stay down. Land on the hangar roof with the engine and then with four legs. Check that the vehicle stays at rest and that the load on each leg is equal.
 
@@ -126,7 +130,7 @@ One run on an AMD Ryzen Threadripper PRO 7995WX gave these results at 1280 by 80
 | Mean for repeated frames | 0.277 ms | 0.595 ms |
 | New tiles per second during the route | 140,749 | 26,563 |
 
-The original route generated 7,602 tiles. At most 1,212 tiles were active at one time. The planet grid, the 4,096 cache slots and the active tile list used 31,531,240 bytes. With the [current data types](precision.md), `make test-terrain` reports 22,536,324 bytes. Drainage uses a further 3,235,888 bytes during generation. These counts exclude the draw lists, display buffers and task pool. The host also reserves 30.375 MiB for terrain vertex transfers and separate storage for the block lists. The game also reserves 1,024 blocks for each of the 48 body slots. The physical caches use 30.75 MiB in total.
+The original route generated 7,602 tiles. At most 1,212 tiles were active at one time. The planet grid, the 4,096 cache slots and the active tile list used 31,531,240 bytes. With the [current data types](precision.md), `make test-terrain` reports 22,536,324 bytes. Drainage uses a further 3,235,888 bytes during generation. These counts exclude the draw lists, display buffers and task pool. The host also reserves 30.375 MiB for terrain vertex transfers and separate storage for the block lists. The game also reserves 1,024 blocks for each of the eight ground task lanes.
 
 With one worker, a large change of site can exceed the 16.67 ms available at 60 frames per second. The viewer waits for all required tiles. The table gives the times for the viewer. A flight frame also includes vehicle simulation, drawing and presentation.
 
