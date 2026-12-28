@@ -10,6 +10,16 @@ on one body supply the load in proportion to their charge. They receive
 surplus energy in proportion to their free capacity. Damage disconnects
 the part. Docked vehicles keep separate circuits.
 
+A moving array requires individual ticks. Use the fraction of travel
+at the start of the tick to calculate the active area. Multiply the
+rated power by this fraction. Use the ideal tracker model for this
+area. Fixed panels keep their original orientation on the vehicle.
+
+The [six leaves](../src/render/wings.crs) turn about the radial axis.
+The air load calculation uses the same leaves. The contact model uses
+one elliptical section along the current span. The mass stays at the
+mount. When motion ends, the flight can use a longer interval again.
+
 The [scheduler](../src/game/scheduler.crs) asks each flight for the first
 tick of power loss or recovery. It uses the earliest tick for all flights.
 If the interval changes, it calculates charge again for the shorter
@@ -45,7 +55,7 @@ Run `make test` for the [flight checks](../tests/game/electric.crs).
 Over 60 s the charge difference between one batch and 3,600 individual
 ticks was 1.209 J for a rotating array of four fixed panels. With
 precession it was 0.041 J. For two trackers in a moon orbit it was
-0.0006 J. With a 10 W load and 1 J of charge in eclipse, power loss
+0.0054 J. With a 10 W load and 1 J of charge in eclipse, power loss
 occurred at tick six. Power returned one tick earlier during warp.
 The script test saves the mission at power loss. After a reload, it
 checks the two power events and the throttle position.

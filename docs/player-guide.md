@@ -460,10 +460,31 @@ Each stock command module starts with 60 Wh of charge and uses 10 W.
 It can operate for six hours without sunlight. Add a **BATTERY** in
 the stack for 300 Wh more. The battery starts full.
 
-Attach a **SOLAR PANEL** or a **SUN TRACKER** to the side of a tank.
-At the orbital distance of Lyra, a panel that faces the star supplies
-200 W. A tracker supplies 320 W and follows the star automatically.
-Use symmetry to put fixed panels on opposite sides. Output decreases
+Attach panels to the side of a tank. Use symmetry to put fixed panels
+on opposite sides. The table gives full output at the orbital distance
+of Lyra with the cells toward the star.
+
+| Part | Mass | Output | Extension | Travel time |
+| --- | ---: | ---: | ---: | ---: |
+| SOLAR PANEL | 12 kg | 200 W | Fixed | — |
+| SUN TRACKER | 32 kg | 320 W | 2.4 m | 3 s |
+| LARGE ARRAY | 80 kg | 1,000 W | 4.8 m | 5 s |
+| ORBIT ARRAY | 220 kg | 3,200 W | 9.6 m | 8 s |
+
+Press **P** in the assembly bay to see all arrays at full extension.
+They start folded at launch. In flight, press **9** to select each
+array in turn and return to **ALL ARRAYS**. Press **0** to deploy or
+retract the selection. If the selection has mixed positions, **0**
+deploys all selected arrays. The bar shows mean extension.
+A script can change the setting on its next call. Use **1** to **8**
+to stop the applicable script before manual control.
+
+Retract the arrays before atmospheric entry. Air loads can break the
+mounts. Springs can deploy the arrays with an empty battery. If power
+fails during retraction, the springs open the arrays again.
+
+The arrays track the star automatically. Output increases in proportion
+to extension. The game uses individual ticks during movement. Output decreases
 with the square of the distance from the star. Planets and moons can
 block sunlight. Vehicle parts cast no shadows on the panels.
 
@@ -925,7 +946,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS18`. The game rejects earlier missions. Version 18 stores the charge of each battery and pending power events. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS19`. The game rejects earlier missions. Version 19 stores the selected array, each deployment position and the requested direction. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

@@ -110,9 +110,15 @@ After `cylinder`, set `p.electric.storageWh` for battery capacity in Wh
 and `p.electric.loadW` for continuous demand in W. Both default to zero.
 A vehicle with a load needs battery capacity before launch.
 Include a battery on each branch that must operate after separation.
-Use `solarPanel(&p, watts, tracking)` for a radial panel. Supply a
-positive `f32` rating in W and a Boolean. Use `false` for an outward
-face or `true` for an ideal tracker. The reference distance is the
+Use `solarPanel(&p, watts)` for a fixed radial panel.
+Use `foldingPanel(&p, watts, spanM, ticks)` for a retractable array.
+Set the full extension in metres as an `f32` from 0.6 to 60.
+The extension must be at most six times the housing height.
+Set the travel time as a `u32` from 1 to 3,600 ticks. One second
+has 60 ticks. The housing diameter gives the width of the array.
+Set the mount limits for the air loads on the open array.
+
+Supply a positive `f32` rating in W. The reference distance is the
 semimajor axis of the home planet. Each rating has a maximum of
 10,000,000. See the [stock parts](../parts/stock/electric.crs).
 

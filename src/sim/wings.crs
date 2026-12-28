@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn usableWing(p: read Part) -> bool {
+    return p.electric.deployTicks != 0u32 && p.body == 0i32 && !p.damaged;
+}
+fn wingFraction(p: read Part) -> f32 {
+    if p.electric.deployTicks == 0u32 {
+        return 0f32;
+    }
+    return p.extension as f32 / p.electric.deployTicks as f32;
+}
+fn wingMoving(p: read Part) -> bool {
+    if p.electric.deployTicks == 0u32 || p.damaged {
+        return false;
+    }
+    if p.unfold {
+        return p.extension < p.electric.deployTicks;
+    }
+    return p.extension > 0u32;
+}
+fn wingsMoving(w: read World) -> bool {
+    if !w.hasWings {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        if wingMoving(atRead!(Part)(read w.parts, i)) {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn moveWing(p: mut Part) -> unit {
+    if p.unfold {
+        p.extension = p.extension + 1u32;
+    } else {
+        p.extension = p.extension - 1u32;
+    }
+}
+fn setWing(w: mut World, index: usize, extend: bool) -> unit {
+    var p: mut Part = atMut!(Part)(mut w.parts, index);
+    if usableWing(read p) && (extend || !w.blackout) {
+        p.unfold = extend;
+    }
+}
+fn releaseRetractingWings(w: mut World) -> unit {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        if p.extension > 0u32 && usableWing(read p) {
+            p.unfold = true;
+        }
+        i = i + 1usize;
+    }
+}
+fn wingFrame(p: read Part, sun: Vec32) -> Axes {
+    var radialAxis: Vec32 = narrow(flexAxis(read p, p.radialDir));
+    var across: Vec32 = cross32(radialAxis, sun);
+    if dot32(across, across) < 1e-10f32 {
+        across = cross32(radialAxis, narrow(partUp(read p)));
+    }
+    across = normal32(across);
+    return axes(
+        widen(radialAxis),
+        widen(cross32(across, radialAxis)),
+        widen(across)
+    );
+}
+const wingLeaves: usize = 6usize;
+fn wingRise(p: read Part, fraction: f32) -> f32 {
+    return p.electric.spanM / wingLeaves as f32 * sqrt(max(0f32, 1f32 - fraction * fraction));
+}
+fn wingThickness(p: read Part) -> f64 {
+    return 0.06f64 + 0.5f64 * wingRise(read p, wingFraction(read p)) as f64;
+}
+fn wingShape(p: read Part, sun: Vec32, pos: Vec, pose: read Axes) -> RoundShape {
+    var frame: Axes = wingFrame(read p, sun);
+    var basis: Axes = compose(read pose, read frame);
+    var t: f32 = wingFraction(read p);
+    var base: Vec = sub(pos, mul(basis.x, p.width));
+    var tip: Vec = add(
+        pos,
+        mul(basis.x, 0.2f64 * p.width + (p.electric.spanM * t) as f64)
+    );
+    return make RoundShape {
+        center: mul(add(base, tip), 0.5f64),
+        axis: basis.x,
+        base: base,
+        tip: tip,
+        u: mul(basis.z, p.width),
+        v: mul(basis.y, wingThickness(read p)),
+        endScale: 1f64
+    };
+}
+fn wingContact(p: read Part, b: read Body, axis: Vec) -> Vec {
+    var pose: Axes = identity();
+    var shape: RoundShape = wingShape(
+        read p,
+        b.panelSun,
+        sub(flexCenter(read p), b.center),
+        read pose
+    );
+    var at: Vec = shape.base;
+    if inner(axis, shape.axis) < 0f64 {
+        at = shape.tip;
+    }
+    var u: f64 = inner(axis, shape.u);
+    var v: f64 = inner(axis, shape.v);
+    var d: f64 = norm(u, v);
+    if d > 1e-12f64 {
+        at = sub(at, add(mul(shape.u, u / d), mul(shape.v, v / d)));
+    }
+    return at;
+}
+fn advanceWings(w: mut World) -> unit {
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        var rows: MemberRange = atRead!(Body)(read w.bodies, id).members;
+        var moved: bool = false;
+        while rows.begin < rows.end {
+            var i: usize = nextMember(read w.members, mut rows);
+            var p: mut Part = atMut!(Part)(mut w.parts, i);
+            if wingMoving(read p) {
+                moveWing(mut p);
+                moved = true;
+            }
+        }
+        if moved {
+            measureHull(mut w, id as i32);
+            var b: mut Body = atMut!(Body)(mut w.bodies, id);
+            b.quiet = 0f64;
+            if b.grounded {
+                wakeBody(mut b);
+            }
+            w.watch.through = 0u64;
+        }
+        id = id + 1usize;
+    }
+}
