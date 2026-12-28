@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record HeatFace {
+    area: f32;
+    normal: Vec32;
+}
+fn heatProjection(
+    jobs: read Executor,
+    w: mut World,
+    faces: mut Table!(HeatFace),
+    pitch: f32,
+    v: f32
+) -> Vec32 {
+    var direction: Vec32 = vec32(airDegrees(pitch).s, -airDegrees(pitch).c, 0f32);
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    b.pose = identity();
+    b.vel = widen(mul32(direction, v));
+    b.spin = zero();
+    b.pos = vec(worldRadius() + 10000f64, 0f64, 0f64);
+    b.track.mode = localMotion;
+    drop b;
+    return sampleHeat(read jobs, mut w, mut faces, direction, v);
+}
+fn sampleHeat(
+    jobs: read Executor,
+    w: mut World,
+    faces: mut Table!(HeatFace),
+    direction: Vec32,
+    v: f32
+) -> Vec32 {
+    var plan: TickPlan = beginStep(read w, 1f64 / tickRate as f64);
+    requireSuccess(applyForces(read jobs, mut w, 0i32, mut plan));
+    return readHeatFaces(read w, mut faces, direction, v);
+}
+fn readHeatFaces(w: read World, faces: mut Table!(HeatFace), direction: Vec32, v: f32) -> Vec32 {
+    var total: Vec32 = zero32();
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatFace)(read faces) {
+        var load: PressureLoad = thermalLoad(read w, i);
+        var drag: Vec32 = mul32(direction, 0.5f32 * projectedDrag * load.area);
+        var pressure: Vec32 = mul32(load.force, 1f32 / v);
+        var face: mut HeatFace = atMut!(HeatFace)(mut faces, i);
+        face.area = load.area;
+        face.normal = mul32(add32(pressure, drag), 1f32 / pressureFactor(v));
+        total = add32(total, pressure);
+        i = i + 1usize;
+    }
+    return total;
+}
+fn heatArea(face: read HeatFace, direction: Vec32) -> f32 {
+    return 0.2f32 * face.area + 0.8f32 * clamp(
+        -dot32(face.normal, direction),
+        0f32,
+        face.area
+    );
+}
+fn projectedForce(faces: read Table!(HeatFace), direction: Vec32, v: f32) -> Vec32 {
+    var total: Vec32 = zero32();
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatFace)(read faces) {
+        var face: read HeatFace = atRead!(HeatFace)(read faces, i);
+        var drag: Vec32 = mul32(direction, 0.5f32 * projectedDrag * face.area);
+        total = add32(total, sub32(mul32(face.normal, pressureFactor(v)), drag));
+        i = i + 1usize;
+    }
+    return total;
+}
+fn checkProjection(
+    jobs: read Executor,
+    w: mut World,
+    faces: read Table!(HeatFace),
+    pitch: f32
+) -> unit {
+    var check: Table!(HeatFace) = sizedTable!(HeatFace)(
+        tableCapacity!(HeatFace)(read faces)
+    );
+    var direction: Vec32 = vec32(airDegrees(pitch).s, -airDegrees(pitch).c, 0f32);
+    var worst: f32 = 0f32;
+    var speeds: [f32; _] = {
+        340f32,
+        2070f32,
+        4150f32
+    };
+    var j: usize = 0usize;
+    while j < countof(speeds) {
+        var v: f32 = speeds[j];
+        var actual: Vec32 = heatProjection(read jobs, mut w, mut check, pitch, v);
+        var estimated: Vec32 = projectedForce(read faces, direction, v);
+        expect(
+            length32(sub32(actual, estimated)) < 0.001f32 * length32(actual),
+            "Recover the pressure force at a new speed"
+        );
+        var i: usize = 0usize;
+        while i < tableCapacity!(HeatFace)(read faces) {
+            var a: f32 = heatArea(atRead!(HeatFace)(read check, i), direction);
+            var b: f32 = heatArea(atRead!(HeatFace)(read faces, i), direction);
+            worst = max(worst, ab(a - b));
+            i = i + 1usize;
+        }
+        j = j + 1usize;
+    }
+    report("Max weighted area change m2", worst, 6i32);
+    expect(worst < 0.01f32, "Keep part exposure within 0.01 m2 across speeds");
+}

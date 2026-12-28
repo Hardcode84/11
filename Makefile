@@ -296,6 +296,21 @@ build/transfer-bench$(EXE): build/apsides$(EXE) $(TRANSFER_EXPERIMENT) | build/c
 experiment-transfers: build/transfer-bench$(EXE)
 	./build/transfer-bench$(EXE) --test
 
+THERMAL_EXPERIMENT := benchmarks/stack.crs $(wildcard experiments/thermal/*.crs)
+THERMAL_SOURCES := $(filter-out tests/game/suite.crs,$(SOURCES)) $(filter-out experiments/thermal/host.crs,$(THERMAL_EXPERIMENT))
+build/thermal-bench$(EXE): build/apsides$(EXE) $(THERMAL_EXPERIMENT) experiments/thermal/parts/shield.crs benchmarks/parts/spacer.crs | bench-parts thermal-parts build/controllers build/parts build/designs
+	$(CRUST) --thermal -o $@ $(LIBS) $(THERMAL_SOURCES)
+
+.PHONY: thermal-parts
+thermal-parts: | build
+	mkdir -p build/thermal-parts
+	test -d build/thermal-parts/stock || $(call link_dir,build/thermal-parts/stock,parts/stock)
+	test -d build/thermal-parts/custom || $(call link_dir,build/thermal-parts/custom,experiments/thermal/parts)
+
+.PHONY: experiment-thermal
+experiment-thermal: build/thermal-bench$(EXE)
+	./build/thermal-bench$(EXE) --test
+
 POWER_EXPERIMENT := $(wildcard experiments/power/*.crs)
 build/power-bench$(EXE): build/apsides$(EXE) $(POWER_EXPERIMENT) | build/controllers build/parts
 	$(CRUST) --power -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(filter-out experiments/power/host.crs,$(POWER_EXPERIMENT))
@@ -333,7 +348,7 @@ audit-loom: build/loom-bench$(EXE)
 smoke: all
 	./build/apsides$(EXE) --smoke
 
-PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench mission-bench loom-bench power-bench power-precision transfer-bench keel-bench lyra
+PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench mission-bench loom-bench thermal-bench power-bench power-precision transfer-bench keel-bench lyra
 clean:
 	rm -f $(addprefix build/,$(addsuffix $(EXE),$(PROGRAMS))) $(RUNTIME)
 	rm -f build/launch.wav build/coast-script.o build/coast-interface.crs build/aero-simd.o $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))

@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn trialGame(jobs: read Executor) -> Game {
+    let value(book) = loadPartDirectory(read jobs, caption("thermal-parts/")) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    var plan: Design = testDesign(read book);
+    var game: Game = createGame(
+        read jobs,
+        move book,
+        testPlanet(read jobs),
+        move plan,
+        testHistory()
+    );
+    dispatch(read jobs, mut game, press(actContinue));
+    return move game;
+}
+fn entryRig(jobs: read Executor, game: mut Game, plate: bool) -> unit {
+    dispatch(read jobs, mut game, press(actNew));
+    if plate {
+        var key: ScriptName = scriptName("trial.shield");
+        var index: i32 = findPart(read game.catalog, read key);
+        expect(index >= 0i32, "Load the experimental shield");
+        quickAdd(mut game, index);
+        expect(game.w.n == 2i32, "Mount shield under pod");
+    } else {
+        expect(game.w.n == 1i32, "Build bare pod");
+    }
+}
+fn compareEntry(peak: HeatPeak, reference: HeatPeak) -> unit {
+    report("Ablator difference kg", ab(peak.remaining - reference.remaining), 5i32);
+    var diff: f32 = max(
+        ab(peak.skin - reference.skin),
+        ab(peak.plate - reference.plate)
+    );
+    diff = max(diff, ab(peak.core - reference.core));
+    report("Peak error K", diff, 4i32);
+    report(
+        "Failure difference ticks",
+        (peak.firstFailure - reference.firstFailure) as f32,
+        0i32
+    );
+    expect(
+        diff < 1f32 && ab(peak.remaining - reference.remaining) < 0.1f32,
+        "Resolve heating and mass loss"
+    );
+    expect(
+        (peak.firstFailure < 0i32) == (reference.firstFailure < 0i32),
+        "Preserve the entry outcome"
+    );
+    expect(
+        ab((peak.firstFailure - reference.firstFailure) as f32) <= 30f32,
+        "Detect failure within half a second"
+    );
+}
+fn thermalCase(
+    jobs: read Executor,
+    w: mut World,
+    pitch: f32,
+    peri: f32,
+    v: f32,
+    kg: f32
+) -> HeatPeak {
+    var faces: Table!(HeatFace) = sizedTable!(HeatFace)(w.n as usize);
+    report("Speed m/s", v, 0i32);
+    report("Periapsis m", peri, 0i32);
+    report("Ablator kg", kg, 0i32);
+    report("Angle", pitch, 0i32);
+    var actual: Vec32 = heatProjection(read jobs, mut w, mut faces, pitch, 1000f32);
+    report("Pod area", atRead!(HeatFace)(read faces, 0usize).area, 4i32);
+    checkProjection(read jobs, mut w, read faces, pitch);
+    var test: EntryTest = make EntryTest {
+        pitch: pitch,
+        periapsis: peri,
+        velocity: v,
+        ablator: kg
+    };
+    var run: EntryResult = flyEntry(read jobs, mut w, read faces, test);
+    var peak: HeatPeak = run.explicit;
+    report("Pod peak K", peak.skin, 2i32);
+    report("Core peak K", peak.core, 2i32);
+    report("Plate K", peak.plate, 2i32);
+    report("Ablated kg", kg - peak.remaining, 3i32);
+    report("Failure tick", peak.firstFailure as f32, 0i32);
+    report("End tick", peak.endTick as f32, 0i32);
+    if run.exited {
+        heatPrint("Left atmosphere");
+    }
+    heatPrint("Explicit vs 8 substeps");
+    compareEntry(peak, run.fine);
+    heatPrint("Implicit vs 8 substeps");
+    compareEntry(run.implicit, run.fine);
+    report("Frozen exposure error K", ab(peak.skin - run.frozen.skin), 3i32);
+    report("Frozen exposure error kg", ab(peak.remaining - run.frozen.remaining), 5i32);
+    report("Frozen exposure failure tick", run.frozen.firstFailure as f32, 0i32);
+    if w.n == 1i32 {
+        report("One temperature peak K", run.lumped.skin, 2i32);
+        expect(run.lumped.skin < peak.skin, "A single temperature hides the skin peak");
+    }
+    if peri == 45000f32 {
+        expect(
+            run.exited && peak.firstFailure < 0i32,
+            "Leave the atmosphere on a shallow pass"
+        );
+    }
+    return peak;
+}
+fn tests(jobs: read Executor) -> i32 {
+    heatPrint("Explicit");
+    checkThermal(false);
+    heatPrint("Implicit");
+    checkThermal(true);
+    checkCoatedJoint();
+    checkEclipseHeat();
+    var game: Game = trialGame(read jobs);
+    trialTiming(read jobs, mut game.w);
+    var stack: Game = benchmarkStack(read jobs, 256i32, longTank);
+    trialTiming(read jobs, mut stack.w);
+    entryRig(read jobs, mut game, false);
+    var low: HeatPeak = thermalCase(read jobs, mut game.w, 0f32, 20000f32, 2080f32, 0f32);
+    var bare: HeatPeak = thermalCase(read jobs, mut game.w, 0f32, 20000f32, 2950f32, 0f32);
+    expect(
+        low.firstFailure < 0i32 && bare.firstFailure > 0i32,
+        "Distinguish orbital and fast entry"
+    );
+    entryRig(read jobs, mut game, true);
+    var pitch: f32 = 0f32;
+    while pitch <= 180f32 {
+        var result: HeatPeak = thermalCase(
+            read jobs,
+            mut game.w,
+            pitch,
+            20000f32,
+            2950f32,
+            20f32
+        );
+        if pitch == 0f32 {
+            expect(
+                result.firstFailure < 0i32 && result.skin < 300f32,
+                "Shield the entire pod"
+            );
+        }
+        if pitch == 90f32 {
+            expect(
+                result.firstFailure > 0i32 && result.skin > skinLimit,
+                "Expose the pod during sideways entry"
+            );
+        }
+        pitch = pitch + 30f32;
+    }
+    var empty: HeatPeak = thermalCase(read jobs, mut game.w, 0f32, 20000f32, 2950f32, 0f32);
+    var thick: HeatPeak = thermalCase(
+        read jobs,
+        mut game.w,
+        0f32,
+        20000f32,
+        2950f32,
+        60f32
+    );
+    var fast: HeatPeak = thermalCase(read jobs, mut game.w, 0f32, 0f32, 4200f32, 20f32);
+    var big: HeatPeak = thermalCase(read jobs, mut game.w, 0f32, 0f32, 4200f32, 140f32);
+    var skip: HeatPeak = thermalCase(read jobs, mut game.w, 0f32, 45000f32, 2950f32, 20f32);
+    expect(
+        empty.plate > pyrolysis && thick.plate == pyrolysis && thick.remaining > 0f32,
+        "Absorb heat until the coating is spent"
+    );
+    expect(
+        fast.plate > plateLimit && big.firstFailure < 0i32,
+        "Protect a fast return with more ablator"
+    );
+
+    return 0i32;
+}

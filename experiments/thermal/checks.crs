@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn heatStep(nodes: mut Table!(HeatNode), dt: f32, ambient: f32, implicit: bool) -> unit {
+    if implicit {
+        implicitHeat(mut nodes, dt, ambient);
+    } else {
+        explicitHeat(mut nodes, dt, ambient);
+    }
+}
+fn kelvin(nodes: read Table!(HeatNode), index: usize) -> f32 {
+    return atRead!(HeatNode)(read nodes, index).temperature;
+}
+fn heatPair(implicit: bool, steps: usize) -> f32 {
+    var nodes: Table!(HeatNode) = sizedTable!(HeatNode)(2usize);
+    putValue!(HeatNode)(mut nodes, 0usize, heatNode(0usize, 0f32, 3000f32, 300f32));
+    putValue!(HeatNode)(mut nodes, 1usize, heatNode(0usize, 750f32, 1000f32, 1100f32));
+    var i: usize = 0usize;
+    while i < steps {
+        heatStep(mut nodes, 1f32 / steps as f32, 0f32, implicit);
+        i = i + 1usize;
+    }
+    var a: f32 = kelvin(read nodes, 0usize);
+    var b: f32 = kelvin(read nodes, 1usize);
+    expect(ab(3f32 * a + b - 2000f32) < 0.002f32, "Conserve energy across the mount");
+    return ab(b - (500f32 + 600f32 * exp32(-1f32)));
+}
+fn vacuumTrial(implicit: bool, steps: usize) -> f32 {
+    var nodes: Table!(HeatNode) = sizedTable!(HeatNode)(1usize);
+    var n: HeatNode = heatNode(0usize, 0f32, 10000f32, 1000f32);
+    n.emission = 5e-8f32;
+    putValue!(HeatNode)(mut nodes, 0usize, n);
+    var i: usize = 0usize;
+    while i < steps {
+        heatStep(mut nodes, (4200f32) / steps as f32, 0f32, implicit);
+        i = i + 1usize;
+    }
+    return ab(kelvin(read nodes, 0usize) - 250f32);
+}
+fn checkHub(implicit: bool) -> unit {
+    var nodes: Table!(HeatNode) = sizedTable!(HeatNode)(33usize);
+    putValue!(HeatNode)(mut nodes, 0usize, heatNode(0usize, 0f32, 960f32, 1100f32));
+    var i: usize = 1usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        putValue!(HeatNode)(mut nodes, i, heatNode(0usize, 6000f32, 10f32, 300f32));
+        i = i + 1usize;
+    }
+    heatStep(mut nodes, 1f32 / 60f32, 0f32, implicit);
+    var a: f32 = kelvin(read nodes, 0usize);
+    var b: f32 = kelvin(read nodes, 1usize);
+    report("Stiff hub error K", ab(a - (900f32 + 200f32 * exp32(-40f32 / 3f32))), 3i32);
+    expect(
+        a >= b - 0.01f32 && a <= 1100f32 && b >= 300f32 && ab(3f32 * a + b - 3600f32) < 0.01f32,
+        "Stay bounded and conserve energy at the hub"
+    );
+}
+fn checkThermal(implicit: bool) -> unit {
+    var errorK: f32 = heatPair(implicit, 60usize);
+    report("Pair error K at 60 Hz", errorK, 4i32);
+    expect(
+        errorK < 2f32 && heatPair(implicit, 600usize) < 0.2f32,
+        "Converge on the two capacity solution"
+    );
+    errorK = vacuumTrial(implicit, 252000usize);
+    report("Vacuum error K at 60 Hz", errorK, 5i32);
+    expect(errorK < 0.05f32, "Cool from 1000 to 250 K");
+    report("Vacuum error K in one step", vacuumTrial(implicit, 1usize), 3i32);
+    checkHub(implicit);
+    checkAblation(implicit);
+}
+fn checkAblation(implicit: bool) -> unit {
+    var nodes: Table!(HeatNode) = sizedTable!(HeatNode)(1usize);
+    var n: HeatNode = heatNode(0usize, 0f32, 10000f32, 850f32);
+    n.watts = 1e6f32;
+    n.ablator = 1f32;
+    putValue!(HeatNode)(mut nodes, 0usize, n);
+    heatStep(mut nodes, 2.5f32, 0f32, implicit);
+    expect(
+        kelvin(read nodes, 0usize) == pyrolysis && atRead!(HeatNode)(read nodes, 0usize).ablator == 0.5f32,
+        "Hold the surface at the ablation temperature"
+    );
+    heatStep(mut nodes, 2.5f32, 0f32, implicit);
+    expect(
+        kelvin(read nodes, 0usize) == 1050f32 && atRead!(HeatNode)(read nodes, 0usize).ablator == 0f32,
+        "Keep excess energy after depletion"
+    );
+}
+fn checkCoatedJoint() -> unit {
+    var nodes: Table!(HeatNode) = sizedTable!(HeatNode)(2usize);
+    putValue!(HeatNode)(mut nodes, 0usize, heatNode(0usize, 0f32, 10000f32, 750f32));
+    var plate: HeatNode = heatNode(0usize, 10000f32, 10000f32, 950f32);
+    plate.ablator = 1f32;
+    plate.watts = 2.5e6f32;
+    putValue!(HeatNode)(mut nodes, 1usize, plate);
+    implicitHeat(mut nodes, 1f32, 0f32);
+    expect(
+        ab(kelvin(read nodes, 0usize) - 850f32) < 0.001f32 && ab(
+            kelvin(read nodes, 1usize) - 950f32
+        ) < 0.001f32,
+        "Transfer 1 MJ into the adjacent core"
+    );
+    expect(
+        ab(atRead!(HeatNode)(read nodes, 1usize).ablator - 0.5f32) < 0.00001f32,
+        "Spend the other 1.5 MJ on ablation"
+    );
+}
