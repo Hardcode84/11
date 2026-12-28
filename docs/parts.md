@@ -115,7 +115,8 @@ Use `foldingPanel(&p, watts, spanM, ticks)` for a retractable array.
 Set the full extension in metres as an `f32` from 0.6 to 60.
 The extension must be at most six times the housing height.
 Set the travel time as a `u32` from 1 to 3,600 ticks. One second
-has 60 ticks. The housing diameter gives the width of the array.
+has 60 ticks. The cylinder diameter gives the width of the open array.
+The folded housing uses one quarter of this width.
 Set the mount limits for the air loads on the open array.
 
 Supply a positive `f32` rating in W. The reference distance is the
