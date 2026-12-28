@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn heatVehicle(jobs: read Executor, epoch: u64) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    dispatch(read jobs, mut game, press(actManual));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    game.mission.ticks = epoch;
+    addOrbiter(read jobs, mut game, 0usize);
+    return move game;
+}
+fn inboundGame(jobs: read Executor, spin: f32) -> Game {
+    var game: Game = heatVehicle(read jobs, 0u64);
+    var star: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(0usize, 0u32),
+        liveEpoch(read game.w).ticks
+    );
+    var radius: f32 = 4.58e9f32;
+    var peri: f32 = 3.6e9f32;
+    var apo: f32 = 5.85e9f32;
+    var gravity: f32 = worldMember(0usize).body.mu as f32;
+    var tangent: f32 = sqrt(2f32 * gravity * peri * apo / (peri + apo)) / radius;
+    var inward: f32 = sqrt(
+        2f32 * gravity * (1f32 / radius - 1f32 / (peri + apo)) - tangent * tangent
+    );
+    var seed: State = motionState(
+        add(star.pos, widen(vec32(radius, 0f32, 0f32))),
+        add(star.vel, widen(vec32(-inward, tangent, 0f32)))
+    );
+    placeParking(mut game.w, 0usize, seed);
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    b.pose = horizontalFrame(vec(1f64, 0f64, 0f64));
+    b.spin = widen(vec32(0f32, 0f32, spin));
+    drop b;
+    requireSuccess(updateSky(mut game.w));
+    expect(
+        scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+        "Initialize the inward coast"
+    );
+    return move game;
+}
+fn inboundStop(
+    jobs: read Executor,
+    game: mut Game,
+    debt: mut CoastHeat,
+    reference: TreePeak,
+    fine: read Table!(HeatNode)
+) -> unit {
+    var edge: TreePeak = atRead!(HeatTrack)(read debt.tracks, 0usize).event;
+    report("Predicted tick", edge.first as f32, 0i32);
+    report("Detailed tick", reference.first as f32, 0i32);
+    var direct: Table!(HeatNode) = copyTable!(HeatNode)(read fine);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read direct);
+    var flight: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut direct,
+        mut ports,
+        treeWindow(debt.request.ticks, tickHeat, debt.request.limit)
+    );
+    report("Flight tick", flight.first as f32, 0i32);
+    report("Flight peak K", flight.hot, 4i32);
+    if reference.first < 0i32 {
+        expect(
+            edge.first < 0i32 && flight.first < 0i32 && flight.hot < debt.request.limit,
+            "Exclude a false thermal stop in intermittent light"
+        );
+        var used: i32 = debt.request.ticks;
+        finishCoast(read jobs, mut game, mut debt, used);
+        checkReadings(read debt, 0usize, read direct, read ports);
+        return;
+    }
+    expect(
+        edge.first > 1i32 && flight.first > 0i32 && edge.node == reference.node && edge.node == flight.node,
+        "Find the first hot skin in the same request"
+    );
+    expect(
+        ab((edge.first - flight.first) as f32) < tickRate as f32 && ab(
+            (edge.first - reference.first) as f32
+        ) < tickRate as f32,
+        "Predict the first hot skin within one second"
+    );
+    report("Flight node", flight.node as f32, 0i32);
+    report("Stop error s", (edge.first - flight.first) as f32 / tickRate as f32, 3i32);
+    debt.request.commit = edge.first - 1i32;
+    solvePending(read jobs, mut game, mut debt, 0usize, 1usize, false);
+    expect(
+        atRead!(HeatReading)(read debt.output, edge.node).temperature < debt.request.limit,
+        "Stay below the limit until the thermal stop"
+    );
+    debt.request.commit = scheduledAdvance(read jobs, mut game, edge.first);
+    solvePending(read jobs, mut game, mut debt, 0usize, 1usize, false);
+    expect(
+        debt.request.commit == edge.first && atRead!(HeatReading)(
+            read debt.output,
+            edge.node
+        ).temperature >= debt.request.limit,
+        "Replay the first hot skin after advancement"
+    );
+}
+fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
+    var game: Game = inboundGame(read jobs, spin);
+    var ticks: i32 = 1000000i32;
+    var debt: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    var fine: Table!(HeatNode) = initialTree(read game.w, false);
+    var cold: i32 = 0i32;
+    var pass: i32 = 0i32;
+    var handoff: f32 = 0f32;
+    var searchUs: u64 = 0u64;
+    while pass < 40i32 {
+        let value(span) = planCircuit(read game.planet, mut game.w, 0usize, ticks) else error(e) {
+            requireSuccess(err!(bool, Label)(move e));
+            trap;
+        }
+        debt.request = treeWindow(span, sampledHeat, 355f32);
+        var begin: u64 = clockUs();
+        var pending: usize = screenFleet(read jobs, mut game, mut debt);
+        var cost: u64 = clockUs() - begin;
+        if pending > 0usize {
+            searchUs = searchUs + cost;
+        }
+        var track: HeatTrack = tableValue!(HeatTrack)(read debt.tracks, 0usize);
+        expect(track.path.host == 0usize, "Coast directly around the star");
+        if pending == 0usize {
+            cold = cold + 1i32;
+        }
+        var previous: Table!(HeatNode) = copyTable!(HeatNode)(read fine);
+        var ports: Table!(ThermalPort) = treePorts(read game.w, read fine);
+        requireSuccess(prepareLight(read jobs, mut game, ticks));
+        var reference: TreePeak = treeForecast(
+            read game.planet,
+            mut game.w,
+            mut fine,
+            mut ports,
+            treeWindow(span, referenceMode, debt.request.limit)
+        );
+        if track.event.first >= 0i32 || reference.first >= 0i32 {
+            report("Safe requests", cold as f32, 0i32);
+            report("Full requests", (pass - cold) as f32, 0i32);
+            report("Mean search us", searchUs as f32 / (1i32 + pass - cold) as f32, 1i32);
+            report("Final flux bound", track.fluxLimit, 4i32);
+            report("Handoff error K", handoff, 5i32);
+            expect(
+                cold > 0i32 && pending == 1usize && track.fluxLimit > 2f32 && reference.first > 0i32,
+                "Switch from coarse to detailed heating"
+            );
+            inboundStop(read jobs, mut game, mut debt, reference, read previous);
+            return;
+        }
+        var used: i32 = scheduledAdvance(read jobs, mut game, span);
+        if used != ticks {
+            report("Interrupted batch", used as f32, 0i32);
+        }
+        expect(
+            used == span && (used == ticks || game.w.blackout),
+            "Commit the inward coast through any battery cutoff"
+        );
+        finishCoast(read jobs, mut game, mut debt, used);
+        if pending == 0usize {
+            var recovered: Table!(HeatNode) = seededTree(
+                read game.w,
+                read debt.seeds,
+                0usize
+            );
+            handoff = treeError(read recovered, read fine);
+        }
+        pass = pass + 1i32;
+    }
+    expect(false, "Reach the overheat before periapsis");
+}
+fn flintHeat(jobs: read Executor, phase: f32) -> unit {
+    var planet: SolarMember = worldMember(1usize);
+    var axis: f32 = planet.semimajor as f32;
+    var periodScale: f32 = axis * sqrt(axis / worldMember(0usize).body.mu as f32);
+    var epoch: u64 = ((phase - planet.phase as f32) * periodScale * tickRate as f32) as u64;
+    var game: Game = heatVehicle(read jobs, epoch);
+    var seed: State = parkingState(
+        read game.planet.ephemeris,
+        liveEpoch(read game.w),
+        1usize,
+        450000f64,
+        450000f64
+    );
+    placeParking(mut game.w, 0usize, seed);
+    atMut!(Body)(mut game.w.bodies, 0usize).spin = widen(vec32(0f32, 0f32, 0.038f32));
+    requireSuccess(updateSky(mut game.w));
+    expect(
+        scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+        "Initialize the hot planetary coast"
+    );
+    var ticks: i32 = 3600i32 * tickRate;
+    var debt: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    expect(
+        screenFleet(read jobs, mut game, mut debt) == 1usize,
+        "Search the hot planetary orbit"
+    );
+    var track: HeatTrack = tableValue!(HeatTrack)(read debt.tracks, 0usize);
+    expect(
+        track.path.host == 1usize && track.fluxLimit > 3f32,
+        "Measure stellar heating inside the inner planet's orbit"
+    );
+    var previous: Table!(HeatNode) = initialTree(read game.w, false);
+    var nodes: Table!(HeatNode) = copyTable!(HeatNode)(read previous);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+    report("Planet flux bound", track.fluxLimit, 5i32);
+    report(
+        "Planet stride s",
+        treeStride(read nodes, read ports, track.fluxLimit) as f32 / tickRate as f32,
+        3i32
+    );
+    requireSuccess(prepareLight(read jobs, mut game, ticks));
+    var reference: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut nodes,
+        mut ports,
+        treeWindow(ticks, resolvedHeat, debt.request.limit)
+    );
+    expect(
+        (phase == pi && reference.first < 0i32) || (phase > pi && reference.first > 0i32),
+        "Stay cool at apoapsis and overheat at periapsis"
+    );
+    inboundStop(read jobs, mut game, mut debt, reference, read previous);
+}
+fn inwardTrials(jobs: read Executor) -> unit {
+    heatPrint("Flint at apoapsis");
+    flintHeat(read jobs, pi);
+    heatPrint("Flint at periapsis");
+    flintHeat(read jobs, 2f32 * pi);
+    var mode: u32 = inwardReference();
+    report("Inward reference mode", mode as f32, 0i32);
+    heatPrint("Fixed inward");
+    inwardCase(read jobs, 0f32, mode);
+    heatPrint("Spinning inward");
+    inwardCase(read jobs, 0.038f32, mode);
+    heatPrint("Synchronous inward");
+    var game: Game = heatVehicle(read jobs, 0u64);
+    var nodes: Table!(HeatNode) = initialTree(read game.w, false);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+    var stride: i32 = treeStride(read nodes, read ports, strideCalibration);
+    inwardCase(read jobs, 4f32 * pi * tickRate as f32 / stride as f32, mode);
+}

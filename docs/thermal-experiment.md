@@ -307,8 +307,9 @@ the free rotation conditions. The scheduler then advances one tick.
 
 Use f32 for heat transfer and integer ticks for events. The orbit,
 light and rotation interfaces use the flight clock and its f64 state.
-Use a maximum flux ratio of 2 for these orbits. Check each sample
-against this value. For each skin, calculate the maximum input from the
+The initial tests used a maximum flux ratio of 2. The inward tests
+below use a separate upper bound for each vehicle and request.
+Check each sample against the bound. For each skin, calculate the
 length of the vector of the two power coefficients for the end and
 side. Multiply this length by the maximum flux ratio.
 
@@ -845,10 +846,74 @@ the bound at Lyra was 297.012 K. The equilibrium temperature varies
 with the fourth root of flux. A bound of 355 K would occur at about
 2.04 times the flux at Lyra for that vehicle.
 
-The current experiment stops at twice the flux at Lyra. This limit
-also sets the step size in `treeStride`. Flint receives approximately
-3.40 to 9.05 times the flux at Lyra over its orbit. To test that
-range, use the distance bound for each request in both the event
-check and the step size calculation. Compare the first overheat
-time after a change of method with a detailed flight from the same
-initial state.
+### Inward flight test
+
+Run `make experiment-thermal`. The [inward tests](../experiments/thermal/inward.crs)
+use mode 4 for the reference and repeat the final request at 60 Hz
+from the reference state. To use 60 Hz for the full flight, run
+`APSIDES_THERMAL_DIRECT=1 make experiment-thermal`.
+
+For a vehicle in orbit around a planet or moon, subtract its apoapsis
+radius from the lower bound on the distance of the host from the star.
+For an ellipse around the star, let r be the initial radius, e the
+eccentricity, v the circular speed at r and u the tangential speed
+divided by v. The periapsis radius is r u² / (1 + e). The maximum
+radial speed is e v / u. Subtract this speed times the request duration
+from r. Use the larger of this result and the periapsis radius. Decrease
+the result by 0.01% for rounding. Use the inverse square of the distance
+to calculate the upper bound on flux.
+
+Use this flux bound for the event check. For the temperature step
+limit, use the larger of the bound and twice the flux at Lyra. The
+first test let the step increase in weak light. The peak error in
+the continuous window test at Loom increased to 0.975 K.
+
+Start the three-part vehicle at 210 K on the inward leg of a stellar
+ellipse. Use a radius of 4.58 Gm, a periapsis of 3.60 Gm and an
+apoapsis of 5.85 Gm. Set the skin limit to 355 K. Carry the core and
+skin temperatures and the rounding residuals across each request.
+Start with mode 22. The battery stops the second request at tick
+295,999. All three flights change to detailed heating after three
+requests. Nine more complete requests precede the request with the
+first overheat.
+
+The first event search used the time steps of mode 2. With a spin of
+0.038 rad/s it selected a peak 248 s too early. With one turn per
+coarse sample interval it selected a peak 99 s too early. Use the
+steps of mode 4 for both the event search and replay. Check the
+temperature one tick before the stop and at the stop.
+
+The table gives results for the full 60 Hz reference. Times are in
+ticks from the start of the final request. A negative error indicates
+an early stop.
+
+| Rotation | Error at change (K) | Predicted tick | Reference tick | Error (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed | 0.00006 | 531147 | 531157 | −0.167 |
+| 0.038 rad/s | 3.00681 | 107966 | 107975 | −0.150 |
+| One turn per sample | 7.06299 | 282747 | 282742 | +0.083 |
+
+All three flights selected the motor skin. The long interval of
+detailed heating gave the temperatures time to converge. These tests
+do not establish the same timing accuracy for a heat source that
+starts immediately after the change.
+
+With eight workers, the mean time per request for the ten detailed
+searches was 0.98 ms with fixed orientation, 1.67 ms at 0.038 rad/s
+and 4.40 ms with one turn per sample. These times include the light
+keys and the bound check for one vehicle. They exclude the reference,
+flight advancement and replay. A request without an event still
+repeats the solve when the caller asks for the final temperature.
+Measure the cost of retaining the search result for a full request.
+If another event shortens the request, replay the shorter interval
+from the original state.
+
+### Orbits around Flint
+
+Use a circular orbit of radius 450 km and a spin of 0.038 rad/s.
+Run for one hour at each end of Flint's orbit. At apoapsis the flux
+bound was 3.400 times the flux at Lyra. The maximum thermal step
+was 66.58 s. The peak temperature was 331.81 K. Both calculations
+completed the hour without a thermal stop. At periapsis the bound
+was 9.057 and the maximum step was 42.05 s. The tank skin reached
+the limit at tick 25,351. The 60 Hz reference gave tick 25,352.

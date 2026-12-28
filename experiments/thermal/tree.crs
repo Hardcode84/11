@@ -17,7 +17,6 @@ fn recoveryScheme(mode: u32) -> bool {
 fn averagedScheme(mode: u32) -> bool {
     return mode == orbitMeanHeat || mode == shortMeanHeat || mode == spinMeanHeat;
 }
-const maxTreeFlux: f32 = 2f32;
 
 record ThermalWindow {
     ticks: i32;
@@ -102,8 +101,13 @@ fn treeCeiling(
     }
     return upperK;
 }
-fn treeStride(nodes: read Table!(HeatNode), ports: read Table!(ThermalPort)) -> i32 {
-    var upperK: f32 = treeCeiling(read nodes, read ports, maxTreeFlux);
+const strideCalibration: f32 = 2f32;
+fn treeStride(
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    fluxLimit: f32
+) -> i32 {
+    var upperK: f32 = treeCeiling(read nodes, read ports, max(strideCalibration, fluxLimit));
     var dt: f32 = 96f32;
     var i: usize = 0usize;
     while i < tableCapacity!(HeatNode)(read nodes) {
@@ -318,13 +322,13 @@ fn treeInterval(
     light: read Insolation,
     at: i32,
     span: i32,
-    stride: i32,
+    steps: ThermalSteps,
     mean: mut OrbitInput
 ) -> unit {
-    expect(light.ratio <= maxTreeFlux, "Keep the trial inside the solar power bound");
+    expect(light.ratio <= steps.fluxLimit, "Keep the trial inside the solar power bound");
     var end: i32 = at + span;
     while at < end && at < request.commit {
-        var h: i32 = stride;
+        var h: i32 = steps.stride;
         if h > end - at {
             h = end - at;
         }
@@ -369,9 +373,21 @@ fn treeForecast(
 ) -> TreePeak {
     var path: PanelPath = panelPath(read planet, read w, 0usize);
     var frame: PanelRotationFrame = arrayFrame(read w, 0usize);
-    return treeFrom(read planet, mut w, mut nodes, mut ports, request, path, frame);
+    var floorM: f32 = starFloor(read planet, path.host, request.ticks);
+    return treeFrom(
+        read planet,
+        mut w,
+        mut nodes,
+        mut ports,
+        request,
+        path,
+        frame,
+        coastFlux(read path, floorM, request.ticks)
+    );
 }
 record ThermalSteps {
+    fluxLimit: f32;
+    maximum: i32;
     block: i32;
     stride: i32;
     resolution: i32;
@@ -381,7 +397,8 @@ fn thermalSteps(
     ports: read Table!(ThermalPort),
     frame: read PanelRotationFrame,
     path: read PanelPath,
-    mode: u32
+    mode: u32,
+    fluxLimit: f32
 ) -> ThermalSteps {
     var angleLimit: f32 = 0.2f32;
     var resolution: i32 = 2i32 * tickRate;
@@ -389,24 +406,24 @@ fn thermalSteps(
         angleLimit = 0.3f32;
         resolution = 4i32 * tickRate;
     }
-    var stride: i32 = rotationStride(
-        treeStride(read nodes, read ports),
-        read frame,
-        angleLimit
-    );
+    var maximum: i32 = treeStride(read nodes, read ports, fluxLimit);
+    var stride: i32 = rotationStride(maximum, read frame, angleLimit);
     var block: i32 = (path.limit * tickRate as f64) as i32;
     if mode == tickHeat {
         block = 1i32;
     }
-    if mode == resolvedHeat {
+    var detailed: bool = mode == resolvedHeat || mode == eventHeat;
+    if detailed {
         block = block / 4i32;
         stride = stride / 4i32;
         expect(block > 0i32 && stride > 0i32, "Resolve the thermal step on the flight clock");
     }
-    if mode == fineHeat || mode == resolvedHeat {
+    if mode == fineHeat || detailed {
         resolution = 8i32;
     }
     return make ThermalSteps {
+        fluxLimit: fluxLimit,
+        maximum: maximum,
         block: block,
         stride: stride,
         resolution: resolution
@@ -419,7 +436,8 @@ fn treeFrom(
     ports: mut Table!(ThermalPort),
     request: ThermalWindow,
     path: PanelPath,
-    frame: PanelRotationFrame
+    frame: PanelRotationFrame,
+    fluxLimit: f32
 ) -> TreePeak {
     var body: Body = tableValue!(Body)(read w.bodies, 0usize);
     expect(
@@ -432,15 +450,10 @@ fn treeFrom(
         read ports,
         read frame,
         read path,
-        request.mode
+        request.mode,
+        fluxLimit
     );
-    var mean: OrbitInput = orbitInput(
-        read path.arc,
-        read nodes,
-        read ports,
-        read frame,
-        request
-    );
+    var mean: OrbitInput = orbitInput(read path.arc, steps.maximum, read frame, request);
     var cursor: LightCursor = startScan(steps, request.ticks);
     while cursor.at < request.commit {
         var at: i32 = cursor.at;
@@ -469,7 +482,7 @@ fn treeFrom(
                 read light,
                 at,
                 span,
-                steps.stride,
+                steps,
                 mut mean
             );
         }

@@ -14,6 +14,7 @@ record HeatTrack {
     frame: PanelRotationFrame;
     offset: usize;
     bound: f32;
+    fluxLimit: f32;
     event: TreePeak;
 }
 record CoastHeat {
@@ -67,6 +68,9 @@ fn thermalStorage(game: read Game, hot: usize, request: ThermalWindow) -> CoastH
 }
 // Bound the distance over complete cubic light intervals for one common host.
 fn starFloor(planet: read FlightPlanet, host: usize, ticks: i32) -> f32 {
+    if host == 0usize {
+        return worldMember(host).body.radius as f32;
+    }
     var span: i32 = sunInterval as i32 * tickRate;
     var last: usize = ((ticks + span - 1i32) / span) as usize;
     var origin: Vec32 = normal32(
@@ -105,13 +109,34 @@ fn seededTree(w: read World, seeds: read Table!(HeatSeed), offset: usize) -> Tab
     }
     return move nodes;
 }
+fn coastFlux(path: read PanelPath, floorM: f32, ticks: i32) -> f32 {
+    var distance: f32 = floorM;
+    if path.host == 0usize {
+        var a: read Conic = read path.arc;
+        var alpha: f32 = a.alpha as f32;
+        var ecc: f32 = norm32(1f32 - alpha, sqrt(alpha) * a.radial as f32);
+        var r: f32 = a.radius as f32;
+        var tangent: f32 = length32(
+            cross32(normal32(narrow(a.initial.pos)), narrow(a.initial.vel))
+        ) / a.speed as f32;
+        var peri: f32 = r * tangent * tangent / (1f32 + ecc);
+        var radialMax: f32 = ecc * a.speed as f32 / tangent;
+        distance = max(peri, r - radialMax * (ticks as f32 / tickRate as f32)) * 0.9999f32;
+        expect(distance > floorM, "Keep the stellar orbit above the star");
+    } else {
+        distance = floorM - conicLimits(read path.arc).high as f32;
+        expect(distance > 0f32, "Keep the orbit inside the host distance bound");
+    }
+    return sq32(worldMember(homeBody).semimajor as f32 / distance);
+}
 fn coastTrack(
     planet: read FlightPlanet,
     w: read World,
     seeds: read Table!(HeatSeed),
     offset: usize,
     host: usize,
-    floorM: f32
+    floorM: f32,
+    ticks: i32
 ) -> HeatTrack {
     var path: PanelPath = panelPath(read planet, read w, 0usize);
     var body: read Body = atRead!(Body)(read w.bodies, 0usize);
@@ -121,12 +146,7 @@ fn coastTrack(
         ),
         "Use independent ellipses about one host"
     );
-    var distance: f32 = floorM - conicLimits(read path.arc).high as f32;
-    var ratio: f32 = sq32(worldMember(homeBody).semimajor as f32 / distance);
-    expect(
-        distance > 0f32 && ratio <= maxTreeFlux,
-        "Cover the elliptical coast with the light bound"
-    );
+    var ratio: f32 = coastFlux(read path, floorM, ticks);
     var nodes: Table!(HeatNode) = seededTree(read w, read seeds, offset);
     var ports: Table!(ThermalPort) = treePorts(read w, read nodes);
     var bound: f32 = treeCeiling(read nodes, read ports, ratio);
@@ -134,6 +154,7 @@ fn coastTrack(
         path: path,
         frame: arrayFrame(read w, 0usize),
         offset: offset,
+        fluxLimit: ratio,
         bound: bound + 0.01f32,
         event: emptyTreePeak()
     };
@@ -159,7 +180,8 @@ fn screenFleet(jobs: read Executor, game: mut Game, debt: mut CoastHeat) -> usiz
             read debt.seeds,
             0usize,
             host,
-            floorM
+            floorM,
+            request.ticks
         )
     );
     var pending: usize = 0usize;
@@ -176,7 +198,8 @@ fn screenFleet(jobs: read Executor, game: mut Game, debt: mut CoastHeat) -> usiz
                     read debt.seeds,
                     offset,
                     host,
-                    floorM
+                    floorM,
+                    request.ticks
                 )
             );
             offset = offset + 2usize * peer.w.n as usize;
