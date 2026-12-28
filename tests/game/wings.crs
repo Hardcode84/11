@@ -17,14 +17,85 @@ fn checkWingView(jobs: read Executor, game: read Game, view: read ViewState, n: 
     }
     checkGroups(read lists.plan);
     expect(
-        meshCopies(read lists.plan, leafMesh) == wingLeaves * n,
-        "Draw six leaves on each open array"
+        meshCopies(read lists.plan, leafMesh) == wingRows * wingColumns * n + (2usize - n),
+        "Draw each packed stack or its individual plates"
+    );
+}
+fn checkWingMotion(w: read World) -> unit {
+    var p: Part = tableValue!(Part)(read w.parts, 3usize);
+    var home: Vec = partUp(read p);
+    var sun: Vec32 = narrow(wedge(p.radialDir, home));
+    var folded: WingLayout = wingLayout(read p, 0f32);
+    var radius: f32 = p.width as f32;
+    var outer: f32 = folded.root + (wingRows * wingColumns - 1usize) as f32 * folded.pitch + 0.5f32 * folded.gauge;
+    expect(
+        folded.pitch > folded.gauge && folded.root - 0.5f32 * folded.gauge >= -0.44f32 * radius && outer <= radius && folded.halfPlate < 0.88f32 * radius && folded.rise < 1.52f32 * p.half as f32,
+        "Fit all rigid plates inside the housing between its rails"
+    );
+    var previous: Vec = home;
+    var i: u32 = 0u32;
+    while i < 2u32 * p.electric.deployTicks {
+        p.unfold = i < p.electric.deployTicks;
+        moveWing(mut p, sun);
+        var t: f32 = wingFraction(read p);
+        var layout: WingLayout = wingLayout(read p, t);
+        var frame: Axes = wingFrame(read p, sun, t);
+        expect(
+            layout.halfPlate == folded.halfPlate && ab(
+                norm32(layout.step, layout.rise) - folded.rise
+            ) < 1e-5f32,
+            "Keep the length and width of each plate during travel"
+        );
+        expect(
+            mag(sub(frame.y, previous)) < 0.02f64,
+            "Turn gradually in both directions"
+        );
+        if t <= wingClear {
+            expect(
+                p.hinge == 0f32 && wingExposure(read p) == 0f32,
+                "Keep the stack aligned and covered inside the housing"
+            );
+        }
+        if t == 1f32 {
+            expect(
+                mag(sub(frame.y, widen(sun))) < 1e-5f64,
+                "Face the star at full extension"
+            );
+        }
+        previous = frame.y;
+        i = i + 1u32;
+    }
+}
+fn checkWingReversal(w: read World) -> unit {
+    var p: Part = tableValue!(Part)(read w.parts, 3usize);
+    var back: Vec32 = mul32(narrow(partUp(read p)), -1f32);
+    var side: Vec32 = mul32(cross32(narrow(p.radialDir), back), 0.01f32);
+    p.unfold = true;
+    while p.extension < p.electric.deployTicks / 2u32 {
+        moveWing(mut p, sub32(back, side));
+    }
+    var midway: f32 = p.hinge;
+    moveWing(mut p, add32(back, side));
+    expect(
+        midway > 1f32 && p.hinge > midway && p.hinge - midway < 0.03f32,
+        "Keep turning when the star crosses the angle boundary"
+    );
+    p.unfold = false;
+    moveWing(mut p, back);
+    expect(ab(p.hinge - midway) < 0.001f32, "Retrace the hinge motion after a reversal");
+    p.unfold = true;
+    moveWing(mut p, add32(back, side));
+    expect(
+        p.hinge > midway && p.hinge - midway < 0.03f32,
+        "Resume deployment from the current angle"
     );
 }
 fn checkWingControls(jobs: read Executor) -> unit {
     var game: Game = panelDesign(read jobs, scriptName("stock.array"), 2i32);
     var view: ViewState = startViews();
     var h: InputState = newInput();
+    checkWingMotion(read game.w);
+    checkWingReversal(read game.w);
     checkWingView(read jobs, read game, read view, 0usize);
     checkButton(read game, read view, wingPreviewButton(h.area));
     handleKey(read jobs, mut game, mut view, read h, keyP);
@@ -57,10 +128,15 @@ fn checkWingControls(jobs: read Executor) -> unit {
     checkWingView(read jobs, read game, read view, 1usize);
     dispatch(read jobs, mut game, press(actPanels));
     requireSuccess(simulate(read jobs, mut game, 30i32));
+    var hinge: f32 = atRead!(Part)(read game.w.parts, 3usize).hinge;
     var files: SaveFixture = saveFixture("/mission.bin");
     var path: Bytes = fixturePath(read files);
     requireSuccess(saveMission(mut game, read path, inFlight, true));
     requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        ab(hinge) > 0.001f32 && atRead!(Part)(read game.w.parts, 3usize).hinge == hinge,
+        "Restore the hinge angle during retraction"
+    );
     dispatch(read jobs, mut game, press(actPause));
     expect(
         selectedWing(read game.w) == 3i32 && atRead!(Part)(read game.w.parts, 3usize).extension == 120u32,
@@ -97,6 +173,7 @@ fn checkWingKeys(jobs: read Executor) -> unit {
     var game: Game = panelVehicle(read jobs, scriptName("stock.tracker"), 2i32);
     var view: ViewState = startViews();
     var h: InputState = newInput();
+    checkWingMotion(read game.w);
     var program: Label = caption("fn f()->unit{setPanel(3usize,false);} eachNthTick(1u32,f);");
     loadRevision(read jobs, mut game, scriptName("stow.crs"), testSource(read program));
     handleKey(read jobs, mut game, mut view, read h, keyNine);
@@ -150,6 +227,7 @@ fn checkWingHousing(w: read World) -> unit {
 fn checkWingLoads(jobs: read Executor) -> unit {
     var game: Game = panelVehicle(read jobs, scriptName("stock.station-array"), 2i32);
     checkWingHousing(read game.w);
+    checkWingMotion(read game.w);
     var folded: World = copyWorld(read game.w);
     var small: f64 = axialDrag(read jobs, mut folded);
     dispatch(read jobs, mut game, press(actPanels));

@@ -483,8 +483,11 @@ Retract the arrays before atmospheric entry. Air loads can break the
 mounts. Springs can deploy the arrays with an empty battery. If power
 fails during retraction, the springs open the arrays again.
 
-The arrays track the star automatically. Output increases in proportion
-to extension. The game uses individual ticks during movement. Output decreases
+Each array moves out of its housing before it turns toward the star.
+During retraction, the plates return to the correct angle for the housing.
+Press **0** during travel to reverse the selected array.
+Output increases in proportion to the exposed area.
+The game uses individual ticks during movement. Output decreases
 with the square of the distance from the star. Planets and moons can
 block sunlight. Vehicle parts cast no shadows on the panels.
 
@@ -946,7 +949,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS19`. The game rejects earlier missions. Version 19 stores the selected array, each deployment position and the requested direction. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS20`. The game rejects earlier missions. Version 20 stores the array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

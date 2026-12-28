@@ -10,15 +10,23 @@ on one body supply the load in proportion to their charge. They receive
 surplus energy in proportion to their free capacity. Damage disconnects
 the part. Docked vehicles keep separate circuits.
 
-A moving array requires individual ticks. Use the fraction of travel
-at the start of the tick to calculate the active area. Multiply the
-rated power by this fraction. Use the ideal tracker model for this
-area. Fixed panels keep their original orientation on the vehicle.
+Each [array](../src/render/wings.crs) has 12 hinged sections.
+Each section has five rigid plates. The plates move out of the housing
+as one stack during the first 10% of travel. Then the plates slide apart
+and the sections open. The array turns about its radial axis toward the
+star. During retraction, the array turns back to its initial angle
+before the stack enters the housing. A change of direction during travel
+keeps the current hinge angle.
 
-The [six leaves](../src/render/wings.crs) turn about the radial axis.
-The air load calculation uses the same leaves. The contact model uses
-one elliptical section along the current span. The mass stays at the
-mount. When motion ends, the flight can use a longer interval again.
+A moving array requires individual ticks. At the start of each tick,
+multiply the [span fraction and width fraction](../src/sim/wing_motion.crs)
+to get the fraction of exposed area. Multiply the rated power by this
+fraction. Use the ideal tracker model for this area. Fixed panels keep
+their original orientation on the vehicle.
+
+The air load calculation uses the visible geometry. The contact model
+uses one elliptical section along the current span. The mass stays at
+the mount. When motion ends, the flight can use a longer interval again.
 
 The [scheduler](../src/game/scheduler.crs) asks each flight for the first
 tick of power loss or recovery. It uses the earliest tick for all flights.
