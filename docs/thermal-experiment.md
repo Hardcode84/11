@@ -668,3 +668,119 @@ It still exceeds the 1 ms target. Keep this method in the experiment.
 Measure the cost of rotation samples and the temperature solve
 separately before changing their resolution. Measure fleet cost during
 a second body's shadow separately from the host-only result.
+
+## Rotation cost and two simultaneous shadows
+
+Use the same 100 vehicles at Lyra. For the second test, put 100 vehicles
+in circular orbits around Loom at 1,997,340 s. Increase the radius from
+250 km to 448 km in steps of 2 km. Distribute the initial phases over
+one turn. Advance one tick before each test series. Start the 192,000
+and 1,000,000 tick requests at Loom from the same state.
+
+### Cost of each calculation
+
+Measure the time through each stage. For the rotation test, calculate
+the incident power and accumulate the energy on each skin. Stop before
+the temperature solve. Check that the rotation test and the full solve
+use the same number of light samples and temperature steps per vehicle.
+Modes 12, 13 and 11 give the three times for the initial method.
+Modes 16, 19 and 18 give the times for the new method at Loom.
+
+The table gives cumulative median times in ms with eight workers.
+Use the same timing procedure as for mode 11. Use differences between
+medians only as estimates of the cost of each stage.
+
+| Host | Ticks | Method | Through light | Through rotation | Full solve |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Lyra | 1,000,000 | Initial | 0.983 | 1.728 | 2.610 |
+| Lyra | 1,000,000 | New | — | 1.479 | 2.211 |
+| Loom | 192,000 | Initial | 10.710 | 11.044 | 11.774 |
+| Loom | 192,000 | New | 1.510 | 1.634 | 1.852 |
+| Loom | 1,000,000 | New | 2.110 | 2.663 | 3.461 |
+
+At Lyra, the initial rotation calculation took approximately 0.745 ms.
+The temperature solve and output took another 0.882 ms. At Loom, the
+light calculation took 91% of the initial time for 192,000 ticks.
+
+### Exclusion by orbital radius and local disc coverage
+
+For each 128 s interval, calculate two limits on the apoapsis radius.
+Below the first limit, all other bodies miss the stellar disc. Below
+the second limit, one other body covers the full disc. Include the
+motion of the star and the other body during the interval.
+
+All 25 intervals in the short test at Loom had a possible second
+shadow. The radius test alone (mode 14) identified 71 of the 2,500
+vehicle intervals as dark. It could not exclude the second shadow
+in the other 2,429. The eight-worker P95 decreased from 11.980 to
+11.881 ms.
+
+If only one other body can cause a shadow and it stays closer than
+the star, use its position relative to the host (mode 15). Check
+both discs for full coverage or clearance. Halve uncertain intervals
+to one second or less. Calculate the union of the two covered areas
+to count their overlap once. Use the full light calculation if the
+distance test fails or more bodies can cause shadows.
+
+Check one tick per second on each orbit against the full light
+calculation. In 449 samples each body covered between 1% and 99%
+of the star. The largest error in visible area for these samples
+was 0.0091 percentage points. In the separate 60 Hz test without
+rotation, the peak temperature error was initially 0.26808 K.
+With the same light samples and half the maximum temperature step,
+the error decreased to 0.07706 K.
+
+### Time limits for average power
+
+Reject continuous windows of up to 0.9 rad (mode 17). They mixed
+light and darkness across contacts. Seven nodes at Loom exceeded
+the tolerance in the short test. The maximum peak error was 0.80673 K.
+At Lyra, 31, 33, 19 and 6 nodes exceeded the tolerance on successive
+requests.
+
+In mode 18, end the window when full darkness starts or ends, when
+the step limit changes, or when the flight stops. Limit each window
+to one quarter of the maximum temperature step (19.98 s here). A
+limit of one half gave a peak error of 0.26361 K on the third Lyra
+request. In light, also limit rotation to 0.6 rad per window. Use
+a maximum of 4 s when the light calculation requires refinement.
+Accumulate the flux over the window. Use the first stellar direction
+and one or two rotation samples. Omit rotation in full darkness.
+Keep one window per vehicle and at most 131 shared intervals per
+million ticks. Discard these intervals after each request.
+
+### Accuracy and decision
+
+Compare all 600 nodes with mode 4. Carry each method's temperatures
+and residuals across the four Lyra requests. Battery depletion stops
+the second request at tick 295,999. All nodes passed with mode 18.
+
+| Host | Request | Maximum peak error (K) | Maximum final error (K) |
+| --- | --- | ---: | ---: |
+| Lyra | Four successive requests | 0.21835 | 0.10860 |
+| Loom | 192,000 ticks | 0.03316 | 0.03535 |
+| Loom | 1,000,000 ticks | 0.06183 | 0.06187 |
+
+Compare individual flights with the 60 Hz calculation. Mode 18 found
+all four grazing crossings and both crossings during the overlap at
+10% coverage. Maximum time errors were 26 and 21 ticks respectively.
+The largest peak errors were 0.00020 K for grazing, 0.00552 K for
+overlap, 0.02785 K at battery depletion and 0.06387 K for the
+elliptical orbit. The hot motor still stopped the flight at tick
+1889, three ticks after the reference. One and eight workers gave
+the same reported errors and event times.
+
+The table gives P95 times for full recovery of the 100 vehicles.
+The Lyra row uses the first request.
+
+| Host | Ticks | Mode 11, one worker (ms) | Mode 18, one worker (ms) | Mode 11, eight workers (ms) | Mode 18, eight workers (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lyra | 1,000,000 | 19.546 | 16.278 | 2.651 | 2.228 |
+| Loom | 192,000 | 85.730 | 13.774 | 11.980 | 1.897 |
+| Loom | 1,000,000 | 104.236 | 25.762 | 13.930 | 3.512 |
+
+Keep mode 18 in the experiment. Both fleets exceed the 1 ms target.
+At Loom, 29 of 131 intervals required a check for other bodies.
+The light calculation alone took 2.138 ms at P95. Test longer
+intervals inside a partial eclipse. Keep the one-second contact
+limit and check both the integrated flux and the crossing times.
