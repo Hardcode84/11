@@ -85,21 +85,24 @@ fn inboundStop(
     );
     report("Flight node", flight.node as f32, 0i32);
     report("Stop error s", (edge.first - flight.first) as f32 / tickRate as f32, 3i32);
+    debt.request.commit = scheduledAdvance(read jobs, mut game, edge.first);
+    recoverRange(read jobs, mut game, mut debt, 0usize, 1usize);
+    expect(
+        debt.request.commit == edge.first && atRead!(HeatTrack)(read debt.tracks, 0usize).retainedTick == edge.first && atRead!(
+            HeatReading
+        )(read debt.output, edge.node).temperature >= debt.request.limit,
+        "Keep the first hot skin after advancement"
+    );
+    var saved: Table!(HeatReading) = copyTable!(HeatReading)(read debt.output);
     debt.request.commit = edge.first - 1i32;
     recoverRange(read jobs, mut game, mut debt, 0usize, 1usize);
     expect(
         atRead!(HeatReading)(read debt.output, edge.node).temperature < debt.request.limit,
         "Stay below the limit until the thermal stop"
     );
-    debt.request.commit = scheduledAdvance(read jobs, mut game, edge.first);
+    debt.request.commit = edge.first;
     recoverRange(read jobs, mut game, mut debt, 0usize, 1usize);
-    expect(
-        debt.request.commit == edge.first && atRead!(HeatReading)(
-            read debt.output,
-            edge.node
-        ).temperature >= debt.request.limit,
-        "Replay the first hot skin after advancement"
-    );
+    sameHeatReadings(read saved, read debt.output);
 }
 fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
     var game: Game = inboundGame(read jobs, spin);
@@ -201,7 +204,7 @@ fn inwardCase(jobs: read Executor, spin: f32, referenceMode: u32) -> unit {
     }
     expect(false, "Reach the overheat before periapsis");
 }
-fn flintHeat(jobs: read Executor, phase: f32) -> unit {
+fn flintGame(jobs: read Executor, phase: f32) -> Game {
     var planet: SolarMember = worldMember(1usize);
     var axis: f32 = planet.semimajor as f32;
     var periodScale: f32 = axis * sqrt(axis / worldMember(0usize).body.mu as f32);
@@ -221,6 +224,10 @@ fn flintHeat(jobs: read Executor, phase: f32) -> unit {
         scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
         "Initialize the hot planetary coast"
     );
+    return move game;
+}
+fn flintHeat(jobs: read Executor, phase: f32) -> unit {
+    var game: Game = flintGame(read jobs, phase);
     var ticks: i32 = 3600i32 * tickRate;
     var debt: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
     debt.request.rotationTest = energyTurns;
@@ -255,12 +262,15 @@ fn flintHeat(jobs: read Executor, phase: f32) -> unit {
         "Stay cool at apoapsis and overheat at periapsis"
     );
     inboundStop(read jobs, mut game, mut debt, reference, read previous);
-    if phase == pi {
-        checkBatteryReplay(read jobs, mut game, ticks);
-    }
+    var battery: Game = flintGame(read jobs, phase);
+    checkBatteryReplay(read jobs, mut battery, ticks, phase > pi);
 }
 fn inwardTrials(jobs: read Executor) -> unit {
-    checkPeerReplay(read jobs);
+    checkGroupCutoff(read jobs);
+    checkSkinOrder(read jobs, false);
+    checkSkinOrder(read jobs, true);
+    checkPeerReplay(read jobs, false);
+    checkPeerReplay(read jobs, true);
     checkMixedReuse(read jobs);
     heatPrint("Flint at apoapsis");
     flintHeat(read jobs, pi);
@@ -295,6 +305,7 @@ fn compareTurns(
     if first || grouped.first >= 0i32 {
         compareRecovery(read jobs, mut game, read trial, read trial, searchOnly);
     }
+    compareRecovery(read jobs, mut game, read trial, read trial, keepCompleted);
     compareRecovery(read jobs, mut game, read standard, read trial, keepResults);
 }
 fn inwardPeakSearch(game: mut Game, start: read Table!(HeatNode), request: ThermalWindow) -> TreePeak {

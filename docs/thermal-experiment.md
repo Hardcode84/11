@@ -1130,3 +1130,65 @@ in the paired test at the stop. Two complete requests still exceed
 of the request. Test the cost of retaining all node readings at the
 first crossing. Check for an earlier stop on another vehicle before
 using those readings.
+
+### Reuse at the first overheat
+
+Mode 23 uses the light samples and temperature steps of mode 4.
+Before a step changes the node temperatures, check all skins for a
+crossing. Use the same f32 rounding residual and interpolation as for
+replay. Select the earliest tick. If two skins reach the limit on the
+same tick, select the skin with the lower index. Advance all nodes
+through the same fraction of the step. End the search at that tick.
+
+Keep the temperature, peak and residual for each node. Mark each
+vehicle with the tick of its readings. Use the readings only when
+the flight scheduler selects that tick. For a different tick, use
+the original state and light keys to repeat the calculation. Clear
+the mark when replay replaces the readings. The arrays for 100
+vehicles still used 184,448 bytes.
+
+Select the group size before the check for a flight cutoff. The old
+check could reject a group of 32 rotation samples before the thermal
+test reduced its size. In the [cutoff test](../experiments/thermal/reuse.crs),
+four samples fit in the smaller group. Replay at the end of the group
+took one temperature step. Replay one tick earlier took four short steps.
+
+Compare mode 23 with the control that keeps only complete requests.
+Use the paired timing procedure from the completed search test for
+all ten detailed requests on each inward flight. The table gives
+times in ms with eight workers. The first two columns of times give
+the median of the nine complete request medians. The other columns
+give the times for the request with the first overheat.
+
+| Rotation | Full control | Full mode 23 | Stop control | Stop mode 23 | Stop P95 control | Stop P95 mode 23 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 0.631 | 0.634 | 0.656 | 0.436 | 0.661 | 0.440 |
+| 0.038 rad/s | 0.802 | 0.807 | 0.508 | 0.365 | 0.511 | 0.371 |
+| One turn per sample | 0.950 | 0.953 | 2.262 | 1.313 | 2.548 | 1.556 |
+
+The fastest rotation gave a 42% decrease in the median time at the
+stop. With one worker, the median decreased from 3.157 to 2.299 ms.
+With eight workers, the largest increase for a complete request was
+4.5%. All 30 requests gave the same readings, event ticks and skin
+indices as the control. Against continuous 60 Hz flight the largest
+time error was still 10 ticks (0.167 s).
+
+The following tests also gave the same readings as forced replay.
+
+- At Flint, the battery ran out at tick 12,000. The tank skin would
+  have reached the limit at tick 25,350. Use of the later readings
+  would have given a 68.82 K error on the capsule skin.
+- In the fleet of 100 vehicles, the motor on vehicle 37 reached the
+  limit at tick 1,885. The active motor would have reached it at
+  tick 2,966. Use of the later readings would have given a 17.13 K
+  error on the active motor skin.
+- Two skins reached the limit in one temperature step. The tank
+  skin reached the limit first. When both skins reached the limit
+  on tick 1, the search selected the capsule skin.
+
+Keep mode 23 in the experiment. Three of the 30 request medians
+exceeded 1 ms with eight workers. The last complete request took
+1.353 ms at 0.038 rad/s and 1.795 ms at the fastest rotation.
+The first overheat also exceeded 1 ms at the fastest rotation.
+Measure the cost of the short steps near the temperature limit
+separately from the cost of light and rotation samples.

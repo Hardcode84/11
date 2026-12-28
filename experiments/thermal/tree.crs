@@ -6,6 +6,7 @@ const contactHeat: u32 = 2u32;
 const fineHeat: u32 = 3u32;
 const resolvedHeat: u32 = 4u32;
 const eventHeat: u32 = 5u32;
+const stopHeat: u32 = 23u32;
 const recoverHeat: u32 = 6u32;
 const orbitMeanHeat: u32 = 7u32;
 const shortMeanHeat: u32 = 8u32;
@@ -186,6 +187,37 @@ fn hotTick(old: f32, carry: f32, change: f32, span: i32, limit: f32) -> i32 {
     }
     return high;
 }
+fn recordCrossing(result: mut TreePeak, crossing: i32, index: usize) -> unit {
+    if result.first < 0i32 || crossing < result.first {
+        result.first = crossing;
+        result.node = index;
+    }
+}
+// Select the earliest crossing before any node advances. Equal ticks select the first skin.
+fn stepLimit(
+    nodes: read Table!(HeatNode),
+    result: mut TreePeak,
+    limit: f32,
+    at: i32,
+    span: i32
+) -> unit {
+    var i: usize = 1usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var n: read HeatNode = atRead!(HeatNode)(read nodes, i);
+        var change: f32 = 2f32 * n.energy;
+        if n.temperature < limit && n.temperature + (change + n.remainder) >= limit {
+            var crossing: i32 = at + hotTick(
+                n.temperature,
+                n.remainder,
+                change,
+                span,
+                limit
+            );
+            recordCrossing(mut result, crossing, i);
+        }
+        i = i + 2usize;
+    }
+}
 // The coast trial has no ablation. Inputs are constant for one thermal step.
 fn treeStep(
     nodes: mut Table!(HeatNode),
@@ -212,6 +244,12 @@ fn treeStep(
     }
     heatSources(mut nodes, dt / scale, 0f32, true);
     solveHeatTree(mut nodes, dt / scale);
+    if request.mode == stopHeat {
+        stepLimit(read nodes, mut result, request.limit, at, span);
+        if result.first >= 0i32 {
+            request.commit = result.first;
+        }
+    }
     var fraction: f32 = 1f32;
     if at + span > request.commit {
         fraction = (request.commit - at) as f32 / span as f32;
@@ -230,12 +268,9 @@ fn treeStep(
             continue;
         }
         result.hot = max(result.hot, n.temperature);
-        if old < request.limit && n.temperature >= request.limit {
+        if request.mode != stopHeat && old < request.limit && n.temperature >= request.limit {
             var crossing: i32 = at + hotTick(old, carry, change, span, request.limit);
-            if result.first < 0i32 || crossing < result.first {
-                result.first = crossing;
-                result.node = i;
-            }
+            recordCrossing(mut result, crossing, i);
         }
         i = i + 1usize;
     }
@@ -375,6 +410,9 @@ fn treeInterval(
         if h > 0i32 {
             treePower(mut nodes, read ports, projection, light.ratio);
             treeStep(mut nodes, mut ports, mut result, request, at, h);
+            if request.mode == stopHeat && result.first >= 0i32 {
+                break;
+            }
         }
         at = at + h;
     }
@@ -427,7 +465,7 @@ fn thermalSteps(
     if mode == tickHeat {
         block = 1i32;
     }
-    var detailed: bool = mode == resolvedHeat || mode == eventHeat;
+    var detailed: bool = mode == resolvedHeat || mode == eventHeat || mode == stopHeat;
     if detailed {
         block = block / 4i32;
         stride = stride / 4i32;
@@ -501,7 +539,7 @@ fn treeFrom(
                 mut mean
             );
         }
-        if request.mode == eventHeat && result.first >= 0i32 {
+        if (request.mode == eventHeat || request.mode == stopHeat) && result.first >= 0i32 {
             break;
         }
     }

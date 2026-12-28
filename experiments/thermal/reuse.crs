@@ -44,8 +44,10 @@ fn measureRecovery(
         "Repeat the inward event search from the same state"
     );
     expect(
-        track.retained == (stage == keepResults && winner == noEdge),
-        "Keep only uninterrupted search output"
+        (track.retainedTick == used) == (
+            stage == keepResults || (stage == keepCompleted && winner == noEdge)
+        ),
+        "Keep readings for the selected tick only"
     );
     return timeUs;
 }
@@ -71,7 +73,7 @@ fn compareRecovery(
             b = measureRecovery(read jobs, mut game, read source, mut trial, keepResults);
             a = measureRecovery(read jobs, mut game, read original, mut baseline, stage);
         }
-        if stage == searchOnly {
+        if stage != keepResults {
             sameHeatReadings(read trial.output, read baseline.output);
         }
         if i >= 2usize {
@@ -82,6 +84,8 @@ fn compareRecovery(
     }
     if stage == searchOnly {
         heatPrint("Replay versus reuse");
+    } else if stage == keepCompleted {
+        heatPrint("Completed versus stop reuse");
     } else if original.request.rotationTest == skinTurns {
         heatPrint("Skin maximum versus sampled energy");
     } else {
@@ -93,9 +97,12 @@ fn compareRecovery(
     report("Trial median us", tableValue!(u64)(read kept, 9usize) as f32, 0i32);
     report("Trial P95 us", tableValue!(u64)(read kept, 18usize) as f32, 0i32);
 }
-fn checkBatteryReplay(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
+fn checkBatteryReplay(jobs: read Executor, game: mut Game, ticks: i32, hot: bool) -> unit {
     var bus: Circuit = circuit(read game.w, 0usize);
     var cutoff: i32 = ticks / 3i32;
+    if hot {
+        cutoff = ticks / 18i32;
+    }
     var charge: f64 = (cutoff as f64 - 0.25f64) * bus.loadW as f64 / tickRate as f64;
     expect(charge > 0f64 && charge < bus.capacity, "Use a partial battery for the hot orbit");
     atMut!(Part)(mut game.w.parts, 0usize).joules = charge;
@@ -117,10 +124,18 @@ fn checkBatteryReplay(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
         ) == 1usize,
         "Search the full interval before power loss"
     );
-    expect(
-        atRead!(HeatTrack)(read trial.tracks, 0usize).retained,
-        "Retain a complete high flux orbit"
-    );
+    var track: HeatTrack = tableValue!(HeatTrack)(read trial.tracks, 0usize);
+    var targetTick: i32 = ticks;
+    if hot {
+        expect(
+            track.event.first > cutoff,
+            "Predict a skin overheat after the battery runs out"
+        );
+        targetTick = track.event.first;
+    }
+    expect(track.retainedTick == targetTick, "Retain the predicted stop before power loss");
+    report("Battery retained tick", targetTick as f32, 0i32);
+    report("Battery cutoff tick", cutoff as f32, 0i32);
     var full: Table!(HeatReading) = copyTable!(HeatReading)(read trial.output);
     finishCoast(read jobs, mut game, mut baseline, cutoff);
     var used: i32 = scheduledAdvance(read jobs, mut game, ticks);
@@ -141,21 +156,29 @@ fn checkBatteryReplay(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
     );
     report("Battery cutoff difference K", deltaK, 4i32);
     expect(
-        deltaK > 1f32 && !atRead!(HeatTrack)(read trial.tracks, 0usize).retained,
+        deltaK > 1f32 && atRead!(HeatTrack)(read trial.tracks, 0usize).retainedTick < 0i32,
         "Discard the old end state after prefix replay"
     );
-    trial.request.commit = ticks;
+    trial.request.commit = targetTick;
     recoverRange(read jobs, mut game, mut trial, 0usize, 1usize);
     sameHeatReadings(read trial.output, read full);
 }
-fn checkPeerReplay(jobs: read Executor) -> unit {
+fn peerTrial(game: read Game, hot: usize, request: ThermalWindow, second: bool) -> CoastHeat {
+    var trial: CoastHeat = thermalStorage(read game, hot, request);
+    if second {
+        var count: usize = seedVehicle(read game.w, true, mut trial.seeds, 0usize);
+        atMut!(HeatSeed)(mut trial.seeds, count - 2usize).temperature = 430f32;
+    } else {
+        atMut!(HeatSeed)(mut trial.seeds, 0usize).temperature = 356f32;
+    }
+    return move trial;
+}
+fn checkPeerReplay(jobs: read Executor, second: bool) -> unit {
     var game: Game = rotatingFleet(read jobs);
     var hot: usize = 37usize;
     var request: ThermalWindow = treeWindow(1000000i32, sampledHeat, 355f32);
-    var trial: CoastHeat = thermalStorage(read game, hot, request);
-    var baseline: CoastHeat = thermalStorage(read game, hot, request);
-    atMut!(HeatSeed)(mut trial.seeds, 0usize).temperature = 356f32;
-    atMut!(HeatSeed)(mut baseline.seeds, 0usize).temperature = 356f32;
+    var trial: CoastHeat = peerTrial(read game, hot, request, second);
+    var baseline: CoastHeat = peerTrial(read game, hot, request, second);
     expect(
         screenFleet(read jobs, mut game, mut trial) == 2usize && searchFleet(
             read jobs,
@@ -169,14 +192,15 @@ fn checkPeerReplay(jobs: read Executor) -> unit {
         fleetHeatEvent(read trial.tracks) == hot && fleetHeatEvent(read baseline.tracks) == hot,
         "Stop at the other vehicle's hot motor"
     );
-    expect(
-        atRead!(HeatTrack)(read trial.tracks, 0usize).retained && !atRead!(HeatTrack)(
-            read trial.tracks,
-            hot
-        ).retained,
-        "Keep only the completed vehicle"
-    );
-    var full: f32 = atRead!(HeatReading)(read trial.output, 0usize).temperature;
+    var active: HeatTrack = tableValue!(HeatTrack)(read trial.tracks, 0usize);
+    var index: usize = 0usize;
+    var activeTick: i32 = request.ticks;
+    if second {
+        activeTick = active.event.first;
+        index = active.event.node;
+        expect(activeTick > 0i32, "Find the second motor crossing");
+    }
+    var full: f32 = atRead!(HeatReading)(read trial.output, index).temperature;
     var event: TreePeak = atRead!(HeatTrack)(read trial.tracks, hot).event;
     var expected: TreePeak = atRead!(HeatTrack)(read baseline.tracks, hot).event;
     expect(
@@ -184,15 +208,31 @@ fn checkPeerReplay(jobs: read Executor) -> unit {
         "Match the motor and its stop tick"
     );
     var stop: i32 = event.first;
+    report("Active retained tick", activeTick as f32, 0i32);
+    report("Peer cutoff tick", stop as f32, 0i32);
+    expect(
+        activeTick > stop && active.retainedTick == activeTick && atRead!(HeatTrack)(
+            read trial.tracks,
+            hot
+        ).retainedTick == stop,
+        "Keep both vehicle readings until the scheduler selects a tick"
+    );
     finishCoast(read jobs, mut game, mut baseline, stop);
     var used: i32 = scheduledAdvance(read jobs, mut game, stop);
     expect(used == stop, "Advance to the hot motor");
     finishCoast(read jobs, mut game, mut trial, used);
     sameHeatReadings(read trial.output, read baseline.output);
     var deltaK: f32 = ab(
-        full - atRead!(HeatReading)(read trial.output, 0usize).temperature
+        full - atRead!(HeatReading)(read trial.output, index).temperature
     );
     report("Peer cutoff difference K", deltaK, 4i32);
+    expect(
+        atRead!(HeatTrack)(read trial.tracks, 0usize).retainedTick < 0i32 && atRead!(HeatTrack)(
+            read trial.tracks,
+            hot
+        ).retainedTick == stop,
+        "Reuse only the vehicle that set the stop tick"
+    );
     expect(deltaK > 1f32, "Replace the warm vehicle's full reading with its earlier state");
 }
 fn mixedHeatTrial(game: read Game, ticks: i32) -> CoastHeat {
@@ -227,19 +267,19 @@ fn checkMixedReuse(jobs: read Executor) -> unit {
     finishCoast(read jobs, mut game, mut trial, used);
     sameHeatReadings(read trial.output, read baseline.output);
     expect(
-        atRead!(HeatTrack)(read trial.tracks, 0usize).retained && !atRead!(HeatTrack)(
+        atRead!(HeatTrack)(read trial.tracks, 0usize).retainedTick == ticks && atRead!(HeatTrack)(
             read trial.tracks,
             1usize
-        ).retained && atRead!(HeatTrack)(read trial.tracks, 2usize).retained,
+        ).retainedTick < 0i32 && atRead!(HeatTrack)(read trial.tracks, 2usize).retainedTick == ticks,
         "Reuse both warm vehicles across a cold vehicle"
     );
     trialScreen(read jobs, mut game, mut trial);
     trialScreen(read jobs, mut game, mut baseline);
     expect(
-        !atRead!(HeatTrack)(read trial.tracks, 0usize).retained && !atRead!(HeatTrack)(
+        atRead!(HeatTrack)(read trial.tracks, 0usize).retainedTick < 0i32 && atRead!(HeatTrack)(
             read trial.tracks,
             2usize
-        ).retained,
+        ).retainedTick < 0i32,
         "Clear both readings for the next request"
     );
     used = scheduledAdvance(read jobs, mut game, ticks);
@@ -247,4 +287,93 @@ fn checkMixedReuse(jobs: read Executor) -> unit {
     finishCoast(read jobs, mut game, mut trial, used);
     finishCoast(read jobs, mut game, mut baseline, used);
     sameHeatReadings(read trial.output, read baseline.output);
+}
+fn competingSkins(game: read Game, tied: bool) -> CoastHeat {
+    var trial: CoastHeat = orbitHeatTrial(read game, tickRate, sampledHeat);
+    trial.request.rotationTest = energyTurns;
+    atMut!(HeatSeed)(mut trial.seeds, 0usize).temperature = 480f32;
+    atMut!(HeatSeed)(mut trial.seeds, 1usize).temperature = 354.9f32;
+    atMut!(HeatSeed)(mut trial.seeds, 2usize).temperature = 480f32;
+    atMut!(HeatSeed)(mut trial.seeds, 3usize).temperature = 354.9999f32;
+    if tied {
+        atMut!(HeatSeed)(mut trial.seeds, 1usize).temperature = 354.9999f32;
+    }
+    return move trial;
+}
+fn checkSkinOrder(jobs: read Executor, tied: bool) -> unit {
+    var game: Game = inboundGame(read jobs, 0f32);
+    var trial: CoastHeat = competingSkins(read game, tied);
+    var baseline: CoastHeat = competingSkins(read game, tied);
+    expect(
+        screenFleet(read jobs, mut game, mut trial) == 1usize && searchFleet(
+            read jobs,
+            mut game,
+            mut baseline,
+            searchOnly
+        ) == 1usize,
+        "Search both hot cores"
+    );
+    var event: TreePeak = atRead!(HeatTrack)(read trial.tracks, 0usize).event;
+    var expected: TreePeak = atRead!(HeatTrack)(read baseline.tracks, 0usize).event;
+    expect(
+        expected.steps == 1i32 && event.first == 1i32 && event.first == expected.first && event.node == expected.node,
+        "Find the earliest crossing in the same thermal step"
+    );
+    baseline.request.commit = tickRate;
+    recoverRange(read jobs, mut game, mut baseline, 0usize, 1usize);
+    expect(
+        atRead!(HeatReading)(read baseline.output, 1usize).temperature >= trial.request.limit && atRead!(
+            HeatReading
+        )(read baseline.output, 3usize).temperature >= trial.request.limit,
+        "Heat both skins above the limit in one step"
+    );
+    finishCoast(read jobs, mut game, mut baseline, event.first);
+    var used: i32 = scheduledAdvance(read jobs, mut game, event.first);
+    expect(used == event.first, "Advance through one tick");
+    finishCoast(read jobs, mut game, mut trial, used);
+    sameHeatReadings(read trial.output, read baseline.output);
+    expect(
+        (
+            atRead!(HeatReading)(read trial.output, 1usize).temperature >= trial.request.limit
+        ) == tied && atRead!(HeatReading)(read trial.output, 3usize).temperature >= trial.request.limit,
+        "Keep both skins at the first tick"
+    );
+    expect(
+        (tied && event.node == 1usize) || (!tied && event.node == 3usize),
+        "Use skin order only for a tie"
+    );
+}
+fn checkGroupCutoff(jobs: read Executor) -> unit {
+    var game: Game = inboundGame(read jobs, 0.16f32);
+    var nodes: Table!(HeatNode) = initialTree(read game.w, false);
+    atMut!(HeatNode)(mut nodes, 0usize).temperature = 300f32;
+    var request: ThermalWindow = treeWindow(1000000i32, resolvedHeat, 300.26f32);
+    request.rotationTest = energyTurns;
+    requireSuccess(prepareLight(read jobs, mut game, request.ticks));
+    var path: PanelPath = panelPath(read game.planet, read game.w, 0usize);
+    var frame: PanelRotationFrame = arrayFrame(read game.w, 0usize);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+    var steps: ThermalSteps = thermalSteps(
+        read nodes,
+        read ports,
+        read frame,
+        read path,
+        request.mode,
+        coastFlux(read path, worldMember(0usize).body.radius as f32, request.ticks)
+    );
+    var count: i32 = steps.maximum / 64i32 / steps.stride;
+    request.commit = count * steps.stride;
+    expect(
+        count > 1i32 && request.commit < turnSpan(steps, steps.block),
+        "Stop at the end of a smaller group"
+    );
+    var wholeGroup: TreePeak = inwardPeakSearch(mut game, read nodes, request);
+    request.commit = request.commit - 1i32;
+    var cutGroup: TreePeak = inwardPeakSearch(mut game, read nodes, request);
+    report("Steps at group boundary", wholeGroup.steps as f32, 0i32);
+    report("Steps one tick earlier", cutGroup.steps as f32, 0i32);
+    expect(
+        wholeGroup.steps == 1i32 && cutGroup.steps == count,
+        "Keep a complete small group and resolve a partial group with short steps"
+    );
 }
