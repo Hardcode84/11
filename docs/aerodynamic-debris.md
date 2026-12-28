@@ -43,14 +43,27 @@ detached part's pressure result only if its velocity and spin in
 body coordinates agree exactly. Exclude parts with movable legs
 from this reuse. Apply the density, damping and canopy loads again.
 
-For a body with one part, let P be its mass times its airspeed.
-Let F be the total air force and h the duration of the proposed
-step. For positive P, multiply the air force and moment by
-P / (P + h |F|). For drag opposite the velocity with a constant
-quadratic drag coefficient, this gives the exact speed at the
-end of the step. For other force directions, it limits the air
-impulse to less than P. In the 1,000-part test, the largest
-opposing impulse decreased from 160.1% to 60.6% of P.
+For a body with one part, [limit the air impulse](../src/aero/wind.crs)
+for translation and rotation together. A long array can have a large
+moment about its mount and a small moment of inertia. A limit on the
+linear impulse alone can let the array gain energy on each step.
+
+Use body coordinates. Let F be the air force and T the air moment
+about the centre of mass. Let v be the velocity relative to the air,
+ω the angular velocity, m the mass, I the inertia tensor and h the
+step duration. Calculate two quantities.
+
+- D = −(v · F + ω · T) is the rate of energy loss.
+- Q = |F|² / m + T · (I⁻¹ T) includes linear and angular acceleration.
+
+If D is zero or negative, apply no air impulse. Otherwise, set
+s = D / (D + h Q). For positive linear momentum P = m |v|, also
+limit s to P / (P + h |F|). Multiply the force and moment by s.
+For a single impulse at the initial attitude, the change in kinetic
+energy is −h s D + (h s)² Q / 2. Thus the impulse can only remove
+energy. For pure quadratic drag opposite the velocity with zero
+moment, this gives the exact speed at the end of the step.
+In the 1,000-part test, the largest opposing impulse was 59.7% of P.
 
 Separate the [mixed vehicle](../experiments/aero/vehicles.crs).
 Test 13 directions from 0° to 180° at 140 m/s. At 304², the
