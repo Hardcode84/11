@@ -68,7 +68,7 @@ The upper and lower areas are 0.724614 m² and 1.540789 m².
    Limit the force so that it cannot add energy at the part center.
    Use the speed at the rim for angular damping. Apply the fin side
    force along the deflected fin normal. Apply the canopy force once
-   at its mount. Use the standard canopy area as a function of speed.
+   at its mount. Calculate the effective area as given below.
 6. Sum the moment of each span about the body center of mass. Transfer
    the sum to the nominal part center. Add the offset moment of the
    local damping, fin and canopy forces. The structural solver then
@@ -77,6 +77,31 @@ The upper and lower areas are 0.724614 m² and 1.540789 m².
 The projection gives one visibility direction per body. A rotation
 can change the local force without exposing a hidden surface.
 The test excludes wake recovery and shielding between separate bodies.
+
+## Parachute load
+
+Use the [velocity at the mount](../src/aero/wind.crs) in the frame of the
+vehicle. Include the velocity of the vehicle through the air, the rotation
+about the center of mass and the vibration of the mount. Let v be this
+velocity in m/s and V its magnitude. For each open parachute, use the
+time t in seconds since deployment.
+
+    u = min(t / 3, 1)
+    spread = u² (3 − 2u)
+    effective area = 1200 m² × spread² / (1 + (V / 14)²)
+    force = −0.5 × air density × V × effective area × v
+
+At the same speed, the load after 1.5 s is one quarter of the load
+after 3 s. At 14 m/s, the effective area after 3 s is 600 m². The
+speed term limits the load during a fast descent. The moment arm
+extends from the center of mass to the displaced mount.
+
+The [canopy model](../src/render/canopy.crs) shows the change in
+effective area. Its dimensions are for display. The lines extend
+over 0.9 s. The canopy tilts with the flow during descent. Side
+mounts spread the canopies apart. These angles have no effect on
+the force. The flight solver excludes the fabric and lines from
+the pressure raster. It uses no separate mass for the canopy.
 
 ## Flight results
 

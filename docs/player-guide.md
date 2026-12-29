@@ -864,10 +864,14 @@ Press **V** to set the action for each parachute.
   released stage descends at or below 6 km and at or below 290 m/s.
 * **Off** keeps the parachute closed after separation.
 
-Use **F3** to check the part numbers in the flight log. Each parachute
-applies drag at its mount. Allow three seconds for full inflation. A single open parachute on one side can
-turn the vehicle. Keep the pod clear of the lower stage during descent.
-The parachutes on each body collapse when that body comes to rest.
+Use **F3** to check the part numbers in the flight log. Allow three
+seconds for the parachute to open. The lines extend first. At high
+speed, the canopy stays narrow. It gets wider as the vehicle slows
+down. Each parachute applies drag at its mount. A single parachute on
+one side can turn the vehicle.
+
+Keep the pod clear of the lower stage during descent. The parachutes
+on each body collapse when that body comes to rest.
 
 ### Build a side stack
 
