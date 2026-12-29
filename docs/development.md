@@ -205,7 +205,9 @@ The host reads files, processes SDL events and controls the order of simulation 
 
 ### Repeatable random samples
 
-For each event, call `eventRng(tickId, source, stream)`. Use the tick of the event and a stable source number, such as the part index. Give each effect a separate stream. Keep the generator local to the event. A change to the number of particles or to the task order must keep the same flight path.
+Assign each effect a unique stream number in [random_streams.crs](../src/sim/random_streams.crs). Keep the numbers stable for flight replays.
+
+For each event, call `eventRng(tickId, source, stream)`. Use the tick of the event and a stable source number, such as the part index. Keep the generator local to the event. Changes to the particle count or task order must preserve the flight path.
 
 For a continuous sequence, call `seededRng(seed)` once. Each audio voice keeps its own generator between calls to the mixer. Use `uniform` for values in [0, 1), `signedUniform` for values in [−1, 1), `randomAngle` for radians and `unitSphere` for unit directions. All four functions take a mutable generator and use single precision.
 
