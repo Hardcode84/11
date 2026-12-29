@@ -1,28 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn mixedReload(jobs: read Executor, game: mut Game, shared: mut StarRun) -> unit {
+fn mixedReload(jobs: read Executor, game: mut Game) -> unit {
     var mission: SaveFixture = saveFixture("/hot-coast.bin");
-    var extra: SaveFixture = saveFixture("/exposure.bin");
     var path: Bytes = fixturePath(read mission);
-    var exposure: Bytes = fixturePath(read extra);
+    var previous: StellarHeat = atRead!(Body)(read game.w.bodies, 0usize).sunlight;
     requireSuccess(saveMission(mut game, read path, inFlight, false));
-    var io: Archive = archive(noBytes(), false);
-    saveF32(mut io, mut shared.rise);
-    saveF32(mut io, mut shared.residual);
-    requireSuccess(writeMissionFile(read exposure, mut io, false));
-    var previous: StarRun = shared;
-    shared = coldStart();
     requireSuccess(loadMission(read jobs, mut game, read path));
     dispatch(read jobs, mut game, press(actPause));
-    let value(file) = readMissionFile(read exposure) else error(e) {
-        requireSuccess(err!(bool, Label)(move e));
-        trap;
-    }
-    var data: Archive = archive(move file, true);
-    saveF32(mut data, mut shared.rise);
-    saveF32(mut data, mut shared.residual);
+    var shared: StellarHeat = atRead!(Body)(read game.w.bodies, 0usize).sunlight;
     expect(
-        !data.failed && archiveEnd(read data) && previous.rise == shared.rise && previous.residual != 0f32 && previous.residual == shared.residual,
+        previous.rise == shared.rise && previous.residual != 0f32 && previous.residual == shared.residual,
         "Restore the shared rise and its rounding remainder"
     );
 }
@@ -35,11 +22,9 @@ record HeatTrip {
     podWarning: i32;
     warningPodK: f32;
 }
-fn mixedFlight(jobs: read Executor, step: i32, request: i32, power: i32, reload: bool) -> HeatTrip {
+fn mixedFlight(jobs: read Executor, request: i32, power: i32, reload: bool, fleet: bool) -> HeatTrip {
     report("Coast request ticks", request as f32, 0i32);
-    report("Maximum heat step ticks", step as f32, 0i32);
-    var game: Game = starRig(read jobs, pi, 0usize, 400e6f32, 400e6f32, 400e6f32);
-    var shared: StarRun = warmStage(read jobs, mut game);
+    var game: Game = stellarBurn(read jobs, fleet);
     var engineIndex: usize = game.w.engine as usize;
     var capsulePart: mut Part = atMut!(Part)(mut game.w.parts, 0usize);
     capsulePart.joules = power as f64 * capsulePart.electric.loadW as f64 / tickRate as f64;
@@ -53,12 +38,6 @@ fn mixedFlight(jobs: read Executor, step: i32, request: i32, power: i32, reload:
         warningPodK: 0f32,
         pod: 0f32
     };
-    var windowHeat: MixedCoast = make MixedCoast {
-        epoch: game.w.ticks,
-        initial: sizedTable!(PassiveHeat)(game.w.n as usize),
-        next: sizedTable!(PartHeat)(game.w.n as usize)
-    };
-    startCooling(read game.w, read shared, mut windowHeat);
     var flownTicks: i32 = 0i32;
     var atCutoff: f64 = game.w.elapsed;
     var cost: u64 = 0u64;
@@ -67,17 +46,14 @@ fn mixedFlight(jobs: read Executor, step: i32, request: i32, power: i32, reload:
         ambientK + atRead!(Part)(read game.w.parts, engineIndex).heat.core,
         3i32
     );
-    report("Pod at cutoff K", ambientK + shared.rise, 3i32);
+    report(
+        "Pod at cutoff K",
+        ambientK + atRead!(Part)(read game.w.parts, 0usize).heat.skin,
+        3i32
+    );
     while flownTicks < 60000i32 {
         var start: u64 = clockUs();
-        flownTicks = flownTicks + mixedStep(
-            read jobs,
-            mut game,
-            mut shared,
-            mut windowHeat,
-            request,
-            step
-        );
+        flownTicks = flownTicks + scheduledAdvance(read jobs, mut game, request);
         cost = cost + clockUs() - start;
         if game.w.blackout && result.outage == 0i32 {
             result.outage = flownTicks;
@@ -95,8 +71,7 @@ fn mixedFlight(jobs: read Executor, step: i32, request: i32, power: i32, reload:
                 "Warn on the hot engine first"
             );
             if reload {
-                mixedReload(read jobs, mut game, mut shared);
-                startCooling(read game.w, read shared, mut windowHeat);
+                mixedReload(read jobs, mut game);
             }
         }
         if engineHeat.ruined {
@@ -112,7 +87,11 @@ fn mixedFlight(jobs: read Executor, step: i32, request: i32, power: i32, reload:
     report("Power loss tick", result.outage as f32, 0i32);
     report("Engine failure tick", result.failure as f32, 0i32);
     report("Pod at engine loss K", result.pod, 5i32);
-    checkMixedLog(read game.w, atCutoff, result, power);
+    checkMixedLog(read game.w, atCutoff, result, power, engineIndex as i32);
+    expect(
+        game.w.nb == 2i32 && atRead!(Part)(read game.w.parts, engineIndex).body == 1i32 && game.w.breaks.tick == game.w.ticks,
+        "Release the engine at the failure tick"
+    );
     expect(
         result.failure > result.podWarning && result.podWarning > result.warning && result.warning > 0i32 && result.pod < ambientK + thermalMargin(
             atRead!(Part)(read game.w.parts, 0usize)
@@ -125,7 +104,7 @@ fn mixedFlight(jobs: read Executor, step: i32, request: i32, power: i32, reload:
     );
     return result;
 }
-fn checkMixedLog(w: read World, atCutoff: f64, trip: HeatTrip, power: i32) -> unit {
+fn checkMixedLog(w: read World, atCutoff: f64, trip: HeatTrip, power: i32, motorId: i32) -> unit {
     var part: i32 = 0i32;
     while part < w.n {
         expect(
@@ -147,14 +126,14 @@ fn checkMixedLog(w: read World, atCutoff: f64, trip: HeatTrip, power: i32) -> un
             lost = true;
         } else if e.kind == logOverheat {
             expect(
-                e.subject == w.engine && near(t, trip.failure as f64, 0.001f64) && lost == (
+                e.subject == motorId && near(t, trip.failure as f64, 0.001f64) && lost == (
                     power <= trip.failure
                 ),
                 "Log a simultaneous battery cutoff before the first failed part"
             );
         } else if e.kind == logHeatWarning {
             var warningTick: i32 = trip.podWarning;
-            if e.subject == w.engine {
+            if e.subject == motorId {
                 warningTick = trip.warning;
             }
             expect(
@@ -182,18 +161,46 @@ fn compareTrip(ref: HeatTrip, actual: HeatTrip) -> unit {
     );
 }
 fn mixedTrials(jobs: read Executor) -> unit {
-    var ref: HeatTrip = mixedFlight(read jobs, 1i32, 1i32, 17000i32, false);
-    compareTrip(ref, mixedFlight(read jobs, 1i32, 60000i32, 17000i32, false));
-    var stride: i32 = 32i32 * tickRate;
-    compareTrip(ref, mixedFlight(read jobs, stride, 60000i32, 17000i32, false));
-    compareTrip(ref, mixedFlight(read jobs, stride, 1009i32, 17000i32, true));
-    compareTrip(
-        ref,
-        mixedFlight(read jobs, stride, 60000i32, ref.failure - 1i32, false)
-    );
-    compareTrip(ref, mixedFlight(read jobs, stride, 60000i32, ref.failure, true));
-    compareTrip(
-        ref,
-        mixedFlight(read jobs, stride, 60000i32, ref.failure + 1i32, false)
-    );
+    var ref: HeatTrip = mixedFlight(read jobs, 1i32, 17000i32, false, false);
+    compareTrip(ref, mixedFlight(read jobs, 1i32, ref.failure - 1i32, false, true));
+    compareTrip(ref, mixedFlight(read jobs, 60000i32, ref.failure - 1i32, false, true));
+    compareTrip(ref, mixedFlight(read jobs, 31i32, 17000i32, false, false));
+    compareTrip(ref, mixedFlight(read jobs, 60000i32, 17000i32, false, false));
+    compareTrip(ref, mixedFlight(read jobs, 1009i32, 17000i32, true, false));
+    compareTrip(ref, mixedFlight(read jobs, 60000i32, ref.failure - 1i32, false, false));
+    compareTrip(ref, mixedFlight(read jobs, 60000i32, ref.failure, true, false));
+    compareTrip(ref, mixedFlight(read jobs, 60000i32, ref.failure + 1i32, false, false));
+}
+fn liveStarCase(
+    jobs: read Executor,
+    game: mut Game,
+    ticks: i32,
+    ref: StarRun,
+    history: read Table!(f32)
+) -> unit {
+    var at: i32 = 0i32;
+    var warningStep: i32 = 0i32;
+    var failureStep: i32 = 0i32;
+    var errorK: f32 = 0f32;
+    var start: u64 = clockUs();
+    while at < ticks {
+        at = at + scheduledAdvance(read jobs, mut game, ticks - at);
+        var capsule: read Part = atRead!(Part)(read game.w.parts, 0usize);
+        if capsule.heat.warned && warningStep == 0i32 {
+            warningStep = at;
+        }
+        if capsule.heat.ruined {
+            failureStep = at;
+            break;
+        }
+        var expected: f32 = tableValue!(f32)(read history, at as usize);
+        errorK = max(errorK, ab(capsule.heat.skin - expected));
+    }
+    report("Live coast us", (clockUs() - start) as f32, 0i32);
+    report("Live maximum endpoint error K", errorK, 5i32);
+    report("Live warning error ticks", (warningStep - ref.warn) as f32, 0i32);
+    report("Live failure error ticks", (failureStep - ref.fail) as f32, 0i32);
+    expect(errorK <= 0.25f32, "Match the sampled light reference at each live coast boundary");
+    checkEdge(ref.warn, warningStep);
+    checkEdge(ref.fail, failureStep);
 }

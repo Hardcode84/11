@@ -4,7 +4,7 @@
 
 See the [flight controls](player-guide.md#heat-during-flight) for shield
 installation, warnings and corrective action. The game uses heat from
-airflow and propulsion. Sunlight supplies electrical power only.
+airflow, propulsion and direct sunlight near the star.
 The maneuver forecast stops at atmospheric entry.
 
 ## Heat input
@@ -31,6 +31,27 @@ two thrust components. The [flight step](../src/sim/propellant.crs)
 applies both heat inputs for the accepted interval only. A second force
 calculation before contact cannot apply the same heat twice.
 
+## Stellar heat
+
+The [stellar heat calculation](../src/game/stellar_heat.crs) applies
+the same temperature rise to the skin and core of each intact part on
+one body. A part can receive heat without a solar panel. Use the
+[exposure model](star-heat.md#model) for the distance cutoff and the
+visible fraction of the stellar disc. Planets and moons can block the
+light. Vehicle geometry and orientation have no effect on stellar heat.
+
+The [scheduler](../src/game/scheduler.crs) prepares the positions of
+the star and planets once for power and heat. It checks all flights
+and their detached sections before it advances the clock. Each coast
+ends at the earliest predicted power or temperature event. If the
+events occur on the same tick, apply the electrical change first.
+After a part fails, check the remaining electrical circuit again.
+
+On a physical tick, use the position at the start of the tick. On a
+coast, use the middle of each interval. Limit the interval to 32 s.
+Reduce it to 4 s or less near a possible eclipse boundary. For a
+temperature crossing, halve the interval until it covers one tick.
+
 ## Cooling and failure
 
 The [part model](../src/sim/heat.crs) stores the two temperature rises
@@ -45,14 +66,21 @@ Heat exchange reduces the difference between skin and core temperatures
 with a time constant of 34 s. It preserves their total thermal energy.
 Passive cooling reduces both temperature rises with a time constant of
 240 s. This rate applies in air and in space. Each part cools independently.
-The two exponential factors apply once per physical tick or once per
-unpowered coast, regardless of coast duration.
+While a body retains stellar heat, calculate passive cooling from
+the last input of heat from airflow or propulsion, or from the last
+mission load. This keeps the same cooling interval when a second
+vehicle forces the flight scheduler to advance one tick at a time.
 
 The hotter of the two temperatures controls the warning and failure.
 The warning clears below 65% of the permitted rise. A failure is permanent.
 The game releases the failed mount. Loss of the command module ends
 control and the vehicle continues to move. The mission file stores the
-two temperatures, warning state and failure state.
+two temperatures, warning state and failure state. For each body it
+also stores the common stellar rise and the rounding remainder. On
+load, subtract the common rise from the part temperatures to start
+a new cooling interval. A detached section starts with the same
+stellar rise as its parent. Its subsequent exposure depends on its
+own trajectory.
 
 ## Flight checks
 
@@ -81,3 +109,8 @@ after engine cutoff with a single coast of the same duration. The
 permitted difference is 0.001 K. The tests also check separation of
 a hot engine, failure of a parachute and a reload after failure.
 Run `make audit-loom` for the [full return from Loom](mission-audit.md#loom-round-trip).
+
+Run `make experiment-star-heat` for the [stellar replays](star-heat.md).
+The [game tests](../tests/game/stellar.crs) check the high warp stop,
+breakup, reload, a background flight and a planet eclipse with deployed
+solar panels.

@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const cutoffFlux: f32 = 4f32;
+record StarInput {
+    target: f32;
+    refine: bool;
+    dark: bool;
+    partial: bool;
+}
+fn stellarTargetK(full: f32, visible: f32) -> f32 {
+    return ambientK * (sqrt(sqrt(1f32 + visible * max(0f32, full - cutoffFlux))) - 1f32);
+}
+fn observerHeat(planet: read FlightPlanet, observer: State, t: f64, count: i32) -> StarInput {
+    var star: State = lightPosition(read planet, 0usize, t);
+    var distance: f32 = length32(narrow(sub(star.pos, observer.pos)));
+    var full: f32 = sq32(worldMember(homeBody).semimajor as f32 / distance);
+    var input: StarInput = make StarInput {
+        target: 0f32,
+        refine: false,
+        dark: false,
+        partial: false
+    };
+    if full <= cutoffFlux {
+        return input;
+    }
+    var light: Insolation = panelExposure(
+        read planet,
+        observer,
+        t,
+        count as f64 / tickRate as f64,
+        0usize
+    );
+    var visible: f32 = saturate(light.ratio / full);
+    input.refine = light.refine;
+    input.dark = visible == 0f32;
+    input.partial = visible > 0f32 && visible < 1f32;
+    input.target = stellarTargetK(full, visible);
+    return input;
+}
+fn thermalGain(ticks: i32) -> f32 {
+    var x: f32 = ticks as f32 / (240f32 * tickRate as f32);
+    if x < 0.01f32 {
+        return x * (1f32 - x * (0.5f32 - x / 6f32));
+    }
+    return 1f32 - exp32(-x);
+}
+fn outsideHeat(planet: read FlightPlanet, path: read PanelPath, ticks: i32) -> bool {
+    if !path.coast || path.arc.alpha <= 0f64 {
+        return false;
+    }
+    var a: read Conic = read path.arc;
+    var alpha: f32 = a.alpha as f32;
+    var ecc: f32 = norm32(1f32 - alpha, sqrt(alpha) * a.radial as f32);
+    var axis: f32 = a.radius as f32 / alpha;
+    var floorM: f32 = axis * (1f32 - ecc) * 0.9999f32;
+    if path.host != 0usize {
+        floorM = starFloor(read planet, path.host, ticks) - axis * (1f32 + ecc) * 1.0001f32;
+    }
+    return floorM >= worldMember(homeBody).semimajor as f32 / sqrt(cutoffFlux);
+}
+fn stellarRange(b: read Body, span: i32) -> bool {
+    var host: usize = referenceId(read b);
+    var cutoff: f32 = worldMember(homeBody).semimajor as f32 / sqrt(cutoffFlux);
+    if b.track.mode != localMotion && b.track.solar {
+        if b.sky.parking.rate.apo == 0f64 && span > 1i32 {
+            return true;
+        }
+        host = b.sky.reference;
+        if host == 0usize {
+            return b.sky.parking.periapsis as f32 < cutoff * 1.0001f32;
+        }
+    }
+    if host == 0usize {
+        return true;
+    }
+    while worldMember(host).edge == 0f64 {
+        host = host - 1usize;
+    }
+    var primary: SolarMember = worldMember(host);
+    return primary.semimajor as f32 * (1f32 - primary.eccentricity as f32) - primary.edge as f32 < cutoff * 1.0001f32;
+}
+fn needsStarlight(w: read World, span: i32) -> bool {
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        if stellarRange(atRead!(Body)(read w.bodies, id), span) {
+            return true;
+        }
+        id = id + 1usize;
+    }
+    return hasPanels(read w);
+}
+fn stellarStep(old: StellarHeat, target: f32, ticks: i32) -> StellarHeat {
+    var increment: f32 = (target - old.rise) * thermalGain(ticks) - old.residual;
+    var rise: f32 = old.rise + increment;
+    if rise < 1e-20f32 || (target == 0f32 && ticks >= 240i32 * tickRate) {
+        rise = old.rise * exp32(-ticks as f32 / (240f32 * tickRate as f32));
+        if rise < 1e-20f32 {
+            rise = 0f32;
+        }
+        return make StellarHeat {
+            rise: rise,
+            residual: 0f32
+        };
+    }
+    return make StellarHeat {
+        rise: rise,
+        residual: (rise - old.rise) - increment
+    };
+}
+fn heatBoundary(w: read World, id: usize, rise: f32, ticks: i32) -> bool {
+    var b: read Body = atRead!(Body)(read w.bodies, id);
+    var decay: Cooling = coolingOver((b.coolingTicks + ticks as u64) as f32 / tickRate as f32);
+    var rows: MemberRange = b.members;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read w.members, mut rows);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.heat.ruined {
+            continue;
+        }
+        var end: PartTemperatures = afterCooling(
+            read p,
+            passiveSource(read p, read b),
+            decay,
+            rise
+        );
+        var peak: f32 = max(end.skin, end.core);
+        var limit: f32 = thermalMargin(read p);
+        if peak >= limit || (!p.heat.warned && peak >= heatAlert * limit) || (
+            p.heat.warned && peak < 0.65f32 * limit
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+fn heatSample(
+    planet: read FlightPlanet,
+    w: mut World,
+    id: usize,
+    path: read PanelPath,
+    first: i32,
+    count: i32
+) -> Result!(StarInput, Label) {
+    var t: f64 = (first as f64 + 0.5f64 * count as f64) / tickRate as f64;
+    let value(observer) = panelObserver(read planet, mut w, id, read path, t) else error(e) {
+        return err!(StarInput, Label)(move e);
+    }
+    return ok!(StarInput, Label)(observerHeat(read planet, observer, t, count));
+}
+fn scanStarlight(
+    planet: read FlightPlanet,
+    w: mut World,
+    id: usize,
+    path: read PanelPath,
+    span: i32
+) -> Result!(i32, Label) {
+    var shared: StellarHeat = atRead!(Body)(read w.bodies, id).sunlight;
+    var at: i32 = 0i32;
+    var step: i32 = 32i32 * tickRate;
+    var h: i32 = step;
+    while at < span {
+        if h > span - at {
+            h = span - at;
+        }
+        let value(input) = heatSample(read planet, mut w, id, read path, at, h) else error(e) {
+            return err!(i32, Label)(move e);
+        }
+        if input.refine && h > 4i32 * tickRate {
+            h = h / 2i32;
+            continue;
+        }
+        var trial: StellarHeat = stellarStep(shared, input.target, h);
+        var edge: bool = heatBoundary(read w, id, trial.rise, at + h);
+        if edge && h > 1i32 {
+            h = h / 2i32;
+            continue;
+        }
+        shared = trial;
+        at = at + h;
+        if edge {
+            break;
+        }
+        h = step;
+    }
+    atMut!(Body)(mut w.bodies, id).lightPlan = shared;
+    return ok!(i32, Label)(at);
+}
+fn planStarlight(planet: read FlightPlanet, w: mut World, id: usize, span: i32) -> Result!(
+    i32,
+    Label
+) {
+    var b: read Body = atRead!(Body)(read w.bodies, id);
+    var old: StellarHeat = b.sunlight;
+    var target: f32 = 0f32;
+    if stellarRange(read b, span) {
+        if span == 1i32 {
+            target = observerHeat(read planet, missionMotionState(read b), 0f64, span).target;
+        } else {
+            var path: PanelPath = panelPath(read planet, read w, id);
+            if !outsideHeat(read planet, read path, span) {
+                return scanStarlight(read planet, mut w, id, read path, span);
+            }
+        }
+    }
+    if old.rise > 0f32 || target > 0f32 {
+        old = stellarStep(old, target, span);
+    }
+    atMut!(Body)(mut w.bodies, id).lightPlan = old;
+    return ok!(i32, Label)(span);
+}

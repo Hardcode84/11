@@ -303,7 +303,7 @@ build/entry-bench$(EXE): build/apsides$(EXE) benchmarks/entry.crs | build/contro
 audit-entry: build/entry-bench$(EXE)
 	./build/entry-bench$(EXE) --single-worker --test
 
-STAR_HEAT := experiments/thermal/star_floor.crs $(wildcard experiments/star_heat/*.crs)
+STAR_HEAT := $(wildcard experiments/star_heat/*.crs)
 build/star-heat-bench$(EXE): build/apsides$(EXE) $(STAR_HEAT) | build/controllers build/parts
 	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(STAR_HEAT)
 

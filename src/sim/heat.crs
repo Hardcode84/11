@@ -5,8 +5,17 @@ const logOverheat: u32 = 48u32;
 const ambientK: f32 = 290f32;
 const heatAlert: f32 = 0.75f32;
 
+record StellarHeat {
+    rise: f32;
+    residual: f32;
+}
+record PartTemperatures {
+    skin: f32;
+    core: f32;
+}
 // Temperatures are rises above ambient in kelvin. Watts is the current aerodynamic input.
 record PartHeat {
+    initial: PartTemperatures;
     skin: f32;
     core: f32;
     watts: f32;
@@ -35,9 +44,9 @@ fn skinCapacity(p: read Part) -> f32 {
     return 48f32 * max(p.dryMass, face);
 }
 // Add only the input for an accepted interval. Force trials can repeat.
-fn addHeat(p: mut Part, seconds: f32) -> unit {
+fn addHeat(p: mut Part, seconds: f32) -> bool {
     if p.heat.ruined {
-        return;
+        return false;
     }
     if p.heat.watts > 0f32 {
         p.heat.skin = p.heat.skin + p.heat.watts * seconds / skinCapacity(read p);
@@ -50,6 +59,7 @@ fn addHeat(p: mut Part, seconds: f32) -> unit {
         var internal: f32 = 0.003f32 * throttle * p.engine.thrust * p.engine.exhaust;
         p.heat.core = p.heat.core + internal * seconds / (752f32 * p.dryMass);
     }
+    return throttle > 0f32 || p.heat.watts > 0f32;
 }
 record Cooling {
     loss: f32;
@@ -61,12 +71,36 @@ fn coolingOver(dt: f32) -> Cooling {
         exchange: 1f32 - exp32(-dt / 34f32)
     };
 }
-fn coolPart(p: mut Part, cooling: Cooling) -> unit {
+fn localHeat(p: read Part, rise: f32) -> PartTemperatures {
+    return make PartTemperatures {
+        skin: max(0f32, p.heat.skin - rise),
+        core: max(0f32, p.heat.core - rise)
+    };
+}
+fn afterCooling(p: read Part, source: PartTemperatures, cooling: Cooling, rise: f32) -> PartTemperatures {
+    if source.skin == 0f32 && source.core == 0f32 {
+        return make PartTemperatures {
+            skin: rise,
+            core: rise
+        };
+    }
     var skin: f32 = skinCapacity(read p);
     var share: f32 = skin / (skin + 752f32 * p.dryMass);
-    var transfer: f32 = (p.heat.skin - p.heat.core) * cooling.exchange;
-    p.heat.skin = (p.heat.skin - transfer * (1f32 - share)) * cooling.loss;
-    p.heat.core = (p.heat.core + transfer * share) * cooling.loss;
+    var transfer: f32 = (source.skin - source.core) * cooling.exchange;
+    return make PartTemperatures {
+        skin: (source.skin - transfer * (1f32 - share)) * cooling.loss + rise,
+        core: (source.core + transfer * share) * cooling.loss + rise
+    };
+}
+fn passiveSource(p: read Part, b: read Body) -> PartTemperatures {
+    if b.coolingTicks == 0u64 {
+        return localHeat(read p, b.sunlight.rise);
+    }
+    return p.heat.initial;
+}
+fn setTemperature(p: mut Part, pair: PartTemperatures) -> unit {
+    p.heat.skin = pair.skin;
+    p.heat.core = pair.core;
     if peakExcess(read p) < 1e-20f32 {
         p.heat.skin = 0f32;
         p.heat.core = 0f32;
@@ -75,15 +109,51 @@ fn coolPart(p: mut Part, cooling: Cooling) -> unit {
         p.heat.warned = false;
     }
 }
-fn coastCooling(w: mut World, dt: f32) -> unit {
-    var cooling: Cooling = coolingOver(dt);
-    var i: usize = 0usize;
-    while i < w.n as usize {
+fn coolBody(w: mut World, id: usize, dt: f32, ticks: u64) -> unit {
+    var b: mut Body = atMut!(Body)(mut w.bodies, id);
+    var batchLoss: Cooling = coolingOver(dt);
+    var age: u64 = 0u64;
+    if b.lightPlan.rise > 0f32 {
+        age = b.coolingTicks + ticks;
+        dt = age as f32 / tickRate as f32;
+    }
+    var decay: Cooling = batchLoss;
+    if age > ticks {
+        decay = coolingOver(dt);
+    }
+    var rows: MemberRange = b.members;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read w.members, mut rows);
         var p: mut Part = atMut!(Part)(mut w.parts, i);
-        if peakExcess(read p) > 0f32 {
-            coolPart(mut p, cooling);
+        if p.heat.ruined {
+            var wreck: PartTemperatures = afterCooling(
+                read p,
+                localHeat(read p, 0f32),
+                batchLoss,
+                0f32
+            );
+            setTemperature(mut p, wreck);
+        } else if b.lightPlan.rise > 0f32 || peakExcess(read p) > 0f32 {
+            if age == 0u64 || b.coolingTicks == 0u64 {
+                p.heat.initial = localHeat(read p, b.sunlight.rise);
+            }
+            var valueK: PartTemperatures = afterCooling(
+                read p,
+                p.heat.initial,
+                decay,
+                b.lightPlan.rise
+            );
+            setTemperature(mut p, valueK);
         }
-        i = i + 1usize;
+    }
+    b.coolingTicks = age;
+    b.sunlight = b.lightPlan;
+}
+fn coolFlight(w: mut World, dt: f32, ticks: u64) -> unit {
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        coolBody(mut w, id, dt, ticks);
+        id = id + 1usize;
     }
 }
 fn heatDamage(p: mut Part, history: mut FlightLog, time: f64, index: usize) -> bool {
@@ -111,24 +181,26 @@ fn heatDamage(p: mut Part, history: mut FlightLog, time: f64, index: usize) -> b
     }
     return true;
 }
-fn finishHeat(w: mut World, dt: f32) -> bool {
-    var cooling: Cooling = coolingOver(dt);
+fn resolveHeat(w: mut World) -> bool {
+    w.heatAlarm = false;
     var i: usize = 0usize;
     var broken: bool = false;
     var lost: bool = false;
     while i < w.n as usize {
         var p: mut Part = atMut!(Part)(mut w.parts, i);
-        if peakExcess(read p) > 0f32 {
-            coolPart(mut p, cooling);
-            if heatDamage(mut p, mut w.history, w.elapsed, i) {
-                lost = true;
-                recordBreak(mut w.breaks, w.ticks + 1u64, i);
-                if p.parent >= 0i32 {
-                    p.fail = true;
-                    broken = true;
-                } else if i == 0usize {
-                    loseControl(mut w);
-                }
+        var warned: bool = p.heat.warned;
+        var failed: bool = heatDamage(mut p, mut w.history, w.elapsed, i);
+        if p.body == 0i32 && (failed || (!warned && p.heat.warned)) {
+            w.heatAlarm = true;
+        }
+        if failed {
+            lost = true;
+            recordBreak(mut w.breaks, w.ticks, i);
+            if p.parent >= 0i32 {
+                p.fail = true;
+                broken = true;
+            } else if i == 0usize {
+                loseControl(mut w);
             }
         }
         i = i + 1usize;

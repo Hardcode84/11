@@ -476,6 +476,15 @@ log. Each entry identifies the part.
   allow time for another orbit. The vehicle cools between passes.
 - If the engine core gets too hot, reduce thrust or press **X** to cut
   the throttle. The surface can continue to get hotter after cutoff.
+- Near Vesper, sunlight heats all parts equally. Neither a shield nor a
+  change in attitude blocks this heat. Move farther from the star or
+  enter the shadow of a planet or moon to cool the vehicle. Beyond
+  3.2 Gm from Vesper, sunlight still supplies power to the panels.
+  The stellar heat input is zero there.
+
+At 1,000× warp or faster, a new temperature warning or a heat failure
+on the active vehicle returns the clock to 1×. Check the flight log before you resume
+warp.
 
 Ordinary parts fail at 1,100 K. The reusable shield fails at 1,800 K.
 An overheated part can break away with the parts attached to it.
@@ -979,7 +988,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS20`. The game rejects earlier missions. Version 20 stores part temperatures, heat warnings, thermal damage, the array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS21`. The game rejects earlier missions. Version 21 stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 
