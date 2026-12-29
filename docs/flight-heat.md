@@ -73,9 +73,16 @@ vehicle forces the flight scheduler to advance one tick at a time.
 
 The hotter of the two temperatures controls the warning and failure.
 The warning clears below 65% of the permitted rise. A failure is permanent.
-The game releases the failed mount. Loss of the command module ends
-control and the vehicle continues to move. The mission file stores the
-two temperatures, warning state and failure state. For each body it
+The game releases the failed mount. For each body that splits, give
+each section an outward change in velocity. Multiply the offset from
+the old center of mass by 4 m/s and divide by the old hull radius.
+Apply this change once per section, even if several mounts fail at the
+same time. This gives the parts room to separate in vacuum and preserves
+linear and angular momentum. The collision checks stay active.
+
+Loss of the command module ends control. The vehicle continues to move.
+The mission file stores the two temperatures, the warning state and
+the failure state of each part. For each body it
 also stores the common stellar rise and the rounding remainder. On
 load, subtract the common rise from the part temperatures to start
 a new cooling interval. A detached section starts with the same

@@ -714,6 +714,14 @@ Calculate the first inward crossing of the air boundary for each body. Advance i
 
 Keep a separate epoch for free rotation. For rotation about a principal axis, the angular velocity is constant. For a vehicle with equal transverse moments, calculate the rotation about the fixed angular momentum and the rotation about the vehicle axis. Use individual steps for general rotation, control torque or structural loads. The center can stay on the same orbit during these steps.
 
+Small errors in the spin of a separated stage can prevent a coast. Allow a small error only near a stable principal axis. The sine of the angle between angular velocity and angular momentum must be at most 10⁻⁸. Also check the distance from the other principal moments. Use the following test for angular velocity ω and inertia tensor I.
+
+1. Calculate the moment m = (ω · Iω) / |ω|². Subtract m from each diagonal entry of I.
+2. Let P be the sum of the three principal minors of order two of this new matrix. On a principal axis, P is the product of the differences between the other two moments and m. A negative product identifies the unstable intermediate axis.
+3. Require P > 0 and |ω × Iω| / |ω|² ≤ 10⁻⁷ P / trace(I). This reduces the tolerance when two moments are close. Use individual steps if either test fails.
+
+Zero spin and exact principal rotation need no tolerance. The structural load checks still apply.
+
 The [controller scheduler](../src/game/controller.crs) checks the periods of all active scripts. A callback for step K limits the current coast to step K − 1. Collect and apply commands before step K. Pending fuel events require delivery on the next step. After each callback, check the new conditions before continuing.
 
 The [interactive clock](../src/game/time.crs) uses the time between frame starts and the selected multiplier. At 2×, request 120 ticks per second. Keep the fraction of a tick in millionths. If any body needs detailed physics, advance one tick at a time. Keep the tick duration at 1/60 s. A body on a free coast keeps its orbit during these ticks.
