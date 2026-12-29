@@ -796,7 +796,9 @@ To measure the cost of a return to the pad, use the standard rocket. Switch off 
 
 Check each part against the [terrain of the local body](terrain.md#vehicle-contact) and the [launch site structures](terrain.md#launch-site). Use a plane for the level pad and a local tangent plane for open water. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. At a closing speed of 11 m/s or more along the normal, disable control of the main vehicle if it takes the strike. Stop its guidance, steering and throttle commands. Complete the rest of the tick for each body. Continue to check contacts between launches and between parts from the same launch.
 
-If the strike breaks mounts, use up to 4% of the kinetic energy lost to the surface for separation. Let `E` be the positive energy loss, `M` the mass of the body before separation and `R` its hull radius. For each fragment, let `d` be the vector from the old center of mass to the center of mass of the fragment. Add `d * sqrt(2 * 0.04 * E / M) / R` to its velocity. The mass-weighted offsets sum to zero. The change in velocity is parallel to each offset. Thus separation preserves linear and angular momentum. The distance to each fragment center is at most `R`, which limits the energy increase.
+If a strike at 11 m/s or more breaks mounts, use up to 4% of the kinetic energy lost to the surface for separation. Let `E` be the positive energy loss, `M` the mass of the body before separation and `R` its hull radius. For each fragment, let `d` be the vector from the old center of mass to the center of mass of the fragment. Add `d * sqrt(2 * 0.04 * E / M) / R` to its velocity. The mass-weighted offsets sum to zero. The change in velocity is parallel to each offset. Thus separation preserves linear and angular momentum. The distance to each fragment center is at most `R`, which limits the energy increase.
+
+For a [hard strike](../src/sim/contact.crs) on natural terrain, calculate the mount loads before you limit the rebound. Use the same rule for all vehicles and fragments. Add the speed of the centre of mass, the speed from spin at the hull radius and the separation speed at that radius. If the sum exceeds 8 m/s, multiply all three rates by 8 m/s divided by the sum. This represents energy loss when the hull digs into the ground. Apply the limit only at impact. Keep the full contact response on the pad, on structures and on water.
 
 Use four directions in the local horizontal plane to select the outer [support points](../src/sim/support.crs) of each rigid part. Include the deepest contact if all four points have a larger gap. Use the normal at each point. Solve the normal reaction and the two components of friction in the tangent plane. Apply the impulse at each point to the part that touches the surface. Sum the impulses before the check of the mount limits. For a sustained load, divide the support impulse by the active physics interval. Include the force and its moment in the continuous load calculation.
 
@@ -808,7 +810,8 @@ Use four directions in the local horizontal plane to select the outer [support p
 | Overlap correction per flight tick | 30% |
 | Coefficient of static friction | 0.75 |
 | Coefficient of sliding friction | 0.55 |
-| Rolling resistance moment arm | 20 mm |
+| Rolling resistance moment arm on damaged hulls on terrain | 25% of the part radius or 20 mm, whichever is greater |
+| Rolling resistance moment arm for other contacts | 20 mm |
 | Coefficient of restitution above 1 m/s | 0.12 |
 
 If both bodies have ground support, estimate the relative travel of their surfaces in one tick. Include the rotation of both bodies. If the travel and the gap are each at most 0.5 mm, include the pair in the support calculation. For a gap greater than 1 µm, allow the surfaces to close the gap during the step. Apply a reaction only when the predicted motion would cause overlap.
@@ -817,9 +820,9 @@ For parts that stay in contact near the ground, [calculate the normal reactions]
 
 For each [connected group](../src/native/supports.crs), use the shortest step of its members. Apply equal and opposite forces at the contact point. Include the force and moment on each part in the load check for its mounts. If a mount breaks, find the groups again before the next advance. Keep the flight identity of each part.
 
-For ground contact, apply rolling resistance in the tangent plane of each contact. Limit the moment to the normal force multiplied by 20 mm.
+For ground contact, apply rolling resistance in the tangent plane of each contact. Multiply the normal force by the applicable moment arm to get the moment limit. A damaged hull digs into rough ground. Use the standard arm on the pad, on structures and on water.
 
-If the rotation across the ground moves the hull by at most 0.5 mm per tick, also resist spin about the contact normal. Limit this moment to the static friction limit multiplied by 20 mm. This lets a fragment that turns about one contact come to rest.
+If the rotation across the ground moves the hull by at most 0.5 mm per tick, also resist spin about the contact normal. Multiply the static friction limit by the same moment arm to get the spin limit. This lets a fragment that turns about one contact come to rest.
 
 For a turn of more than 0.12 rad in one interval, calculate the support impulse in the initial body frame. For a body with ground support, apply the angular impulse before the free rotation. This prevents a large linear estimate of gyroscopic acceleration from adding energy to a fast fragment.
 
@@ -860,6 +863,8 @@ In the two-booster recovery, compare each step from the same initial state. At t
 Run the [rolling tank test](../tests/game/rolling.crs) from the pose at tick 86,000 of the two-booster flight. Over ten seconds, check that mechanical energy decreases at each tick. Keep the rim within 0.5 mm of the surface. Compare the energy loss, angular speed and tilt with a reference run that limits rim travel to 2.5 mm. Check that the recovered parts in the complete flight go to sleep.
 
 Replay the [separator motion](../tests/game/rolling.crs) from 20 s after a pad impact. Check that the energy decreases each second and that the separator comes to rest within 15 s of the start of the replay. Allow up to three steps per tick in this test. For the [complete crash](../tests/game/wreck.crs), drop the stock rocket from 1 m above the pad at 40 m/s. Check that the flight can use analytical time warp within 60 s.
+
+Launch the stock rocket from Anvil with its flight scripts. At 650 s, check that the main vehicle is in flight and that the [discarded parts](../tests/game/rolling.crs) are at rest on the surface. Advance the next 36,000 ticks in one batch.
 
 Start the rest timer when the overlap is at most 2 mm. Put a body to sleep after 0.4 s of continuous support with no thrust or steering input. An upward reaction from another part can support a body above the ground. Use the shortest rest time of all members of a connected group. Put the members to sleep together. If a member moves, wake the bodies that are still in contact with it. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
 

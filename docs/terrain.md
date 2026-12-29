@@ -91,6 +91,8 @@ The [triangle tests](../src/sim/facets.crs) use face normals and the cross produ
 
 For a rigid part on a body with ground support, check for sliding contact within 0.5 mm of the surface. Clip the triangle to the part. Use the maximum approach speed at the vertices of the contact area. Limit the approach speed to 0.3 m/s. Allow a temporary overlap of up to 10 mm. For a thin part, reduce the limit to 10% of the smaller of its diameter and height. For a faster approach or a landing foot, use the time of first contact.
 
+If the mesh gives no contact at the current position, check the centre of the rigid part. A part fully below the surface can miss all the triangles. If its centre is below the local triangle, use the plane of that triangle to calculate the penetration depth and the outward reaction.
+
 For a supported body, calculate an upper bound on the speed of each rigid part. Include acceleration and rotation. If the bound is at most 0.3 m/s and the travel plus 2 mm fits within the overlap limit, check the end position directly. Keep the separate sweep for each extended foot.
 
 The solver has eight [terrain caches](../src/sim/terrain_cache.crs), one for each lane of the ground tasks. Each block contains 4 by 4 cells. Its key includes the cube face and both grid coordinates. The motion tasks share the planet data. The display has a separate tile cache.
@@ -121,7 +123,7 @@ Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket 
 
 The [launch site tests](../tests/game/site.crs) move a rocket through the tower at 900 m/s. Check that the first impact breaks a mount before the end of the tick. Check a strike on the beacon and a pass beside the mast. Slide the rocket into a barrier. Start 0.3 mm from the barrier at 20 m/s. Check that the impact occurs after 15 microseconds. Check that a detached motor rebounds from the tower. Hit a hangar wall with one extended foot. Check that the other legs stay down. Land on the hangar roof with the engine and then with four legs. Check that the vehicle stays at rest and that the load on each leg is equal.
 
-The sliding test starts an empty motor on the terrain with the velocity from the recovery at tick 28,918. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
+The sliding test starts an empty motor on the terrain with the velocity from the recovery at tick 28,918. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Repeat with a damaged motor. The extra rolling resistance must decrease the final speed from 1.903 m/s to 1.898 m/s, with a tolerance of 0.001 m/s. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
 
 The [recovery test](../tests/game/landing.crs) starts a vehicle with its engine 8 mm below the pad. Check the depth after each of six ticks. The load must stay within 0.01% of the vehicle weight. The speed at the rim must stay below 0.1 mm/s. Check that the vehicle goes to sleep.
 
@@ -241,3 +243,11 @@ Run the [two-booster flight](../tests/game/orbit.crs) with each build separately
 For a comparison from the same state, save the flight at tick 86,000. The empty tank took 15,923 more ticks to rest with the 10 mm limit. It took 15,926 ticks with the [moving contact point](flight-design.md#ground-contact-and-relaunch) and 15,898 ticks with a 2.5 mm limit.
 
 In the first ten seconds of this replay, the step count fell from 55,031 to 13,932. With a 2.5 mm limit, the cosine of the tank tilt angle at ten seconds was 0.39133. With the larger steps and a fixed contact point it was 0.39842. With the moving point it was 0.38996.
+
+## Debris after launch from Anvil
+
+Launch the [stock rocket](../tests/game/rolling.crs) from Anvil with the default scripts. Select 200× and open the [diagnostic panel](player-guide.md#diagnose-slow-time-warp). After the last booster comes to rest, check that the simulation can advance many ticks in one batch.
+
+For a comparison with revision `42a035f`, run the flight update at 50 ms per frame with eight workers. Use idle controls and keep diagnostics on. Omit the frame deadline and rendering. Stop at 2,190 s of flight time.
+
+On a Ryzen Threadripper PRO 7995WX, the original run took 84.70 s. The last rolling part kept detailed physics active until approximately 2,155 s of flight time. With the new ground response, three runs took 1.56 to 1.58 s. All seven fragments were at rest by 600 s. At 690 s the update advanced 600 ticks in one batch.
