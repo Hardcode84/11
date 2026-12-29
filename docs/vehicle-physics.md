@@ -305,7 +305,9 @@ The game uses one body for each connected tree. Each part can specify a [flexibl
 
 The two shapes describe bending in the two transverse directions of each mount. For mount `i`, let `c_i = 1 / k_i` for bending stiffness `k_i`. Let `C` be the sum of these compliances. A unit change of one coordinate turns each mount by `c_i / C` radians about its corresponding transverse axis. Each coordinate has stiffness `1 / C`. The damping ratio is the mean of the mount ratios with weights `c_i / C`. The two principal axes of the projected mass matrix give the two independent oscillators. Each oscillator uses the closed form solution for a damped spring.
 
-The solver makes a fixed number of passes over the part array per active flexible body. It uses two dynamic coordinates for the entire tree. Opposite bends on different branches can cancel in these coordinates. Their static deflections remain. The calculation for multiple load paths between flights uses the static deflections described in section 4.
+The two dynamic coordinates refer to the X and Z axes of the vehicle. For each side mount, rotate these axes through the smallest angle that aligns the stack axis with the mount normal. This rotation keeps the tangent to the tank circumference fixed. Use the same axes for loads, displacements and velocities. When opposite tanks bend equally away from the core, their contributions cancel. Each tank keeps its static deflection. A load on one tank can still bend the core.
+
+The solver makes a fixed number of passes over the part array per active flexible body. The calculation for multiple load paths between flights uses the static deflections described in section 4.
 
 The engine, fins, pod instruments, exhaust and collision shapes use the local deflections. The contact search holds the part shape fixed in the body frame during each trial interval. The solver updates the shape when it accepts the interval.
 
