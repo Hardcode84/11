@@ -456,7 +456,7 @@ The panel changes to the next maneuver when its countdown starts. It waits until
 1. In the assembly bay, press **G**. Keep `ascent.crs` on the preset rocket. Select [maneuver.crs](../controllers/maneuver.crs), press **Space**, then press **Enter**.
 2. Launch and wait for the ascent script to cut thrust. Open the map. For a first test, put the node 150 s ahead and add 24 m/s prograde, 15 m/s normal and 5 m/s radial out.
 3. Check that the maneuver script is on. The script calculates when to start the turn from the ignition time on the map. A heavy vehicle can start much earlier than a light vehicle. Watch the flight log for alignment, ignition and cutoff.
-4. To cancel, delete the node or switch off the maneuver script. **X** cuts liquid thrust and switches off all scripts.
+4. To cancel a planned burn, delete the node or switch off the maneuver script. If the burn has started, press **X** to cut liquid thrust and switch off all active scripts.
 
 Allow time to turn and stop the rotation between burns. The script cuts liquid thrust for the turn. It checks the direction and rotation rate before it starts the engine. **NO TURN SOLUTION** indicates that the script cannot calculate the turn or that ignition time has passed. **ALIGNMENT ERROR** indicates too much rotation at ignition or a pointing error during the maneuver. Move the node to a later time and check the new plan. It can execute subsequent nodes. It keeps the same stage.
 
@@ -991,6 +991,8 @@ The preset uses [ascent.crs](../controllers/ascent.crs) for guidance and staging
 Put your own `.crs` files in `controllers/` or its subdirectories. Press **G** in the bay to [assign scripts](flight-controllers.md#assign-scripts). Highlight a file and press **E** to [edit it in CrVim](flight-controllers.md#edit-a-script-in-the-bay). Press **F1** for the editor manual.
 
 Assign up to eight scripts. On the pad, in flight or on the map, press **1** to **8** or click a script row to switch that script on or off. Each script has private data. The game calls its handlers only while the script is on.
+
+Press **G** to switch off all active scripts. When you switch off one or all scripts, the main throttle stays at its current setting. Press **X** to cut liquid thrust and switch off all active scripts. Solid motors continue to burn.
 
 If scripts request different values for one control in the same step, the game rejects all commands from those scripts and shows **Conflict**. You can switch them on again. A trap stops the failed instance. Reload the file to start a new instance. The other scripts continue.
 

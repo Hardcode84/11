@@ -399,7 +399,9 @@ The game collects the commands from all scripts before it changes the vehicle. I
 
 If two scripts request different values for the same control, both show **Conflict**. The game discards all commands from each script in the conflict. For example, if one script requests separation and 40 percent throttle and another requests 80 percent throttle, the game rejects the separation and both throttle commands. A third script can still steer. Press the number key of one of the stopped scripts to start its callbacks again.
 
-The game applies the accepted stage command first. It then applies steering and throttle. A stage change clears the old steering target. When you switch a script off, the game releases its direct commands. If the last script that supplied main throttle stops because of a switch, conflict or trap, the game cuts that throttle. Use `disengage()` to leave the main throttle set.
+The game applies the accepted stage command first. It then applies steering and throttle. A stage change clears the old steering target.
+
+When you switch a script off or it calls `disengage()`, the main throttle stays at its current setting. The game releases that script's individual engine throttle and gimbal commands. If a conflict or trap stops the last script that controlled the main throttle, the game sets the main throttle to zero.
 
 ## Errors
 
