@@ -75,10 +75,18 @@ The hotter of the two temperatures controls the warning and failure.
 The warning clears below 65% of the permitted rise. A failure is permanent.
 The game releases the failed mount. For each body that splits, give
 each section an outward change in velocity. Multiply the offset from
-the old center of mass by 4 m/s and divide by the old hull radius.
-Apply this change once per section, even if several mounts fail at the
-same time. This gives the parts room to separate in vacuum and preserves
-linear and angular momentum. The collision checks stay active.
+the old center of mass by 3.68 m/s and divide by the old hull radius.
+Apply this change once per section.
+
+At each failed mount, apply equal and opposite impulses across the
+mount face. The mission tick and the part number select a random
+direction. A replay uses the same direction. The impulse gives the
+sections sideways motion and spin. For each section, limit the sum
+of the added sideways speed and the added speed at the hull radius
+from rotation to 0.32 m/s. Divide this allowance equally among the
+failed mounts on the section. Use the smaller of the two permitted
+impulses at each mount. This preserves linear and angular momentum.
+The collision checks stay active.
 
 Loss of the command module ends control. The vehicle continues to move.
 The mission file stores the two temperatures, the warning state and

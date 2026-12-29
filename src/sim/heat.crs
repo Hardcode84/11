@@ -5,6 +5,7 @@ const logOverheat: u32 = 48u32;
 const ambientK: f32 = 290f32;
 const heatAlert: f32 = 0.75f32;
 const thermalBurstSpeed: f64 = 4f64;
+const thermalScatterSpeed: f64 = 0.32f64;
 
 record StellarHeat {
     rise: f32;
@@ -199,7 +200,7 @@ fn resolveHeat(w: mut World) -> bool {
             recordBreak(mut w.breaks, w.ticks, i);
             if p.parent >= 0i32 {
                 var body: mut Body = atMut!(Body)(mut w.bodies, p.body as usize);
-                body.fractureRate = thermalBurstSpeed / body.hullRadius;
+                body.fractureRate = (thermalBurstSpeed - thermalScatterSpeed) / body.hullRadius;
                 p.fail = true;
                 broken = true;
             } else if i == 0usize {
@@ -209,11 +210,61 @@ fn resolveHeat(w: mut World) -> bool {
         i = i + 1usize;
     }
     if broken {
-        release(mut w, false);
+        regroupMounts(mut w, false, true);
+        scatterFragments(mut w);
+        finishRelease(mut w, false);
         if !w.crashed {
             w.event = logOverheat;
         }
         w.failureTime = w.elapsed;
     }
     return lost;
+}
+fn scatterFragments(w: mut World) -> unit {
+    var counts: WorkBuffer!(usize) = mountCounts(read w);
+    var i: usize = 1usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.fail {
+            var a: usize = atRead!(Part)(read w.parts, p.parent as usize).body as usize;
+            var b: usize = p.body as usize;
+            var ca: mut usize = bufferMut!(usize)(mut counts, a);
+            ca = ca + 1usize;
+            var cb: mut usize = bufferMut!(usize)(mut counts, b);
+            cb = cb + 1usize;
+        }
+        i = i + 1usize;
+    }
+    i = 1usize;
+    while i < w.n as usize {
+        if atRead!(Part)(read w.parts, i).fail {
+            scatterMount(mut w, read counts, i);
+        }
+        i = i + 1usize;
+    }
+}
+fn scatterResponse(w: read World, counts: read WorkBuffer!(usize), push: MountPush) -> f64 {
+    var b: read Body = atRead!(Body)(read w.bodies, push.body);
+    var turn: Vec = global(
+        read b.inv,
+        wedge(sub(push.joint, b.center), push.impulse)
+    );
+    var rimSpeed: f64 = mag(push.impulse) / b.mass + b.hullRadius * mag(turn);
+    return rimSpeed * bufferValue!(usize)(read counts, push.body) as f64;
+}
+fn scatterMount(w: mut World, counts: read WorkBuffer!(usize), i: usize) -> unit {
+    var p: read Part = atRead!(Part)(read w.parts, i);
+    var seed: u32 = ((w.launchTick + w.ticks) as u32 * 2654435761u32) ^ (i as u32 * 2246822519u32);
+    var angle: f32 = 2f32 * pi * variation(mut seed);
+    var dir: Vec = vec(cos(angle) as f64, 0f64, sin(angle) as f64);
+    if p.sideLink {
+        dir = add(
+            mul(wedge(p.radialDir, vec(0f64, 1f64, 0f64)), dir.x),
+            vec(0f64, dir.z, 0f64)
+        );
+    }
+    var pair: ReleasePair = releasePair(read w, read p, dir);
+    var a: f64 = scatterResponse(read w, read counts, pair.parent);
+    var b: f64 = scatterResponse(read w, read counts, pair.child);
+    pushApart(mut w, pair, thermalScatterSpeed / greater64(a, b));
 }

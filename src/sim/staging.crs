@@ -96,15 +96,67 @@ fn scanEngines(w: mut World) -> unit {
         i = i + 1i32;
     }
 }
-fn impulse(b: mut Body, joint: Vec, j: Vec) -> unit {
+record MountPush {
+    body: usize;
+    joint: Vec;
+    impulse: Vec;
+}
+record ReleasePair {
+    parent: MountPush;
+    child: MountPush;
+}
+fn releasePair(w: read World, p: read Part, direction: Vec) -> ReleasePair {
+    var parent: read Part = atRead!(Part)(read w.parts, p.parent as usize);
+    var a: read Body = atRead!(Body)(read w.bodies, parent.body as usize);
+    var b: read Body = atRead!(Body)(read w.bodies, p.body as usize);
+    var mount: Vec = flexPoint(read parent, p.joint);
+    var push: Vec = global(read a.pose, flexAxis(read parent, direction));
+    var lever: Vec = add(
+        sub(a.pos, b.pos),
+        global(read a.pose, sub(mount, a.center))
+    );
+    return make ReleasePair {
+        parent: make MountPush {
+            body: parent.body as usize,
+            joint: mount,
+            impulse: toLocal(read a.pose, mul(push, -1f64))
+        },
+        child: make MountPush {
+            body: p.body as usize,
+            joint: add(b.center, toLocal(read b.pose, lever)),
+            impulse: toLocal(read b.pose, push)
+        }
+    };
+}
+fn applyMountPush(w: mut World, push: MountPush, scale: f64) -> unit {
+    var b: mut Body = atMut!(Body)(mut w.bodies, push.body);
+    var j: Vec = mul(push.impulse, scale);
     b.vel = add(b.vel, global(read b.pose, mul(j, 1f64 / b.mass)));
-    b.spin = add(b.spin, global(read b.inv, wedge(sub(joint, b.center), j)));
+    b.spin = add(
+        b.spin,
+        global(read b.inv, wedge(sub(push.joint, b.center), j))
+    );
+}
+fn pushApart(w: mut World, pair: ReleasePair, scale: f64) -> unit {
+    applyMountPush(mut w, pair.child, scale);
+    applyMountPush(mut w, pair.parent, scale);
+}
+fn stageImpulse(w: read World, p: read Part) -> ReleasePair {
+    var j: Vec = vec(0f64, -4000f64, 0f64);
+    if p.sideLink {
+        j = add(mul(p.radialDir, 2200f64), vec(0f64, -220f64, 0f64));
+    }
+    return releasePair(read w, read p, j);
 }
 // Open marked parent edges in one event. The part index remains the edge identifier.
 fn release(w: mut World, kick: bool) -> unit {
     openMounts(mut w, kick, !kick);
 }
 fn openMounts(w: mut World, kick: bool, broken: bool) -> unit {
+    regroupMounts(mut w, kick, broken);
+    finishRelease(mut w, kick);
+}
+fn regroupMounts(w: mut World, kick: bool, broken: bool) -> unit {
     w.watch.through = 0u64;
     var i: i32 = 1i32;
     while i < w.n {
@@ -158,7 +210,6 @@ fn openMounts(w: mut World, kick: bool, broken: bool) -> unit {
         }
         i = i + 1i32;
     }
-    finishRelease(mut w, kick);
 }
 fn finishRelease(w: mut World, kick: bool) -> unit {
     var i: i32 = 1i32;
@@ -168,41 +219,11 @@ fn finishRelease(w: mut World, kick: bool) -> unit {
             if localMate(read w, i) == atRead!(Part)(read w.parts, i as usize).parent {
                 disconnectLocal(mut w, i);
             } else if kick {
-                var joint: Vec = atRead!(Part)(read w.parts, i as usize).joint;
-                var j: Vec = vec(0f64, -4000f64, 0f64);
-                if atRead!(Part)(read w.parts, i as usize).sideLink {
-                    j = add(
-                        mul(
-                            atRead!(Part)(read w.parts, i as usize).radialDir,
-                            2200f64
-                        ),
-                        vec(0f64, -220f64, 0f64)
-                    );
-                }
-                var parent: usize = atRead!(Part)(read w.parts, i as usize).parent as usize;
-                var parentBody: usize = atRead!(Part)(read w.parts, parent).body as usize;
-                var child: usize = atRead!(Part)(read w.parts, i as usize).body as usize;
-                var b: read Body = atRead!(Body)(read w.bodies, parentBody);
-                var mount: Vec = flexPoint(atRead!(Part)(read w.parts, parent), joint);
-                var push: Vec = global(
-                    read b.pose,
-                    flexAxis(atRead!(Part)(read w.parts, parent), j)
+                var pair: ReleasePair = stageImpulse(
+                    read w,
+                    atRead!(Part)(read w.parts, i as usize)
                 );
-                var lever: Vec = add(
-                    sub(b.pos, atRead!(Body)(read w.bodies, child).pos),
-                    global(read b.pose, sub(mount, b.center))
-                );
-                var childJoint: Vec = add(
-                    atRead!(Body)(read w.bodies, child).center,
-                    toLocal(read atRead!(Body)(read w.bodies, child).pose, lever)
-                );
-                var childPush: Vec = toLocal(
-                    read atRead!(Body)(read w.bodies, child).pose,
-                    push
-                );
-                var reaction: Vec = toLocal(read b.pose, mul(push, -1f64));
-                impulse(atMut!(Body)(mut w.bodies, child), childJoint, childPush);
-                impulse(atMut!(Body)(mut w.bodies, parentBody), mount, reaction);
+                pushApart(mut w, pair, 1f64);
             }
             if atRead!(Part)(read w.parts, i as usize).features == noseMount {
                 var tankIndex: usize = atRead!(Part)(read w.parts, i as usize).parent as usize;
