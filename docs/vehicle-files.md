@@ -35,6 +35,11 @@ last byte increases the maximum length to 48 bytes. Use the ID without
 size with its default profile. The game rejects a file if it cannot
 find the specified size or profile.
 
+If the final option has `omitZero` set to one and its value is zero,
+omit that option and its period. For example, `stock.separator@2000`
+selects a 2 m solid separator. Use `stock.separator@2000.1000` for
+the 2 m frame.
+
 Row zero is the crew pod. Its parent field gives the assembly root. For example, `03 00 00 00` sets the root to row 3. The root must identify a row in the file. The root controls the direction of a stack edit. It has no effect on the flight joints.
 
 Each other row gives the index of its parent. The parent must come before the row. A copy count of zero specifies a socket. The part type selects the socket. For example, a parachute uses the top of the pod and a tank uses the bottom. Each socket takes one row. A positive count specifies the number of copies on the side of each parent. The row count and the part count after expansion must each fit in a positive signed 32-bit integer. The computer must have sufficient memory for all copies.

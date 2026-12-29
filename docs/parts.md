@@ -77,6 +77,13 @@ addTube(6f32);
   additional ID, use a unique part ID in this position. The complete
   ID with the option values must fit in 47 bytes.
 
+For a separator, use the option name `STYLE`. Use `0f32` for **SOLID**
+and `1f32` for **FRAME**. Set the mass, model and limits for each
+combination before you call `registerVariant`. To omit a final zero
+from the part ID, set `omitZero` to `1u8` on the last option for
+all combinations. This option must follow at least one other option.
+See the [stock separators](../parts/stock/systems.crs).
+
 For each part with `adapterMesh`, the game adds the **STRAIGHT** and
 **FLUSH** profiles to the size panel. Register the part once. The
 profiles have the same mass and capacity. The flat side of a flush
@@ -147,12 +154,13 @@ Each part sets the limits for its attachment to its parent. The root part has no
 
 | Field | Continuous load (`strength`) | Impact impulse (`shock`) |
 | --- | ---: | ---: |
-| `axial` | 500000 N | 60000 N·s |
+| `tension` | 500000 N | 60000 N·s |
+| `compression` | 500000 N | 60000 N·s |
 | `shear` | 220000 N | 25000 N·s |
 | `bending` | 650000 N·m | 45000 N·m·s |
 | `torsion` | 650000 N·m | 45000 N·m·s |
 
-The table gives the defaults. The stock Vector engine has an axial impact limit of 75000 N·s for recovery on the engine. If a load exceeds one limit, the mount breaks. The example increases the shear limit for continuous loads and the torsion limit for impacts. A released stage keeps the limits of its remaining mounts.
+The table gives the defaults. The 2 m stock fuel tanks, monopropellant tanks, engines and solid motors have a compression limit of 1500 kN. The tanks have a shear limit of 400 kN. The stock Vector engine has an axial impact limit of 75000 N·s for recovery on the engine. If a load exceeds one limit, the mount breaks. The example increases the shear limit for continuous loads and the torsion limit for impacts. A released stage keeps the limits of its remaining mounts.
 
 ## Flexible mounts
 
@@ -168,7 +176,7 @@ body.beam = make Beam {
 };
 ```
 
-Use N/m for axial and shear stiffness. Use N·m/rad for bending and torsion stiffness. Each stiffness must be between 1 and 10¹⁵. Set each stiffness to at least ten times the numerical value of the corresponding continuous load limit in SI units. This limits the static displacement at that load to 0.1 m or the rotation to 0.1 rad.
+Use N/m for axial and shear stiffness. For axial stiffness, use the larger of the tension and compression limits in the check below. Use N·m/rad for bending and torsion stiffness. Each stiffness must be between 1 and 10¹⁵. Set each stiffness to at least ten times the numerical value of the corresponding continuous load limit in SI units. This limits the static displacement at that load to 0.1 m or the rotation to 0.1 rad.
 
 Set the damping ratio to a value greater than zero and at most one. A ratio of one gives critical damping. Lower values let the mount oscillate. A stack mount uses the long axis of the vehicle. A side decoupler can increase the bending stiffness of a flexible part on its outer face. The support span depends on the height of the decoupler and the two attached parts. See the [flight model](vehicle-physics.md#elastic-response-in-flight).
 
@@ -180,7 +188,7 @@ On a tank or adapter, the axis of a side mount is perpendicular to the wall at t
 | --- | --- |
 | `cylinder(&p, dryKg, heightM, radiusM)` | Set the dry mass, height and radius. Set the model to `barrelMesh`. The part attaches to the stack. |
 | `adapter(&p, dryKg, heightM, topRadiusM, bottomRadiusM)` | Set the mass and the two end radii of a tapered stack part. Fuel can flow through the part. Use the `adapterMesh` model. |
-| `scaleMount(&p, factor)` | Multiply all four continuous load limits and all four impact limits by the same positive factor. Set beam stiffness separately. |
+| `scaleMount(&p, factor)` | Multiply all five continuous load limits and all five impact limits by the same positive factor. Set beam stiffness separately. |
 | `fuelTank(&p, kg)` | Set the total mass capacity for fuel and oxidizer. |
 | `monopropellantTank(&p, kg)` | Add a tank for the reaction control system (RCS). |
 | `rcsBlock(&p, newtons, exhaustMps)` | Add a side mount with four fixed nozzles. Set the thrust of each nozzle and the exhaust speed. |
@@ -238,7 +246,7 @@ For a docking port, set `p.features = dockingPort` and `p.mesh = portMesh`. Use 
 
 For a radial port, set `p.features = dockingPort | sideMount`. Use the same mesh. Set `heightM` to the distance from the cylinder wall to the port face. Set `radiusM` to the radius of the face. The local positive Y axis points out from the cylinder. The local positive Z axis points toward the top of the cylinder. Each copy has a separate connection. See `stock.port` and `stock.radial-port` in [the stock definitions](../parts/stock/vehicle.crs).
 
-Set `p.mesh` after the other operations to select a model. The other models are `barrelMesh`, `stripedMesh`, `bellMesh`, `capsuleMesh`, `collarMesh`, `boosterMesh`, `canopyMesh`, `finMesh`, `bracketMesh`, `coneMesh` and `flushMesh`. Use the last two models only with `noseCone`. The game scales the model to the specified height and radius. Use `p.paint` to set the body color of a barrel, striped tank, nose cone, adapter or flat solid booster. On a liquid engine, this value sets the color of the upper band. Use a 24-bit RGB value.
+Set `p.mesh` after the other operations to select a model. Use `frameMesh` for an open frame on a stack separator or a side decoupler. The other models are `barrelMesh`, `stripedMesh`, `bellMesh`, `capsuleMesh`, `collarMesh`, `boosterMesh`, `canopyMesh`, `finMesh`, `bracketMesh`, `coneMesh` and `flushMesh`. Use the last two models only with `noseCone`. The game scales the model to the specified height and radius. Use `p.paint` to set the body color of a barrel, striped tank, nose cone, adapter or flat solid booster. On a liquid engine, this value sets the color of the upper band. Use a 24-bit RGB value.
 
 | Quantity | Permitted range |
 | --- | --- |

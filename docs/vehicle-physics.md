@@ -164,7 +164,7 @@ for each non-root part i in child-first order:
     h[parent[i]] += h[i]
 ```
 
-For a continuous load, use the actual acceleration after the solver includes all support reactions. The two sums at the root must be zero within numerical error. Check this residual in tests. Resolve the force into axial and shear components. Resolve the moment into bending and torsion. Compare each component with the specified attachment strength. Record the failed edge, load, limit and time.
+For a continuous load, use the actual acceleration after the solver includes all support reactions. The two sums at the root must be zero within numerical error. Check this residual in tests. Resolve the force into axial and shear components. Point the axis from the joint into the child part. A positive axial reaction puts the mount in compression. A negative reaction puts it in tension. Apply the same rule to an impact impulse. Resolve the moment into bending and torsion. Compare each component with the specified attachment strength. Record the failed edge, load, limit and time.
 
 **Example.** A 10 t payload sits above tanks of 20 t and 30 t. A 10 t engine supplies 1,400 kN. Ignore gravity and drag. The acceleration is 20 m/s².
 
@@ -309,7 +309,9 @@ The two dynamic coordinates refer to the X and Z axes of the vehicle. For each s
 
 A side decoupler supports the outer part along its length. Project the length of the decoupler onto the stack axis. Limit this span to the length of the shorter of the two attached parts. Divide the span by the outer part diameter. Use a minimum ratio `r` of one.
 
-For bending about the tangent to the circumference, multiply the stiffness by `r²`. Divide the tangent component of each mode shape by `r`. Multiply the same component of the measured angle and angular speed by `r` before projection onto the modes. This keeps the stiffness of each mode at `1 / C`. Use the increased stiffness to calculate the elastic moment for the load check. The other bending axis, torsion, shear, axial stiffness and load limits stay the same.
+For bending about the tangent to the circumference, multiply the stiffness by `r²`. Divide the tangent component of each mode shape by `r`. Multiply the same component of the measured angle and angular speed by `r` before projection onto the modes. This keeps the stiffness of each mode at `1 / C`. Use the increased stiffness to calculate the elastic moment for the load check. The other bending stiffness, torsional stiffness, shear stiffness and axial stiffness stay the same.
+
+For each type of stock side decoupler, the shear force and impulse limits increase in proportion to rail length. At the inner mount, reduce both limits by the fraction of the projected length that extends past the host. At the outer mount, multiply the shear limits of the attached part by `r`. For a flexible part, limit the continuous shear force to the force that gives 0.1 m of displacement. The two mounts can fail separately.
 
 The solver makes a fixed number of passes over the part array per active flexible body. The calculation for multiple load paths between flights uses the static deflections described in section 4.
 

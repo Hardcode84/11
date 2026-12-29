@@ -931,6 +931,26 @@ one side can turn the vehicle.
 Keep the pod clear of the lower stage during descent. The parachutes
 on each body collapse when that body comes to rest.
 
+### Select a separator
+
+Select a separator or a side decoupler. Use **STYLE** in **NEW** or
+**EDIT**. The setting applies to all copies in the group.
+
+* Use **SOLID** between stages when the lower engines push on the
+  upper stage. This is the default.
+* Use **FRAME** to save half the mass when the load pulls on the
+  joint. Check the compression limit before launch.
+
+| 2 m separator | Mass | Tension | Compression | Shear |
+| --- | ---: | ---: | ---: | ---: |
+| SOLID | 140 kg | 1250 kN | 1500 kN | 220 kN |
+| FRAME | 70 kg | 1250 kN | 300 kN | 220 kN |
+
+The limits of a stack separator change with the square of its
+diameter. The panel shows the continuous limits in kN. **CRUSH**
+is the compression limit. **SHEAR** is the limit for force across
+the joint. Press **F3** to see which load broke a joint.
+
 ### Build a side stack
 
 To attach a tank or a booster directly, select it in the parts list.
@@ -943,7 +963,13 @@ in **NEW** or **EDIT** to change the length of all copies in the group.
 A longer decoupler adds mass. It can reduce the movement of the ends
 of a flexible side tank toward and away from the core. For best results,
 select a length greater than the tank diameter. Only the length that
-fits on both parts gives support. The load rating stays the same.
+fits on both parts gives support.
+
+Thrust along a side tank puts a shear load on the decoupler. Longer
+rails can carry more shear. **NEW** shows the rating for the full
+rail. **EDIT** shows the lower rating of the two mounts after you
+attach the side tank. A heavy rail can carry more load than the
+mount on the tank.
 
 On a tapered tank or adapter, each side decoupler follows the slope
 of the wall. The same rule applies to fins, legs, wheels, solar panels,
@@ -1077,7 +1103,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS22`. The game rejects earlier missions. Version 22 stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS23`. The game rejects earlier missions. Version 23 stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 
