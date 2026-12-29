@@ -42,7 +42,7 @@ Use `make` to build the game. Use `make harness` to build `apsides-tests`. The t
 | `src/forecast/core/` | Calculate conic paths, radial crossings and close passes for the game and the command line client. |
 | `src/forecast/host/` | Manage forecast storage and worker tasks. |
 | `src/forecast/` | Calculate drift, transfers, encounters and interplanetary flight for the game and the command line client. |
-| `src/math/` | Supply scalar, vector and rotation functions. |
+| `src/math/` | Supply scalar, vector and rotation functions and the [random number generator](../src/math/random.crs). |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
 | `src/audio/` | Collect flight sounds and mix stereo samples. |
 | `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |
@@ -202,6 +202,12 @@ The host reads files, processes SDL events and controls the order of simulation 
 - Tasks move groups of particles and generate the exhaust for each nozzle. The game keeps the order of the surviving particles. It adds new particles in part order.
 - At startup, tasks build one indexed mesh for each part definition. They also build the turntable, launch site and open parachute. The GPU uses the same buffers after a window resize.
 - For each frame, tasks prepare the object transforms, sky, exhaust, orbit paths and interface. The host groups the transforms by mesh. The part list and the vehicle can use the same mesh in one draw.
+
+### Repeatable random samples
+
+For each event, call `eventRng(tickId, source, stream)`. Use the tick of the event and a stable source number, such as the part index. Give each effect a separate stream. Keep the generator local to the event. A change to the number of particles or to the task order must keep the same flight path.
+
+For a continuous sequence, call `seededRng(seed)` once. Each audio voice keeps its own generator between calls to the mixer. Use `uniform` for values in [0, 1), `signedUniform` for values in [−1, 1), `randomAngle` for radians and `unitSphere` for unit directions. All four functions take a mutable generator and use single precision.
 
 ## Rendering
 
