@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const cutoffFlux: f32 = 4f32;
+record StarInput {
+    target: f32;
+    refine: bool;
+    dark: bool;
+    partial: bool;
+}
+fn starInput(game: mut Game, path: read PanelPath, first: i32, count: i32) -> StarInput {
+    var t: f64 = (first as f64 + 0.5f64 * count as f64) / tickRate as f64;
+    let value(observer) = panelObserver(
+        read game.planet,
+        mut game.w,
+        0usize,
+        read path,
+        t
+    ) else error(e) {
+        requireSuccess(err!(bool, Label)(move e));
+        trap;
+    }
+    var star: State = lightPosition(read game.planet, 0usize, t);
+    var distance: f32 = length32(narrow(sub(star.pos, observer.pos)));
+    var full: f32 = sq32(worldMember(homeBody).semimajor as f32 / distance);
+    var input: StarInput = make StarInput {
+        target: 0f32,
+        refine: false,
+        dark: false,
+        partial: false
+    };
+    if full <= cutoffFlux {
+        return input;
+    }
+    var light: Insolation = panelExposure(
+        read game.planet,
+        observer,
+        t,
+        count as f64 / tickRate as f64,
+        0usize
+    );
+    var visible: f32 = saturate(light.ratio / full);
+    input.refine = light.refine;
+    input.dark = visible == 0f32;
+    input.partial = visible > 0f32 && visible < 1f32;
+    input.target = ambientK * (sqrt(sqrt(1f32 + visible * (full - cutoffFlux))) - 1f32);
+    return input;
+}
+fn thermalGain(ticks: i32) -> f32 {
+    var x: f32 = ticks as f32 / (240f32 * tickRate as f32);
+    if x < 0.01f32 {
+        return x * (1f32 - x * (0.5f32 - x / 6f32));
+    }
+    return 1f32 - exp32(-x);
+}
+record StarRun {
+    rise: f32;
+    residual: f32;
+    peak: f32;
+    warn: i32;
+    fail: i32;
+    dark: i32;
+    partial: i32;
+    samples: i32;
+    errorK: f32;
+}
+fn firstHot(before: f32, target: f32, limit: f32, ticks: i32) -> i32 {
+    var lo: i32 = 0i32;
+    var hi: i32 = ticks;
+    while hi - lo > 1i32 {
+        var mid: i32 = (lo + hi) / 2i32;
+        if before + (target - before) * thermalGain(mid) >= limit {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return hi;
+}
+fn applyStar(r: mut StarRun, input: StarInput, first: i32, ticks: i32, limit: f32) -> unit {
+    var before: f32 = r.rise;
+    var increment: f32 = (input.target - before) * thermalGain(ticks) - r.residual;
+    r.rise = before + increment;
+    r.residual = (r.rise - before) - increment;
+    r.peak = max(r.peak, r.rise);
+    if r.warn == 0i32 && r.rise >= heatAlert * limit {
+        r.warn = first + firstHot(before, input.target, heatAlert * limit, ticks);
+    }
+    if r.fail == 0i32 && r.rise >= limit {
+        r.fail = first + firstHot(before, input.target, limit, ticks);
+    }
+    if input.dark {
+        r.dark = r.dark + ticks;
+    }
+    if input.partial {
+        r.partial = r.partial + ticks;
+    }
+}
+fn outsideHeat(planet: read FlightPlanet, path: read PanelPath, ticks: i32) -> bool {
+    if !path.coast || path.arc.alpha <= 0f64 {
+        return false;
+    }
+    var a: read Conic = read path.arc;
+    var alpha: f32 = a.alpha as f32;
+    var ecc: f32 = norm32(1f32 - alpha, sqrt(alpha) * a.radial as f32);
+    var axis: f32 = a.radius as f32 / alpha;
+    var floorM: f32 = axis * (1f32 - ecc) * 0.9999f32;
+    if path.host != 0usize {
+        floorM = starFloor(read planet, path.host, ticks) - axis * (1f32 + ecc) * 1.0001f32;
+    }
+    return floorM >= worldMember(homeBody).semimajor as f32 / sqrt(cutoffFlux);
+}
+fn coldStart() -> StarRun {
+    return make StarRun {
+        rise: 0f32,
+        residual: 0f32,
+        peak: 0f32,
+        warn: 0i32,
+        fail: 0i32,
+        dark: 0i32,
+        partial: 0i32,
+        samples: 0i32,
+        errorK: 0f32
+    };
+}
+fn stellarTrial(
+    game: mut Game,
+    path: read PanelPath,
+    ticks: i32,
+    stride: i32,
+    refine: bool,
+    history: mut Table!(f32)
+) -> StarRun {
+    var r: StarRun = coldStart();
+    if refine && outsideHeat(read game.planet, read path, ticks) {
+        return r;
+    }
+    var limit: f32 = thermalMargin(atRead!(Part)(read game.w.parts, 0usize));
+    var at: i32 = 0i32;
+    if stride == 1i32 {
+        putValue!(f32)(mut history, 0usize, 0f32);
+    }
+    var h: i32 = stride;
+    while at < ticks {
+        if h > ticks - at {
+            h = ticks - at;
+        }
+        var input: StarInput = starInput(mut game, read path, at, h);
+        r.samples = r.samples + 1i32;
+        if refine && input.refine && h > tickRate * 4i32 {
+            h = h / 2i32;
+            continue;
+        }
+        if stride != 1i32 {
+            var half: i32 = h / 2i32;
+            var middle: f32 = r.rise + (input.target - r.rise) * thermalGain(half);
+            r.errorK = max(
+                r.errorK,
+                ab(middle - tableValue!(f32)(read history, (at + half) as usize))
+            );
+        }
+        applyStar(mut r, input, at, h, limit);
+        at = at + h;
+        if stride == 1i32 {
+            putValue!(f32)(mut history, at as usize, r.rise);
+        } else {
+            r.errorK = max(
+                r.errorK,
+                ab(r.rise - tableValue!(f32)(read history, at as usize))
+            );
+        }
+        h = h * 2i32;
+        if h > stride {
+            h = stride;
+        }
+    }
+    return r;
+}

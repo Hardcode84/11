@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn starRig(
+    jobs: read Executor,
+    phase: f32,
+    host: usize,
+    radius: f32,
+    peri: f32,
+    apo: f32
+) -> Game {
+    var planet: SolarMember = worldMember(1usize);
+    var axis: f32 = planet.semimajor as f32;
+    var scale: f32 = axis * sqrt(axis / worldMember(0usize).body.mu as f32);
+    var game: Game = turnVehicle(read jobs, 1i32, false);
+    setScripts(read jobs, mut game, blankScripts());
+    game.mission.ticks = ((phase - planet.phase as f32) * scale * tickRate as f32) as u64;
+    addOrbiter(read jobs, mut game, 0usize);
+    var origin: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(host, 0u32),
+        liveEpoch(read game.w).ticks
+    );
+    var gravity: f32 = worldMember(host).body.mu as f32;
+    var tangent: f32 = sqrt(2f32 * gravity * peri * apo / (peri + apo)) / radius;
+    var inward: f32 = sqrt(
+        max(0f32, 2f32 * gravity * (1f32 / radius - 1f32 / (peri + apo)) - tangent * tangent)
+    );
+    if peri == apo {
+        inward = 0f32;
+    }
+    var seed: State = motionState(
+        add(origin.pos, widen(vec32(radius, 0f32, 0f32))),
+        add(origin.vel, widen(vec32(-inward, tangent, 0f32)))
+    );
+    placeParking(mut game.w, 0usize, seed);
+    requireSuccess(updateSky(mut game.w));
+    expect(scheduledAdvance(read jobs, mut game, 1i32) == 1i32, "Initialize the coast");
+    expect(!hasPanels(read game.w), "Measure heating on a vehicle without panels");
+    return move game;
+}
+fn compareStride(
+    game: mut Game,
+    path: read PanelPath,
+    ticks: i32,
+    history: mut Table!(f32),
+    ref: StarRun,
+    seconds: i32,
+    adaptive: bool
+) -> unit {
+    var start: u64 = clockUs();
+    var run: StarRun = ref;
+    var trial: i32 = 0i32;
+    while trial < 20i32 {
+        run = stellarTrial(
+            mut game,
+            read path,
+            ticks,
+            seconds * tickRate,
+            adaptive,
+            mut history
+        );
+        trial = trial + 1i32;
+    }
+    var us: u64 = clockUs() - start;
+    if adaptive {
+        report("Adaptive s", seconds as f32, 0i32);
+    } else {
+        report("Fixed s", seconds as f32, 0i32);
+    }
+    report("Cost us", us as f32 / trial as f32, 2i32);
+    report("Samples", run.samples as f32, 0i32);
+    report("Max sampled error K", run.errorK, 5i32);
+    report("Peak error K", run.peak - ref.peak, 5i32);
+    report("Warn error ticks", (run.warn - ref.warn) as f32, 0i32);
+    report("Failure error ticks", (run.fail - ref.fail) as f32, 0i32);
+    if adaptive && seconds == 32i32 {
+        expect(
+            run.errorK <= 0.25f32 && ab(run.peak - ref.peak) <= 0.25f32 && ab(
+                run.rise - ref.rise
+            ) <= 0.25f32,
+            "Keep sampled temperatures within 0.25 K"
+        );
+        checkEdge(ref.warn, run.warn);
+        checkEdge(ref.fail, run.fail);
+        expect(
+            (ref.peak == 0f32) == (run.samples == 0i32),
+            "Skip the two distant coasts only"
+        );
+    }
+}
+fn checkEdge(expected: i32, actual: i32) -> unit {
+    expect(
+        (expected == 0i32) == (actual == 0i32) && ab((expected - actual) as f32) <= tickRate as f32,
+        "Match each thermal transition within one second"
+    );
+}
+fn checkCoast(ref: StarRun, host: usize, phase: f32, radius: f32) -> unit {
+    if host == homeBody || (host == 1usize && phase == pi) {
+        expect(ref.peak == 0f32, "Exclude heat at Lyra and Flint apoapsis");
+    } else if host != 0usize {
+        expect(
+            ref.dark > 0i32 && ref.partial > 0i32 && ref.peak > 100f32 && ref.warn == 0i32,
+            "Resolve full and partial shadow at Flint and Pip"
+        );
+    } else if radius > worldMember(homeBody).semimajor as f32 / sqrt(cutoffFlux) {
+        expect(
+            ref.rise > 0f32 && ref.warn == 0i32,
+            "Enter the heating region during transit"
+        );
+    } else {
+        expect(
+            ref.warn > 0i32 && ref.fail > ref.warn,
+            "Warn before the command part fails"
+        );
+    }
+}
+fn starCase(
+    jobs: read Executor,
+    phase: f32,
+    host: usize,
+    radius: f32,
+    peri: f32,
+    apo: f32,
+    ticks: i32
+) -> unit {
+    var game: Game = starRig(read jobs, phase, host, radius, peri, apo);
+    var start: u64 = clockUs();
+    requireSuccess(prepareLight(read jobs, mut game, ticks));
+    report("Light keys us", (clockUs() - start) as f32, 0i32);
+    var path: PanelPath = panelPath(read game.planet, read game.w, 0usize);
+    expect(
+        path.host == host && (path.coast || path.transit),
+        "Use the flight coast or transit for the thermal measurement"
+    );
+    if peri == apo && host == 0usize {
+        repeatedInput(mut game, read path, ticks);
+    }
+    var history: Table!(f32) = sizedTable!(f32)(ticks as usize + 1usize);
+    var ref: StarRun = stellarTrial(mut game, read path, ticks, 1i32, false, mut history);
+    checkCoast(ref, host, phase, radius);
+    report("Peak K", ambientK + ref.peak, 3i32);
+    report("Final K", ambientK + ref.rise, 3i32);
+    report("Dark s", ref.dark as f32 / tickRate as f32, 3i32);
+    report("Partial s", ref.partial as f32 / tickRate as f32, 3i32);
+    report("Warn tick", ref.warn as f32, 0i32);
+    report("Fail tick", ref.fail as f32, 0i32);
+    compareStride(mut game, read path, ticks, mut history, ref, 128i32, false);
+    compareStride(mut game, read path, ticks, mut history, ref, 128i32, true);
+    compareStride(mut game, read path, ticks, mut history, ref, 32i32, true);
+}
+fn tests(jobs: read Executor) -> i32 {
+    report("Lyra", 216000i32 as f32, 0i32);
+    starCase(read jobs, pi, homeBody, 700e3f32, 700e3f32, 700e3f32, 216000i32);
+    report("Flint apoapsis", 216000i32 as f32, 0i32);
+    starCase(read jobs, pi, 1usize, 450e3f32, 450e3f32, 450e3f32, 216000i32);
+    report("Flint periapsis", 1000000i32 as f32, 0i32);
+    starCase(read jobs, 2f32 * pi, 1usize, 450e3f32, 450e3f32, 450e3f32, 1000000i32);
+    report("Circular", 72000i32 as f32, 0i32);
+    starCase(read jobs, pi, 0usize, 400e6f32, 400e6f32, 400e6f32, 72000i32);
+    report("Inward", 1000000i32 as f32, 0i32);
+    starCase(read jobs, pi, 0usize, 460e6f32, 400e6f32, 1200e6f32, 1000000i32);
+    report("Near limit", 216000i32 as f32, 0i32);
+    starCase(read jobs, pi, 0usize, 441.6e6f32, 441.6e6f32, 441.6e6f32, 216000i32);
+    report("Deep pass", 216000i32 as f32, 0i32);
+    starCase(read jobs, pi, 0usize, 160e6f32, 100e6f32, 1200e6f32, 216000i32);
+    report("Pip", 360000i32 as f32, 0i32);
+    starCase(read jobs, 2f32 * pi, 2usize, 200e3f32, 200e3f32, 200e3f32, 360000i32);
+    report("Cutoff crossing", 1000000i32 as f32, 0i32);
+    starCase(read jobs, pi, 0usize, 3.23e9f32, 2e9f32, 5e9f32, 1000000i32);
+    passedTests();
+    return 0i32;
+}

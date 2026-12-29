@@ -303,6 +303,14 @@ build/entry-bench$(EXE): build/apsides$(EXE) benchmarks/entry.crs | build/contro
 audit-entry: build/entry-bench$(EXE)
 	./build/entry-bench$(EXE) --single-worker --test
 
+STAR_HEAT := experiments/thermal/star_floor.crs $(wildcard experiments/star_heat/*.crs)
+build/star-heat-bench$(EXE): build/apsides$(EXE) $(STAR_HEAT) | build/controllers build/parts
+	$(CRUST) -o $@ $(LIBS) $(filter-out tests/game/suite.crs,$(SOURCES)) $(STAR_HEAT)
+
+.PHONY: experiment-star-heat
+experiment-star-heat: build/star-heat-bench$(EXE)
+	./build/star-heat-bench$(EXE) --test
+
 THERMAL_EXPERIMENT := benchmarks/stack.crs $(wildcard experiments/thermal/*.crs)
 THERMAL_SOURCES := $(filter-out tests/game/suite.crs src/aero/pressure.crs,$(SOURCES)) $(filter-out experiments/thermal/host.crs,$(THERMAL_EXPERIMENT))
 build/thermal-bench$(EXE): build/apsides$(EXE) $(THERMAL_EXPERIMENT) experiments/thermal/parts/shield.crs benchmarks/parts/spacer.crs | bench-parts thermal-parts build/controllers build/parts build/designs
@@ -355,7 +363,7 @@ audit-loom: build/loom-bench$(EXE)
 smoke: all
 	./build/apsides$(EXE) --smoke
 
-PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench mission-bench loom-bench entry-bench thermal-bench power-bench power-precision transfer-bench keel-bench lyra
+PROGRAMS := apsides audio-tests task-tests frame-tests frame-control frame-local aero-bench vehicle-bench forecast forecast-tests fleet-bench scheduling-bench scale-bench mission-bench loom-bench entry-bench star-heat-bench thermal-bench power-bench power-precision transfer-bench keel-bench lyra
 clean:
 	rm -f $(addprefix build/,$(addsuffix $(EXE),$(PROGRAMS))) $(RUNTIME)
 	rm -f build/launch.wav build/coast-script.o build/coast-interface.crs build/aero-simd.o $(addprefix build/shaders/,$(SPV)) build/solar.o build/scripts.o build/vim.o build/highlight.o build/manual.crs build/script-interface.crs $(addprefix build/,$(FIXTURES))

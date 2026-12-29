@@ -3,6 +3,7 @@
 # Thermal flight experiment
 
 See [heat during flight](flight-heat.md) for the game model and flight tests.
+See the [uniform stellar heating experiment](star-heat.md) for the distance cutoff and eclipse tests.
 The steps below belong to individual trials.
 
 Run `make experiment-thermal`. For one worker, run
