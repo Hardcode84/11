@@ -31,11 +31,13 @@ fn stellarPosition(p: SolarMarker) -> Vec {
 }
 fn bodyOnMap(plot: read SolarPlot, i: usize) -> Vec {
     var p: SolarMarker = markerAt(read plot, i);
-    var home: SolarMarker = markerAt(read plot, homeBody);
+    var home: SolarMarker = markerAt(read plot, plot.origin);
     return add(sub(p.group, home.group), sub(p.pos, home.pos));
 }
-fn followsSky(focus: MapFocus) -> bool {
-    return focus.point != 0u32 || (focus.body != noBody && focus.body != homeBody);
+fn followsSky(game: read Game, focus: MapFocus) -> bool {
+    return focus.point != 0u32 || (
+        focus.body != noBody && focus.body != cacheOrigin(read game.w.solar)
+    );
 }
 fn wideMap(game: read Game, view: read ViewState) -> bool {
     if systemMap(read game.w) {
@@ -44,10 +46,13 @@ fn wideMap(game: read Game, view: read ViewState) -> bool {
     if view.mapScale == 0f32 {
         return false;
     }
-    if view.follow.flight != 0u64 && mag(followedFlight(read game, view.follow.flight)) > game.planet.origin.body.inner {
+    if view.follow.flight != 0u64 && mag(followedFlight(read game, view.follow.flight)) > missionDomain(
+        read game.w
+    ).body.inner {
         return true;
     }
-    return view.mapScale * game.planet.origin.body.radius as f32 < 25f32 || followsSky(
+    return view.mapScale * missionDomain(read game.w).body.radius as f32 < 25f32 || followsSky(
+        read game,
         view.follow
     );
 }
@@ -68,7 +73,7 @@ fn mapZoomLimit(game: read Game, view: read ViewState) -> f32 {
     ) {
         return 64f32;
     }
-    if followsSky(view.follow) {
+    if followsSky(read game, view.follow) {
         return 225f32 / solarMember(read view.solar.data, body).body.radius as f32;
     }
     if body == noBody {
@@ -109,7 +114,7 @@ fn moveLiveMap(game: read Game, view: mut ViewState, wheel: i32) -> unit {
     if view.follow.flight != 0u64 || view.follow.body != noBody {
         var plot: SolarPlot = movingMarkers(read game);
         radius = radius + mag(
-            add(m.origin, stellarPosition(markerAt(read plot, homeBody)))
+            add(m.origin, stellarPosition(markerAt(read plot, plot.origin)))
         );
     }
     var factor: f32 = exp64(0.23f64 * clamp(wheel as f32, -100f32, 100f32) as f64) as f32;
@@ -121,7 +126,7 @@ fn moveLiveMap(game: read Game, view: mut ViewState, wheel: i32) -> unit {
     view.tool.handle = 0usize;
 }
 fn liveLens(game: read Game, view: read ViewState, plot: read SolarPlot) -> Camera {
-    var home: Vec = stellarPosition(markerAt(read plot, homeBody));
+    var home: Vec = stellarPosition(markerAt(read plot, plot.origin));
     var scale: f32 = view.mapScale;
     var centre: Vec = zero();
     if systemMap(read game.w) {
@@ -131,7 +136,7 @@ fn liveLens(game: read Game, view: read ViewState, plot: read SolarPlot) -> Came
         var member: SolarMember = solarMember(read view.solar.data, b.sky.reference);
         var distance: f64 = mag(b.sky.relative.pos);
         if b.localFrame != 0usize || (
-            b.sky.reference != homeBody && distance < member.body.inner
+            b.sky.reference != plot.origin && distance < member.body.inner
         ) {
             centre = bodyOnMap(read plot, b.sky.reference);
             if scale == 0f32 {
@@ -160,6 +165,7 @@ fn liveLens(game: read Game, view: read ViewState, plot: read SolarPlot) -> Came
         centre = sub(centre, mul(offset, t as f64));
     }
     var m: Camera = camera(640f32, 400f32, scale, view.mapYaw, view.mapPitch, 0f32);
+    m.mapRadius = missionDomain(read game.w).body.radius;
     centreLens(mut m, centre);
     return m;
 }
@@ -211,7 +217,7 @@ fn liveBodies(
     while i < markerCount(read plot) {
         var p: Vec = mapPoint(read m, bodyOnMap(read plot, i));
         var r: f32 = mapBodySize(read view.solar.data, read m, i);
-        if (wide || i != homeBody) && mapBodyVisible(read plot, read m, i) && absolute(
+        if (wide || i != plot.origin) && mapBodyVisible(read plot, read m, i) && absolute(
             p.x - 640f64
         ) < (720f32 + g.area.extraX + r) as f64 && absolute(p.y - 400f64) < (
             450f32 + g.area.extraY + r
@@ -244,7 +250,7 @@ fn liveRings(
     data: read SolarCatalogue
 ) -> unit {
     var i: usize = 1usize;
-    var home: Vec = stellarPosition(markerAt(read plot, homeBody));
+    var home: Vec = stellarPosition(markerAt(read plot, plot.origin));
     while i < markerCount(read plot) {
         var p: SolarMarker = markerAt(read plot, i);
         var b: SolarMember = solarMember(read data, i);
@@ -278,18 +284,23 @@ fn mapBackdrop(g: mut Canvas, game: read Game, view: read ViewState, h: read Inp
     } else {
         m = editCamera(read game, read view);
     }
-    var detailed: usize = homeBody;
+    var detailed: usize = plot.origin;
     if wide && (
         systemMap(read game.w) || (
-            view.follow.flight != 0u64 && mag(m.origin) > game.planet.origin.body.inner
-        ) || followsSky(view.follow)
+            view.follow.flight != 0u64 && mag(m.origin) > missionDomain(read game.w).body.inner
+        ) || followsSky(read game, view.follow)
     ) {
         detailed = wideSky(mut g, read m, read plot, read view.solar.data);
     } else {
-        sky(mut g, 3u32, read m, m.view.z);
+        mapSky(
+            mut g,
+            m,
+            solarMember(read view.solar.data, detailed),
+            markerAt(read plot, detailed).group
+        );
     }
     if !wide {
-        var r: f32 = game.planet.origin.limit as f32 * m.scale;
+        var r: f32 = missionDomain(read game.w).limit as f32 * m.scale;
         oval(mut g, m.x, m.y, r, r, 1.2f32, 0x437090u32);
         equator(mut g, read m);
     }

@@ -4,7 +4,7 @@ fn systemMap(w: read World) -> bool {
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     return (
         b.localFrame != 0usize || (
-            w.phase == flying && mag(b.pos) >= worldMember(homeBody).body.inner
+            w.phase == flying && mag(b.pos) >= worldMember(b.track.origin).body.inner
         )
     ) && b.sky.time.ticks == liveEpoch(read w).ticks && mag(b.sky.motion.pos) > 0f64;
 }
@@ -14,20 +14,15 @@ fn solarMotion(b: read Body) -> bool {
 fn liveEpoch(w: read World) -> Epoch {
     return instant((w.launchTick + w.ticks) * unitsPerTick());
 }
-fn solarCoast(a: read Conic) -> bool {
-    if a.radius >= worldMember(homeBody).body.inner {
+fn solarCoast(a: read Conic, host: SolarMember) -> bool {
+    if a.radius >= host.body.inner {
         return true;
     }
-    var at: f64 = radialAnomaly(
-        read a,
-        worldMember(homeBody).body.inner / a.radius,
-        true,
-        false
-    );
+    var at: f64 = radialAnomaly(read a, host.body.inner / a.radius, true, false);
     if at < 0f64 {
         return false;
     }
-    var air: f64 = radialAnomaly(read a, atmosphereRadius() / a.radius, false, false);
+    var air: f64 = radialAnomaly(read a, physicsRadius(host) / a.radius, false, false);
     return air < 0f64 || at < air;
 }
 fn remoteGravity(b: read Body) -> Vec {
@@ -35,8 +30,9 @@ fn remoteGravity(b: read Body) -> Vec {
         return localGravity(groundWorld(read b), b.pos, b.vel);
     }
     var r: f64 = mag(b.pos);
-    if r < worldMember(homeBody).body.inner {
-        return planetGravity(b.pos, r);
+    var host: CelestialBody = worldMember(b.track.origin).body;
+    if r < host.inner {
+        return attraction(b.pos, r, host.mu);
     }
     return b.sky.gravity;
 }
@@ -163,19 +159,38 @@ fn syncLocal(cache: mut LiveCache, b: mut Body, i: usize, now: Epoch) -> Result!
     }
     return ok!(bool, Label)(lost);
 }
+fn enterOriginSurface(b: mut Body, host: SolarMember, now: Epoch) -> unit {
+    b.sky.time = now;
+    b.localFrame = b.track.origin + 1usize;
+    enterSurfaceFrame(mut b, host);
+}
+fn updateMissionFrame(cache: mut LiveCache, b: mut Body, i: usize, now: Epoch) -> Result!(
+    bool,
+    Label
+) {
+    var host: SolarMember = groundWorld(read b);
+    if mag(b.pos) >= host.body.inner {
+        let value(t) = queryBody(mut cache, mut b, i, now, now) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        if b.sky.contact != 0usize {
+            enterLocal(mut b);
+        }
+    } else if host.spinRate != 0f64 && mag(b.pos) <= physicsRadius(host) {
+        enterOriginSurface(mut b, host, now);
+    }
+    return ok!(bool, Label)(b.localFrame != 0usize);
+}
 fn updateSky(w: mut World) -> Result!(bool, Label) {
     var now: Epoch = liveEpoch(read w);
     var i: usize = 0usize;
     while i < w.nb as usize {
         var b: mut Body = atMut!(Body)(mut w.bodies, i);
-        if b.track.mode == localMotion && b.localFrame == 0usize && mag(b.pos) >= worldMember(
-            homeBody
-        ).body.inner {
-            let value(t) = queryBody(mut w.solar, mut b, i, now, now) else error(e) {
+        if b.track.mode == localMotion && b.localFrame == 0usize {
+            let value(entered) = updateMissionFrame(mut w.solar, mut b, i, now) else error(e) {
                 return err!(bool, Label)(move e);
             }
-            if b.sky.contact != 0usize && b.sky.reference != homeBody {
-                enterLocal(mut b);
+            if entered {
                 w.watch.through = 0u64;
             }
         }
@@ -209,7 +224,7 @@ fn restoreSky(w: mut World) -> Result!(bool, Label) {
         if b.track.mode != localMotion {
             b.track.arc.start = instant((w.launchTick + b.track.epoch) * unitsPerTick());
         }
-        if solarMotion(read b) || mag(b.pos) >= worldMember(homeBody).body.inner {
+        if solarMotion(read b) || mag(b.pos) >= worldMember(b.track.origin).body.inner {
             let value(t) = queryBody(mut w.solar, mut b, i, now, now) else error(e) {
                 return err!(bool, Label)(move e);
             }
@@ -238,7 +253,7 @@ fn coastParking(b: read Body) -> ParkingBand {
         return noParking();
     }
     var limits: RadialLimits = conicLimits(read b.track.arc);
-    var host: CelestialBody = worldMember(homeBody).body;
+    var host: CelestialBody = worldMember(b.track.origin).body;
     if limits.high >= host.inner {
         return noParking();
     }
@@ -252,7 +267,7 @@ fn parkingHost(b: read Body) -> usize {
     if b.track.solar {
         return b.sky.reference;
     }
-    return homeBody;
+    return b.track.origin;
 }
 fn parkingClearance(a: read Body, b: read Body) -> u64 {
     var x: ParkingBand = coastParking(read a);

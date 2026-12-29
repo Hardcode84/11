@@ -58,7 +58,7 @@ Use `--reference N` to select the moon for `--lagrange`. The default is 1. Combi
 
 ## Fly between planets
 
-Use `--transfer cutoff` with a cutoff time in seconds after ignition. The [transfer experiment](flight-design.md#solar-system-experiment) uses one star and three planets. Each planet has the same moon catalog with a different orientation. The vessel starts in the [departure orbit](../src/forecast/study.crs) about planet 1. The forecast checks all three systems and the star.
+Use `--transfer cutoff` with a cutoff time in seconds after ignition. The [transfer experiment](flight-design.md#solar-system-experiment) uses one star and three planets. Each planet has the same moon catalog with a different orientation. The vessel starts in the [departure orbit](../tools/study.crs) about planet 1. The forecast checks all three systems and the star.
 
 ```sh
 ./build/forecast --transfer 83.983333333333 2600000

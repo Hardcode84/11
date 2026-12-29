@@ -20,7 +20,7 @@ fn checkWorldEnvironment(jobs: read Executor) -> unit {
     var i: usize = 1usize;
     while i < stockBodyCount {
         var member: SolarMember = worldMember(i);
-        if i != homeBody {
+        if i != lyraId {
             var d: Vec = normal(vec(0.13f64, 1f64, 0.17f64));
             checkWorldEntry(read jobs, mut game, i, d);
             var land: read Atlas = planetData(read game.planet.atlas);
@@ -151,7 +151,7 @@ fn checkLaunchSites(jobs: read Executor) -> unit {
         var index: usize = game.mission.current.site;
         var member: SolarMember = worldMember(index);
         expect(
-            hasGround(member.geo) && (index != homeBody || i + 1usize == sites),
+            hasGround(member.geo) && (index != lyraId || i + 1usize == sites),
             "Visit each solid launch site once"
         );
         var down: f64 = padGravity(atRead!(Body)(read game.w.bodies, 0usize), member);
@@ -190,7 +190,7 @@ fn checkLaunchSites(jobs: read Executor) -> unit {
         returnToBay(read jobs, mut game, false);
         i = i + 1usize;
     }
-    expect(game.mission.current.site == homeBody, "Visit all solid launch sites");
+    expect(game.mission.current.site == lyraId, "Visit all solid launch sites");
 }
 fn checkWorldEntry(jobs: read Executor, game: mut Game, index: usize, d: Vec) -> unit {
     var member: SolarMember = worldMember(index);
@@ -299,7 +299,7 @@ fn checkMoonDeparture(jobs: read Executor) -> unit {
     var start: Body = tableValue!(Body)(read game.w.bodies, 0usize);
     var loom: SolarMember = worldMember(4usize);
     expect(
-        game.mission.current.site == 4usize && start.localFrame == 5usize,
+        game.mission.current.site == 4usize && start.localFrame == 0usize && start.track.origin == 4usize,
         "Click the launch site button to select Loom"
     );
     var files: SaveFixture = saveFixture("/mission.bin");
@@ -329,13 +329,13 @@ fn checkMoonDeparture(jobs: read Executor) -> unit {
     var escaped: Body = tableValue!(Body)(read game.w.bodies, 0usize);
     var nav: Flight = controllerSample(read game.planet, read game.w, game.w.ticks);
     expect(
-        !game.w.crashed && escaped.localFrame == 0usize && escaped.sky.reference == 4usize && nav.altitude > loom.geo.relief,
+        !game.w.crashed && escaped.localFrame == 0usize && referenceId(read escaped) == 4usize && nav.altitude > loom.geo.relief,
         "Leave local flight under power"
     );
     expect(
-        near(nav.radius as f64, mag(escaped.sky.relative.pos), 0.01f64) && near(
+        near(nav.radius as f64, mag(escaped.pos), 0.01f64) && near(
             nav.vertical as f64,
-            mag(escaped.sky.relative.vel),
+            mag(escaped.vel),
             0.1f64
         ),
         "Keep local instruments after departure"
@@ -343,8 +343,12 @@ fn checkMoonDeparture(jobs: read Executor) -> unit {
     game.w.throttle = 0f32;
     requireSuccess(simulate(read jobs, mut game, 3i32));
     expect(
-        atRead!(Body)(read game.w.bodies, 0usize).track.solar,
-        "Start the solar coast at engine cutoff"
+        atRead!(Body)(read game.w.bodies, 0usize).track.mode != localMotion && near(
+            atRead!(Body)(read game.w.bodies, 0usize).track.arc.speed,
+            sqrt64(loom.body.mu / mag(escaped.pos)),
+            0.01f64
+        ),
+        "Start a coast with the gravity of Loom at engine cutoff"
     );
 }
 fn parkedRovers(jobs: read Executor, firstSite: usize, secondSite: usize) -> Game {
@@ -378,7 +382,7 @@ fn checkParkedTraffic(jobs: read Executor) -> unit {
     var gap: f64 = mag(sub(a.pos, b.pos));
     report("Parked Pip rover separation m", gap as f32, 5i32);
     expect(
-        a.grounded && b.grounded && a.localFrame == 3usize && b.localFrame == a.localFrame && near(
+        a.grounded && b.grounded && referenceId(read a) == 2usize && referenceId(read b) == 2usize && b.localFrame == a.localFrame && near(
             gap,
             20f64,
             0.01f64
@@ -386,6 +390,12 @@ fn checkParkedTraffic(jobs: read Executor) -> unit {
         "Settle two independent rovers 20 m apart on Pip"
     );
     var start: u64 = game.mission.ticks;
+    var target: SkyTarget = skyTarget(1usize, 0u32);
+    var before: State = skyMotion(
+        read game.planet.ephemeris,
+        target,
+        liveEpoch(read game.w).ticks
+    );
     var span: i32 = scheduledAdvance(read jobs, mut game, 600i32);
     report("Parked Pip batch ticks", span as f32, 0i32);
     expect(
@@ -400,9 +410,18 @@ fn checkParkedTraffic(jobs: read Executor) -> unit {
     sameCoast(read a, read after);
     sameCoast(read b, read peer);
     expect(
-        after.sky.time.ticks == liveEpoch(read game.w).ticks && peer.sky.time.ticks == after.sky.time.ticks && mag(
-            sub(after.sky.motion.pos, a.sky.motion.pos)
-        ) > 100f64,
+        liveEpoch(read storedFlight(read game.mission.others, 0usize).w).ticks == liveEpoch(
+            read game.w
+        ).ticks && mag(
+            sub(
+                skyMotion(
+                    read game.planet.ephemeris,
+                    target,
+                    liveEpoch(read game.w).ticks
+                ).pos,
+                before.pos
+            )
+        ) > 100f64 && near(mag(before.pos), worldMember(2usize).semimajor, 0.001f64),
         "Advance both rovers with the moon"
     );
     drop peer;
@@ -417,14 +436,26 @@ fn checkParkedTraffic(jobs: read Executor) -> unit {
     );
 }
 fn checkParkedWorlds(jobs: read Executor) -> unit {
-    var game: Game = parkedRovers(read jobs, 4usize, homeBody);
+    var game: Game = parkedRovers(read jobs, 4usize, lyraId);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    var nav: Flight = controllerSample(read game.planet, read game.w, game.w.ticks);
+    expect(
+        nav.originBody == 4usize && nav.referenceBody == lyraId && cacheOrigin(
+            read storedFlight(read game.mission.others, 0usize).w.solar
+        ) == nav.originBody,
+        "Keep the first launch origin for both flights when the selected rover is on another body"
+    );
     var a: Body = tableValue!(Body)(read game.w.bodies, 0usize);
     var b: Body = tableValue!(Body)(
         read storedFlight(read game.mission.others, 0usize).w.bodies,
         0usize
     );
     expect(
-        a.grounded && b.grounded && referenceId(read a) == homeBody && referenceId(read b) == 4usize,
+        a.grounded && b.grounded && referenceId(read a) == lyraId && referenceId(read b) == 4usize,
         "Park on Lyra and Loom"
     );
     var batch: i32 = scheduledAdvance(read jobs, mut game, 60000i32);

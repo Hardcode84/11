@@ -305,7 +305,7 @@ L4 and L5 lie one orbital separation from the group. L3 is on the opposite side 
 
 #### Continuous flight from ignition
 
-Use [the transfer command](forecast.md#fly-between-planets). The [study configuration](../src/forecast/study.crs) defines the star, the planetary orbits and the orientation of each system. Each system uses the same moon catalogue. The outermost orbit sets the scale of the stellar transition.
+Use [the transfer command](forecast.md#fly-between-planets). The [study configuration](../tools/study.crs) defines the star, the planetary orbits and the orientation of each system. Each system uses the same moon catalogue. The outermost orbit sets the scale of the stellar transition.
 
 Call `studyMap`, `studyStart` and `studyBurn` to set the example data. Use the single-vessel forecast API above. Start in a circular orbit about the first planet. Apply tangential thrust. End the last powered step at cutoff. At each region crossing, keep position and velocity continuous in stellar axes.
 
@@ -472,7 +472,7 @@ For a maneuver preview, calculate the active flight and the requested target enc
 
 1. Start at home exit. Check all moving regions, the star, alarms and commands. Exclude a region only if radial bounds or bounds on the swept path prove clearance. Check for a tangent and for two crossings between clear endpoints. Keep the home region eligible for reentry. Ignore the outward crossing already processed. Change the order of the body records and the number of workers. Require the same first event.
 2. At entry, propagate a point mass through the encounter. Search the full interval of each accepted integration step. End the affected path at the first atmosphere or surface limit. For the study, use spherical surfaces without atmospheres. At outward exit, start a new stellar conic from the actual state. Test an unbound exit and a near-parabolic path. Use the single-vessel cursor for unbound motion. The two-ellipse preview requires bound states.
-3. Use the [departure orbit and burn](../src/forecast/study.crs) for the home planet. Repeat the five cutoffs. Require the five results above. Compare each final crossing with a finer numerical control for the same field. Use trial limits of 1 m and 1 ms. Repeat with an inclined trajectory and a correction during cruise. Check that changing the correction preserves the path before the command.
+3. Use the [departure orbit and burn](../tools/study.crs) for the home planet. Repeat the five cutoffs. Require the five results above. Compare each final crossing with a finer numerical control for the same field. Use trial limits of 1 m and 1 ms. Repeat with an inclined trajectory and a correction during cruise. Check that changing the correction preserves the path before the command.
 4. After the single flight passes, run independent vessel forecasts in Crust tasks. Search for close approaches over the common intervals of completed paths. Report entry and exit without applying impulses. Compare one worker with the default pool. Measure force evaluations, trajectory samples, CPU time and peak storage for 512 vessels. Use different orbit shapes. The shared shape in the study permits a special search.
 
 ### Flight between stars
@@ -692,11 +692,11 @@ To compare the map with the command line client, use the first position and velo
 
 The solar chart stores up to 257 positions. Use shorter time intervals near a body. Keep the two end points and each change of domain. When the line is full, remove the other point nearest to the straight line between its neighbours. If all points are necessary, the chart requests a shorter interval. For a parking orbit, show the last revolution in the local view. In the system view, sample the full interval. Stop the forecast at contact. Limit each update to 64 forecast calls. Check the count of force evaluations after each call. At 2,048 evaluations, continue in the next update.
 
-Use the mission clock for all body positions. Add the launch tick to the vehicle tick to get the mission tick. Use nonrotating axes. Use Lyra as the origin of the mission coordinates for all launch sites. Use the [active reference body](../src/forecast/live.crs) for the solar chart and the flight display.
+Use the mission clock for all body positions. Add the launch tick to the vehicle tick to get the mission tick. Use nonrotating axes. Use the centre of the first launch body as the mission origin. Keep this origin for all vehicles, including vehicles from other launch sites. When the fleet is empty, the next launch sets a new origin. Use the [active reference body](../src/forecast/live.crs) for the solar chart and the flight display.
 
-Use the local conic for a coast that stays inside the inner region of Lyra until entry into air. For other coasts, start a [solar forecast](../src/sim/solar.crs) at cutoff. Keep one cursor for each vehicle or released stage. Stop at a change of gravity region or the requested time. Round the change up to a flight tick. Use the shortest approved interval for all flights. Sample each path again if another flight requires an earlier stop.
+Use the local conic for a coast that stays inside the inner region of the first launch body until it reaches the atmosphere or the terrain limit. For other coasts, start a [solar forecast](../src/sim/solar.crs) at cutoff. Keep one cursor for each vehicle or released stage. Stop at a change of gravity region or the requested time. Round the change up to a flight tick. Use the shortest approved interval for all flights. Sample each path again if another flight requires an earlier stop.
 
-During thrust outside local flight, calculate the acceleration of the vehicle relative to Lyra. Include the motion of the centre of each system and the motion of Lyra about its system centre. Start a new coast after cutoff. For a close pass on a solar path, use the current relative speed and an upper limit on acceleration to bound the time to possible contact. Check again at the end of that interval. Use single steps during the approach.
+During thrust outside local flight, calculate the acceleration of the vehicle relative to the mission origin. Include the motion of each system centre and the motion of the first launch body about its system centre. Start a new coast after cutoff. For a close pass on a solar path, use the current relative speed and an upper limit on acceleration to bound the time to possible contact. Check again at the end of that interval. Use single steps during the approach.
 
 At the outer limit of the atmosphere or terrain, change to a frame with its origin at the centre of the body. Subtract the position and velocity of the body at the crossing time. Use local gravity, density and terrain for the remaining part of the step. Keep the local coordinates of a vehicle at rest. Calculate its mission coordinates at the new time after each advance. On departure, add the current position and velocity of the body. Each detached stage can change frames independently.
 
@@ -744,7 +744,7 @@ For the entry test, set the periapsis at the top of the atmosphere before separa
 
 For a scheduled burn, request callbacks at steps 200,000, 400,000 and 600,000. Apply thrust on the third call and cut the engine on step 600,001. Check the fuel, the selected rate and the new orbit epoch. Require the next frame to reach the selected rate after cutoff. In the retrograde flight, compare normal and accelerated entry on the same tick.
 
-### Close passes above Lyra
+### Close passes in local orbits
 
 The [flight forecast](../src/sim/encounters.crs) uses the retained orbits of the active vehicle and all released stages. Include a body under pure torque. Exclude a body during thrust or flight in air. These conditions already require individual physics steps. Start a new search after separation or a change to the set of orbits.
 

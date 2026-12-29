@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-const summit: f64 = 7500f64;
 fn motionRange(b: read Body, t: f64) -> f64 {
     return mag(b.vel) * t + mag(b.force) / b.mass * sq(t);
 }
@@ -41,20 +40,20 @@ fn padRegion(b: read Body, t: f64) -> bool {
         b.pos.z
     ) + b.hullRadius + motionRange(read b, t) < 78f64;
 }
-fn groundCeiling(land: read Atlas, pos: Vec, reach: f64) -> f64 {
+fn groundCeiling(land: read Atlas, member: SolarMember, pos: Vec, reach: f64) -> f64 {
     var d: Vec = normal(pos);
-    var range: f64 = launchDistance(d);
+    var range: f64 = launchDistance(d, member.body.radius);
     if range + reach < 78f64 {
         return 0.1f64;
     }
     var face: u32 = cubeFace(pos);
     var span: f64 = reach + 0.5f64;
     if span > 500f64 {
-        return summit;
+        return member.geo.relief as f64;
     }
     var q: Vec = mul(pos, 1f64 / cubeMax(pos));
     var offset: f64 = 2f64 * span / (cubeMax(pos) - span);
-    var upper: f64 = faceCeiling(read land, face, q, offset, span);
+    var upper: f64 = faceCeiling(read land, face, q, offset, span, member.body.radius);
     var uv: Vec = cubeUV(face, q);
     if greater64(absolute(uv.x), absolute(uv.y)) + offset >= 1f64 {
         var i: u32 = 0u32;
@@ -64,12 +63,15 @@ fn groundCeiling(land: read Atlas, pos: Vec, reach: f64) -> f64 {
                 side = -side;
             }
             if i != face && side + offset >= 1f64 {
-                upper = greater64(upper, faceCeiling(read land, i, q, offset, span));
+                upper = greater64(
+                    upper,
+                    faceCeiling(read land, i, q, offset, span, member.body.radius)
+                );
             }
             i = i + 1u32;
         }
     }
-    var radius: f64 = worldRadius();
+    var radius: f64 = member.body.radius;
     var margin: f64 = span * radius / (mag(pos) - span);
     if range - margin < launchBlendRadius {
         var far: f64 = range + margin;
@@ -83,8 +85,8 @@ fn nearSurface(land: read Atlas, b: read Body, t: f64) -> bool {
     return reachesGround(read land, read b, b.pos, reach) || nearSite(read b, t);
 }
 fn reachesGround(land: read Atlas, b: read Body, pos: Vec, reach: f64) -> bool {
-    if b.localFrame != 0usize {
-        var member: SolarMember = groundWorld(read b);
+    var member: SolarMember = groundWorld(read b);
+    if member.geo.kind != oceanLand {
         if !hasGround(member.geo) || mag(pos) - reach > member.body.radius + member.geo.relief as f64 {
             return false;
         }
@@ -93,8 +95,10 @@ fn reachesGround(land: read Atlas, b: read Body, pos: Vec, reach: f64) -> bool {
         var allowance: f64 = 400f64 * member.geo.relief as f64 * span / member.body.radius;
         return mag(pos) - reach <= member.body.radius + height + allowance;
     }
-    var base: f64 = mag(pos) - worldRadius() - reach;
-    return base <= summit && (base <= groundCeiling(read land, pos, reach));
+    var base: f64 = mag(pos) - member.body.radius - reach;
+    return base <= member.geo.relief as f64 && (
+        base <= groundCeiling(read land, member, pos, reach)
+    );
 }
 record BlockRange {
     left: u32;
@@ -149,8 +153,10 @@ fn blockRange(face: u32, midpoint: Vec, r: Vec, level: u32) -> BlockRange {
     };
 }
 fn openSea(land: read Atlas, b: read Body, t: f64) -> bool {
-    return b.localFrame == 0usize && groundCeiling(
+    var member: SolarMember = groundWorld(read b);
+    return member.geo.kind == oceanLand && groundCeiling(
         read land,
+        member,
         b.pos,
         b.hullRadius + motionRange(read b, t) + supportSkin
     ) == 0f64;
@@ -159,15 +165,15 @@ fn datumPlane(b: read Body) -> SurfacePlane {
     var r: f64 = mag(b.pos);
     return make SurfacePlane {
         up: mul(b.pos, 1f64 / r),
-        height: r - worldRadius()
+        height: r - groundWorld(read b).body.radius
     };
 }
-fn detailCeiling(d: Vec, span: f64, weight: f64, seed: u32) -> f64 {
+fn detailCeiling(d: Vec, span: f64, weight: f64, seed: u32, radius: f64) -> f64 {
     var allowance: f64 = 0.61f64;
     var freq: f64 = 184f64;
     var i: u32 = 0u32;
     while i < 11u32 {
-        var bound: f64 = 5.2f64 * freq * span / (worldRadius() - span);
+        var bound: f64 = 5.2f64 * freq * span / (radius - span);
         if bound >= 1f64 {
             break;
         }
@@ -183,7 +189,14 @@ fn detailCeiling(d: Vec, span: f64, weight: f64, seed: u32) -> f64 {
     return allowance + weight * (0.6f64 / 0.52f64);
 }
 
-fn faceCeiling(land: read Atlas, face: u32, q: Vec, offset: f64, span: f64) -> f64 {
+fn faceCeiling(
+    land: read Atlas,
+    face: u32,
+    q: Vec,
+    offset: f64,
+    span: f64,
+    radius: f64
+) -> f64 {
     var uv: Vec = cubeUV(face, q);
     var left: f64 = greater64(-1f64, uv.x - offset);
     var right: f64 = lesser64(1f64, uv.x + offset);
@@ -207,5 +220,5 @@ fn faceCeiling(land: read Atlas, face: u32, q: Vec, offset: f64, span: f64) -> f
         }
         y = y + 1u32;
     }
-    return h + detailCeiling(normal(q), span, weight, land.seed);
+    return h + detailCeiling(normal(q), span, weight, land.seed, radius);
 }

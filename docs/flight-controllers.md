@@ -178,6 +178,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.radar` | `f32` | Height of the mass centre above terrain in metres. The minimum value in range is zero. A value of −1 indicates no solid surface or a position out of range. The upper limit is the higher of 10 km and the top of the atmosphere, measured from the reference sphere. |
 | `flight.grounded` | `bool` | The vehicle is at rest on the ground. |
 | `flight.legsDown` | `bool` | The serviceable landing legs are fully extended. False if no leg can operate. |
+| `flight.originBody` | `usize` | Catalogue index of the body at the mission origin. This index stays the same when the vehicle changes its reference body. |
 | `flight.referenceBody` | `usize` | Index of the current reference body in the system catalogue. |
 | `flight.orbitFloor` | `f32` | Upper limit of terrain or air in metres above the reference radius. Keep periapsis above this altitude. |
 | `flight.orbitCeiling` | `f32` | Limit of the inner gravity region in metres above the reference radius. Keep apoapsis below this altitude. |
@@ -193,8 +194,8 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.monopropellant` | `f64` | Remaining monopropellant in all attached tanks in kg. |
 | `flight.mass`, `flight.thrust`, `flight.exhaust` | `f64` | Mass in kg, available liquid thrust in N and effective exhaust speed in m/s. |
 | `flight.time` | `f64` | Seconds since the first stage command. This is the node clock. |
-| `flight.position`, `flight.velocity` | `Vec` | Mission position and velocity relative to Lyra in nonrotating axes. Use SI units. |
-| `flight.gravity` | `Vec` | Gravitational acceleration in m/s². Local flight uses the acceleration in the surface frame. On Anvil this includes centrifugal and Coriolis acceleration. Solar flight uses the acceleration relative to Lyra. |
+| `flight.position`, `flight.velocity` | `Vec` | Mission position and velocity relative to the centre of the first launch body in nonrotating axes. All vehicles in the fleet use this origin. Use SI units. |
+| `flight.gravity` | `Vec` | Gravitational acceleration in m/s². Local flight uses the acceleration in the surface frame. On Anvil this includes centrifugal and Coriolis acceleration. Solar flight uses the acceleration relative to the mission origin. |
 | `flight.forward`, `flight.right`, `flight.dorsal` | `Vec` | Pod axes +Y, +X and +Z in the planet frame. |
 | `flight.up`, `flight.courseDirection` | `Vec` | Local vertical and horizontal course unit vectors. |
 | `flight.angularVelocity`, `flight.inertia` | `Vec` | Body rates in rad/s and the diagonal moments of inertia in kg m². |

@@ -148,7 +148,7 @@ The camera keeps the selected object in the centre when you zoom. Flight instrum
 
 The solid line shows the vacuum coast from the current position and velocity. It starts in cyan and changes colour at each change of reference body. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. On a local orbit, **AIR** marks the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. On a transfer, **LOCAL FLIGHT** marks entry into an atmosphere or the terrain region. Prediction stops there.
 
-The blue dashed lines show the coast paths of released stages. A small amber dot marks the first contact with the atmosphere. In the atmosphere, only the stage marker stays on the map. The thin blue circle shows the top of the atmosphere. The map legend gives this altitude in kilometres (**AIR LIMIT KM**). The **PE M** and **AP M** readings are in metres. The gold dashed line shows the equatorial plane. The parts of a path behind Lyra are dark.
+The blue dashed lines show the coast paths of released stages. A small amber dot marks the end of the coast. The thin blue circle shows the top of the atmosphere (**AIR LIMIT KM**). On an airless body, the circle shows the maximum terrain height (**TERRAIN KM**). Below this limit, only the stage marker stays on the map. The **PE M** and **AP M** readings are in metres. The gold dashed line shows the equatorial plane. The parts of a path behind the body are dark.
 
 A coral ring marked **CA** shows the closest approach for the next pair of coasting bodies. **CLOSE PASS** shows the body numbers. Body 0 is the active vehicle. The numbers beside the stage markers identify the other bodies. Read the times to entry, closest approach and exit in seconds. **MIN M** gives the minimum distance between the centers of mass in meters.
 
@@ -427,6 +427,7 @@ Read the values for the selected node.
 | PROP KG | Total mass of fuel and oxidizer necessary for this burn in kg |
 | FINAL AP KM, FINAL PE KM | Predicted altitudes after the last burn in km |
 | AIR IN S | Seconds to atmospheric entry |
+| TERRAIN IN S | Seconds to the maximum terrain height on an airless body |
 
 The prediction uses the active liquid engines at full thrust. It reduces thrust on the last step if necessary. It includes gravity and the decrease in mass. Each burn uses the fuel that remains after the previous burn. The vehicle must point in the specified direction at ignition and keep that direction through cutoff.
 
@@ -1058,7 +1059,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS21`. The game rejects earlier missions. Version 21 stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS22`. The game rejects earlier missions. Version 22 stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 
