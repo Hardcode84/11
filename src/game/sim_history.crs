@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const historyFrames: usize = 4096usize;
+const historySlices: usize = 100usize;
+const sliceUs: u64 = 100000u64;
+record SimColumn {
+    peak: SimSample;
+    wall: u64;
+    ticks: u64;
+    batches: u64;
+}
+record SimHistory {
+    samples: [SimSample; 4096];
+    columns: [SimColumn; 100];
+    times: [u64; 4096];
+}
+record Diagnostics {
+    open: bool;
+    frozen: bool;
+    meter: SimMeter;
+    data: Table!(u8);
+    head: usize;
+    count: usize;
+    time: u64;
+    refreshed: u64;
+    selected: SimSample;
+    mean: f32;
+    p95: u64;
+    worst: u64;
+}
+fn closedDiagnostics() -> Diagnostics {
+    return make Diagnostics {
+        open: false,
+        frozen: false,
+        meter: make SimMeter {
+            active: false,
+            mark: 0u64,
+            frame: blankSimSample()
+        },
+        data: emptyTable!(u8)(),
+        head: 0usize,
+        count: 0usize,
+        time: 0u64,
+        refreshed: 0u64,
+        selected: blankSimSample(),
+        mean: 0f32,
+        p95: 0u64,
+        worst: 0u64
+    };
+}
+fn clearDiagnostics(d: mut Diagnostics) -> unit {
+    d.frozen = false;
+    d.head = 0usize;
+    d.count = 0usize;
+    d.time = 0u64;
+    d.refreshed = 0u64;
+}
+fn openDiagnostics(d: mut Diagnostics) -> Result!(bool, Label) {
+    let value(space) = reserveHistory(mut d.data) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    clearDiagnostics(mut d);
+    d.open = true;
+    return ok!(bool, Label)(true);
+}
+fn startSample(d: mut Diagnostics, us: u64, deadline: u64, requested: i32) -> unit {
+    var now: u64 = clockUs();
+    d.time = d.time + us;
+    d.meter.active = true;
+    d.meter.mark = now;
+    d.meter.frame = blankSimSample();
+    d.meter.frame.stamp = d.time;
+    d.meter.frame.wall = us;
+    d.meter.frame.requested = requested;
+    if deadline > now {
+        d.meter.frame.budget = deadline - now;
+    }
+}
+fn countFleet(sample: mut SimSample, w: read World, others: read FlightStore) -> unit {
+    sample.flights = flightCount(read others) + 1usize;
+    sample.parts = w.n as usize;
+    sample.debris = w.nb as usize - 1usize;
+    var i: usize = 0usize;
+    while i < flightCount(read others) {
+        var craft: read StoredFlight = storedFlight(read others, i);
+        sample.parts = sample.parts + craft.w.n as usize;
+        sample.debris = sample.debris + craft.w.nb as usize - 1usize;
+        i = i + 1usize;
+    }
+}
+fn finishSample(
+    d: mut Diagnostics,
+    w: read World,
+    others: read FlightStore,
+    due: i32,
+    advanced: i32
+) -> unit {
+    finishPhase(mut d.meter, phaseOther);
+    d.meter.active = false;
+    d.meter.frame.due = due;
+    d.meter.frame.advanced = advanced;
+    var i: usize = 0usize;
+    while i < phaseCount {
+        d.meter.frame.elapsed = d.meter.frame.elapsed + d.meter.frame.phases[i];
+        i = i + 1usize;
+    }
+    countFleet(mut d.meter.frame, read w, read others);
+    editHistory(mut d.data).samples[d.head] = d.meter.frame;
+    d.head = (d.head + 1usize) % historyFrames;
+    if d.count < historyFrames {
+        d.count = d.count + 1usize;
+    }
+    if d.count == 1usize || d.time - d.refreshed >= 2u64 * sliceUs {
+        refreshDiagnostics(mut d);
+    }
+}
+fn addSample(column: mut SimColumn, sample: read SimSample) -> unit {
+    if column.wall == 0u64 || sample.elapsed > column.peak.elapsed {
+        column.peak = sample;
+    }
+    column.wall = column.wall + sample.wall;
+    column.ticks = column.ticks + sample.advanced as u64;
+    column.batches = column.batches + sample.batches as u64;
+}
+fn refreshDiagnostics(d: mut Diagnostics) -> unit {
+    var i: usize = 0usize;
+    var history: mut SimHistory = editHistory(mut d.data);
+    while i < historySlices {
+        history.columns[i] = make SimColumn {
+            peak: blankSimSample(),
+            wall: 0u64,
+            ticks: 0u64,
+            batches: 0u64
+        };
+        i = i + 1usize;
+    }
+    var total: u64 = 0u64;
+    d.worst = 0u64;
+    i = 0usize;
+    while i < d.count {
+        var sample: read SimSample = read history.samples[
+            (d.head + historyFrames - 1usize - i) % historyFrames
+        ];
+        var age: usize = ((d.time - sample.stamp) / sliceUs) as usize;
+        if age >= historySlices {
+            break;
+        }
+        addSample(mut history.columns[age], read sample);
+        history.times[i] = sample.elapsed;
+        total = total + sample.elapsed;
+        if sample.elapsed > d.worst {
+            d.worst = sample.elapsed;
+        }
+        if i == 0usize || (
+            (d.frozen || age < 2usize) && sample.elapsed > d.selected.elapsed
+        ) {
+            d.selected = sample;
+        }
+        i = i + 1usize;
+    }
+    d.count = i;
+    d.mean = total as f32 / i as f32;
+    d.p95 = durationP95(mut history, i);
+    d.refreshed = d.time;
+}

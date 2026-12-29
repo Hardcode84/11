@@ -35,13 +35,14 @@ fn tick(
     maps: mut GroundMaps,
     jobs: read Executor,
     w: mut World,
-    dt: f64
+    dt: f64,
+    cost: mut MotionCost
 ) -> Result!(bool, Label) {
     if w.phase == padReady {
         return ok!(bool, Label)(true);
     }
     actuate(mut w, dt);
-    return integrateTick(read land, mut maps, read jobs, mut w, dt);
+    return integrateTick(read land, mut maps, read jobs, mut w, dt, mut cost);
 }
 const contactBudget: usize = 96usize;
 const meshCost: usize = 64usize;
@@ -65,7 +66,31 @@ record VesselStep {
     impactPeer: i32;
     motionScale: f64;
 }
+record MotionCost {
+    active: bool;
+    air: u64;
+    loads: u64;
+}
+fn motionCost(active: bool) -> MotionCost {
+    return make MotionCost {
+        active: active,
+        air: 0u64,
+        loads: 0u64
+    };
+}
+fn startCost(cost: read MotionCost) -> u64 {
+    if cost.active {
+        return clockUs();
+    }
+    return 0u64;
+}
+fn finishLoadsCost(cost: mut MotionCost, start: u64) -> unit {
+    if cost.active {
+        cost.loads = cost.loads + clockUs() - start;
+    }
+}
 record TickPlan {
+    cost: MotionCost;
     work: usize;
     start: f64;
     cursor: f64;
@@ -582,10 +607,12 @@ fn integrateTick(
     maps: mut GroundMaps,
     jobs: read Executor,
     w: mut World,
-    dt: f64
+    dt: f64,
+    cost: mut MotionCost
 ) -> Result!(bool, Label) {
     var sleeping: bool = atRead!(Body)(read w.bodies, 0usize).grounded;
     var plan: TickPlan = beginStep(read w, dt);
+    plan.cost = cost;
     var pending: bool = true;
     while pending {
         let value(finishedStep) = stepBodies(read land, mut maps, read jobs, mut w, mut plan) else error(
@@ -595,6 +622,7 @@ fn integrateTick(
         }
         pending = !finishedStep;
     }
+    cost = plan.cost;
     if sleeping {
         w.elapsed = plan.start + dt;
     }
@@ -653,25 +681,22 @@ fn gravityOnly(w: read World, id: i32, seconds: f32) -> bool {
     );
 }
 fn jumpSpan(w: read World, n: i32) -> i32 {
-    if !canJump(read w) {
-        return 0i32;
-    }
-    return beforeEntry(read w, encounterSpan(read w, n));
+    return jumpWindow(read w, n).ticks;
 }
-fn prepareBatch(jobs: read Executor, w: mut World, n: i32) -> Result!(i32, Label) {
+fn prepareBatch(jobs: read Executor, w: mut World, n: i32) -> Result!(BatchStep, Label) {
     if !solarBound(read w, n) {
-        return err!(i32, Label)(caption("SOLAR CLOCK LIMIT"));
+        return err!(BatchStep, Label)(caption("SOLAR CLOCK LIMIT"));
     }
     if joined(read w) && passiveStation(read w) {
-        return ok!(i32, Label)(n);
+        return ok!(BatchStep, Label)(stepLimit(n, spanClear, -1i32));
     }
     prepareOrbits(mut w);
     let value(ready) = refreshWatch(read jobs, mut w) else error(e) {
-        return err!(i32, Label)(move e);
+        return err!(BatchStep, Label)(move e);
     }
-    var span: i32 = jumpSpan(read w, n);
-    if span <= 0i32 {
-        span = 1i32;
+    var span: BatchStep = jumpWindow(read w, n);
+    if span.ticks <= 0i32 {
+        span.ticks = 1i32;
     }
     return solarSpan(mut w, span);
 }
@@ -681,7 +706,8 @@ fn advancePrepared(
     maps: mut GroundMaps,
     jobs: read Executor,
     w: mut World,
-    batch: i32
+    batch: i32,
+    cost: mut MotionCost
 ) -> Result!(i32, Label) {
     if joined(read w) && batch > 1i32 {
         return coastStation(mut w, batch);
@@ -723,9 +749,14 @@ fn advancePrepared(
     }
     deployArmed(mut w);
     advanceDeployments(mut w, 1u32);
-    let value(advanced) = tick(read land, mut maps, read jobs, mut w, 1f64 / tickRate as f64) else error(
-        e
-    ) {
+    let value(advanced) = tick(
+        read land,
+        mut maps,
+        read jobs,
+        mut w,
+        1f64 / tickRate as f64,
+        mut cost
+    ) else error(e) {
         return err!(i32, Label)(move e);
     }
     w.ticks = w.ticks + 1u64;

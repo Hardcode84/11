@@ -251,9 +251,10 @@ fn runControllers(
     return ok!(bool, Label)(true);
 }
 // The handler for tick K reads the state after tick K - 1.
-fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
+fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> BatchStep {
+    var window: BatchStep = stepLimit(left, spanClear, -1i32);
     if w.gridEvent != 0u32 || w.linkCount != 0usize || w.emptyCount != 0usize || w.nodes.dirty {
-        return 0i32;
+        return stepLimit(0i32, spanEvent, -1i32);
     }
     var i: usize = 0usize;
     while i < auto.count {
@@ -263,7 +264,7 @@ fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
             continue;
         }
         if slot.resume || selectionChanged(read slot, read w) {
-            return 0i32;
+            return stepLimit(0i32, spanScript, i as i32 - 1i32);
         }
         var j: usize = 0usize;
         while j < slot.subscriptions.count {
@@ -271,20 +272,22 @@ fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
             j = j + 1usize;
             var gap: u64 = callbackGap(read w, item);
             if gap == 0u64 {
-                return 0i32;
+                return stepLimit(0i32, spanScript, i as i32 - 1i32);
             }
-            if gap < left as u64 {
-                left = gap as i32;
+            if gap < window.ticks as u64 {
+                window = stepLimit(gap as i32, spanScript, i as i32 - 1i32);
             }
         }
     }
-    return left;
+    return window;
 }
 fn prepareControllers(
     jobs: read Executor,
     planet: read FlightPlanet,
     w: mut World,
     auto: mut Autopilot,
+    flight: u64,
+    meter: mut SimMeter,
     left: i32
 ) -> Result!(i32, Label) {
     w.rcs.pulse = zero();
@@ -295,14 +298,20 @@ fn prepareControllers(
     }
     w.command = zero();
     w.controlMode = 0u32;
-    var span: i32 = scriptSpan(read w, read auto, left);
+    var window: BatchStep = scriptSpan(read w, read auto, left);
+    var span: i32 = window.ticks;
     if span == 0i32 {
         let value(ran) = runControllers(read jobs, read planet, mut w, mut auto) else error(e) {
             return err!(i32, Label)(move e);
         }
         span = 1i32;
     }
+    if meter.active {
+        window.ticks = span;
+        recordLimit(mut meter, flight, 0u64, window);
+    }
     if auto.steering {
+        recordLimit(mut meter, flight, 0u64, stepLimit(1i32, spanGuidance, 0i32));
         w.controlMode = auto.aim.mode;
         if auto.aim.mode == aimDirection {
             w.target = auto.aim.value;

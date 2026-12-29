@@ -5,21 +5,39 @@ fn prepareFlight(
     planet: read FlightPlanet,
     w: mut World,
     auto: mut Autopilot,
+    flight: u64,
+    meter: mut SimMeter,
     left: i32
 ) -> Result!(i32, Label) {
-    let value(span) = prepareControllers(read jobs, read planet, mut w, mut auto, left) else error(
-        e
-    ) {
+    finishPhase(mut meter, phaseOther);
+    let value(span) = prepareControllers(
+        read jobs,
+        read planet,
+        mut w,
+        mut auto,
+        flight,
+        mut meter,
+        left
+    ) else error(e) {
         return err!(i32, Label)(move e);
     }
-    return prepareBatch(read jobs, mut w, span);
+    finishPhase(mut meter, phaseController);
+    let value(window) = prepareBatch(read jobs, mut w, span) else error(e) {
+        return err!(i32, Label)(move e);
+    }
+    if meter.active {
+        recordPhysics(mut meter, flight, read w, window, auto.steering);
+    }
+    finishPhase(mut meter, phaseOrbit);
+    return ok!(i32, Label)(window.ticks);
 }
 fn advanceFlight(
     jobs: read Executor,
     planet: mut FlightPlanet,
     w: mut World,
     auto: mut Autopilot,
-    span: i32
+    span: i32,
+    cost: mut MotionCost
 ) -> Result!(bool, Label) {
     var guided: bool = w.pilot;
     let value(advanced) = advancePrepared(
@@ -27,7 +45,8 @@ fn advanceFlight(
         groundMaps(mut planet.maps),
         read jobs,
         mut w,
-        span
+        span,
+        mut cost
     ) else error(e) {
         return err!(bool, Label)(move e);
     }
@@ -46,17 +65,34 @@ fn planOther(
     jobs: read Executor,
     planet: read FlightPlanet,
     craft: mut StoredFlight,
+    meter: mut SimMeter,
     left: i32
 ) -> Result!(i32, Label) {
-    return prepareFlight(read jobs, read planet, mut craft.w, mut craft.auto, left);
+    return prepareFlight(
+        read jobs,
+        read planet,
+        mut craft.w,
+        mut craft.auto,
+        craft.info.id,
+        mut meter,
+        left
+    );
 }
 fn advanceOther(
     jobs: read Executor,
     planet: mut FlightPlanet,
     craft: mut StoredFlight,
-    span: i32
+    span: i32,
+    cost: mut MotionCost
 ) -> Result!(bool, Label) {
-    return advanceFlight(read jobs, mut planet, mut craft.w, mut craft.auto, span);
+    return advanceFlight(
+        read jobs,
+        mut planet,
+        mut craft.w,
+        mut craft.auto,
+        span,
+        mut cost
+    );
 }
 fn finishSystems(w: mut World, auto: mut Autopilot) -> bool {
     checkPower(mut w, mut auto);
@@ -80,6 +116,8 @@ fn advanceMissionBatch(jobs: read Executor, game: mut Game, left: i32) -> Result
         read game.planet,
         mut game.w,
         mut game.auto,
+        game.mission.current.id,
+        mut game.diagnostics.meter,
         left
     ) else error(e) {
         return err!(i32, Label)(move e);
@@ -92,6 +130,7 @@ fn advanceMissionBatch(jobs: read Executor, game: mut Game, left: i32) -> Result
             read jobs,
             read game.planet,
             editFlight(mut game.mission.others, i),
+            mut game.diagnostics.meter,
             span
         ) else error(e) {
             return err!(i32, Label)(move e);
@@ -101,29 +140,46 @@ fn advanceMissionBatch(jobs: read Executor, game: mut Game, left: i32) -> Result
     }
     game.mission.nearTraffic = false;
     if n > 0usize && span > 1i32 {
-        let value(safe) = trafficSpan(read game.w, read game.mission.others, span) else error(e) {
+        let value(safe) = trafficSpan(
+            read game.w,
+            game.mission.current.id,
+            read game.mission.others,
+            span,
+            mut game.diagnostics.meter
+        ) else error(e) {
             return err!(i32, Label)(move e);
         }
         game.mission.nearTraffic = safe < span;
         span = safe;
     }
+    finishPhase(mut game.diagnostics.meter, phaseOrbit);
     let value(systemSpan) = prepareSystems(read jobs, mut game, span) else error(e) {
         return err!(i32, Label)(move e);
     }
     span = systemSpan;
+    finishPhase(mut game.diagnostics.meter, phaseSystems);
     let value(meters) = prepareMeters(mut game, span) else error(e) {
         return err!(i32, Label)(move e);
     }
     commitMissionPower(mut game);
     var start: LoadStart = startLoad(atRead!(Body)(read game.w.bodies, 0usize));
-    let value(moved) = moveMission(read jobs, mut game, span, n) else error(e) {
+    finishPhase(mut game.diagnostics.meter, phaseOther);
+    var cost: MotionCost = motionCost(game.diagnostics.meter.active);
+    let value(moved) = moveMission(read jobs, mut game, span, n, mut cost) else error(e) {
         return err!(i32, Label)(move e);
     }
+    finishMotionCost(mut game.diagnostics.meter, read cost);
     var load: f32 = flightLoad(read start, read game.w, moved);
     recordLoad(mut game.loadTrace, load, moved);
     return ok!(i32, Label)(moved);
 }
-fn moveMission(jobs: read Executor, game: mut Game, span: i32, n: usize) -> Result!(i32, Label) {
+fn moveMission(
+    jobs: read Executor,
+    game: mut Game,
+    span: i32,
+    n: usize,
+    cost: mut MotionCost
+) -> Result!(i32, Label) {
     var i: usize = 0usize;
     if n > 0usize && span == 1i32 {
         let value(moved) = missionMotion(
@@ -133,7 +189,8 @@ fn moveMission(jobs: read Executor, game: mut Game, span: i32, n: usize) -> Resu
             mut game.w,
             mut game.auto,
             game.mission.current.id,
-            mut game.mission.others
+            mut game.mission.others,
+            mut cost
         ) else error(e) {
             return err!(i32, Label)(move e);
         }
@@ -145,7 +202,8 @@ fn moveMission(jobs: read Executor, game: mut Game, span: i32, n: usize) -> Resu
         mut game.planet,
         mut game.w,
         mut game.auto,
-        span
+        span,
+        mut cost
     ) else error(e) {
         return err!(i32, Label)(move e);
     }
@@ -156,7 +214,8 @@ fn moveMission(jobs: read Executor, game: mut Game, span: i32, n: usize) -> Resu
             read jobs,
             mut game.planet,
             editFlight(mut game.mission.others, i),
-            span
+            span,
+            mut cost
         ) else error(e) {
             return err!(i32, Label)(move e);
         }
@@ -169,12 +228,26 @@ fn moveMission(jobs: read Executor, game: mut Game, span: i32, n: usize) -> Resu
     game.mission.ticks = game.mission.ticks + span as u64;
     return ok!(i32, Label)(span);
 }
-fn trafficSpan(w: read World, store: read FlightStore, n: i32) -> Result!(i32, Label) {
+fn trafficSpan(
+    w: read World,
+    flight: u64,
+    store: read FlightStore,
+    n: i32,
+    meter: mut SimMeter
+) -> Result!(i32, Label) {
     var i: usize = 0usize;
     while i < flightCount(read store) && n > 1i32 {
         var a: read StoredFlight = storedFlight(read store, i);
         let value(span) = guardFlights(read w, read a.w, n) else error(e) {
             return err!(i32, Label)(move e);
+        }
+        if span < n {
+            recordLimit(
+                mut meter,
+                flight,
+                a.info.id,
+                stepLimit(span, spanTraffic, -1i32)
+            );
         }
         n = span;
         var j: usize = 0usize;
@@ -183,6 +256,14 @@ fn trafficSpan(w: read World, store: read FlightStore, n: i32) -> Result!(i32, L
             let value(limit) = guardFlights(read a.w, read b.w, n) else error(e) {
                 return err!(i32, Label)(move e);
             }
+            if limit < n {
+                recordLimit(
+                    mut meter,
+                    a.info.id,
+                    b.info.id,
+                    stepLimit(limit, spanTraffic, -1i32)
+                );
+            }
             n = limit;
             j = j + 1usize;
         }
@@ -190,25 +271,37 @@ fn trafficSpan(w: read World, store: read FlightStore, n: i32) -> Result!(i32, L
     }
     return ok!(i32, Label)(n);
 }
-fn planSystems(planet: read FlightPlanet, w: mut World, span: i32) -> Result!(i32, Label) {
+fn planSystems(planet: read FlightPlanet, w: mut World, span: i32) -> Result!(BatchStep, Label) {
+    var window: BatchStep = stepLimit(span, spanClear, -1i32);
     var id: usize = 0usize;
     while id < w.nb as usize {
         let value(limit) = planCircuit(read planet, mut w, id, span) else error(e) {
-            return err!(i32, Label)(move e);
+            return err!(BatchStep, Label)(move e);
         }
         let value(thermal) = planStarlight(read planet, mut w, id, limit) else error(e) {
-            return err!(i32, Label)(move e);
+            return err!(BatchStep, Label)(move e);
+        }
+        if thermal < limit {
+            window = stepLimit(thermal, spanThermal, id as i32);
+        } else if limit < span {
+            window = stepLimit(limit, spanPower, id as i32);
         }
         span = thermal;
         id = id + 1usize;
     }
-    return ok!(i32, Label)(span);
+    return ok!(BatchStep, Label)(window);
 }
 fn prepareSystems(jobs: read Executor, game: mut Game, span: i32) -> Result!(i32, Label) {
     var light: bool = fleetLight(read game, span);
     if light {
         if span > 1000000i32 {
             span = 1000000i32;
+            recordLimit(
+                mut game.diagnostics.meter,
+                0u64,
+                0u64,
+                stepLimit(span, spanLight, -1i32)
+            );
         }
         let value(keys) = prepareLight(read jobs, mut game, span) else error(e) {
             return err!(i32, Label)(move e);
@@ -221,7 +314,9 @@ fn prepareSystems(jobs: read Executor, game: mut Game, span: i32) -> Result!(i32
             mut game.w,
             mut game.mission.others,
             span,
-            light
+            light,
+            game.mission.current.id,
+            mut game.diagnostics.meter
         ) else error(e) {
             return err!(i32, Label)(move e);
         }

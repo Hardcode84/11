@@ -594,6 +594,40 @@ A docked assembly can coast after the joints settle. Each flight must have one b
 
 For a long coast, cut thrust and release attitude hold. Keep the active vehicle at low spin. The game can advance directly along the orbits when all bodies in flight can coast and turn freely. At 1,000× and above, the update ends when a coast changes to detailed flight. For a predicted close pass, it ends just before entry. The next update uses the same selected rate. Reduce the rate before a maneuver or landing.
 
+### Diagnose slow time warp
+
+Press **F10** in flight or on the live map. The panel collects data after
+ignition. It keeps up to 4,096 frames from the last 10 seconds of real
+time in flight. Press **F10** again to stop collection and clear the data.
+
+The panel shows the slowest simulation update in the last 200 ms.
+Press **F12** to inspect the slowest update in the full history. The
+simulation continues while the display is frozen. Press **F12** again
+to resume collection.
+
+1. Compare **ACTUAL X** with **REQUEST X**. **TICKS** shows the number
+   of completed ticks and the number due. **DEADLINE** means that the
+   update ran out of time with ticks left. **OVER BUDGET** means that
+   the last batch finished late. **COAST EXIT** marks a switch to
+   detailed physics at high speed.
+2. Check **BATCHES** and **SINGLE TICK**. The simulation can advance
+   many ticks in one batch during a coast. The table shows up to three
+   of the shortest limits that the scheduler found during the update.
+   Check the flight number. A different flight can limit the entire
+   mission. **BODY 0** is the main vehicle. **DEBRIS** identifies a
+   detached body. **PAIR** gives both body numbers for a close pass.
+   Use **F7** to identify a script by its slot number.
+3. Check **SIM MS** against **BUDGET MS**. Each row gives the elapsed
+   time for one part of the update, including waits for workers.
+   Rendering is separate. **AVG**, **P95** and **MAX MS** give the
+   mean, the 95th percentile and the maximum for the full history.
+
+Read the graphs from left to right. Each column covers 100 ms. The top
+graph shows the slowest update in each column. The colors match the
+timing rows. The red line shows the budget for the selected update.
+The other graphs show the time multiplier and the mean number of ticks
+per batch on logarithmic scales.
+
 ## Fly the vehicle
 
 The controls use the vehicle axes. The camera moves independently. The attitude indicator shows the sky in blue and the ground in orange. The amber mark at the center shows the nose direction. The green circle shows the direction of travel. If the velocity points behind the vehicle, a red cross shows the opposite direction. The pink mark shows the guidance target.
@@ -631,6 +665,8 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | G | Switch all active scripts off. If all scripts are off, switch on all available scripts. |
 | M | Switch between the vehicle and the orbital map |
 | F3 or **F3 LOG** | Open or close the flight log. |
+| F10 | Open or close [simulation diagnostics](#diagnose-slow-time-warp). |
+| F12 | Inspect the slowest recorded update or resume collection. |
 | Hold Tab | Show flight data and key controls. On the map, also show the color key. |
 | Right drag or mouse wheel | Rotate the view or change the zoom |
 | , or . | Select a time multiplier from 1× to 1,000,000× |

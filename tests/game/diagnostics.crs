@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn diagnosticPanel(lists: read DrawLists, area: Viewport) -> bool {
+    var layer: usize = lists.count - 1usize;
+    var i: usize = 0usize;
+    while i < layerVertices(read lists, layer) {
+        var v: Vertex = layerVertex(read lists, layer, i);
+        if v.z == 0.01f32 && v.x == clipX(area, topLeft(area), 16f32) && v.y == clipY(
+            area,
+            topLeft(area),
+            84f32
+        ) {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn checkPoweredSample(game: read Game) -> unit {
+    var s: SimSample = game.diagnostics.selected;
+    expect(
+        game.diagnostics.open && s.deadline && !s.coastExit && s.due == 12i32 && s.advanced == 1i32 && s.batches == 1i32 && s.singles == 1i32,
+        "Report an exhausted frame budget without changing warp"
+    );
+    expect(
+        s.count > 0usize && s.limits[0usize].flight == game.mission.current.id && s.limits[0usize].step.reason == spanThrust,
+        "Identify the powered flight"
+    );
+    var i: usize = 0usize;
+    while i < phaseCount {
+        expect(s.phases[i] <= s.elapsed, "Account for nested physics intervals once");
+        i = i + 1usize;
+    }
+}
+fn checkDiagnostics(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var cloud: Exhaust = emptyExhaust();
+    handleKey(read jobs, mut game, mut view, read h, keyF10);
+    expect(!game.diagnostics.open, "Keep diagnostics out of the bay");
+    dispatch(read jobs, mut game, press(actManual));
+    dispatch(read jobs, mut game, press(actGoToPad));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    dispatch(read jobs, mut game, press(actFaster));
+    handleKey(read jobs, mut game, mut view, read h, keyF10);
+    requireSuccess(
+        update(read jobs, mut game, mut cloud, idlePilot(), 100000u64, clockUs())
+    );
+    checkPoweredSample(read game);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 250000u64));
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    handleKey(read jobs, mut game, mut view, read h, keyF12);
+    var frozen: SimSample = game.diagnostics.selected;
+    expect(
+        game.screen.kind == inOrbit && game.diagnostics.frozen && frozen.elapsed == game.diagnostics.worst && game.diagnostics.p95 == frozen.elapsed,
+        "Freeze the worst of two samples in the map"
+    );
+    var before: u64 = game.w.ticks;
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 50000u64));
+    expect(
+        game.w.ticks == before + 6u64 && game.diagnostics.count == 2usize && game.diagnostics.selected.stamp == frozen.stamp,
+        "Freeze the chart while physics continues"
+    );
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(diagnosticPanel(read lists, h.area), "Draw diagnostics over the live map");
+    h.mx = 40f32;
+    h.my = 120f32;
+    expect(
+        overDiagnostics(read game, read h) && !canInsertNode(read game, read view, read h),
+        "Mask the orbit under the panel"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyF12);
+    dispatch(read jobs, mut game, press(actResetWarp));
+    requireSuccess(
+        update(read jobs, mut game, mut cloud, idlePilot(), 10000001u64, ~0u64)
+    );
+    expect(
+        !game.diagnostics.frozen && game.diagnostics.count == 1usize && game.diagnostics.selected.advanced == 600i32,
+        "Expire old samples in real time"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyF10);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16667u64));
+    expect(
+        !game.diagnostics.open && !game.diagnostics.meter.active && game.diagnostics.count == 0usize,
+        "Stop collection when hidden"
+    );
+}
+fn checkBackgroundLimit(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    addOrbiter(read jobs, mut game, 0usize);
+    var id: u64 = game.mission.current.id;
+    game.w.throttle = 0.5f32;
+    addOrbiter(read jobs, mut game, 1usize);
+    selectFastWarp(read jobs, mut game);
+    requireSuccess(openDiagnostics(mut game.diagnostics));
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(
+        update(read jobs, mut game, mut cloud, idlePilot(), 16000u64, clockUs())
+    );
+    var s: SimSample = game.diagnostics.selected;
+    expect(
+        s.flights == 2usize && s.count > 0usize && s.limits[0usize].flight == id && s.limits[
+            0usize
+        ].step.reason == spanThrust && s.advanced == 1i32,
+        "Report the background flight that prevents a jump"
+    );
+}
+fn checkDebrisLimit(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    separateInOrbit(read jobs, mut game, 690000f64);
+    dispatch(read jobs, mut game, press(actCut));
+    circularStage(
+        atMut!(Body)(mut game.w.bodies, 1usize),
+        worldRadius() + 20000f64
+    );
+    game.w.watch.through = 0u64;
+    selectFastWarp(read jobs, mut game);
+    requireSuccess(openDiagnostics(mut game.diagnostics));
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(
+        update(read jobs, mut game, mut cloud, idlePilot(), 16000u64, clockUs())
+    );
+    var s: SimSample = game.diagnostics.selected;
+    expect(
+        s.debris == 1usize && s.count > 0usize && s.limits[0usize].step.body == 1i32 && s.limits[
+            0usize
+        ].step.reason == spanAir,
+        "Report the detached body in the atmosphere"
+    );
+}
+fn checkCallbackLimit(jobs: read Executor) -> unit {
+    var game: Game = turnVehicle(read jobs, 1i32, false);
+    startTestScript(
+        read jobs,
+        mut game,
+        caption("fn observe()->unit{} eachNthTick(5u32,observe);")
+    );
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    requireSuccess(simulate(read jobs, mut game, 5i32));
+    game.warp = 3i32;
+    requireSuccess(openDiagnostics(mut game.diagnostics));
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 50000u64));
+    var s: SimSample = game.diagnostics.selected;
+    expect(
+        s.count > 0usize && s.limits[0usize].step.reason == spanScript && s.limits[0usize].step.body == 0i32 && s.advanced == 30i32 && s.batches == 12i32 && s.singles == 6i32 && !s.deadline,
+        "Identify scheduled callbacks during a successful coast"
+    );
+}
+fn checkTrafficLimit(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    setUpTraffic(read jobs, mut game);
+    var peer: u64 = storedFlight(read game.mission.others, 0usize).info.id;
+    selectFastWarp(read jobs, mut game);
+    requireSuccess(openDiagnostics(mut game.diagnostics));
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(
+        update(read jobs, mut game, mut cloud, idlePilot(), 16000u64, clockUs())
+    );
+    var s: SimSample = game.diagnostics.selected;
+    var limit: WarpConstraint = s.limits[0usize];
+    expect(
+        s.count > 0usize && limit.flight == game.mission.current.id && limit.peer == peer && limit.step.reason == spanTraffic && limit.step.ticks == s.advanced && s.advanced > 1i32,
+        "Name both flights at a traffic guard"
+    );
+}
+fn checkPowerLimit(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    atMut!(Part)(mut game.w.parts, 0usize).joules = 10f64;
+    game.warp = 3i32;
+    requireSuccess(openDiagnostics(mut game.diagnostics));
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 200000u64));
+    var s: SimSample = game.diagnostics.selected;
+    expect(
+        s.count == 1usize && s.limits[0usize].step.reason == spanPower && s.limits[0usize].step.ticks == 60i32 && s.advanced == 120i32 && s.batches == 2i32 && !s.deadline,
+        "Split a successful coast at battery depletion"
+    );
+    dispatch(read jobs, mut game, press(actResetWarp));
+    var i: usize = 0usize;
+    while i < historyFrames {
+        requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 2000u64));
+        i = i + 1usize;
+    }
+    toggleDiagnostics(mut game, true);
+    expect(
+        game.diagnostics.count == historyFrames && game.diagnostics.selected.stamp > s.stamp && game.diagnostics.selected.count == 0usize,
+        "Discard overwritten limits when the history wraps"
+    );
+}

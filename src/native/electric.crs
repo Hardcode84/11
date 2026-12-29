@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 record SystemsLane {
-    span: i32;
+    window: BatchStep;
     problem: Label;
 }
 record SystemsBatch {
@@ -12,7 +12,7 @@ record SystemsBatch {
     lanes: *SystemsLane;
 }
 opaque;
-fn forecastSystems(batch: read SystemsBatch, index: usize) -> Result!(i32, Label) {
+fn forecastSystems(batch: read SystemsBatch, index: usize) -> Result!(BatchStep, Label) {
     if index == 0usize {
         return planSystems(
             read batch.planet[0usize],
@@ -29,11 +29,11 @@ fn forecastSystems(batch: read SystemsBatch, index: usize) -> Result!(i32, Label
 fn forecastLane(raw: *u8, index: usize) -> unit {
     var batch: read SystemsBatch = read(raw as *SystemsBatch)[0usize];
     let value(span) = forecastSystems(read batch, index) else error(e) {
-        batch.lanes[index].span = 0i32;
+        batch.lanes[index].window = stepLimit(0i32, spanClear, -1i32);
         batch.lanes[index].problem = e;
         return;
     }
-    batch.lanes[index].span = span;
+    batch.lanes[index].window = span;
 }
 fn fleetSystems(
     jobs: read Executor,
@@ -41,10 +41,16 @@ fn fleetSystems(
     w: mut World,
     store: mut FlightStore,
     span: i32,
-    light: bool
+    light: bool,
+    flight: u64,
+    meter: mut SimMeter
 ) -> Result!(i32, Label) {
     if store.count == 0usize {
-        return planSystems(read planet, mut w, span);
+        let value(window) = planSystems(read planet, mut w, span) else error(e) {
+            return err!(i32, Label)(move e);
+        }
+        recordLimit(mut meter, flight, 0u64, window);
+        return ok!(i32, Label)(window.ticks);
     }
     var batch: SystemsBatch = make SystemsBatch {
         planet: &planet,
@@ -67,9 +73,17 @@ fn fleetSystems(
     }
     i = 0usize;
     while i < n {
-        var limit: i32 = batch.lanes[i].span;
+        var window: BatchStep = batch.lanes[i].window;
+        var limit: i32 = window.ticks;
         if limit == 0i32 {
             return err!(i32, Label)(batch.lanes[i].problem);
+        }
+        if meter.active && window.reason != spanClear {
+            var owner: u64 = flight;
+            if i > 0usize {
+                owner = store.items[i - 1usize].info.id;
+            }
+            recordLimit(mut meter, owner, 0u64, window);
         }
         if limit < span {
             span = limit;
