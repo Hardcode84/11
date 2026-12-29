@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// The plasma uses the depth-tested particle pass. The RGB bytes give the
+// flow clock, heat level and local brightness. Position Z holds clip W.
+const plasmaTag: u32 = 0x03000000u32;
+const shockSides: usize = 32usize;
+fn shockAngle() -> f32 {
+    return 2f32 * pi / shockSides as f32;
+}
+record ShockOutline {
+    nose: Vec32;
+    forward: f32;
+    side: [Vec32; 32];
+    width: [f32; 32];
+    bevel: [f32; 32];
+    slope: [f32; 32];
+    rim: [Vec32; 32];
+    arc: [f32; 32];
+    perimeter: f32;
+    area: f32;
+    center: Vec32;
+}
+record HotSection {
+    lower: Vec32;
+    upperCap: Vec32;
+    axis: Vec32;
+    bottom: f32;
+    top: f32;
+}
+fn hotSection(p: read Part, b: read Body, basis: read Axes) -> HotSection {
+    var up: Vec = partUp(read p);
+    var arm: Vec = capVector(read p, up);
+    var middle: Vec = sub(flexCenter(read p), b.center);
+    var upperCap: Vec = add(middle, arm);
+    var top: f32 = topRadius(read p) as f32;
+    if p.features == noseMount {
+        upperCap = add(sub(middle, arm), flexAxis(read p, coneAxis(read p)));
+        top = 0f32;
+    } else if p.mesh == capsuleMesh {
+        top = capsuleBand(capsuleBands - 1usize).top;
+    }
+    return make HotSection {
+        lower: narrow(global(read basis, sub(middle, arm))),
+        upperCap: narrow(global(read basis, upperCap)),
+        axis: narrow(global(read basis, up)),
+        bottom: bottomRadius(read p) as f32,
+        top: top
+    };
+}
+fn sectionLimit(s: read HotSection, dir: Vec32) -> f32 {
+    var outward: f32 = length32(cross32(dir, s.axis));
+    return max(
+        dot32(s.lower, dir) + outward * s.bottom,
+        dot32(s.upperCap, dir) + outward * s.top
+    );
+}
+fn shockBoundary(h: mut ShockOutline, w: read World, b: read Body, basis: read Axes) -> unit {
+    var axis: Vec32 = narrow(basis.x);
+    if ab(dot32(axis, h.nose)) > 0.9f32 {
+        axis = narrow(basis.z);
+    }
+    var right: Vec32 = normal32(cross32(axis, h.nose));
+    var up: Vec32 = cross32(h.nose, right);
+    h.forward = -1e30f32;
+    var i: usize = 0usize;
+    while i < shockSides {
+        var angle: f32 = i as f32 * shockAngle();
+        h.side[i] = add32(mul32(right, cos(angle)), mul32(up, sin(angle)));
+        h.width[i] = -1e30f32;
+        h.bevel[i] = -1e30f32;
+        h.slope[i] = -1e30f32;
+        i = i + 1usize;
+    }
+    var rows: MemberRange = b.members;
+    while rows.begin < rows.end {
+        var k: usize = nextMember(read w.members, mut rows);
+        var p: read Part = atRead!(Part)(read w.parts, k);
+        var s: HotSection = hotSection(read p, read b, read basis);
+        h.forward = max(h.forward, sectionLimit(read s, h.nose));
+        i = 0usize;
+        while i < shockSides {
+            h.width[i] = max(h.width[i], sectionLimit(read s, h.side[i]));
+            h.slope[i] = max(
+                h.slope[i],
+                sectionLimit(read s, add32(mul32(h.side[i], 0.25f32), h.nose))
+            );
+            h.bevel[i] = max(
+                h.bevel[i],
+                sectionLimit(read s, add32(h.side[i], h.nose))
+            );
+            i = i + 1usize;
+        }
+    }
+}
+fn shockContour(h: mut ShockOutline) -> unit {
+    var i: usize = 0usize;
+    h.center = zero32();
+    var scale: f32 = 0.5f32 / sin(shockAngle());
+    while i < shockSides {
+        var before: usize = (i + shockSides - 1usize) % shockSides;
+        var after: usize = (i + 1usize) % shockSides;
+        var tangent: Vec32 = cross32(h.nose, h.side[i]);
+        var slide: f32 = (h.width[after] - h.width[before]) * scale;
+        h.rim[i] = add32(mul32(h.side[i], h.width[i]), mul32(tangent, slide));
+        h.center = add32(h.center, h.rim[i]);
+        i = i + 1usize;
+    }
+    h.center = mul32(h.center, 1f32 / shockSides as f32);
+    h.perimeter = 0f32;
+    h.area = 0f32;
+    i = 0usize;
+    while i < shockSides {
+        var next: usize = (i + 1usize) % shockSides;
+        h.arc[i] = h.perimeter;
+        h.perimeter = h.perimeter + length32(sub32(h.rim[next], h.rim[i]));
+        h.area = h.area + 0.5f32 * dot32(h.nose, cross32(h.rim[i], h.rim[next]));
+        i = i + 1usize;
+    }
+}
+fn plasmaLevel(watts: f32, area: f32) -> f32 {
+    var inputFlux: f32 = watts / max(area, 0.001f32);
+    return smooth32((sqrt(inputFlux) - 245f32) / 1210f32);
+}
+record ShockView {
+    origin: Vec32;
+    radius: f32;
+    tag: u32;
+    heat: f32;
+    tick: u32;
+}
+record ShockStrip {
+    points: [Vertex; 11];
+    lip: Vec32;
+}
+fn shockVertex(
+    g: read Canvas,
+    m: read Camera,
+    pos: Vec32,
+    tag: u32,
+    u: f32,
+    t: f32,
+    weight: f32
+) -> Vertex {
+    var w: f32 = 1f32 - pos.z * (m.scale / focal);
+    return make Vertex {
+        x: clipX(g.area, g.origin, m.x) * w + pos.x * m.scale * g.area.invHalfWidth,
+        y: clipY(g.area, g.origin, m.y) * w - pos.y * m.scale * g.area.invHalfHeight,
+        z: w,
+        color: tag | (saturate(weight) * 255f32) as u32,
+        light: u,
+        opacityOrY: m.nearFraction,
+        auxZ: t
+    };
+}
+fn shockFront(h: read ShockOutline, sitePoint: Vec32) -> f32 {
+    var front: f32 = h.forward;
+    var j: usize = 0usize;
+    while j < shockSides {
+        var reach: f32 = dot32(h.side[j], sitePoint);
+        front = min(front, min(h.slope[j] - 0.25f32 * reach, h.bevel[j] - reach));
+        j = j + 1usize;
+    }
+    return front;
+}
+fn shockStrip(
+    g: read Canvas,
+    m: read Camera,
+    h: read ShockOutline,
+    view: ShockView,
+    i: usize,
+    u: f32
+) -> ShockStrip {
+    var outward: Vec32 = h.side[i];
+    var edge: Vec32 = h.rim[i];
+    var r: f32 = view.radius;
+    var strip: ShockStrip = emptyStrip();
+    var eye: Vec32 = sub32(vec32(0f32, 0f32, focal / m.scale), view.origin);
+    eye = mul32(eye, 1f32 / max(0.001f32, length32(eye)));
+    var frontLight: f32 = 0.16f32 + 0.82f32 * sq32(1f32 - ab(dot32(eye, h.nose)));
+    var sideLight: f32 = 0.16f32 + 0.84f32 * sq32(1f32 - ab(dot32(eye, outward)));
+    var j: usize = 0usize;
+    while j <= 4usize {
+        var f: f32 = j as f32 * 0.25f32;
+        var pt: Vec32 = add32(h.center, mul32(sub32(edge, h.center), f));
+        var heightM: f32 = shockFront(read h, pt) + r * (0.35f32 - 0.18f32 * f * f);
+        var loc: Vec32 = add32(view.origin, add32(pt, mul32(h.nose, heightM)));
+        var light: f32 = frontLight * (0.69f32 + 0.29f32 * f) + 0.21f32 * f * f;
+        strip.points[j] = shockVertex(
+            read g,
+            read m,
+            loc,
+            view.tag,
+            u,
+            (f - 1f32) * 0.18f32,
+            light
+        );
+        strip.lip = loc;
+        j = j + 1usize;
+    }
+    var bent: Vec32 = add32(strip.lip, mul32(sub32(outward, h.nose), 0.13f32 * r));
+    strip.points[5usize] = shockVertex(
+        read g,
+        read m,
+        bent,
+        view.tag,
+        u,
+        0f32,
+        0.41f32 + 0.54f32 * sideLight
+    );
+    var tail: f32 = r * (3f32 + 6f32 * view.heat);
+    var phase: f32 = (view.tick & 255u32) as f32 * (2f32 * pi / 256f32);
+    j = 0usize;
+    while j < 5usize {
+        var t: f32 = sq32((j + 1usize) as f32 * 0.2f32);
+        var ripple: f32 = sin(6f32 * pi * u + 12f32 * t - 4f32 * phase) + 0.58f32 * sin(
+            14f32 * pi * u - 23f32 * t + 7f32 * phase
+        );
+        var span: f32 = (0.32f32 * sqrt(t) + (1.2f32 + 0.23f32 * ripple) * t) * r;
+        var at: Vec32 = add32(
+            bent,
+            sub32(mul32(outward, span), mul32(h.nose, t * tail))
+        );
+        var weight: f32 = sideLight * (1f32 - t) * (1f32 - 0.42f32 * sqrt(t));
+        strip.points[6usize + j] = shockVertex(read g, read m, at, view.tag, u, t, weight);
+        j = j + 1usize;
+    }
+    return strip;
+}
+fn entrySprite(
+    g: mut Canvas,
+    m: read Camera,
+    loc: Vec32,
+    axis: Vec32,
+    r: f32,
+    shade: u32,
+    alpha: f32
+) -> unit {
+    var depth: f32 = 1f32 - loc.z * m.scale / focal;
+    if depth <= m.nearFraction {
+        return;
+    }
+    var scale: f32 = m.scale / depth;
+    var at: Vec = vec(
+        (m.x + loc.x * scale) as f64,
+        (m.y - loc.y * scale) as f64,
+        (1f32 - m.nearFraction / depth) as f64
+    );
+    var size: f32 = r * scale;
+    var shape: Vec32 = vec32(size, 0f32, 1f32);
+    var along: f32 = norm32(axis.x, axis.y);
+    if along > 0.001f32 {
+        shape = vec32(axis.y * size / along, axis.x * size / along, 1f32 + along);
+    }
+    billboard(mut g, at, widen(shape), luminous | shade, alpha);
+}
+fn entrySparks(
+    g: mut Canvas,
+    m: read Camera,
+    h: read ShockOutline,
+    view: ShockView,
+    i: usize,
+    lip: Vec32
+) -> unit {
+    var clock: u32 = view.tick + i as u32 * 37u32;
+    var seed: u32 = ((clock / 40u32) * 2654435761u32) ^ ((i as u32 + 1u32) * 2246822519u32);
+    var age: f32 = (clock % 40u32) as f32 / 16f32;
+    if age >= 1f32 || variation(mut seed) > view.heat * 0.7f32 {
+        return;
+    }
+    var flow: Vec32 = sub32(
+        mul32(h.side[i], 0.28f32 + 0.24f32 * variation(mut seed)),
+        h.nose
+    );
+    var loc: Vec32 = add32(
+        lip,
+        mul32(flow, age * view.radius * (3f32 + 3f32 * variation(mut seed)))
+    );
+    var alpha: f32 = view.heat * smooth32(age * 8f32) * (1f32 - age);
+    entrySprite(
+        mut g,
+        read m,
+        loc,
+        mul32(flow, 8f32),
+        0.022f32 * view.radius,
+        0xffbc68u32,
+        alpha
+    );
+}
+fn shockSurface(g: mut Canvas, m: read Camera, h: read ShockOutline, view: ShockView) -> unit {
+    g.particles = true;
+    var crown: Vec32 = add32(
+        view.origin,
+        add32(h.center, mul32(h.nose, h.forward + 0.29f32 * view.radius))
+    );
+    entrySprite(
+        mut g,
+        read m,
+        crown,
+        zero32(),
+        view.radius * 0.96f32,
+        0xff6524u32,
+        0.28f32 * view.heat
+    );
+    var prev: ShockStrip = shockStrip(read g, read m, read h, view, 0usize, 0f32);
+    var i: usize = 1usize;
+    while i <= shockSides {
+        var k: usize = i % shockSides;
+        var u: f32 = h.arc[k] / h.perimeter;
+        if k == 0usize {
+            u = 1f32;
+        }
+        var curr: ShockStrip = shockStrip(read g, read m, read h, view, k, u);
+        var j: usize = 0usize;
+        while j < 10usize {
+            vertex(mut g, prev.points[j]);
+            vertex(mut g, prev.points[j + 1usize]);
+            vertex(mut g, curr.points[j + 1usize]);
+            if j > 0usize {
+                vertex(mut g, prev.points[j]);
+                vertex(mut g, curr.points[j + 1usize]);
+                vertex(mut g, curr.points[j]);
+            }
+            j = j + 1usize;
+        }
+        var glow: f32 = view.heat * 0.092f32;
+        entrySprite(
+            mut g,
+            read m,
+            curr.lip,
+            zero32(),
+            view.radius * 0.67f32,
+            0xff571du32,
+            glow
+        );
+        var flow: Vec32 = sub32(mul32(h.side[k], 0.25f32), h.nose);
+        var haze: Vec32 = add32(curr.lip, mul32(flow, view.radius * 1.25f32));
+        entrySprite(
+            mut g,
+            read m,
+            haze,
+            mul32(flow, 3f32),
+            view.radius * 0.53f32,
+            0xff390fu32,
+            glow * 0.56f32
+        );
+        entrySparks(mut g, read m, read h, view, k, curr.lip);
+        prev = curr;
+        i = i + 1usize;
+    }
+}
+fn drawReentry(g: mut Canvas, m: read Camera, w: read World, b: read Body, offset: Vec) -> unit {
+    if b.track.mode != localMotion || b.grounded {
+        return;
+    }
+    var airspeed: f32 = length32(narrow(b.vel));
+    if airspeed <= 800f32 {
+        return;
+    }
+    var planet: CelestialBody = groundWorld(read b).body;
+    if planet.atmosphere <= 0f32 || mag(b.pos) > planet.radius + planet.atmosphere as f64 {
+        return;
+    }
+    var rows: MemberRange = b.members;
+    var watts: f32 = 0f32;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read w.members, mut rows);
+        watts = watts + atRead!(Part)(read w.parts, i).heat.watts;
+    }
+    if watts <= 0f32 {
+        return;
+    }
+    var h: ShockOutline = emptyShock();
+    h.nose = normal32(narrow(toLocal(read m.view, b.vel)));
+    var basis: Axes = relative(read m.view, read b.pose);
+    shockBoundary(mut h, read w, read b, read basis);
+    shockContour(mut h);
+    var heat: f32 = plasmaLevel(watts, h.area) * smooth32((airspeed - 800f32) / 550f32);
+    var origin: Vec32 = narrow(toLocal(read m.view, offset));
+    var radius: f32 = 2f32 * h.area / h.perimeter;
+    var pixels: f32 = radius * m.scale / max(
+        m.nearFraction,
+        1f32 - origin.z * m.scale / focal
+    );
+    heat = heat * smooth32(pixels - 0.5f32);
+    if heat < 0.004f32 {
+        return;
+    }
+    var view: ShockView = make ShockView {
+        origin: origin,
+        radius: radius,
+        tag: plasmaTag | ((w.ticks as u32 & 255u32) << 16u32) | ((heat * 255f32) as u32 << 8u32),
+        tick: w.ticks as u32,
+        heat: heat
+    };
+    shockSurface(mut g, read m, read h, view);
+}

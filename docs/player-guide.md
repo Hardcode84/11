@@ -473,6 +473,11 @@ It appears automatically at 40%. It turns amber at 75% and red at 90%.
 Press **F3** to find **HIGH TEMPERATURE** and **OVERHEATED** in the flight
 log. Each entry identifies the part.
 
+During a fast atmospheric entry, a bright arc forms in front of the vehicle.
+The wake points downstream. The plasma fades when aerodynamic heating
+decreases. A hot surface can still glow red after the wake disappears.
+Use the temperature bar to check the margin to the part limit.
+
 - For a fast return, install a **HEAT SHIELD** below the 2 m crew pod.
   Put the separator below the shield and the parachute above the pod.
   Keep the shield on the pod when you release the propulsion stage.
