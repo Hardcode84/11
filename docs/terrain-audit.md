@@ -4,7 +4,7 @@
 
 At revision `2956597`, the size of the bright marks on Anvil follows the size of the terrain triangles. All 16 mineral bodies also have a change in brightness as the mesh becomes finer. Lyra uses a separate colour calculation.
 
-## Causes
+## Causes at revision `2956597`
 
 1. **Metal veins on Anvil.** The [palette](../src/render/palette.crs) selects a bright colour when the absolute value of `grit + 0.21 × relative height` is below 0.0625. The smallest noise cells on Anvil are about 2.26 m wide. At the centre of a cube face, the vertex spacing is 48.8 m at level 9 and 12.2 m at level 11. One bright vertex can thus produce a wide white patch. New vertices inside that patch can have a dark colour.
 2. **Grain on all mineral bodies.** In [mineralRelief](../src/terrain/worlds.crs), each new noise layer reduces the contribution of the previous layers by a factor of 0.72. The finest layer has the most weight in `grit`. [terrainTint](../src/render/terrain.crs) uses this value to change the brightness by up to 10% at each vertex. The height calculation has separate weights that decrease with frequency.
@@ -12,11 +12,11 @@ At revision `2956597`, the size of the bright marks on Anvil follows the size of
 
 A new vertex starts with the colour of the parent triangle. As it moves to its final position, its colour changes to the local sample. A continuous transition can thus change the apparent size of a feature.
 
-## Measurements
+## Baseline measurements
 
-Run `make audit-terrain` for the vertex measurements. The [audit](../experiments/terrain/audit.crs) selects one tile in each cell of an 8 × 8 grid on each of the six cube faces. It uses the same seed at each level. Each tile has 56 new vertices. The level columns give the percentage of 21,504 new vertices where at least one RGB channel changes by more than 0.05 from the parent value. The samples include the sea bed. These values measure the full colour change before the fragment shader.
+For the baseline vertex measurements, run `make audit-terrain` at revision `dc06f9b`. The [audit](../experiments/terrain/audit.crs) selects one tile in each cell of an 8 × 8 grid on each of the six cube faces. It uses the same seed at each level. Each tile has 56 new vertices. The level columns give the percentage of 21,504 new vertices where at least one RGB channel changes by more than 0.05 from the parent value. The samples include the sea bed. These values measure the full colour change before the fragment shader.
 
-The image columns give results from a separate Vulkan capture on llvmpipe at 1280 × 800. Each body has one equatorial test site. Use the initial [survey](../experiments/terrain/camera.crs) orientation and the flight renderer. Set the height above the surface to 3% of the body radius and the focal length to 860. Keep the camera fixed.
+The image columns give results from a 1280 × 800 capture of a 1920 × 1080 Vulkan window on llvmpipe. Each body has one equatorial test site. Use the initial [survey](../experiments/terrain/camera.crs) orientation and the flight renderer. Set the height above the surface to 3% of the body radius and the focal length to 860. Keep the camera fixed.
 
 - For the mesh comparison, multiply the flight detail scale by four, then restore it. The maximum tile level changes from 9 to 11. In the central 280 × 180 pixels, take the largest absolute RGB channel difference per pixel. P95 gives the 95th percentile on a scale of 0 to 255.
 - For the zoom comparison, keep the fine mesh and multiply the focal length by four. Average each 4 × 4 pixel block of the central 1120 × 720 pixels.
@@ -59,4 +59,43 @@ The following trials used the same camera and physical surface.
 
 With only the grain multiplier removed, mesh P95 fell to 2–5 on the other 15 mineral bodies. With all three changes, mesh P95 was at most 3 on all solid bodies. The combined trial also removed the bright flecks from the Anvil test site. The score alone cannot verify that a metal vein keeps its shape.
 
-First, give metal veins a stable position and width. Interpolate a broad signed field and apply the vein threshold in the fragment shader. Check a site that crosses a vein at each distance. Next, keep fine grain in the [filtered detail layers](../shaders/strata.crs). Check the remaining slope changes before increasing the offset. A large offset can hide local relief. Keep the contact surface and terrain heights unchanged.
+## Results after the change
+
+Run `make audit-terrain` to repeat the six-face check. The check now also counts a change above 0.05 in metal vein coverage. It uses the same [coverage function](../shaders/strata.crs) as the fragment shader with a fully resolved pixel. At level 10 and all finer levels in the check, the percentage rounded to 0.00% for each solid body. On Anvil, 4.82% of level 10 samples had more than half coverage. At level 16, this fraction was 5.21%.
+
+The coarser level 7 still has changes, particularly on ice ridges. Wisp had the largest fraction at 6.76%. The level 10 test permits fewer than 1% of the samples to exceed the threshold. It also checks that the metal veins remain visible.
+
+Repeat the Vulkan mesh comparison with a 1280 × 800 window for both builds. Use the full window for capture. The table gives results for the same central area and filters as above.
+
+| Body | P95 before | P95 after | Correlation before | Correlation after |
+| --- | ---: | ---: | ---: | ---: |
+| Flint | 10 | 1 | 0.804 | 1.000 |
+| Pip | 21 | 1 | 0.688 | 1.000 |
+| Lyra | 1 | 1 | 0.997 | 0.997 |
+| Loom | 23 | 1 | 0.747 | 1.000 |
+| Reed | 10 | 1 | 0.771 | 1.000 |
+| Bell | 14 | 1 | 0.777 | 0.999 |
+| Keel | 22 | 3 | 0.796 | 0.999 |
+| Kiln | 15 | 1 | 0.792 | 1.000 |
+| Spindle | 21 | 1 | 0.788 | 1.000 |
+| Rime | 18 | 1 | 0.804 | 0.999 |
+| Wisp | 23 | 1 | 0.827 | 1.000 |
+| Echo | 16 | 1 | 0.766 | 1.000 |
+| Needle | 16 | 1 | 0.768 | 0.999 |
+| Anvil | 60 | 1 | 0.253 | 0.998 |
+| Hush | 5 | 1 | 0.776 | 1.000 |
+| Exile | 23 | 1 | 0.745 | 0.999 |
+| Cinder | 13 | 1 | 0.715 | 0.999 |
+
+For a second site on Anvil, call `surveyPan` with offsets −0.035 and 0.008 from the initial survey orientation. A bright vein crosses the image. Select pixels with a mean RGB value above 170 out of 255 in the full window. Divide the area common to the coarse and fine selections by the area of their union. The overlap increased from 24.62% to 99.42%. The bright area was 5.72% of the image at both mesh settings.
+
+## GPU time
+
+Use the second Anvil site at level 11 and 1920 × 1080. Keep the camera fixed. Record Vulkan timestamps before the terrain update and after the indexed terrain draw. Exclude the sky and subsequent draws. Run each build twice for 160 frames under headless Weston. Reverse the order for the second pair. Discard the first 20 frames of each run.
+
+| GPU | Median before (ms) | Median after (ms) | P95 before (ms) | P95 after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Radeon PRO W7900 | 0.694 | 0.693 | 0.695 | 0.694 |
+| Arc Pro B60 | 1.982 | 2.031 | 2.521 | 2.553 |
+
+These measurements use tiles in the device cache. They exclude the CPU time to generate new tiles during flight.

@@ -47,7 +47,7 @@ The [surface function](../src/terrain/surface.crs) adds ridges and small rocks t
 
 Each [tile](../src/render/tiles.crs) contains 8 by 8 cells. A diagonal divides each cell into two triangles. Each division of a tile produces four smaller tiles. At the centre of a face, the approximate width of a cell at the finest level is `2 × radius / (grid × 2^groundLevel)`. The surface model sets `grid` and `groundLevel`.
 
-The viewer selects tiles from the position and height of the camera. It moves each new vertex from the midpoint of a parent edge or diagonal to the calculated surface. At the midpoint, use the mean of the two endpoint colours and the mean of the two elevations. Change the colour and elevation at the same rate as the position. If you calculate the colour from the mean soil properties, the colour can change suddenly when the tile divides.
+The viewer selects tiles from the position and height of the camera. It moves each new vertex from the midpoint of a parent edge or diagonal to the calculated surface. At the midpoint, use the mean of the two endpoint colours and the mean of their material values. Change the colour and material value at the same rate as the position. If you calculate the colour from the mean soil properties, the colour can change suddenly when the tile divides.
 
 Where a small tile touches a large tile, use only the shared vertices along the edge. This keeps both sides of the edge on the same line after the GPU rounds the screen coordinates.
 
@@ -61,17 +61,21 @@ The [contact query](../src/terrain/physical.crs) takes a nonzero direction from 
 
 The [fragment shader](../shaders/solid.crs) uses the signed elevation at each pixel to locate the shore. On Lyra, the drainage map supplies the moisture, flow and slope for the ground colour. Steep slopes show more rock and less snow. The shader calculates light and haze at each pixel.
 
+The fourth colour component contains the signed elevation on ocean worlds. On metal worlds it contains a signed value that crosses zero at the centre of a vein. Three layers of relief noise add bends to the broad vein pattern. Interpolate this value before calculating the brightness of the vein. The shader reduces the contrast when the pixel width approaches the width of the vein. Other mineral surfaces use a constant value outside the vein range.
+
+On mineral worlds, measure the slope over an offset of 1/256 of the body radius. This reduces the effect of small rocks on the colour of large triangles. Only the fragment shader adds fine grain.
+
 The surface pattern uses the seed of the body and coordinates fixed to the body. The [vertex shader](../shaders/land.crs) separates the position into an origin and a local offset. The origin moves in steps of 96 m. This keeps the local coordinates small near the ground. Each step is a multiple of three so that the sum of the three origin coordinates divided by three is an integer.
 
 The [surface pattern](../shaders/strata.crs) has eight layers. The largest grid spacing is 4,096 m. Each subsequent layer has one quarter of the grid spacing and 91% of the amplitude of the preceding layer. The smallest spacing is 0.25 m.
 
 The shader estimates the ground width of a pixel from the camera lens, screen resolution, range and view angle. A layer starts to appear when this width decreases to 29% of its grid spacing. It reaches full amplitude at 9%. As the camera gets closer, the shader adds the finer layers. Each fully visible layer keeps its position, scale and amplitude. The surface pattern affects only the image. The contact query uses the same physical triangles at all view angles and resolutions.
 
-Run `make test-terrain` to check the amplitude of each layer and the surface pattern across a change of origin.
+Run `make test-terrain` to check the amplitude of each layer, the surface pattern across a change of origin and the colour change at level 10 on all solid bodies.
 
 ## Terrain buffer
 
-The [device buffer](../src/native/terrain_buffer.crs) holds 4,096 tiles and their index data. It requires 36.375 MiB. Each tile has 81 vertices. Each vertex contains the surface position, the displacement to the parent surface, the cube coordinates, and the colour and signed elevation at both levels. The [vertex shader](../shaders/land.crs) subtracts the camera position in two parts to keep small differences near the ground.
+The [device buffer](../src/native/terrain_buffer.crs) holds 4,096 tiles and their index data. It requires 36.375 MiB. Each tile has 81 vertices. Each vertex contains the surface position, the displacement to the parent surface, the cube coordinates, and the colour and material value at both levels. The [vertex shader](../shaders/land.crs) subtracts the camera position in two parts to keep small differences near the ground.
 
 The CPU checks four blocks of 4 by 4 cells in each tile. A block can move out of view and return without a new vertex transfer. When a different tile takes its slot, load its vertices before the first draw. Keep the visible blocks together in one index range. Fill gaps with new blocks or with blocks from the end of the range. When the level of a neighbour changes, update the indices of the blocks along the shared edge. Each change to a block requires 96 indices.
 
