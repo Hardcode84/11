@@ -296,7 +296,7 @@ The estimate covers up to two hours. Both vehicles must be above the atmosphere.
 
 ## Dock two vehicles
 
-1. Launch two **Tandem** vehicles and complete a [rendezvous](#rendezvous) above the atmosphere. Each vehicle has RCS and one **DOCKING PORT** on top of the command pod. For a custom design, keep the top of the pod free for the port. Install parachutes on the sides.
+1. Launch two **Tandem** vehicles and complete a [rendezvous](#rendezvous) above the atmosphere. Each vehicle has RCS and one **DOCKING PORT** on top of the command pod. For a custom design, keep the top of the pod free for the port. Select **AUX** and install a pair of **RADIAL CHUTE** packs on the sides of the pod.
 2. Select 1× with **/**. Press **X** to cut the throttle. Select the other vehicle with **Y**. Press **O** to point the nose at it. Use **[** or **]** to switch vehicles. Do the same on the second vehicle. Wait until both noses point at each other.
 3. Press **F2** for the [port camera](#use-the-port-camera). Press **C** on one vehicle to arm its port. The instruments measure the distance and speed between the port faces. Positive **CLOSING M/S** means the ports move closer.
 4. Switch on RCS with **R**. Use **J** and **L** to bring **RIGHT M** to zero. Use **I** and **K** to bring **UP M** to zero. Apply short pulses of **H** to approach and **N** to brake. Keep **PORT M/S** below 0.25 m/s.
@@ -854,6 +854,13 @@ To recover the lower stage, press **8** again. This adds parachutes to
 the tank. To select a different position, select **Parachute** and
 click the side of a cylinder. Use **X** to change the number of copies.
 Use **M** to move a group. Click the pod to put one parachute on top.
+
+To keep the top socket free, select **AUX** and then **RADIAL CHUTE**.
+Click the side of a pod, tank or booster. Press **X** to change the
+number of packs. Press **Q** or **E** to turn the group. On a group
+of side tanks or boosters, the number applies to each tank or booster.
+Two radial packs have the same total mass and drag area as one standard
+parachute. Open opposite packs together to keep the load in balance.
 
 Press **V** to set the action for each parachute.
 

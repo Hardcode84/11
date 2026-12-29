@@ -226,7 +226,11 @@ For a wheel, measure `dropM` to the bottom of the tire with no load. Include the
 | `maxRate` | Positive motor speed without load, up to 10,000 rad/s. |
 | `brakeNm` | Positive brake torque, up to 10⁸ N·m. |
 
-For a command pod, set `p.features = commandModule`. Select the pod to replace the first row. For a parachute, use `recovery`. This permits one mount on top of the pod and symmetric groups on the sides of cylinders. Each copy has its own stage action. For fins, use `sideMount | stabilizer`. Use each of these configurations separately. See the stock [command modules](../parts/stock/systems.crs), [parachute and fins](../parts/stock/vehicle.crs) and [the example parts](../parts/custom/expedition.crs).
+For a command pod, set `p.features = commandModule`. Select the pod to replace the first row. For a standard parachute, use `recovery`. This permits one mount on top of the pod and symmetric groups on the sides of cylinders.
+
+For a radial parachute, use `sideMount | recovery` and select `canopyMesh` for the pack. You can install symmetric groups on the sides of pods and cylinders. Each radial parachute has half the drag area of a standard parachute at the same airspeed and opening fraction. Set the mass in the part definition. Each copy of either type has its own stage action.
+
+For fins, use `sideMount | stabilizer`. Use each of these configurations separately. See the stock [command modules](../parts/stock/systems.crs), [parachute and fins](../parts/stock/vehicle.crs) and [the example parts](../parts/custom/expedition.crs).
 
 For a docking port, set `p.features = dockingPort` and `p.mesh = portMesh`. Use the top socket of the command pod. The outer end of the part is the contact face.
 

@@ -274,3 +274,139 @@ fn checkChuteOrder(jobs: read Executor) -> unit {
         "Deploy the last chute independently"
     );
 }
+fn checkRadialChutes(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    dispatch(read jobs, mut game, press(actNew));
+    selectShelf(mut game, actEquipment);
+    var slot: i32 = shelfSlot(
+        read jobs,
+        mut game,
+        mut view,
+        scriptName("stock.radial-chute")
+    );
+    var tool: Rect = catalogBounds(slot);
+    clickAt(read jobs, mut game, mut view, tool.x + 30f32, tool.y + 20f32);
+    var lens: Camera = bayCamera(read game, read view);
+    var target: Vec = project(read lens, sub(zero(), bayCenter(read game, read view)));
+    clickAt(read jobs, mut game, mut view, target.x as f32, target.y as f32);
+    expect(
+        game.w.n == 3i32 && !hasPodCap(read game.plan) && !hasIgnition(read game.w),
+        "Fit a radial pair to the bare pod and leave the top socket free"
+    );
+    checkPackPair(read game.w);
+    var direction: Vec = atRead!(Part)(read game.w.parts, 1usize).radialDir;
+    dispatch(read jobs, mut game, press(actTurnRight));
+    expect(
+        near(
+            inner(direction, atRead!(Part)(read game.w.parts, 1usize).radialDir),
+            0f64,
+            1e-6f64
+        ),
+        "Turn the pair a quarter turn around the pod"
+    );
+    checkPackPair(read game.w);
+    var count: i32 = 2i32;
+    while count < 8i32 {
+        dispatch(read jobs, mut game, press(actMoreCopies));
+        count = nextCount(count);
+        expect(
+            game.w.n == count + 1i32 && atRead!(Part)(read game.w.parts, 1usize).mountCopies == count as u8 && actionCount(
+                read game.plan,
+                1usize
+            ) == count as usize,
+            "Give each radial copy a deployment action"
+        );
+    }
+    dispatch(read jobs, mut game, press(actMoreCopies));
+    dispatch(read jobs, mut game, press(actMoreCopies));
+    var port: i32 = stockPort(read game, false);
+    quickAdd(mut game, port);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    expect(
+        game.launch.ok && game.w.n == 6i32 && hasPodCap(read game.plan),
+        "Keep a docking port above the recovery pair"
+    );
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    dispatch(read jobs, mut game, press(actCut));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 30i32));
+    var files: SaveFixture = saveFixture("/radial-chutes.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    var a: read Part = atRead!(Part)(read game.w.parts, 1usize);
+    var b: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    expect(
+        a.chute == chuteOpen && b.chute == chuteOpen && a.inflation == 30u8 && b.inflation == a.inflation,
+        "Restore both radial canopies during inflation"
+    );
+    var area: f32 = canopyDragArea(read a, 14f32) + canopyDragArea(read b, 14f32);
+    expect(
+        ab(area - 600f32 * sq32(canopySpread(read a))) < 0.001f32,
+        "Match one standard canopy with two radial packs at equal speed and spread"
+    );
+}
+fn checkBranchChutes(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    quickAdd(mut game, sideCoupler);
+    quickAdd(mut game, tank);
+    var name: ScriptName = scriptName("stock.radial-chute");
+    var pack: i32 = findPart(read game.catalog, read name);
+    quickAdd(mut game, pack);
+    expect(
+        game.w.n == 9i32 && atRead!(Part)(read game.w.parts, 7usize).parent == 5i32 && atRead!(
+            Part
+        )(read game.w.parts, 8usize).parent == 6i32,
+        "Repeat one radial chute on each side tank"
+    );
+    dispatch(read jobs, mut game, press(actMoreCopies));
+    expect(
+        game.w.n == 11i32 && actionCount(read game.plan, 5usize) == 4usize,
+        "Change the chute count per tank without changing the tank count"
+    );
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    dispatch(read jobs, mut game, press(actCut));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var i: usize = 7usize;
+    while i < 11usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, i);
+        expect(
+            p.chute == chuteArmed && p.body > 0i32 && p.body == atRead!(Part)(
+                read game.w.parts,
+                p.parent as usize
+            ).body,
+            "Arm each radial chute on its released tank"
+        );
+        i = i + 1usize;
+    }
+}
+fn checkPackPair(w: read World) -> unit {
+    var a: read Part = atRead!(Part)(read w.parts, 1usize);
+    var b: read Part = atRead!(Part)(read w.parts, 2usize);
+    expect(
+        a.sideLink && b.sideLink && a.parent == 0i32 && b.parent == 0i32 && inner(
+            a.radialDir,
+            b.radialDir
+        ) < -0.99999f64,
+        "Seat opposite packs on the pod"
+    );
+    var podWall: f64 = norm(a.joint.x, a.joint.z);
+    expect(
+        podWall < 1f64 && podWall > 0.46f64 && near(
+            norm(a.pos.x, a.pos.z),
+            podWall + a.width,
+            1e-6f64
+        ),
+        "Fit the pack to the sloped wall"
+    );
+}
