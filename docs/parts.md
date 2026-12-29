@@ -170,7 +170,9 @@ body.beam = make Beam {
 
 Use N/m for axial and shear stiffness. Use N·m/rad for bending and torsion stiffness. Each stiffness must be between 1 and 10¹⁵. Set each stiffness to at least ten times the numerical value of the corresponding continuous load limit in SI units. This limits the static displacement at that load to 0.1 m or the rotation to 0.1 rad.
 
-Set the damping ratio to a value greater than zero and at most one. A ratio of one gives critical damping. Lower values let the mount oscillate. A side mount uses the radial direction as its axis. A stack mount uses the long axis of the vehicle. See the [flight model](vehicle-physics.md#elastic-response-in-flight).
+Set the damping ratio to a value greater than zero and at most one. A ratio of one gives critical damping. Lower values let the mount oscillate. A stack mount uses the long axis of the vehicle. See the [flight model](vehicle-physics.md#elastic-response-in-flight).
+
+On a tank or adapter, the axis of a side mount is perpendicular to the wall at the attachment point. Each copy in a group uses the slope at its own position. For example, on a flush adapter, a bracket on the straight side stays vertical. The opposite bracket tilts with the wall. A tank or booster attached to either bracket stays parallel to the main stack.
 
 ## Properties
 

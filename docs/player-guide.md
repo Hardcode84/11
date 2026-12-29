@@ -933,6 +933,12 @@ Click the curved wall of a cylinder between the rings. Use **X** to
 change the number of copies. These joints stay closed during staging.
 To release a side stack in flight, install a side decoupler first.
 
+On a tapered tank or adapter, each side decoupler follows the slope
+of the wall. The same rule applies to fins, legs, wheels, solar panels,
+RCS blocks, radial ports and parachute packs. A side tank or booster
+stays parallel to the main stack. If the wide end of the core is too
+close to a side tank, move the mount or use a shorter tank.
+
 To extend a side stack upward, select a tank or an adapter. Click the
 top ring of a side tank, adapter or flat solid booster. The editor
 raises the parts above the joint. The side mount stays at the same height.
