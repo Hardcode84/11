@@ -162,15 +162,15 @@ By default, `cylinder` sets all five fields of `beam` to zero. This gives a rigi
 body.beam = make Beam {
     axial: 2e9f32,
     shear: 5e8f32,
-    bending: 1.6e7f32,
-    torsion: 2e7f32,
-    damping: 0.1f64
+    bending: 6.4e7f32,
+    torsion: 8e7f32,
+    damping: 0.32f64
 };
 ```
 
 Use N/m for axial and shear stiffness. Use N·m/rad for bending and torsion stiffness. Each stiffness must be between 1 and 10¹⁵. Set each stiffness to at least ten times the numerical value of the corresponding continuous load limit in SI units. This limits the static displacement at that load to 0.1 m or the rotation to 0.1 rad.
 
-Set the damping ratio to a value greater than zero and at most one. A ratio of one gives critical damping. Lower values let the mount oscillate. A stack mount uses the long axis of the vehicle. See the [flight model](vehicle-physics.md#elastic-response-in-flight).
+Set the damping ratio to a value greater than zero and at most one. A ratio of one gives critical damping. Lower values let the mount oscillate. A stack mount uses the long axis of the vehicle. A side decoupler can increase the bending stiffness of a flexible part on its outer face. The support span depends on the height of the decoupler and the two attached parts. See the [flight model](vehicle-physics.md#elastic-response-in-flight).
 
 On a tank or adapter, the axis of a side mount is perpendicular to the wall at the attachment point. Each copy in a group uses the slope at its own position. For example, on a flush adapter, a bracket on the straight side stays vertical. The opposite bracket tilts with the wall. A tank or booster attached to either bracket stays parallel to the main stack.
 

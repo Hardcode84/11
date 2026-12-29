@@ -307,6 +307,10 @@ The two shapes describe bending in the two transverse directions of each mount. 
 
 The two dynamic coordinates refer to the X and Z axes of the vehicle. For each side mount, rotate these axes through the smallest angle that aligns the stack axis with the mount normal. This rotation keeps the tangent to the tank circumference fixed. Use the same axes for loads, displacements and velocities. When opposite tanks bend equally away from the core, their contributions cancel. Each tank keeps its static deflection. A load on one tank can still bend the core.
 
+A side decoupler supports the outer part along its length. Project the length of the decoupler onto the stack axis. Limit this span to the length of the shorter of the two attached parts. Divide the span by the outer part diameter. Use a minimum ratio `r` of one.
+
+For bending about the tangent to the circumference, multiply the stiffness by `r²`. Divide the tangent component of each mode shape by `r`. Multiply the same component of the measured angle and angular speed by `r` before projection onto the modes. This keeps the stiffness of each mode at `1 / C`. Use the increased stiffness to calculate the elastic moment for the load check. The other bending axis, torsion, shear, axial stiffness and load limits stay the same.
+
 The solver makes a fixed number of passes over the part array per active flexible body. The calculation for multiple load paths between flights uses the static deflections described in section 4.
 
 The engine, fins, pod instruments, exhaust and collision shapes use the local deflections. The contact search holds the part shape fixed in the body frame during each trial interval. The solver updates the shape when it accepts the interval.

@@ -697,6 +697,8 @@ Each flight starts with full manual control. The **FINE** setting stays with the
 | On | Off | The reaction wheels and available engine gimbals stop the rotation and hold the attitude. |
 | On | On | The jets also help stop the rotation and hold the attitude. |
 
+When you release the steering keys, SAS uses the available torque and the inertia of the vehicle to stop the turn. For docked vehicles, SAS uses the inertia of the full assembly.
+
 Hold **F** to reverse the SAS setting temporarily. Release **F** to restore it. To stop a turn with SAS off, apply the opposite steering command.
 
 Manual steering, SAS and flight scripts can use the jets when RCS is on. The liquid engine throttle has no effect on RCS. Press **R** again to conserve monopropellant. The wheels continue to work when **MONO KG** reaches zero.
@@ -800,6 +802,9 @@ the dry mass and fuel capacity in kilograms.
 | Structure | 1, 2, 3, 4 | 1.5, 2.25, 3, 6, 9 |
 | Solid Motor | 1, 2, 3, 4 | 3, 6, 9 |
 | Separator | 1, 2, 3, 4 | 0.5 |
+| Light Side | — | 0.5, 3, 6, 9 |
+| Side Decoup. | — | 0.9, 3, 6, 9 |
+| Heavy Side | — | 1.8, 3, 6, 9 |
 | Nose Cone | Automatic or 1, 2, 3, 4 at the base | 1, 2, 3 |
 
 * **LINKED** changes the two ends of a tank or structure together.
@@ -932,6 +937,13 @@ To attach a tank or a booster directly, select it in the parts list.
 Click the curved wall of a cylinder between the rings. Use **X** to
 change the number of copies. These joints stay closed during staging.
 To release a side stack in flight, install a side decoupler first.
+
+Select **Side Decoup.**, **Light Side** or **Heavy Side**. Use **LENGTH**
+in **NEW** or **EDIT** to change the length of all copies in the group.
+A longer decoupler adds mass. It can reduce the movement of the ends
+of a flexible side tank toward and away from the core. For best results,
+select a length greater than the tank diameter. Only the length that
+fits on both parts gives support. The load rating stays the same.
 
 On a tapered tank or adapter, each side decoupler follows the slope
 of the wall. The same rule applies to fins, legs, wheels, solar panels,
