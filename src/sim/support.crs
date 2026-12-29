@@ -38,11 +38,7 @@ record Twist {
     angular: Vec;
 }
 fn atFoot(v: read Twist, arm: Vec) -> Vec {
-    return add(v.linear, wedge(v.angular, arm));
-}
-fn pointMass(b: read Body, r: Vec, axis: Vec) -> f64 {
-    var lever: Vec = wedge(r, axis);
-    return 1f64 / (1f64 / b.mass + inner(lever, global(read b.inv, lever)));
+    return velocityAtOffset(v.linear, v.angular, arm);
 }
 fn addFoot(patch: mut SurfacePatch, b: read Body, part: usize, arm: Vec) -> unit {
     var gap: f64 = patch.height + inner(arm, patch.axis);
@@ -81,11 +77,11 @@ fn addFoot(patch: mut SurfacePatch, b: read Body, part: usize, arm: Vec) -> unit
 }
 const capAlignment: f64 = 0.99f64;
 fn pivoting(b: read Body) -> bool {
-    return inner(b.vel, b.vel) <= sq(rollingArm) * inner(b.spin, b.spin);
+    return lengthSquared(b.vel) <= sq(rollingArm) * lengthSquared(b.spin);
 }
 fn lowSlip(b: read Body, arm: Vec) -> bool {
-    var slip: Vec = add(toLocal(read b.pose, b.vel), wedge(b.spin, arm));
-    return inner(slip, slip) <= sq(impactSpeed);
+    var slip: Vec = localPointVelocity(read b, arm);
+    return lengthSquared(slip) <= sq(impactSpeed);
 }
 fn rollingRim(
     b: read Body,
@@ -107,7 +103,7 @@ fn rollingRim(
     var rate: f64 = inner(tangent, wedge(n, b.spin)) / inner(n, side);
     var motion: Vec = sub(wedge(b.spin, foot.arm), mul(tangent, radiusM * rate));
     var shift: Vec = mul(motion, 0.5f64 * patch.interval);
-    var distance2: f64 = inner(shift, shift);
+    var distance2: f64 = lengthSquared(shift);
     if distance2 <= sq(rollingArm) && absolute(inner(n, up)) < capAlignment && !pivoting(read b) {
         return;
     }
@@ -131,7 +127,7 @@ fn rigidFeet(patch: mut SurfacePatch, b: read Body, p: read Part, index: usize) 
     var middle: Vec = sub(flexCenter(read p), b.center);
     var up: Vec = partUp(read p);
     var side: Vec = rimSide(up, patch.axis);
-    if inner(side, side) == 0f64 {
+    if lengthSquared(side) == 0f64 {
         side = flexAxis(read p, vec(1f64, 0f64, 0f64));
     }
     var cap: Vec = capVector(read p, up);
@@ -261,7 +257,7 @@ fn collectFeet(
 }
 fn applyPush(v: mut Twist, b: read Body, arm: Vec, j: Vec) -> unit {
     v.linear = add(v.linear, mul(j, 1f64 / b.mass));
-    v.angular = add(v.angular, global(read b.inv, wedge(arm, j)));
+    v.angular = add(v.angular, impulseSpin(read b, arm, j));
 }
 fn groundGrip(
     b: read Body,
@@ -271,13 +267,13 @@ fn groundGrip(
     slip: Vec
 ) -> Vec {
     var next: Vec = foot.grip;
-    if inner(slip, slip) > 1e-24f64 {
+    if lengthSquared(slip) > 1e-24f64 {
         next = sub(
             next,
             mul(slip, gripMass(read b, read v, read a, foot.arm, normal(slip)))
         );
     }
-    if inner(next, next) > sq(standingGrip * foot.pressure) {
+    if lengthSquared(next) > sq(standingGrip * foot.pressure) {
         next = mul(normal(next), slidingGrip * foot.pressure);
     }
     return next;
@@ -301,13 +297,7 @@ fn solveFoot(
     if foot.softness > 0f64 && tire.mass > 0f64 {
         return sq(change) + tireImpulse(mut v, read b, read a, mut foot, read tire, u);
     }
-    var grip: Vec = groundGrip(
-        read b,
-        read v,
-        read a,
-        read foot,
-        sub(u, mul(n, inner(u, n)))
-    );
+    var grip: Vec = groundGrip(read b, read v, read a, read foot, projectOnPlane(u, n));
     var delta: Vec = sub(grip, foot.grip);
     foot.grip = grip;
     pushFoot(mut v, read b, read a, foot.arm, delta);
@@ -322,7 +312,7 @@ fn solveFoot(
     if v.flexible {
         v.modal = add(v.modal, contactProjection(read a, zero(), resistance));
     }
-    return sq(change) + inner(delta, delta) + inner(resistance, resistance);
+    return sq(change) + lengthSquared(delta) + lengthSquared(resistance);
 }
 fn resistRoll(
     b: read Body,
@@ -331,10 +321,10 @@ fn resistRoll(
     v: read Twist,
     a: read Trial
 ) -> Vec {
-    var tangent: Vec = sub(spin, mul(foot.axis, inner(foot.axis, spin)));
+    var tangent: Vec = projectOnPlane(spin, foot.axis);
     var twist: f64 = inner(foot.axis, foot.roll);
     var roll: Vec = sub(foot.roll, mul(foot.axis, twist));
-    if inner(tangent, tangent) > 1e-24f64 {
+    if lengthSquared(tangent) > 1e-24f64 {
         var axis: Vec = normal(tangent);
         var invMoment: f64 = inner(axis, global(read b.inv, axis));
         if v.flexible {
@@ -343,7 +333,7 @@ fn resistRoll(
         roll = sub(roll, mul(tangent, 1f64 / invMoment));
     }
     var limit: f64 = foot.pressure * foot.rollArm;
-    if inner(roll, roll) > sq(limit) {
+    if lengthSquared(roll) > sq(limit) {
         roll = mul(normal(roll), limit);
     }
     if mag(wedge(b.spin, foot.axis)) * b.hullRadius > supportSkin * tickRate as f64 {
@@ -357,10 +347,7 @@ fn resistRoll(
     }
     var spinLimit: f64 = standingGrip * foot.pressure * foot.rollArm;
     twist = twist - inner(spin, foot.axis) / invTwist;
-    return add(
-        roll,
-        mul(foot.axis, greater64(-spinLimit, lesser64(spinLimit, twist)))
-    );
+    return add(roll, mul(foot.axis, clamp64(twist, -spinLimit, spinLimit)));
 }
 fn sweepFeet(b: read Body, v: mut Twist, patch: mut SurfacePatch, i: usize, end: usize) -> f64 {
     var errorSum: f64 = 0f64;

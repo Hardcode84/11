@@ -42,7 +42,7 @@ Use `make` to build the game. Use `make harness` to build `apsides-tests`. The t
 | `src/forecast/core/` | Calculate conic paths, radial crossings and close passes for the game and the command line client. |
 | `src/forecast/host/` | Manage forecast storage and worker tasks. |
 | `src/forecast/` | Calculate drift, transfers, encounters and interplanetary flight for the game and the command line client. |
-| `src/math/` | Supply scalar, vector and rotation functions and the [random number generator](../src/math/random.crs). |
+| `src/math/` | Supply [shared math functions](#shared-math) and the [random number generator](../src/math/random.crs). |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
 | `src/audio/` | Collect flight sounds and mix stereo samples. |
 | `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |
@@ -56,12 +56,25 @@ For a new control, define its command in `src/game/actions.crs`. Map the key in 
 
 The assembly bay and the physics model use the same part catalog. Vehicle files identify each part by its ID.
 
-Run `make check-layers` to check the source dependencies. The compiler checks four sets of source files in order.
+Run `make check-layers` to check the source dependencies. The compiler checks these sets of source files in order.
 
-1. Check the [standalone forecast](forecast.md) library.
-2. Check the simulation without the window system, graphics or user interface.
-3. Check the game and the simulation with the same exclusions.
-4. Check the graphics and storage code without the views, key bindings or application loop.
+1. Check the math files with only the platform rotation functions.
+2. Check the [standalone forecast](forecast.md) library.
+3. Check the simulation without the window system, graphics or user interface.
+4. Check the game and the simulation with the same exclusions.
+5. Check the graphics and storage code without the views, key bindings or application loop.
+
+### Shared math
+
+Keep vehicle data and flight rules in the simulation layer.
+
+- Use [interpolation](../src/math/interpolation.crs) for scalar values. Linear interpolation permits extrapolation. Smoothstep limits its input to the range from 0 to 1.
+- Use [angles](../src/math/angles.crs) for unit conversions and phase limits. For a hinge, use `wrapTurn32` on the difference of two angles in the range from −π to π. For a solar cycle, use `positivePhase`.
+- Use [geometry](../src/math/geometry.crs) for distances. The XY functions ignore depth. The encounter solver uses `chordMinimum` to measure the distance from the origin to a segment in three dimensions.
+- The [matrix functions](../src/math/matrix.crs) store the three columns in `Axes`. Use `inverseSymmetric` for a nonsingular inertia tensor. Use `inverseTranspose` when you need the transpose of the inverse.
+- Use [rigid body functions](../src/sim/rigid_body.crs) for velocities and impulses. Supply a world position to `pointVelocity`. Supply an offset from the center of mass in body coordinates to `localPointVelocity`.
+
+The [shader math functions](../shaders/math.crs) use single precision. Limit the input to `smooth` to the range from 0 to 1 before you call it.
 
 ## Game screens
 
