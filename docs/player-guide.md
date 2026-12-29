@@ -154,6 +154,8 @@ Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indi
 
 Press **M** in flight. Then press **F8** or click **F8 SOLAR**. The chart pauses the mission. On the pad and in the atmosphere, you can examine the bodies and their orbits.
 
+The list starts with Vesper. Planets follow in order of increasing orbit size. The moons of each planet come directly after it.
+
 Click a name or a marker to open a planetary system. Use **[** and **]** to select the previous or next body. Press **Backspace** to see all the planets. Drag with the right mouse button to rotate the view. Use the wheel to zoom.
 
 | System | What to look for |
