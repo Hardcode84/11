@@ -68,10 +68,13 @@ Start in an equatorial circular orbit 80 km above Lyra. Use the reserve column a
 | Needle | 3.07 | 4.69 | 4.79 | 6.50 | 3 / 3 / 4 | 4 / 4 / >4 |
 | Flint | 5.00 | 6.38 | 7.77 | 10.50 | 4 / >4 / >4 | >4 / >4 / >4 |
 | Pip | 4.83 | 6.58 | 7.01 | 8.83 | 4 / 4 / >4 | >4 / >4 / >4 |
+| Cinder | 4.27 | 16.18 | 16.84 | 29.43 | >4 / >4 / >4 | >4 / >4 / >4 |
 
 The allowance is a design choice. It gives a first estimate of size. It cannot guarantee an encounter, landing or recovery. A 3 m probe has 6.396 km/s with legs. The Kiln return with the allowance needs 6.70 km/s. Small changes to the trajectory can change the selected size. For the Flint system, try a change of plane far from the star, a gravity assist or refuelling in orbit.
 
 For a crewed vehicle, the stock rocket has enough reserve to orbit Loom or Keel with the allowance. A powered landing on Loom needs more fuel. The 3 m crew vehicle with legs has enough reserve for the estimated Loom or Keel return. For a crew return from Rime, the budget with the allowance is 5.85 km/s. The 4 m crew vehicle with legs has 5.62 km/s. For Echo, the same vehicle needs 5.65 km/s with the allowance.
+
+For Cinder, the direct capture burn alone requires 11.92 km/s. The descent from low orbit requires only 0.66 km/s. These estimates exclude heat damage. The orbit stays inside the region where continuous sunlight can destroy a pod. A low orbit can take the vehicle into shadow on each revolution.
 
 For Anvil, the descent estimate assumes a prograde equatorial orbit 12.4 km above the reference radius. The equator moves at 1,047 m/s. The last burn must match this velocity. A retrograde approach adds about 2.09 km/s to the descent. The estimate excludes a change of plane to reach the equator.
 
@@ -84,10 +87,11 @@ Check local thrust before descent. The Wren supplies 11 kN. The full probe stage
 
 ## Scale and travel time
 
-Vesper has six planets and twelve moons. The [body data](../src/solar/catalogue.crs) specify the orbit of each planet group around Vesper. For a moon, the orbit is relative to the centre of mass of the bodies inside its orbit. For example, Reed and Bell are 5,400 km apart. Reed moves about 2,400 km from their common centre. Keel orbits both of them.
+Vesper has seven planets and twelve moons. The [body data](../src/solar/catalogue.crs) specify the orbit of each planet group around Vesper. For a moon, the orbit is relative to the centre of mass of the bodies inside its orbit. For example, Reed and Bell are 5,400 km apart. Reed moves about 2,400 km from their common centre. Keel orbits both of them.
 
 | Body | Radius (km) | Gravity (m/s²) | Air height (km) | Semimajor axis (km) | Period | Eccentricity | Inclination (°) |
 |---|---:|---:|---:|---:|---:|---:|---:|
+| Cinder | 150 | 2.80 | 0 | 420,000 | 21.68 h | 0 | 0 |
 | Flint | 310 | 5.62 | 29 | 2,800,000 | 15.55 d | 0.24 | 37.8 |
 | Pip | 128 | 1.34 | 0 | 6,200 | 35.94 h | 0 | 180 |
 | Lyra | 600 | 8.33 | 70 | 6,400,000 | 53.74 d | 0 | 0 |
@@ -126,6 +130,7 @@ The [transfer test](../benchmarks/scale/transfers.crs) uses the game ephemeris f
 
 | Target | Departure day | Coast (d) | Return departure day | Return coast (d) | Return burn (km/s) | Orbit cost with free launch plane (km/s) |
 |---|---:|---:|---:|---:|---:|---:|
+| Cinder | 231 | 11 | 598 | 11 | 11.93 | 16.18 |
 | Flint | 292 | 12 | 491 | 16 | 1.33 | 5.57 |
 | Pip | 23 | 19 | 273 | 19 | 1.39 | 5.80 |
 | Reed | 182 | 36 | 365 | 35 | 0.70 | 1.62 |
@@ -145,7 +150,7 @@ The [transfer test](../benchmarks/scale/transfers.crs) uses the game ephemeris f
 
 For comparison, a Hohmann transfer from Lyra takes 76.00 days to Veld and 139.63 days to Wisp. This calculation uses circular orbits in one plane with radii equal to the semimajor axes. The table uses the actual orbits.
 
-Use these days to compare the time scales. A day step can skip several orbits of a moon. A vehicle in parking orbit also needs time to reach the burn position. Use the map to find the actual departure.
+Use these days to compare the time scales. A day step can skip several orbits of a moon or a complete orbit of Cinder. A vehicle in parking orbit also needs time to reach the burn position. Use the map to find the actual departure.
 
 At the [maximum requested warp](../src/game/time.crs) of 1,000,000×, a 36-day coast takes 3.11 seconds. The 161-day coast to Wisp takes 13.91 seconds. At 10,000× these times increase to 5.18 and 23.18 minutes. Tick processing or nearby traffic can reduce the actual rate. The [730-day forecast limit](../src/game/script_plan.crs) applies to each script request. Some trips need a new forecast after the wait for departure.
 
@@ -155,7 +160,7 @@ At the [maximum requested warp](../src/game/time.crs) of 1,000,000×, a 36-day c
 2. Check the time residual against one part per million. Propagate each new best arc with the [conic solver](../src/forecast/core/conic.crs). Require position error below 100 m and velocity error below 0.001 m/s. At the apoapsis of the Veil system (78 billion metres), adjacent `f32` values are 8,192 m apart. The orbit calculations use `f64`.
 3. Estimate the local velocity at the target. Use the direct hyperbolic approach around the other member with the largest value of μ divided by distance. Use its position at the encounter and hold it fixed in the group frame. Subtract the target velocity in that frame. Exclude a pass through that member before arrival. Reverse the motion for departure.
 4. Calculate the speed at periapsis from the excess speed and the local escape speed. For departure from an equatorial orbit, include the angle between the circular velocity and the required velocity at periapsis. The free-plane case allows alignment before the burn at no cost.
-5. For descent, use an ellipse from the parking orbit to the surface. Add the burn to leave the circle and the burn to stop at the surface. For Anvil, subtract the speed of the equator for a prograde arrival. Use the same amount for ascent. Allow atmospheric braking at Lyra on return.
+5. For descent, use an ellipse from the parking orbit to the surface. Add the burn to leave the circle and the burn to stop at the surface. For Anvil and Cinder, subtract the speed of the equator for a prograde arrival. Use the same amount for ascent. Allow atmospheric braking at Lyra on return.
 
 Only the stellar arc has the endpoint checks in step 2. The local calculation neglects the duration of a passage through a group, motion of the attracting companion during that passage and forces from other members. The error can be large in the Reed binary or near Veld. The estimates exclude steering losses, drag, finite burns and landing control. They also exclude gravity assists and aerobraking at the destination. A test of a complete mission must start with the actual parking orbit, apply timed thrust in the live forecast and check the target altitude and speed after capture.
 

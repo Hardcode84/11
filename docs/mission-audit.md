@@ -25,7 +25,7 @@ The checks below use the stock system unless the test specifies another system. 
 | F8–F9. Burns and encounters | At 45 s after the node, the [long burn](../tests/game/burn.crs) had a position error of 0.143 m and a velocity error of 0.000118 m/s. A [rendezvous](../tests/game/auto_meet.crs) gave 49.966 m of separation against a plan of 49.962 m. | Repeat the [Loom encounter](#loom-round-trip) with a correction during the transfer. |
 | F10. Lagrange points | The [chart](player-guide.md#target-a-lagrange-point) distinguishes exact and nominal points. The [target checks](../tests/game/lagrange.crs) include a custom system. | Fly a correction near L1 and measure the drift near L4 in the rotating view. |
 | F11. Time warp | Warp stops at the first manual burn cue. A settled station can coast. | Repeat the [capture replay](#loom-round-trip) with a second active burn. |
-| F12–F13. Scale and celestial motion | Vesper has six planets and twelve moons. The [ephemeris](../src/forecast/ephemeris.crs) evaluates the prescribed orbits at the requested time. Work depends on the system size and is independent of the number of revolutions. | Verify a distant arrival and a short correction at Veil. A flight to another star requires a second stellar system. |
+| F12–F13. Scale and celestial motion | Vesper has seven planets and twelve moons. The [ephemeris](../src/forecast/ephemeris.crs) evaluates the prescribed orbits at the requested time. Work depends on the system size and is independent of the number of revolutions. | Verify a distant arrival and a short correction at Veil. A flight to another star requires a second stellar system. |
 
 ## Results that affect flight
 
@@ -50,7 +50,7 @@ The [flight bounds](../src/sim/traffic.crs), [part bounds](../src/native/encount
 
 ### Preset ascent
 
-The [site test](../benchmarks/mission/sites.crs) selects each solid body and launches the preset. At 300 s, require zero throttle, intact mounts and a [parking orbit](../src/forecast/parking.crs) around the launch body. Sample the route and the live orbit one day later. Require the original reference and no surface entry. All 16 sites passed. The baseline passed 13 sites at 300 s.
+The [site test](../benchmarks/mission/sites.crs) selects each solid body and launches the preset. At 300 s, require zero throttle, intact mounts and a [parking orbit](../src/forecast/parking.crs) around the launch body. Sample the route and the live orbit one day later. Require the original reference and no surface entry. All 17 sites passed. On Cinder the preset reached a periapsis of 53.857 km and an apoapsis of 67.374 km. The baseline passed 13 sites at 300 s.
 
 | Site | Baseline at 300 s | New periapsis (km) | New apoapsis (km) |
 | --- | --- | ---: | ---: |

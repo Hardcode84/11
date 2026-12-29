@@ -91,6 +91,27 @@ fn surfaceShade(kind: u32, x: f32, z: f32, t: f32, cover: f32, vapour: f32, sun:
     }
     return (0.36f32 + 0.64f32 * t + 0.15f32 * cover) * sun;
 }
+fn skyAirBits(flags: u32, kind: u32) -> u32 {
+    if kind == 2u32 {
+        return 0u32;
+    }
+    return flags;
+}
+fn seeStar(kind: u32, scene: f32, sx: f32) -> bool {
+    return kind == 2u32 && scene < 2.5f32 && sx > 0f32;
+}
+fn cloudOpacity(ringed: bool, density: f32) -> f32 {
+    if ringed {
+        return density * 0.09f32;
+    }
+    return density;
+}
+fn skyOpacity(overlay: bool, air: f32) -> f32 {
+    if overlay {
+        return air;
+    }
+    return 1f32;
+}
 fn compute() -> unit {
     var r: f32 = color_load(0u32);
     var g: f32 = color_load(1u32);
@@ -98,8 +119,10 @@ fn compute() -> unit {
     var flags: u32 = (pixel_load(3u32) + 0.5f32) as u32;
     var scene: f32 = (flags & 3u32) as f32;
     var kind: u32 = (flags >> 2u32) & 7u32;
-    var depthAir: f32 = ((flags >> 5u32) & 15u32) as f32 / 15f32;
-    var height: f32 = ((flags >> 9u32) & 15u32) as f32 / 720f32;
+    var starRadius: f32 = ((flags >> 5u32) & 131071u32) as f32 / 131071f32;
+    var airBits: u32 = skyAirBits(flags, kind);
+    var depthAir: f32 = ((airBits >> 5u32) & 15u32) as f32 / 15f32;
+    var height: f32 = ((airBits >> 9u32) & 15u32) as f32 / 720f32;
     var red: f32 = ((flags >> 19u32) & 7u32) as f32 / 7f32;
     var green: f32 = ((flags >> 16u32) & 7u32) as f32 / 7f32;
     var blue: f32 = ((flags >> 13u32) & 7u32) as f32 / 7f32;
@@ -207,14 +230,24 @@ fn compute() -> unit {
             ) * sun;
             if kind != 0u32 {
                 var shade: f32 = surfaceShade(kind, x, z, t, cover, vapour, sun);
-                cloud = cloud * depthAir;
-                if ringed {
-                    cloud = cloud * 0.09f32;
-                }
+                cloud = cloudOpacity(ringed, cloud * depthAir);
                 r = mix(red * shade, 0.96f32 * sun, cloud);
                 g = mix(green * shade, 0.94f32 * sun, cloud);
                 b = mix(blue * shade, 0.9f32 * sun, cloud);
                 fade = 0f32;
+            }
+            if kind == 2u32 {
+                var day: f32 = smooth(sat(0.5f32 + 0.5f32 * x / starRadius));
+                var belt: f32 = 4f32 * day * (1f32 - day);
+                var frost: f32 = 0.48f32 + 0.7f32 * t + 0.38f32 * vapour;
+                var seam: f32 = cover * 0.65f32 + vapour * 0.35f32 - 0.48f32;
+                var fault: f32 = sat(1f32 - 576f32 * seam * seam);
+                var soil: f32 = (0.65f32 + 0.58f32 * sat(x)) * (
+                    0.46f32 + t * 0.81f32 + detail * 0.19f32 - fault * 0.27f32
+                );
+                r = mix(0.1f32 * frost, 0.54f32 * soil, day) + 0.27f32 * belt;
+                g = mix(0.14f32 * frost, 0.28f32 * soil, day) + 0.12f32 * belt;
+                b = mix(0.21f32 * frost, 0.17f32 * soil, day);
             }
             var rim: f32 = depthAir * sat(1f32 - shader_sqrt(disc) * 4f32) * (1f32 - air);
             r = mix(r, 0.4f32, rim);
@@ -229,9 +262,7 @@ fn compute() -> unit {
             sy = sy * inv;
             sz = sz * inv;
             var sky: f32 = sat(0.5f32 + dotRay * inv / shader_sqrt(rr));
-            if overlay {
-                opacity = air;
-            }
+            opacity = skyOpacity(overlay, air);
             var star: f32 = starlight(sx, sy, sz);
             var haze: f32 = weather(sx, sy, sz, 3f32);
             var fog: f32 = sat((haze - 0.57f32) * 4f32) * (1f32 - sky * 0.45f32);
@@ -250,6 +281,21 @@ fn compute() -> unit {
                 mix(1f32 - 0.41f32 * sky, 1f32, fog),
                 air
             );
+            if seeStar(kind, scene, sx) {
+                var fraction: f32 = (sy * sy + sz * sz) / (starRadius * starRadius);
+                var discLight: f32 = sat((1.01f32 - fraction) * 55f32);
+                var limb: f32 = shader_sqrt(sat(1f32 - fraction));
+                var corona: f32 = 1f32 / (
+                    1f32 + 4f32 * sat(fraction - 1f32) + 0.9f32 * fraction * fraction
+                );
+                r = mix(r + 0.86f32 * corona, 1f32, discLight);
+                g = mix(g + 0.35f32 * corona, 0.62f32 + 0.32f32 * limb, discLight);
+                b = mix(
+                    b + 0.09f32 * corona,
+                    0.23f32 + 0.38f32 * limb + 0.11f32 * haze,
+                    discLight
+                );
+            }
             if dotRay < 0f32 {
                 var halo: f32 = depthAir * (1f32 - air) / (1f32 + 1800f32 * disc * disc);
                 r = r + halo * 0.1f32;

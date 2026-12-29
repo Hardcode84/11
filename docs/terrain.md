@@ -8,6 +8,8 @@ The [surface generator](../src/terrain/worlds.crs) uses the drainage atlas for L
 
 Veld, Veil and Vesper have no solid surface. For Veld and Veil, apply drag down to the reference radius. Anvil has a metallic equatorial ridge. Use the same rotating coordinates for its terrain, pad and contact points.
 
+Cinder rotates once per orbit. Its spin axis is perpendicular to its circular orbit. Use the orbital phase at time zero to find the direction to Vesper in surface coordinates. The day side has plains and dark cracks. The night side has crater rims. At the reference radius the band of partial sunlight is approximately 55 km wide. The star has an angular diameter of 20.85°. Terrain can hide part of the disc in the flight view. The power and heat calculations use the reference sphere for the shadow.
+
 ## Lyra terrain viewer
 
 Run `make terrain` from the repository root to inspect it in a separate SDL3 and Vulkan viewer. The viewer uses the same tile selection, projection and Crust shaders as the game.

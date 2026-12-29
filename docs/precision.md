@@ -44,6 +44,8 @@ At 1,048,576 s, the next `f32` value is 0.125 s later. Two successive 60 Hz tick
 
 At 2.8 billion m, the spacing is 256 m. At this distance an angular error of 10^-8 rad gives a position error of approximately 28 m. The lateral limit for docking is 0.08 m. Keep orbital elements, gravitational parameters, reference frames, region boundaries, trajectories and relative states in `f64`. At 2,100 m/s the spacing is 0.000244 m/s. An error of half this size gives 10.5 m of displacement in one day at constant velocity. Subtract the two velocities before you round a closing speed for display.
 
+Cinder takes 78,060.834 s to complete one orbit. Use the orbital angular rate in `f64` for the [surface frame](../src/sim/surface_frame.crs). After one billion seconds, rounding the period to whole seconds moves the substellar point by 25.7 km along the equator. Rounding the angular rate to `f32` moves it by 541 m. The [rotation test](../tests/game/cinder.crs) limits the direction error to 1e-8 rad, or 1.5 mm at the equator.
+
 At 82 million m from the centre of a planetary system, the spacing of `f32` is 8 m. The [stellar point tests](../tests/forecast/stellar_pair.crs) must distinguish a 1 m displacement from a centred start. At a separation of 6.4 billion m, one step of an `f32` root near 0.013 moves the target by approximately 6 m. Keep the roots and relative states in `f64`. Use `f32` for the distance that controls the visibility of the chart diamonds.
 
 Keep the [burn meter](../src/sim/burn_meter.crs) velocity sums and target vector in `f64`. At 32,768 m/s the next `f32` value is 0.00390625 m/s higher. A correction of 0.001 m/s on each of ten ticks can give zero change in the sum. The lost 0.010 m/s exceeds the burn controller tolerance of 0.005 m/s.

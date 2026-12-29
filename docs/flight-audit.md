@@ -19,7 +19,7 @@ The [mission audit](mission-audit.md) gives the flight results after correction.
 | F6–F7. Continuity and parking | The [90-day test](../tests/game/clock.crs) keeps the orbit through power loss. | Check control and stored resources after a coast, separation, change of focus and reload. An intact orbit alone cannot establish mission success. |
 | F8–F10. Navigation | Finite burns, encounter markers, target approaches and a rotating view for Lagrange points | Compare the first infeasible burn with flight. Keep the end of the maneuver preview at atmospheric entry. |
 | F11. Time warp | One scheduler checks flights for commands, approaches and electrical events. | Check the first warning on a background flight while the selected flight approaches ignition. Give the player time to act. |
-| F12–F13. Scale and celestial motion | One system with prescribed paths, six planets and twelve moons | Check a powered arrival at a distant body. Travel to a second star requires another system. |
+| F12–F13. Scale and celestial motion | One system with prescribed paths, seven planets and twelve moons | Check a powered arrival at a distant body. Travel to a second star requires another system. |
 
 ## Failures at the review revision
 

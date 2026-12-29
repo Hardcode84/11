@@ -297,7 +297,9 @@ outer = −w′ f T
 
 Tmax is the maximum of T at radius r. The radial correction from Tmax prevents an outward force peak on the line towards the star. Limit the step by the distance to both transitions. Outside the inner transition, a coast step can exceed 600 s if it stays clear of the inner transition. Limit this step to `0.02 / jerkRate` in simulation time units. Keep the 600 s limit during thrust.
 
-Run the [stellar tests](../tests/forecast/stellar_pair.crs). Check both transitions at eight orbital phases. Require less than 1 mm of position error after one day at each point. Repeat with a 1 m error. Require more than 10 m of drift after 0.4 orbital periods. Check the [chart and controller](../tests/game/lagrange.crs) against the same target.
+Run the [stellar tests](../tests/forecast/stellar_pair.crs). Check both transitions at eight orbital phases. Integrate each vessel through one day or 0.4 orbital periods, whichever comes first. Require less than 1 mm of position error and less than 0.1 µm/s of velocity error. Repeat with a 1 m error. Require more than 10 m of drift after 0.4 orbital periods.
+
+On Cinder one day exceeds a full orbit. Initial errors grow rapidly over this interval. In a separate one-day test, require less than 10 m of drift from a centred start and more than 1 km from a 1 mm radial displacement with the corresponding velocity change. The measured distances at L1 were 1.81 m and 28.27 km. At L2 they were 3.54 m and 25.24 km. Check the [chart and controller](../tests/game/lagrange.crs) against the same target.
 
 L4 and L5 lie one orbital separation from the group. L3 is on the opposite side of the star. These locations are outside the group region. The stellar conic there has no restoring force towards a selected orbital longitude. A model for these points must also specify where a vessel leaves the stellar conic and how it returns to that conic.
 

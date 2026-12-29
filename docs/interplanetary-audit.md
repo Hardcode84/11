@@ -13,7 +13,7 @@ now uses Loom for the flight from Lyra.
 
 ## Stellar L1 and L2
 
-The [catalogue forecast](flight-design.md#stellar-l1-and-l2) now has two stellar points for each of the five planetary systems. Use `make bench-stellar` to repeat the parking and transfer tests. The table gives median CPU times for seven runs on one core of a Threadripper PRO 7995WX. Each run includes 512 independent 90-day parking forecasts and 20 repetitions of the [Reed transfer](../tests/forecast/vesper.crs). The transfer column gives the mean per flight in each run. Both versions used zero force evaluations for parking. The test excludes encounter searches and rendering.
+The [catalogue forecast](flight-design.md#stellar-l1-and-l2) now has two stellar points for each of the seven planetary systems. Use `make bench-stellar` to repeat the parking and transfer tests. The table gives median CPU times for seven runs on one core of a Threadripper PRO 7995WX. Each run includes 512 independent 90-day parking forecasts and 20 repetitions of the [Reed transfer](../tests/forecast/vesper.crs). The transfer column gives the mean per flight in each run. Both versions used zero force evaluations for parking. The test excludes encounter searches and rendering.
 
 | Gravity law | 512 parking forecasts | One transfer | Transfer force evaluations |
 | --- | ---: | ---: | ---: |

@@ -158,6 +158,7 @@ Click a name or a marker to open a planetary system. Use **[** and **]** to sele
 
 | System | What to look for |
 | --- | --- |
+| Cinder | This airless planet always keeps the same side towards Vesper. The launch pad stays in twilight. |
 | Flint | Pip follows a retrograde circle 6,200 km from the centre of Flint. Flint moves well above and below the orbit plane of Lyra. |
 | Lyra | Loom goes around the home planet in about 27 hours. The distance between their centres is 9,000 km. |
 | Reed | Reed and Bell orbit a point between them. Keel orbits the pair. |
@@ -253,12 +254,12 @@ The flight display shows the present reference body, altitude in kilometres and 
 
 ### Land on another body
 
-You can launch and land on all 16 solid bodies. At low altitude, **AGL M** gives the height of the mass centre above the terrain. Extend the legs before contact. On a slope, wait for the vehicle to come to rest before you increase time acceleration.
+You can launch and land on all 17 solid bodies. At low altitude, **AGL M** gives the height of the mass centre above the terrain. Extend the legs before contact. On a slope, wait for the vehicle to come to rest before you increase time acceleration.
 
 | Bodies | Conditions |
 | --- | --- |
 | Lyra, Flint, Reed, Bell, Kiln, Spindle, Wisp, Hush | The atmosphere slows the vehicle. Check your speed during descent. Use thrust if the air is too thin for a parachute to slow the vehicle sufficiently. |
-| Pip, Loom, Keel, Rime, Echo, Needle, Anvil, Exile | There is no atmosphere. Use thrust to slow the vehicle. |
+| Cinder, Pip, Loom, Keel, Rime, Echo, Needle, Anvil, Exile | There is no atmosphere. Use thrust to slow the vehicle. |
 | Veld, Veil | Both giants have an atmosphere. You lose the vehicle if it reaches the lower limit of the cloud layer. |
 | Vesper | Contact with the star destroys the vehicle. |
 
@@ -481,6 +482,13 @@ log. Each entry identifies the part.
   enter the shadow of a planet or moon to cool the vehicle. Beyond
   3.2 Gm from Vesper, sunlight still supplies power to the panels.
   The stellar heat input is zero there.
+
+On Cinder, the star stays in the same position in the sky. To try a launch,
+press **B** in the assembly bay until you see **CINDER**. On the pad you
+can see part of the star. In full sunlight a cold pod reaches its failure
+temperature in about 13.5 minutes. Land on the dark side to cool the
+vehicle. Check the battery before descent. The panels cannot recharge
+there.
 
 At 1,000× warp or faster, a new temperature warning or a heat failure
 on the active vehicle returns the clock to 1×. Check the flight log before you resume
