@@ -9,7 +9,7 @@ The baseline is `c13a92d`. Use the [flight requirements](flight-requirements.md)
 
 ## Repeat the audit
 
-Run `make audit-mission` on a source build. This command uses one worker and the game simulation. The command checks the burn stop, contact, coast and launch results. It prints timing measurements. The timing values have no pass limit.
+Run `make audit-mission` on a source build. This command uses the game simulation. The command checks the burn stop, contact, coast and launch results. It prints timing measurements. The timing values have no pass limit.
 
 Run `make test` for the regression checks. Run `make test-audio` for the mixer and `make smoke` for the window and graphics. The [build workflow](../.github/workflows/build.yaml) checks the source layers, archives and a short flight on Linux and Windows. Add the forecast checks and a short mission replay to CI. Keep timing measurements separate from pass conditions on shared runners.
 

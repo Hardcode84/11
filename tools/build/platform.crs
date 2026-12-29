@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn platformSettings(os: *u8, windows: bool) -> unit {
+    setting("PLATFORM", os);
+    if windows {
+        setting("ACCESS", "src/native/windows/access.crs");
+        line("ifeq ($(origin CC),default)");
+        setting("CC", "gcc");
+        line("endif");
+        setting("EXE", ".exe");
+        setting("CRUST_BUILD", "build/windows");
+        setting("CRUST_API", "crust/$(CRUST_BUILD)/profile/api");
+        setting("LLVM_PIN", "tools/llvm/windows.json");
+        setting("LLVM_CACHE", "build/toolchains/llvm/windows_x64");
+        setting("THREAD_LIBS", "-lsynchronization -lbcrypt -static -Wl,--stack,8388608");
+        setting("LINK_ROOT", "../");
+        setting("VIDEO_LIBS", "-l:libSDL3.dll.a -l:libvulkan-1.dll.a -ladvapi32");
+        setting("SDL_OPTIONS", "-DSDL_SYSTEM_ICONV=OFF");
+        setting("SDL_LIB", "SDL3.dll");
+        setting("ARCHIVE", "zip");
+        line("pack = (cd \"$$tmp\" && zip -qr $(BUNDLE).zip $(BUNDLE))");
+        line("list_archive = unzip -Z1");
+        line("read_archive = unzip -p");
+        setting("RUNTIME", "build/SDL3.dll");
+    } else {
+        setting("SYSCALL", "crust/lib/syscall/api.crs");
+        setting("CRUST_BUILD", "build");
+        setting("CRUST_API", "crust/api");
+        setting("LLVM_PIN", "tools/llvm/release.json");
+        setting("LLVM_CACHE", "build/toolchains/llvm");
+        setting("THREAD_LIBS", "-latomic -pthread");
+        setting("VIDEO_LIBS", "-lSDL3 '-Wl,-rpath,$$ORIGIN/sdl' -l:libvulkan.so.1");
+        setting("SDL_LIB", "libSDL3.so.0");
+        setting("SDL_SUBDIR", "sdl/");
+        setting("ARCHIVE", "tar.gz");
+        line("pack = tar -czf \"$$dir.tar.gz\" -C \"$$tmp\" $(BUNDLE)");
+        line("list_archive = tar -tzf");
+        line("read_archive = tar -xOzf");
+        setting("SDL_OPTIONS", "-DSDL_X11_XTEST=OFF -DSDL_WAYLAND_LIBDECOR=ON");
+    }
+    setting("PROFILE", "$(PLATFORM)_x64");
+    setting("SEED", "crust/$(CRUST_BUILD)/crust$(EXE)");
+    setting("CRUST", "$(SEED) compile.crs");
+    setting("LLVM_DIR", "build/toolchains/llvm");
+    setting(
+        "LLVM_INPUTS",
+        "$(LLVM_PIN) $(wildcard tools/llvm/*.crs crust/stages/llvm/*.crs crust/lib/syscall/*.crs crust/lib/tasks/register.crs crust/lib/tasks/llvm.crs) build/llvm-directory.crs"
+    );
+    setting(
+        "SCRIPT_LIBS",
+        "crust/$(CRUST_BUILD)/libcrust_script.a crust/$(CRUST_BUILD)/libcrust0.a"
+    );
+    setting("BUNDLE", "apsides-$(PLATFORM)-x86_64");
+    target(".PHONY", "crust-toolchain bootstrap");
+    target("crust-toolchain", "| build");
+    recipe(
+        "$(MAKE) -C crust PROFILE=$(PROFILE) CC=\"$(CC)\" $(CRUST_BUILD)/libcrust0.a $(CRUST_BUILD)/libcrust0_host.a"
+    );
+    target("build/llvm-directory.crs", "$(LLVM_PIN) crust-toolchain");
+    recipe("mkdir -p $(LLVM_CACHE)");
+    recipe("@set -e; tmp=$$(mktemp -d build/llvm.XXXXXX); trap 'rm -rf \"$$tmp\"' EXIT; \\");
+    recipe("if ! cmp -s $< $(LLVM_CACHE)/release.json; then \\");
+    recipe(
+        "cp $< \"$$tmp/release.json\"; mv \"$$tmp/release.json\" $(LLVM_CACHE)/release.json; \\"
+    );
+    recipe("fi; \\");
+    recipe(
+        "python3 crust/tools/fetch_llvm.py release --profile $(PROFILE) --locked --directory $(LLVM_DIR) --crust > \"$$tmp/path\"; \\"
+    );
+    recipe("if ! cmp -s \"$$tmp/path\" $@; then mv \"$$tmp/path\" $@; fi");
+    target("bootstrap", "| build/llvm-directory.crs");
+    recipe("@test -f SDL/CMakeLists.txt || git submodule update --init SDL");
+    recipe(
+        "cmake -S SDL -B build/sdl -GNinja -DCMAKE_BUILD_TYPE=Release -DSDL_TEST_LIBRARY=OFF $(SDL_OPTIONS) > build/sdl-config.log || { cat build/sdl-config.log; exit 1; }"
+    );
+    if !windows {
+        recipe("@config=build/sdl/include-config-release/build_config/SDL_build_config.h; \\");
+        recipe(
+            "if grep -q '^#define SDL_VIDEO_DRIVER_WAYLAND 1$$' \"$$config\" && ! grep -q '^#define HAVE_LIBDECOR_H 1$$' \"$$config\"; then \\"
+        );
+        recipe(
+            "echo \"Wayland window decorations require the libdecor development package (libdecor-0-dev on Ubuntu).\" >&2; exit 1; \\"
+        );
+        recipe("fi");
+    }
+    recipe("cmake --build build/sdl --parallel $(JOBS)");
+    target("build/SDL3.dll", "bootstrap");
+    recipe("cmp -s build/sdl/SDL3.dll $@ || cp build/sdl/SDL3.dll $@");
+    line("build:");
+    recipe("mkdir -p $@");
+    if windows {
+        line(
+            "link_dir = MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c mklink /J \"$$(cygpath -aw \"$(1)\")\" \"$$(cygpath -aw \"$(2)\")\""
+        );
+    } else {
+        line("link_dir = ln -sfnTr \"$(2)\" \"$(1)\"");
+    }
+    target("build/designs build/parts build/controllers", "| build");
+    recipe("$(call link_dir,$@,$(@F))");
+}

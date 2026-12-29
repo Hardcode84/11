@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+
+host_source(run, "crust/stages/build/load.crs");
+host_source(run, "tools/embed.crs");
+host_source(run, "tools/build/graph.crs");
+host_source(run, "tools/build/sources.crs");
+host_source(run, "tools/build/platform.crs");
+host_source(run, "tools/build/libraries.crs");
+host_source(run, "tools/build/release.crs");
+host_source(run, "tests.crs");
+host_source(run, "benchmarks.crs");
+
+extern fn buildCompare(a: *u8, b: *u8) -> i32 = "strcmp";
+fn gameTargets(windows: bool) -> unit {
+    setting(
+        "CORE",
+        "crust/lib/result.crs $(wildcard src/forecast/core/*.crs) src/solar/api.crs $(wildcard src/math/*.crs)"
+    );
+    setting("FORECAST", "$(CORE) $(wildcard src/forecast/*.crs)");
+    setting(
+        "SIMULATION",
+        "src/aero/default.crs $(CORE) $(wildcard src/terrain/*.crs src/sim/*.crs)"
+    );
+    setting("GAME", "$(SIMULATION) $(wildcard src/game/*.crs)");
+    setting(
+        "RENDER",
+        "$(GAME) $(filter-out src/aero/default.crs,$(wildcard src/aero/*.crs)) $(wildcard src/render/*.crs src/storage/*.crs) src/input/events.crs"
+    );
+    setting(
+        "APP",
+        "$(RENDER) shaders/coverage.crs $(filter-out src/input/events.crs src/app/interactive.crs,$(wildcard src/audio/*.crs src/app/*.crs src/input/*.crs src/ui/*.crs))"
+    );
+    setting("SOURCES", "$(APP) src/app/interactive.crs");
+    setting("RASTER_HOST", "src/aero/native/work.crs src/aero/native/spans.crs");
+    setting(
+        "GAME_HOST",
+        "$(APP_HOST) src/native/application.crs src/native/archive.crs src/native/limits.crs src/aero/native/pressure.crs $(RASTER_HOST)"
+    );
+    setting(
+        "SPV",
+        "land.spv vert.spv frag.spv mesh.spv hull.spv solid.spv sky.spv atmosphere.spv particle.spv plume.spv"
+    );
+    setting(
+        "ASSETS",
+        "build/parts build/controllers build/designs $(addprefix build/shaders/,$(SPV))"
+    );
+    setting("WORKER_ARGS", "$(if $(strip $(WORKERS)),--workers \"$$WORKERS\")");
+    setting(
+        "DRIVER",
+        "compile.crs build.crs $(wildcard tools/build/*.crs tools/*.crs crust/lib/tasks/*.crs) $(LLVM_INPUTS) $(SEED)"
+    );
+    setting("FORECAST_DRIVER", "$(DRIVER) build/coast-script.o $(SCRIPT_LIBS)");
+    setting(
+        "FORECAST_CLIENT",
+        "tools/fleet.crs tools/mission.crs tools/coast.crs tools/transfer.crs tools/world.crs"
+    );
+    setting(
+        "OBJECTS",
+        "build/aero-simd.o build/solar.o build/scripts.o build/vim.o build/highlight.o crust/$(CRUST_BUILD)/libcrust0_host.a $(SCRIPT_LIBS)"
+    );
+    setting(
+        "LIBS",
+        "$(addprefix --ldflag=$(LINK_ROOT),$(OBJECTS)) $(addprefix --ldflag=,$(THREAD_LIBS)) --ldflag -L$(LINK_ROOT)build/sdl $(addprefix --ldflag=,$(VIDEO_LIBS)) --ldflag -lm"
+    );
+    setting(
+        "FORECAST_LIBS",
+        "$(addprefix --ldflag=$(LINK_ROOT),build/coast-script.o $(SCRIPT_LIBS)) $(addprefix --ldflag=,$(THREAD_LIBS)) --ldflag=-lm"
+    );
+    libraries(windows);
+    program("apsides", "$(SOURCES)", "$(GAME_HOST)", "");
+    command("all", "build/apsides$(EXE) $(ASSETS)", "sha256sum --quiet -c shaders/manifest");
+    command(
+        "run",
+        "all",
+        "./build/apsides$(EXE) $(WORKER_ARGS) $(if $(strip $(GPU)),--gpu \"$$GPU\")"
+    );
+    forecastProgram(
+        "forecast",
+        "$(FORECAST_CLIENT)",
+        "$(CLIENT_HOST) src/forecast/host/lane.crs"
+    );
+    command("forecast", "build/forecast$(EXE)", "./build/forecast$(EXE) $(WORKER_ARGS)");
+}
+
+line(".DELETE_ON_ERROR:");
+line("SHELL := /bin/bash");
+line(".SHELLFLAGS := -eu -o pipefail -c");
+line("JOBS ?= 8");
+var os: *u8 = host_platform_name();
+var windows: bool = buildCompare(os, "windows") == 0i32;
+platformSettings(os, windows);
+trustedSources();
+gameTargets(windows);
+releaseTargets();
+testTargets();
+benchmarkTargets();
+command(
+    "clean",
+    "",
+    "rm -f $(PROGRAMS) $(RUNTIME) build/launch.wav $(filter build/%.o,$(OBJECTS)) build/coast-script.o build/task-tests$(EXE) build/coast-interface.crs build/script-interface.crs build/manual.crs $(addprefix build/shaders/,$(SPV)) $(addprefix build/,$(FIXTURES))"
+);
+return 0i32;

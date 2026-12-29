@@ -71,8 +71,7 @@ occurred at tick six. Power returned one tick earlier during warp.
 The script test saves the mission at power loss. After a reload, it
 checks the two power events and the throttle position.
 
-Run `make experiment-power`. For one worker, run
-`./build/power-bench --single-worker --test`. The first four cases
+Run `make experiment-power`. The first four cases
 use the [flight scheduler](../experiments/power/live.crs) with 100
 assembled vehicles in circular orbits. Each case uses two initial
 requests and 20 timed requests. These times include the scheduler
@@ -363,8 +362,7 @@ both tests. This includes all shadow calculations for these vehicles.
 
 ## Precision and battery events
 
-Run `make experiment-power-precision`. For one worker, run
-`./build/power-precision --single-worker --test`. Use the same build
+Run `make experiment-power-precision`. Use the same build
 and worker count for all steps. The [sweep](../experiments/power/precision/run.crs)
 changes the sum of the two absolute rotation angles per interval in
 full light. The table gives the upper limit for that sum.

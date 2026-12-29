@@ -6,8 +6,7 @@ See [heat during flight](flight-heat.md) for the game model and flight tests.
 See the [uniform stellar heating experiment](star-heat.md) for the distance cutoff and eclipse tests.
 The steps below belong to individual trials.
 
-Run `make experiment-thermal`. For one worker, run
-`./build/thermal-bench --single-worker --test`. The [experiment](../experiments/thermal/run.crs)
+Run `make experiment-thermal`. The [experiment](../experiments/thermal/run.crs)
 uses a separate part directory.
 
 ## Entry results

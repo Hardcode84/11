@@ -2,8 +2,7 @@
 
 # Departure windows from a parking orbit
 
-Run `make experiment-transfers`. To repeat the test with one worker, run
-`./build/transfer-bench --single-worker --test` on Linux. The
+Run `make experiment-transfers`. The
 [experiment](../experiments/transfers/loom.crs) uses the flight simulation
 without a window. The game and the stock controllers stay the same.
 

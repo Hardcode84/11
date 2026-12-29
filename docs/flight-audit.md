@@ -24,8 +24,8 @@ The [mission audit](mission-audit.md) gives the flight results after correction.
 ## Failures at the review revision
 
 At the review revision, `make test` passed on Linux. The single-worker runs of
-`build/loom-bench --single-worker --test` and
-`build/mission-bench --single-worker --test` both failed.
+`build/loom-bench --workers 1 --test` and
+`build/mission-bench --workers 1 --test` both failed.
 
 The [Loom flight](player-guide.md#fly-to-loom-and-back) exercises assembly,
 launch, a planned departure, capture during another flight, a save and

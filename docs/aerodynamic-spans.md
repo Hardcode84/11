@@ -54,7 +54,7 @@ column calculation determines coverage.
 ## Checks
 
 Run `make bench-aero`. Find "Span audit pitch" and "Indexed spans".
-Use `./build/aero-bench --single-worker --test` for one worker.
+
 The [checks](../experiments/aero/instance_tests.crs) compare the
 indexed and unfiltered shared projections. Require the same depth and
 triangle ID at each pixel and the same area, force and moment on each

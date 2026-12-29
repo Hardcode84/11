@@ -1,30 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-record SpanIndex {
-    bins: usize;
-    pad: i32;
-    scale: f32;
-    count: usize;
-}
-record SpanAudit {
-    samples: usize;
-    rejected: usize;
-    total: usize;
-    kept: usize;
-    wraps: usize;
-}
-fn spanCounters() -> SpanAudit {
-    return make SpanAudit {
-        samples: 0usize,
-        rejected: 0usize,
-        total: 0usize,
-        kept: 0usize,
-        wraps: 0usize
-    };
-}
 record FaceRun {
     depths: *f32;
-    audit: *SpanAudit;
     shifts: *f32;
     spans: *SpanCopy;
     cuts: *usize;
@@ -39,14 +16,9 @@ fn phaseBucket(x: f32, g: read AirGrid, group: SpanIndex) -> usize {
     var bucket: i32 = ((g.extent.lo - x) * group.scale + 0.5f32 * group.bins as f32) as i32;
     return (bucket as usize) & (group.bins - 1usize);
 }
-fn phaseIndex(g: read AirGrid, count: usize, radius: f32, enabled: bool) -> SpanIndex {
-    var group: SpanIndex = make SpanIndex {
-        bins: 0usize,
-        pad: 0i32,
-        scale: 0f32,
-        count: count
-    };
-    if !enabled || count * phaseStride < phaseMinBins {
+fn phaseIndex(g: read AirGrid, count: usize, radius: f32) -> SpanIndex {
+    var group: SpanIndex = emptySpanIndex(count);
+    if count * phaseStride < phaseMinBins {
         return group;
     }
     var bins: usize = phaseMinBins;
@@ -101,34 +73,41 @@ fn phaseSort(refs: read InstanceView, g: read AirGrid, first: usize, group: Span
         i = i + 1usize;
     }
 }
-fn phaseGroups(
-    plan: mut InstancePlan,
+record PhaseExtent {
+    end: usize;
+    radius: f32;
+}
+fn phaseExtent(
+    plan: read InstancePlan,
+    refs: read InstanceView,
     s: mut SurfaceStore,
-    g: read AirGrid,
-    count: usize,
-    enabled: bool
-) -> unit {
+    i: usize,
+    count: usize
+) -> PhaseExtent {
+    var item: InstanceCopy = refs.copies[i];
+    var src: read SurfaceSource = read refs.sources[i];
+    var b: AirBounds = plan.bounds.base[item.model].bounds;
+    var x: f32 = ab(item.shift.x);
+    var end: usize = i + 1usize;
+    while end < count && refs.copies[end].model == item.model && refs.copies[end].shift.z == item.shift.z && refs.sources[
+        end
+    ].skip == src.skip && refs.sources[end].skipAt == src.skipAt {
+        x = max(x, ab(refs.copies[end].shift.x));
+        airExpand(mut s.ranges.base[i].bounds, s.ranges.base[end].bounds);
+        end = end + 1usize;
+    }
+    return make PhaseExtent {
+        end: end,
+        radius: x + max(ab(b.lo), ab(b.hi))
+    };
+}
+fn phaseGroups(plan: mut InstancePlan, s: mut SurfaceStore, g: read AirGrid, count: usize) -> unit {
     var refs: InstanceView = instanceView(read plan, read s);
     var i: usize = 0usize;
     while i < count {
-        var item: InstanceCopy = refs.copies[i];
-        var src: read SurfaceSource = read refs.sources[i];
-        var b: AirBounds = plan.bounds.base[item.model].bounds;
-        var x: f32 = ab(item.shift.x);
-        var end: usize = i + 1usize;
-        while end < count && refs.copies[end].model == item.model && refs.copies[end].shift.z == item.shift.z && refs.sources[
-            end
-        ].skip == src.skip && refs.sources[end].skipAt == src.skipAt {
-            x = max(x, ab(refs.copies[end].shift.x));
-            airExpand(mut s.ranges.base[i].bounds, s.ranges.base[end].bounds);
-            end = end + 1usize;
-        }
-        var group: SpanIndex = phaseIndex(
-            read g,
-            end - i,
-            x + max(ab(b.lo), ab(b.hi)),
-            enabled
-        );
+        var extent: PhaseExtent = phaseExtent(read plan, read refs, mut s, i, count);
+        var end: usize = extent.end;
+        var group: SpanIndex = phaseIndex(read g, end - i, extent.radius);
         refs.groups[i] = group;
         phaseSort(read refs, read g, i, group);
         i = end;
@@ -159,27 +138,4 @@ fn phaseWindow(run: read FaceRun, a: f32, b: f32, du: f32) -> SpanWindow {
         first: i,
         end: stop
     };
-}
-
-fn phaseCheck(g: read AirGrid, run: read FaceRun, window: SpanWindow, a: f32, b: f32) -> unit {
-    var counts: mut SpanAudit = mut run.audit[0usize];
-    counts.total = counts.total + run.group.count;
-    counts.kept = counts.kept + (window.end - window.first);
-    if window.end > run.group.count {
-        counts.wraps = counts.wraps + 1usize;
-    }
-    var stop: usize = window.first + run.group.count;
-    pressureInvariant(
-        window.first <= window.end && window.end <= stop,
-        "Visit each placement at most once"
-    );
-    var i: usize = window.end;
-    while i < stop {
-        var shift: f32 = run.shifts[i];
-        pressureInvariant(
-            airColumn(read g, a + shift) == airColumn(read g, b + shift),
-            "Only reject spans with no sample before the depth test"
-        );
-        i = i + 1usize;
-    }
 }

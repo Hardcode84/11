@@ -3,8 +3,7 @@
 # Flight test of the pressure mesh
 
 Run `make bench-aero`. Read the results from "Wind trials" through
-"Wind trials complete". For a check with one worker, run
-`./build/aero-bench --single-worker --test`.
+"Wind trials complete".
 
 The [replay](../experiments/aero/replay.crs) uses the mission scheduler,
 the flight controller, the structural solver and the contact solver.

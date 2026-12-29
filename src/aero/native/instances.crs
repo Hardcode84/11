@@ -7,7 +7,6 @@ record InstanceCopy {
 record InstancePlan {
     deferred: Table!(usize);
     depths: Table!(f32);
-    audit: SpanAudit;
     shifts: Table!(f32);
     spans: Table!(SpanCopy);
     groups: Table!(SpanIndex);
@@ -22,7 +21,6 @@ fn instancePlan() -> InstancePlan {
     return make InstancePlan {
         deferred: emptyTable!(usize)(),
         depths: emptyTable!(f32)(),
-        audit: spanCounters(),
         shifts: emptyTable!(f32)(),
         spans: emptyTable!(SpanCopy)(),
         groups: emptyTable!(SpanIndex)(),
@@ -39,7 +37,6 @@ record InstanceView {
     deferred: *usize;
     deferredCount: usize;
     depths: *f32;
-    audit: *SpanAudit;
     shifts: *f32;
     spans: *SpanCopy;
     groups: *SpanIndex;
@@ -56,7 +53,6 @@ fn instanceView(plan: read InstancePlan, s: read SurfaceStore) -> InstanceView {
         deferred: null(*usize),
         deferredCount: 0usize,
         depths: null(*f32),
-        audit: null(*SpanAudit),
         shifts: plan.shifts.base,
         spans: plan.spans.base,
         groups: plan.groups.base,
@@ -102,13 +98,46 @@ fn instanceHash(item: read Placement) -> usize {
     return (h ^ (h >> 16u32)) as usize;
 }
 const instanceBlock: usize = 32usize;
-fn instanceGroup(
+fn appendModel(
     plan: mut InstancePlan,
-    s: read SurfaceStore,
-    count: usize,
-    view: AirView,
-    share: bool
+    mesh: read MeshStorage,
+    src: read SurfaceSource,
+    first: mut usize,
+    pointStart: mut usize
 ) -> unit {
+    var end: usize = first + mesh.count / 3usize;
+    plan.models.base[plan.count] = make SurfaceSource {
+        placement: src.placement,
+        retainOrigin: src.retainOrigin,
+        skipAt: 0usize,
+        skip: 0usize,
+        part: 0usize,
+        mesh: src.mesh,
+        first: first,
+        vertex: pointStart,
+        end: end
+    };
+    plan.count = plan.count + 1usize;
+    first = end;
+    pointStart = pointStart + mesh.unique;
+}
+fn modelCopy(item: read Placement, view: AirView, inPlace: bool, modelId: usize) -> InstanceCopy {
+    var t: read Transform = read item.transform;
+    var shift: Vec32 = zero32();
+    if !inPlace {
+        shift = surfaceRotate(
+            t.right[3usize],
+            t.up[3usize],
+            t.forward[3usize],
+            view
+        );
+    }
+    return make InstanceCopy {
+        model: modelId,
+        shift: shift
+    };
+}
+fn instanceGroup(plan: mut InstancePlan, s: read SurfaceStore, count: usize, view: AirView) -> unit {
     var slots: usize = 2usize;
     while slots < count * 2usize {
         slots = slots * 2usize;
@@ -124,7 +153,7 @@ fn instanceGroup(
         var item: read Placement = read items[i];
         var inPlace: bool = s.sources.base[i].retainOrigin;
         var slot: usize = slots;
-        if share && !inPlace {
+        if !inPlace {
             slot = instanceHash(read item) & (slots - 1usize);
             while plan.scratch.base[slot] != 0usize && !instanceEqual(
                 read item,
@@ -136,38 +165,21 @@ fn instanceGroup(
             }
         }
         if slot == slots || plan.scratch.base[slot] == 0usize {
-            var mesh: read MeshStorage = read meshes[item.mesh].storage;
-            var end: usize = first + mesh.count / 3usize;
-            plan.models.base[plan.count] = make SurfaceSource {
-                placement: i,
-                retainOrigin: inPlace,
-                skipAt: 0usize,
-                skip: 0usize,
-                part: 0usize,
-                mesh: item.mesh,
-                first: first,
-                vertex: pointStart,
-                end: end
-            };
-            plan.count = plan.count + 1usize;
-            plan.scratch.base[slot] = plan.count;
-            first = end;
-            pointStart = pointStart + mesh.unique;
-        }
-        var t: read Transform = read item.transform;
-        var shift: Vec32 = zero32();
-        if !inPlace {
-            shift = surfaceRotate(
-                t.right[3usize],
-                t.up[3usize],
-                t.forward[3usize],
-                view
+            appendModel(
+                mut plan,
+                read meshes[item.mesh].storage,
+                read s.sources.base[i],
+                mut first,
+                mut pointStart
             );
+            plan.scratch.base[slot] = plan.count;
         }
-        plan.copies.base[i] = make InstanceCopy {
-            model: plan.scratch.base[slot] - 1usize,
-            shift: shift
-        };
+        plan.copies.base[i] = modelCopy(
+            read item,
+            view,
+            inPlace,
+            plan.scratch.base[slot] - 1usize
+        );
         i = i + 1usize;
     }
 }
@@ -296,17 +308,14 @@ fn instanceLines(
         return;
     }
     var slope: f32 = (b.y - a.y) / (b.x - a.x);
-    var window: SpanWindow = phaseWindow(read run, a.x, b.x, g.du);
-    if run.audit != null(*SpanAudit) {
-        phaseCheck(read g, read run, window, a.x, b.x);
-    }
+    var window: SpanWindow = spanWindow(read g, read run, a.x, b.x);
     if run.depths != null(*f32) {
         depthLines(read g, bin, pixels, row, read run, offset, a, b, slope, window);
         return;
     }
     var i: usize = window.first;
     var n: usize = window.end - i;
-    if n >= 4usize && bin.last <= (~0u32) as usize && run.audit == null(*SpanAudit) {
+    if n >= 4usize && bin.last <= (~0u32) as usize {
         var batch: SpanBatch = make SpanBatch {
             lo: g.extent.lo,
             du: g.du,
@@ -430,90 +439,6 @@ fn instanceFaces(
         j = j + 1usize;
     }
 }
-const meshSeparate: u32 = 1u32;
-const meshIndexed: u32 = 3u32;
-const meshDepth: u32 = 4u32;
-const meshLate: u32 = 5u32;
-const meshAudit: u32 = 7u32;
-fn instanceRun(
-    jobs: read Executor,
-    w: read World,
-    s: mut SurfaceStore,
-    plan: mut InstancePlan,
-    store: mut AirScratch,
-    view: AirView,
-    side: usize,
-    parallel: bool,
-    mode: u32
-) -> Result!(SectionStats, Label) {
-    let value(count) = surfaceInstances(mut s, read w, true) else error(e) {
-        return err!(SectionStats, Label)(move e);
-    }
-    let value(modelsReady) = reserveModels(mut plan, count) else error(e) {
-        return err!(SectionStats, Label)(move e);
-    }
-    instanceGroup(mut plan, read s, count, view, true);
-    if plan.count == count {
-        plan.count = 0usize;
-        var i: usize = 0usize;
-        while i < count {
-            s.sources.base[i].retainOrigin = true;
-            i = i + 1usize;
-        }
-        return surfaceDirect(read jobs, mut s, mut store, view, side, parallel, count);
-    }
-    if s.flightSamples > 0usize {
-        alignRows(read w, read s, mut plan, count);
-    }
-    if mode == meshSeparate {
-        instanceGroup(mut plan, read s, count, view, false);
-    }
-    let value(boundsReady) = growTable!(FaceRange)(mut plan.bounds, plan.count) else error(e) {
-        return err!(SectionStats, Label)(move e);
-    }
-    let value(p) = surfacePass(
-        mut s,
-        view,
-        plan.count,
-        plan.models.base,
-        plan.bounds.base
-    ) else error(e) {
-        return err!(SectionStats, Label)(move e);
-    }
-    let value(surfaceTasksReady) = surfaceTasks(read jobs, read p, parallel) else error(e) {
-        return err!(SectionStats, Label)(move e);
-    }
-    let value(copiesReady) = reserveCopies(mut plan, mut s, count) else error(e) {
-        return err!(SectionStats, Label)(move e);
-    }
-    var extent: AirBounds = instanceBounds(mut s, mut plan, count);
-    var g: AirGrid = airGrid(
-        extent,
-        view.pitch,
-        airMode(side, airBudget, false, parallel)
-    );
-    phaseGroups(mut plan, mut s, read g, count, mode >= meshIndexed);
-    var refs: InstanceView = instanceView(read plan, read s);
-    if mode >= meshDepth && bakedMeshes(read s) -> caps.capacity > 0usize {
-        let value(depthReady) = depthPrepare(mut plan, read s, read g, count, mut refs, mode) else error(
-            e
-        ) {
-            return err!(SectionStats, Label)(move e);
-        }
-    }
-    if mode == meshAudit {
-        pressureInvariant(!parallel, "Use one writer for the span counters");
-        plan.audit = spanCounters();
-        refs.audit = &plan.audit;
-    }
-    var set: FaceSet = make FaceSet {
-        instances: &refs,
-        faces: p.faces,
-        ranges: s.ranges.base,
-        count: count
-    };
-    return faceRaster(read jobs, mut store, g, parallel, read set);
-}
 fn reserveModels(plan: mut InstancePlan, count: usize) -> Result!(bool, Label) {
     let value(scratchReady) = growTable!(usize)(mut plan.scratch, count * phaseStride + 1usize) else error(
         e
@@ -551,4 +476,119 @@ fn reserveCopies(plan: mut InstancePlan, s: mut SurfaceStore, count: usize) -> R
         return err!(bool, Label)(move e);
     }
     return ok!(bool, Label)(true);
+}
+fn collectSurfaces(
+    w: read World,
+    s: mut SurfaceStore,
+    plan: mut InstancePlan,
+    view: AirView
+) -> Result!(usize, Label) {
+    let value(count) = surfaceInstances(mut s, read w) else error(e) {
+        return err!(usize, Label)(move e);
+    }
+    trimSurfaces(mut s, read w);
+    let value(modelsReady) = reserveModels(mut plan, count) else error(e) {
+        return err!(usize, Label)(move e);
+    }
+    instanceGroup(mut plan, read s, count, view);
+    if plan.count == count {
+        plan.count = 0usize;
+        retainOrigins(mut s, count);
+    } else if s.flightSamples > 0usize {
+        alignRows(read w, read s, mut plan, count);
+    }
+    return ok!(usize, Label)(count);
+}
+fn projectInstances(
+    jobs: read Executor,
+    s: mut SurfaceStore,
+    plan: mut InstancePlan,
+    view: AirView,
+    side: usize,
+    parallel: bool,
+    count: usize
+) -> Result!(AirGrid, Label) {
+    let value(boundsReady) = growTable!(FaceRange)(mut plan.bounds, plan.count) else error(e) {
+        return err!(AirGrid, Label)(move e);
+    }
+    let value(p) = surfacePass(
+        mut s,
+        view,
+        plan.count,
+        plan.models.base,
+        plan.bounds.base
+    ) else error(e) {
+        return err!(AirGrid, Label)(move e);
+    }
+    let value(surfaceTasksReady) = surfaceTasks(read jobs, read p, parallel) else error(e) {
+        return err!(AirGrid, Label)(move e);
+    }
+    let value(copiesReady) = reserveCopies(mut plan, mut s, count) else error(e) {
+        return err!(AirGrid, Label)(move e);
+    }
+    var extent: AirBounds = instanceBounds(mut s, mut plan, count);
+    var g: AirGrid = pressureGrid(extent, view.pitch, side);
+    return ok!(AirGrid, Label)(g);
+}
+fn rasterInstances(
+    jobs: read Executor,
+    s: read SurfaceStore,
+    store: mut AirScratch,
+    g: AirGrid,
+    parallel: bool,
+    refs: read InstanceView,
+    count: usize
+) -> Result!(bool, Label) {
+    var set: FaceSet = make FaceSet {
+        instances: &refs,
+        faces: s.faces.base,
+        ranges: s.ranges.base,
+        count: count
+    };
+    return faceRaster(read jobs, mut store, g, parallel, read set);
+}
+fn projectVehicle(
+    jobs: read Executor,
+    w: read World,
+    s: mut SurfaceStore,
+    plan: mut InstancePlan,
+    store: mut AirScratch,
+    view: AirView,
+    side: usize
+) -> Result!(bool, Label) {
+    let value(count) = collectSurfaces(read w, mut s, mut plan, view) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if plan.count == 0usize {
+        return surfaceDirect(read jobs, mut s, mut store, view, side, true, count);
+    }
+    let value(g) = projectInstances(read jobs, mut s, mut plan, view, side, true, count) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    phaseGroups(mut plan, mut s, read g, count);
+    var refs: InstanceView = instanceView(read plan, read s);
+    if bakedMeshes(read s) -> caps.capacity > 0usize {
+        let value(deferred) = deferCaps(
+            mut plan,
+            read s,
+            count,
+            mut refs,
+            projectedArea(read g)
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        let value(depthReady) = reserveDepth(mut plan, read g, mut refs) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+    }
+    return rasterInstances(read jobs, read s, mut store, g, true, read refs, count);
+}
+fn retainOrigins(s: mut SurfaceStore, count: usize) -> unit {
+    var i: usize = 0usize;
+    while i < count {
+        s.sources.base[i].retainOrigin = true;
+        i = i + 1usize;
+    }
 }

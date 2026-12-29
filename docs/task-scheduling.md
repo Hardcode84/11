@@ -2,7 +2,7 @@
 
 # Flight task measurements
 
-Use `make bench-scheduling` on Linux x86-64. Use the supplied ascent controller. The command builds a separate executable. It runs the same test with the default pool and with the host alone.
+Use `make bench-scheduling` on Linux x86-64. Use the supplied ascent controller. The command builds a separate executable. It runs the test once with the default pool. To select a pool width, use `make bench-scheduling WORKERS=8`.
 
 Each flight uses the preset vehicle and 18,000 ticks. The first test uses one script. The second test adds seven scripts. Each additional script increments a private counter at each tick. The last test replaces the seven counters with longer callbacks. Each callback does 1,500 iterations of `v = (v + 2 / v) / 2` in double precision per tick.
 
@@ -60,7 +60,7 @@ fixed core. Each build ran once. Different cores can affect the result.
 | One script, mean time for 200 ticks | 100.75 ms | 81.86 ms |
 | Eight scripts with counters, mean time for 200 ticks | 104.91 ms | 78.82 ms |
 
-At 200× physical warp, all 900 updates in each build took more than
+For groups of 200 ticks, all 900 updates in each build took more than
 16.67 ms. The two cases each used 450 updates. The simulation alone
 exceeded the time available for a frame at 60 Hz.
 
@@ -166,7 +166,7 @@ the ascent times changed in the test with the same mask above.
 | 200 ticks with one script, mean ms | 100.18 | 89.44 |
 | 200 ticks with eight scripts, mean ms | 96.15 | 89.08 |
 
-At both widths, all 900 updates at 200× exceeded the 16.67 ms frame
+At both widths, all 900 groups of 200 ticks exceeded the 16.67 ms frame
 budget. The larger pool alone cannot sustain this warp rate in powered
 flight.
 
@@ -242,7 +242,7 @@ Use a timeout of at least 300 seconds on this system. The default
 120-second timeout in the Crust flight driver stops the test too early.
 
 The first three rows give median flight times. The next two rows give
-means for 450 updates at 200×. The last three rows include all warm-up
+means for 450 groups of 200 ticks. The last three rows include all warm-up
 flights and setup time.
 
 | Measurement | c67f293 | 43985ee with batches |
@@ -258,7 +258,7 @@ flights and setup time.
 
 The new build used more CPU time and had fewer voluntary context
 switches. Crust polls for ready work before it puts a thread to sleep.
-In both builds, all 900 updates at 200× exceeded the 16.67 ms frame
+In both builds, all 900 groups of 200 ticks exceeded the 16.67 ms frame
 budget. The game must still reduce the effective warp rate during
 powered flight.
 
@@ -272,9 +272,9 @@ Use the [vehicle size check](vehicle-physics.md#vehicle-size-check) to measure h
 
 At all six sizes, the ten assembly operations used 170 allocations. The 60 powered ticks, stage release, joint failures and first debris tick used zero allocations. The previous motion tasks used 80 allocations for temporary copies of the world on the first debris tick.
 
-## Powered flight at 200×
+## Replay time for 200 ticks
 
-At 200× and 60 frames per second, each frame requires 200 ticks. The warp test calls `simulateFlight` once for each full update. It includes the exhaust calculations for the last 144 ticks of each update. Each flight has 90 full updates.
+The [scheduling benchmark](../benchmarks/scheduling.crs) calls [simulateFlight](../tests/harness/replay.crs) once for each group of 200 ticks. It includes the exhaust calculations for the last 144 ticks of each update. Each flight has 90 full updates.
 
 The test reports the mean and longest update times. It counts updates that took more than 1/60 s. Each case has 450 full updates in five flights. The test supplies a fixed number of ticks. It excludes frame pacing. The interactive update also checks the time after each batch and updates the exhaust for each tick of powered flight.
 
@@ -290,7 +290,7 @@ The test used game revision `57d5514` on a Ryzen Threadripper PRO 7995WX. The [C
 | Seven counters | 186.83, 186.21 | 104.74, 104.69 | 44% |
 | Seven longer callbacks | 284.75, 284.85 | 238.23, 240.08 | 16% |
 
-At 200× with seven counters, the mean update time fell from 6.13–6.16 ms to 3.53–3.63 ms. All updates finished within 1/60 s. In a separate test, each thread had a different L3 cache. The mean fell from 13.67 to 7.73 ms.
+For 200 ticks with seven counters, the mean update time fell from 6.13–6.16 ms to 3.53–3.63 ms. All updates finished within 1/60 s. In a separate test, each thread had a different L3 cache. The mean fell from 13.67 to 7.73 ms.
 
 Across all cases in one process, voluntary context switches fell from about 2.76 million to 0.51 million. Mean system CPU time fell from 5.95 to 1.04 s. Mean user CPU time rose from 13.48 to 18.03 s. Total CPU time fell by about 2%.
 
@@ -419,7 +419,7 @@ The next test used `d0e1090` with the host on CPU 8. Each additional worker used
 | 4 | 93 | 111 | 415 |
 | 8 | 124 | 224 | 346 |
 
-At 200× with seven counters, the mean update time fell from 9.37 to 6.98 ms on CPUs 8 through 15. Both revisions finished all 185 updates within 1/60 s. A second test used CPUs 8, 16, 24, 32, 40, 48, 56 and 64. Each CPU had a different L3 cache. In two runs, the old revision exceeded the interval 90 and 87 times. The new revision finished all updates within the interval. Its longest update took 16.17 ms.
+For 200 ticks with seven counters, the mean update time fell from 9.37 to 6.98 ms on CPUs 8 through 15. Both revisions finished all 185 updates within 1/60 s. A second test used CPUs 8, 16, 24, 32, 40, 48, 56 and 64. Each CPU had a different L3 cache. In two runs, the old revision exceeded the interval 90 and 87 times. The new revision finished all updates within the interval. Its longest update took 16.17 ms.
 
 ### Remaining costs at width eight
 
@@ -532,7 +532,7 @@ The next test kept eight workers and all task submissions. It sent notifications
 
 Separate tests with the counters isolated the two changes. The standard policy took 368 ms. Polling alone took 242 ms. Two notifications after submission without polling took 274 ms. The combination took 114 ms.
 
-At 200× with eight scripts and the counters, the following tests used the same two policies. Each cell gives mean update time in milliseconds and the number of updates over 1/60 s out of 185.
+For 200 ticks with eight scripts and the counters, the following tests used the same two policies. Each cell gives mean update time in milliseconds and the number of updates over 1/60 s out of 185.
 
 | Worker CPUs | Standard | Poll both, up to 2 notifications |
 | --- | ---: | ---: |

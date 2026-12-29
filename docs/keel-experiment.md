@@ -2,8 +2,7 @@
 
 # Transfer from Lyra to Keel
 
-Run `make experiment-keel`. On Linux, repeat the flight with
-`./build/keel-bench --single-worker --test`. The [experiment](../experiments/keel/run.crs)
+Run `make experiment-keel`. The [experiment](../experiments/keel/run.crs)
 uses the game simulation without a window. Keel orbits the centre of mass
 of Reed and Bell.
 

@@ -2,8 +2,7 @@
 
 # Uniform stellar heating tests
 
-Run `make experiment-star-heat`. To repeat with one worker, run
-`./build/star-heat-bench --single-worker --test`. The [test flights](../experiments/star_heat/run.crs)
+Run `make experiment-star-heat`. The [test flights](../experiments/star_heat/run.crs)
 use the stock pod, tank and engine without solar panels. Compare the
 [flight heat model](flight-heat.md) with a reference at 60 Hz. The
 [replay](../experiments/star_heat/replay.crs) uses the

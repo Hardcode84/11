@@ -356,7 +356,7 @@ With cutoff at 84 s, the vessel leaves the inner sphere at 776.874214 s. Both ev
 
 #### Fleet experiment
 
-Run `make bench-forecast`. The [Crust experiment](../benchmarks/fleet/run.crs) uses the standalone forecast. It measures CPU time for one worker. The tables in this section record the control at revision `cda9b38`. They give medians for seven runs on one logical CPU of a Threadripper PRO 7995WX. Discard one initial run. Use the same binary for each comparison. The measurements exclude fixture generation, rendering and game physics.
+Run `make bench-forecast`. The [Crust experiment](../benchmarks/fleet/run.crs) uses the standalone forecast. It measures process CPU time. The tables in this section record the control at revision `cda9b38`. They give medians for seven runs on one logical CPU of a Threadripper PRO 7995WX. Discard one initial run. Use the same binary for each comparison. The measurements exclude fixture generation, rendering and game physics.
 
 **Test condition.** Increase the number of craft at a fixed deadline. Compare the extra time for the encounter search with the time for independent flights. Check the same ratio when the deadline increases. If the ratio increases with fleet size, find which count increases faster than the number of flight intervals.
 
@@ -434,7 +434,7 @@ Run `make bench-forecast` and read the `complete` rows. The table gives one sing
 
 #### Maneuver planning over days and months
 
-Run `make bench-planning`. Use one day of 86,400 s. Extend each forecast to days 1, 7, 30 and 90. Compare the time and type of each event with one request to day 90. Use the same CPU and measurement procedure as in the fleet experiment. The [planning experiment](../benchmarks/fleet/planning.crs) uses one worker.
+Run `make bench-planning`. Use one day of 86,400 s. Extend each forecast to days 1, 7, 30 and 90. Compare the time and type of each event with one request to day 90. Use the same CPU and measurement procedure as in the fleet experiment. The [planning experiment](../benchmarks/fleet/planning.crs) used one worker for the measurements below.
 
 **One planned flight.** Use the 84 s burn. At 150,000 s, add 1 m/s along the stellar z axis. Check that the direct and extended forecasts give identical final positions, velocities and force evaluation counts at each deadline.
 

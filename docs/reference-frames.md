@@ -2,7 +2,7 @@
 
 # Local reference frames
 
-The [frame experiment](../experiments/frames/) tests whether the choice of origin changes the precision necessary for contact and docking. Run `make test-frames` to repeat the measurements with one worker and with the default pool.
+The [frame experiment](../experiments/frames/) tests whether the choice of origin changes the precision necessary for contact and docking. Run `make test-frames` to repeat the measurements.
 
 ## Proposed coordinate system
 
@@ -48,7 +48,7 @@ The [docking test](../experiments/frames/approach.crs) samples two radial ports 
 
 ## Closed-loop trial
 
-Run `make test-frame-loop`. The two executables use the [same flights](../experiments/frames/loop/replay.crs) and the same compiler options. Each executable runs independently. Each flight starts once with continuous motion and once with mission saves and reloads. The test runs with one worker and with the default pool.
+Run `make test-frame-loop`. The two executables use the [same flights](../experiments/frames/loop/replay.crs) and the same compiler options. Each executable runs independently. Each flight starts once with continuous motion and once with mission saves and reloads.
 
 - The control uses the [game translation code](../src/sim/translation.crs). Its two states have a fixed planet origin.
 - The [local solver](../experiments/frames/loop/local.crs) supplies the position and velocity for the next tick from its own frame. It converts these values to the input type of the flight solver. The flight solver uses those inputs for forces, contact detection, impulses, attitude and control. The local translation code also runs during the search for the first contact time.
@@ -84,7 +84,7 @@ These byte counts measure the coordinate records. The test also keeps the game b
 
 ### Tick cost
 
-Use one logical CPU and `--single-worker --test` for both `build/frame-control` and `build/frame-local`. Discard one run of each. Alternate their order for ten more pairs. Each run gives one mean time per tick for each flight with and without a reload. The timer includes conversion, the simulation tick and collection of the next state. It excludes file access and setup.
+Use one logical CPU and `--workers 1 --test` for both `build/frame-control` and `build/frame-local`. Discard one run of each. Alternate their order for ten more pairs. Each run gives one mean time per tick for each flight with and without a reload. The timer includes conversion, the simulation tick and collection of the next state. It excludes file access and setup.
 
 The table gives the median of 20 measurements on a Ryzen Threadripper PRO 7995WX. The last column gives the median of the percentage changes for matched runs.
 

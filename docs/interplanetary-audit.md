@@ -27,7 +27,7 @@ For a check on the region size, use the same 2,600,000 s trajectory. It spends 3
 ## Results after repair at the time of the audit
 
 The original repairs kept the gravity law of the audit. Run `make test` to check the forecast and
-the game with one worker and with two workers. Use `make bench-planning`
+the game with the default pools. Use `make bench-planning`
 to measure the cost of a new forecast and the cost to extend it.
 
 | Test | Result |
@@ -277,7 +277,7 @@ sides of the tangent. See `events.md`, lines 75–87.
 ### A parking decision can hide a planetary encounter
 
 ```sh
-build/forecast --single-worker --star 3215954239200000 1000000 \
+build/forecast --workers 1 --star 3215954239200000 1000000 \
   --planet 87913200000 2.0319860769479856 0 0 3e12 600000 1560000 3480000 60000001 \
   --ship 0 0 1000 1200000 0 0 0 -73211 0 510029415.7934771
 ```
@@ -333,7 +333,7 @@ difference applies to this custom system.
 ### Initial surface contact can hide a fleet alarm
 
 ```sh
-build/forecast --single-worker --star 1e12 1000000 --fleet 10 \
+build/forecast --workers 1 --star 1e12 1000000 --fleet 10 \
   --ship 0 0 1000 1000000 0 0 10 0 0 \
   --ship 0 0 1000 1000005 0 0 20 0 0 1
 ```
@@ -356,7 +356,7 @@ at time zero in the [specified order](flight-design.md) before
 ```sh
 for e in 0 1e-10
 do
-  time build/forecast --single-worker --star 3.06e16 1000000 \
+  time build/forecast --workers 1 --star 3.06e16 1000000 \
     --planet 3.6e9 0.016666859851717071 0 0 3e12 600000 1560000 3480000 60000000 \
     --ecc "$e" --ship 0 0 1000 3.6e9 0 0 0 2915.47594742265 0 3600
 done

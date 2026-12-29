@@ -45,8 +45,7 @@ output. The other ten arrays each contain one load per part.
 ## Test conditions
 
 Run `make bench-aero`. Find "Empty tasks" and "Image budget side" in
-the output. Use `./build/aero-bench --single-worker --test` for one
-worker. The [test](../experiments/aero/tiles.crs) uses four vehicles
+the output. The [test](../experiments/aero/tiles.crs) uses four vehicles
 and attitudes at 15° azimuth.
 
 - Use 12 long tanks and one booster at 70° pitch.

@@ -15,7 +15,6 @@ fn retainedCaps(src: read SurfaceSource, ends: ShellEnds) -> CapRange {
 fn depthRun(refs: read InstanceView, i: usize, depths: *f32) -> FaceRun {
     return make FaceRun {
         depths: depths,
-        audit: refs.audit,
         group: refs.groups[i],
         shifts: &refs.shifts[i * 2usize],
         spans: &refs.spans[i * 2usize],
@@ -44,18 +43,19 @@ fn depthArea(s: read SurfaceStore, refs: read InstanceView, i: usize, caps: CapR
     }
     return 0.5f32 * area * refs.groups[i].count as f32;
 }
-fn depthPrepare(
+fn projectedArea(g: read AirGrid) -> f32 {
+    return (g.extent.hi - g.extent.lo) * (g.extent.top - g.extent.bottom);
+}
+fn deferCaps(
     plan: mut InstancePlan,
     s: read SurfaceStore,
-    g: read AirGrid,
     count: usize,
     refs: mut InstanceView,
-    mode: u32
+    minimumArea: f32
 ) -> Result!(bool, Label) {
     let value(deferredReady) = growTable!(usize)(mut plan.deferred, count) else error(e) {
         return err!(bool, Label)(move e);
     }
-    var screen: f32 = (g.extent.hi - g.extent.lo) * (g.extent.top - g.extent.bottom);
     var area: f32 = 0f32;
     var n: usize = 0usize;
     var i: usize = 0usize;
@@ -68,19 +68,25 @@ fn depthPrepare(
         if caps.first < caps.end {
             plan.deferred.base[n] = i;
             n = n + 1usize;
-            if mode == meshDepth && area < screen {
+            if area < minimumArea {
                 area = area + depthArea(read s, read refs, i, caps);
             }
         }
         i = i + refs.groups[i].count;
     }
-    if n == 0usize || (mode == meshDepth && area < screen) {
+    if n == 0usize || area < minimumArea {
         return ok!(bool, Label)(true);
     }
     refs.deferred = plan.deferred.base;
     refs.caps = bakedMeshes(read s) -> caps.base;
     refs.deferredCount = n;
-    if mode != meshLate {
+    return ok!(bool, Label)(true);
+}
+fn reserveDepth(plan: mut InstancePlan, g: read AirGrid, refs: mut InstanceView) -> Result!(
+    bool,
+    Label
+) {
+    if refs.deferredCount > 0usize {
         pressureInvariant(
             g.across == 1usize || g.dx % depthBlock == 0usize,
             "Give each depth block to one raster task"
@@ -115,51 +121,6 @@ fn depthBuild(work: read FaceDraw, bin: AirBin, depths: *f32) -> unit {
         }
         row = row + 1usize;
     }
-}
-fn depthCovered(
-    g: read AirGrid,
-    run: read FaceRun,
-    pixels: FaceRow,
-    row: usize,
-    k: usize,
-    end: usize,
-    front: f32,
-    left: f32,
-    slope: f32
-) -> bool {
-    if run.audit != null(*SpanAudit) {
-        run.audit -> samples = run.audit -> samples + (end - k);
-    }
-    if end - k < 4usize {
-        return false;
-    }
-    var nearest: usize = k;
-    if slope > 0f32 {
-        nearest = end - 1usize;
-    }
-    var x: f32 = pixels.columns[nearest];
-    var d: f32 = front + (x - left) * slope;
-    var blocks: *f32 = &run.depths[row * depthStride(read g)];
-    var i: usize = k / depthBlock;
-    while i * depthBlock < end {
-        if!(blocks[i] > d) {
-            return false;
-        }
-        i = i + 1usize;
-    }
-    if run.audit != null(*SpanAudit) {
-        run.audit -> rejected = run.audit -> rejected + (end - k);
-        while k < end {
-            var u: f32 = pixels.columns[k];
-            var testDepth: f32 = front + (u - left) * slope;
-            pressureInvariant(
-                testDepth < pixels.depths[k],
-                "Reject only cap samples behind a nearer surface"
-            );
-            k = k + 1usize;
-        }
-    }
-    return true;
 }
 fn depthPass(work: read FaceDraw, bin: AirBin, s: read FaceSet, bottom: f32, top: f32) -> unit {
     var refs: read InstanceView = read s.instances[0usize];
@@ -232,4 +193,34 @@ fn depthLines(
         }
         i = i + 1usize;
     }
+}
+fn hiddenSpan(
+    g: read AirGrid,
+    run: read FaceRun,
+    pixels: FaceRow,
+    row: usize,
+    k: usize,
+    end: usize,
+    front: f32,
+    left: f32,
+    slope: f32
+) -> bool {
+    if end - k < 4usize {
+        return false;
+    }
+    var nearest: usize = k;
+    if slope > 0f32 {
+        nearest = end - 1usize;
+    }
+    var x: f32 = pixels.columns[nearest];
+    var d: f32 = front + (x - left) * slope;
+    var blocks: *f32 = &run.depths[row * depthStride(read g)];
+    var i: usize = k / depthBlock;
+    while i * depthBlock < end {
+        if!(blocks[i] > d) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
 }

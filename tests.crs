@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn testBundle() -> unit {
+    target(".PHONY", "test-bundle");
+    target("test-bundle", "all");
+    recipe("@pack_release() { ( \\");
+    packageFiles(true);
+    recipe("); }; \\");
+    recipe(
+        "set -eu; tmp=$$(mktemp -d build/bundle-test.XXXXXX); trap 'rm -r -- \"$$tmp\"' EXIT; \\"
+    );
+    recipe("mkdir -p \"$$tmp/build/sdl\" \"$$tmp/SDL\" \"$$tmp/crust\"; \\");
+    recipe("cp -RL controllers designs docs parts shaders LICENSE README.md \"$$tmp/\"; \\");
+    recipe(
+        "cp build/apsides$(EXE) \"$$tmp/build/\"; cp build/sdl/$(SDL_LIB) \"$$tmp/build/sdl/\"; \\"
+    );
+    recipe("cp SDL/LICENSE.txt \"$$tmp/SDL/\"; cp crust/LICENSE \"$$tmp/crust/\"; \\");
+    recipe("run_bundle() { \\");
+    recipe("(cd \"$$tmp\" && pack_release); \\");
+    recipe("$(list_archive) \"$$tmp/build/$(BUNDLE).$(ARCHIVE)\" > \"$$tmp/list\"; \\");
+    recipe(
+        "$(read_archive) \"$$tmp/build/$(BUNDLE).$(ARCHIVE)\" \"$(BUNDLE)/LICENSE\" | cmp LICENSE -; \\"
+    );
+    recipe("grep -Fxq \"$(BUNDLE)/apsides$(EXE)\" \"$$tmp/list\"; \\");
+    recipe("grep -Fxq \"$(BUNDLE)/$(SDL_SUBDIR)$(SDL_LIB)\" \"$$tmp/list\"; \\");
+    recipe(
+        "for file in designs/*.ship $(addprefix shaders/,$(SPV)); do grep -Fxq \"$(BUNDLE)/$$file.license\" \"$$tmp/list\"; done; \\"
+    );
+    recipe(
+        "if grep -Eq '/(tests|benchmarks|experiments)/|/apsides-tests' \"$$tmp/list\"; then exit 1; fi; \\"
+    );
+    recipe("LC_ALL=C sort -o \"$$tmp/list\" \"$$tmp/list\"; \\");
+    recipe("}; \\");
+    recipe("files=\"docs/removed.md controllers/custom/removed.crs\"; \\");
+    recipe("for file in $$files; do touch \"$$tmp/$$file\"; done; \\");
+    recipe("run_bundle; \\");
+    recipe("test \"$$(grep -c '/removed\\.' \"$$tmp/list\")\" = 2; \\");
+    recipe("grep -Uv '/removed\\.' \"$$tmp/list\" > \"$$tmp/expected\"; \\");
+    recipe("for file in $$files; do unlink \"$$tmp/$$file\"; done; \\");
+    recipe("run_bundle; \\");
+    recipe("diff -u \"$$tmp/expected\" \"$$tmp/list\"");
+}
+fn testCli() -> unit {
+    target(".PHONY", "test-cli");
+    target("test-cli", "build/apsides$(EXE)");
+    recipe("@reject() { \\");
+    recipe("  local expected=$$1 output status; shift; \\");
+    recipe(
+        "  if output=$$(./$< \"$$@\" 2>&1); then echo \"Accepted $$*\" >&2; exit 1; else status=$$?; fi; \\"
+    );
+    recipe(
+        "  [[ $$status == 1 && $$output == *\"$$expected\"* ]] || { echo \"$$* (exit $$status) $$output\" >&2; exit 1; }; \\"
+    );
+    recipe("}; \\");
+    recipe("reject 'Usage: apsides' --test; \\");
+    recipe("reject 'Usage: apsides' --workers 3 --smoke; \\");
+    recipe("reject 'Usage: apsides' --single-worker; \\");
+    recipe("reject '--workers requires' --workers; \\");
+    recipe(
+        "for arg in '' 0 -1 +2 2x 4294967296; do reject '--workers requires' --workers \"$$arg\"; done"
+    );
+}
+fn testTargets() -> unit {
+    testCli();
+    target(
+        "build/apsides-tests$(EXE) build/audio-tests$(EXE) build/forecast-tests$(EXE)",
+        "tests.crs"
+    );
+    setting("FIXTURES", "$(wildcard tests/controllers/*.crs)");
+    target(".PHONY", "build/tests/parts");
+    target("build/tests/parts", "build/tests/rejected-parts build/tests/parts/stock");
+    recipe("mkdir -p $@/custom");
+    recipe("cp tests/parts/*.crs $@/custom/");
+    target("build/tests/rejected-parts", "| build");
+    recipe("mkdir -p $(@D)");
+    recipe("$(call link_dir,$@,tests/rejected-parts)");
+    target("build/tests/parts/stock", "| build");
+    recipe("mkdir -p $(@D)");
+    recipe("$(call link_dir,$@,parts/stock)");
+    target("build/tests/controllers/%.crs", "tests/controllers/%.crs | build");
+    recipe("mkdir -p $(@D)");
+    recipe("cp $< $@");
+
+    setting("FIXTURE_DIRS", "build/tests/parts $(addprefix build/,$(FIXTURES))");
+    setting(
+        "TEST_HOST",
+        "$(APP_HOST) tests/native/$(PLATFORM)/fixtures.crs tests/native/helpers.crs tests/native/storage.crs tests/native/audio.crs tests/native/graphics.crs tests/native/catalogue.crs tests/native/runner.crs tests/native/archive.crs src/native/limits.crs src/aero/native/pressure.crs $(RASTER_HOST)"
+    );
+    setting("HARNESS", "$(APP) $(wildcard tests/harness/*.crs) tests/game/smoke.crs");
+    setting(
+        "TEST_CASES",
+        "$(filter-out tests/game/suite.crs tests/game/smoke.crs,$(wildcard tests/game/*.crs))"
+    );
+    setting("SUITE", "$(HARNESS) $(TEST_CASES)");
+    program(
+        "apsides-tests",
+        "$(SUITE) tests/game/suite.crs",
+        "$(TEST_HOST)",
+        "$(FIXTURE_DIRS)"
+    );
+    command("harness", "build/apsides-tests$(EXE)", "sha256sum --quiet -c shaders/manifest");
+    command("smoke", "harness", "./build/apsides-tests$(EXE) $(WORKER_ARGS) --smoke");
+    program("audio-tests", "$(SUITE) tests/audio/suite.crs", "$(TEST_HOST)", "$(FIXTURE_DIRS)");
+    command(
+        "test-audio",
+        "build/audio-tests$(EXE)",
+        "./build/audio-tests$(EXE) $(WORKER_ARGS) --test"
+    );
+    forecastProgram(
+        "forecast-tests",
+        "$(wildcard tests/forecast/*.crs)",
+        "$(CLIENT_HOST) tests/native/catalogue.crs tests/native/forecast.crs src/forecast/host/lane.crs"
+    );
+    command(
+        "test-forecast",
+        "build/forecast$(EXE) build/forecast-tests$(EXE)",
+        "./build/forecast-tests$(EXE) $(WORKER_ARGS)"
+    );
+    testBundle();
+    target(".PHONY", "check-ownership");
+    target("check-ownership", "build/apsides$(EXE)");
+    recipe("@set -eu; check_rejection() { \\");
+    recipe("file=tests/ownership/$$1.crs; log=build/$$1.log; \\");
+    recipe(
+        "if $(CRUST) $(foreach h,$(GAME_HOST),--host $(h)) --check $(SOURCES) \"$$file\" >\"$$log\" 2>&1; then \\"
+    );
+    recipe("echo \"$$file passed unexpectedly\" >&2; exit 1; \\");
+    recipe("fi; \\");
+    recipe(
+        "grep -F \"$$file:\" \"$$log\" | grep -F \"error: $$2\" >/dev/null || { cat \"$$log\"; exit 1; }; \\"
+    );
+    recipe("}; \\");
+    recipe("check_rejection borrow 'access conflicts with an active payload loan'; \\");
+    recipe(
+        "check_rejection inactive-result 'conditional field requires proof of its active tag'; \\"
+    );
+    recipe("check_rejection manual-destroy 'destructor calls require drop of an owned value'; \\");
+    recipe(
+        "check_rejection raw-handle 'opaque fields are private to the trusted implementation'; \\"
+    );
+    recipe(
+        "check_rejection task-host 'opaque fields are private to the trusted implementation'; \\"
+    );
+    recipe("check_rejection double-completion 'value is uninitialized or has been moved'; \\");
+    recipe("check_rejection use-after-move 'value is uninitialized or has been moved'");
+    target(".PHONY", "check-layers");
+    target("check-layers", "| bootstrap");
+    recipe("$(CRUST) $(foreach h,$(SOLAR_HOST),--host $(h)) --check $(FORECAST)");
+    recipe(
+        "$(CRUST) $(foreach h,$(SIM_HOST),--host $(h)) --host src/native/limits.crs --check $(SIMULATION)"
+    );
+    recipe(
+        "$(CRUST) $(foreach h,$(LOGIC_HOST),--host $(h)) --host src/native/limits.crs --check $(GAME)"
+    );
+    recipe(
+        "$(CRUST) $(foreach h,$(RENDER_HOST) $(RASTER_HOST),--host $(h)) --host src/native/archive.crs --host src/native/limits.crs --host src/aero/native/pressure.crs --check $(RENDER)"
+    );
+    target(".PHONY", "test-tasks");
+    target("test-tasks", "$(LLVM_INPUTS)");
+    recipe(
+        "$(SEED) crust/examples/tasks/main.crs --backend ../tools/llvm/package.crs tasks_llvm_build -o build/task-tests crust/tests/tasks/suite.crs"
+    );
+    recipe("./build/task-tests");
+    command(
+        "test",
+        "all harness check-ownership check-layers test-tasks test-forecast test-bundle test-cli",
+        "./build/apsides-tests$(EXE) $(WORKER_ARGS) --test"
+    );
+}

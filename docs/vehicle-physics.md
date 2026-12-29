@@ -343,7 +343,7 @@ For a release without external impulse, target a relative error below `1e-10` in
 
 ### Vehicle size check
 
-Run `make bench-vehicle` for one worker. Run `./build/vehicle-bench --test` for the default worker count. Each run uses 48, 50, 100, 250, 500 and 1,000 parts. Each vehicle has a pod, a stack of spacers, a separator, a tank and an engine.
+Run `make bench-vehicle`. Each run uses 48, 50, 100, 250, 500 and 1,000 parts. Each vehicle has a pod, a stack of spacers, a separator, a tank and an engine.
 
 The program gives times in microseconds. The assembly time is the mean of ten rebuilds. The powered flight time is the mean of 60 ticks. The program measures a stage release, failure of all remaining joints and the first tick of debris motion separately. It checks the number of bodies after each separation. These times exclude rendering.
 

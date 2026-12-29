@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn libraries(windows: bool) -> unit {
+    setting("SDK", "build/sdk/usr");
+    setting(
+        "SCRIPT_SOURCES",
+        "src/math/vector.crs src/sim/features.crs src/sim/blueprint.crs src/sim/definition.crs $(wildcard src/controller/*.crs src/script/*.crs src/parts/*.crs) src/sim/script_path.crs src/sim/actions.crs src/game/telemetry.crs src/game/subscriptions.crs"
+    );
+    setting(
+        "EXPORTS",
+        "loadDefinitions ctlSize ctlStop ctlRelease ctlCompile ctlStart ctlCall ctlResume ctlSnapshotSize ctlSnapshot ctlRestore ctlOrder"
+    );
+    setting(
+        "HIGHLIGHT",
+        "$(CRUST_API)/crust0.crs $(CRUST_API)/crust0_host.crs crust/stages/ascii.crs crust/stages/reader/model.crs crust/stages/reader/lex.crs crust/stages/highlight/model.crs crust/stages/highlight/scan.crs crust/stages/highlight/conditional.crs src/vim/highlight.crs"
+    );
+    setting(
+        "VIM_EXPORTS",
+        "codeOpen codeDestroy codeKey codeQuit codeSaved codeFlush codePaste codeCanClose codePoint codeFrame"
+    );
+    setting(
+        "COAST_SCRIPT",
+        "src/sim/script_path.crs $(wildcard src/script/*.crs) src/forecast/drift_event.crs tools/forecast/runtime.crs build/coast-interface.crs"
+    );
+    setting(
+        "AERO_SIMD",
+        "src/math/float3.crs src/aero/layout.crs $(wildcard src/aero/simd/*.crs)"
+    );
+    line("SHADER_LLVM ?= $(abspath build/spirv-llvm)");
+    line(
+        "SPIRV_VAL ?= $(or $(abspath $(wildcard $(SDK)/bin/spirv-val)),$(shell command -v spirv-val))"
+    );
+    target(".PHONY", "shaders");
+    target("shaders", "bootstrap | build");
+    recipe("$(SEED) shaders/build.crs \"$(SHADER_LLVM)\" \"$(SPIRV_VAL)\" build");
+    recipe("cp $(addprefix build/,$(SPV)) shaders/");
+    recipe(
+        "@{ echo '# SPDX-License-Identifier: Apache-2.0'; echo; sha256sum shaders/*.crs shaders/*.spv; } > shaders/manifest"
+    );
+    target("build/shaders/%.spv", "shaders/%.spv | build");
+    recipe("mkdir -p build/shaders");
+    recipe("cp $< $@");
+    target(
+        "$(SEED) crust/lib/result.crs crust/stages/script/api.crs crust/Makefile crust/$(CRUST_BUILD)/libcrust0.a",
+        "| crust-toolchain"
+    );
+    recipe("test -f $@");
+    target(
+        "crust/$(CRUST_BUILD)/libcrust0_host.a $(filter crust/%,$(HIGHLIGHT))",
+        "| crust-toolchain"
+    );
+    recipe("test -f $@");
+    target(
+        "build/script-interface.crs",
+        "tools/interface.crs tools/embed.crs tools/parts-api.crs src/sim/features.crs src/sim/blueprint.crs src/sim/actions.crs src/game/telemetry.crs src/math/vector.crs tools/flight-api.crs | bootstrap"
+    );
+    recipe("$(SEED) $< > $@.tmp");
+    recipe("mv $@.tmp $@");
+    target("build/highlight.o", "$(HIGHLIGHT) build.crs tools/build/libraries.crs | bootstrap");
+    recipe("$(CRUST) --raw --library --object --export codeHighlight -o $@ $(HIGHLIGHT)");
+    if windows {
+        recipe("objcopy --redefine-sym CRUST_ABI_crust0=highlight_crust0_abi $@");
+    }
+    target(
+        "build/manual.crs",
+        "tools/manual.crs tools/embed.crs docs/manual/vim.txt docs/manual/crust.txt docs/manual/flight.txt | bootstrap"
+    );
+    recipe("$(SEED) $< > $@.tmp");
+    recipe("mv $@.tmp $@");
+    target(
+        "build/vim.o",
+        "tools/vim.crs build/manual.crs $(wildcard crust/lib/vim/*.crs src/vim/*.crs) build.crs tools/build/libraries.crs | bootstrap"
+    );
+    recipe(
+        "$(SEED) $< --library --object $(addprefix --export=,$(VIM_EXPORTS)) -o $@ src/vim/interaction.crs"
+    );
+    target(
+        "build/scripts.o",
+        "$(SCRIPT_SOURCES) build/script-interface.crs build.crs tools/build/libraries.crs crust/stages/script/api.crs | bootstrap"
+    );
+    recipe(
+        "$(CRUST) --raw --library --object $(addprefix --export ,$(EXPORTS)) -o $@ crust/stages/script/api.crs $(SCRIPT_SOURCES) build/script-interface.crs"
+    );
+    target("build/scripts.o build/coast-script.o build/highlight.o", "compile.crs");
+    target(
+        "build/scripts.o build/coast-script.o build/highlight.o build/vim.o build/solar.o",
+        "$(LLVM_INPUTS) $(SEED)"
+    );
+    target(
+        "crust/$(CRUST_BUILD)/libcrust_script.a",
+        "$(wildcard crust/stages/script/*.crs) crust/Makefile crust/$(CRUST_BUILD)/libcrust0.a | crust-toolchain"
+    );
+    recipe("$(MAKE) -C crust PROFILE=$(PROFILE) CC=\"$(CC)\" script");
+    target(
+        "build/coast-script.o",
+        "$(COAST_SCRIPT) build.crs tools/build/libraries.crs crust/stages/script/api.crs | crust-toolchain"
+    );
+    recipe(
+        "$(CRUST) --raw --library --object --export driftOpen --export driftCall --export driftClose -o $@ crust/stages/script/api.crs $(COAST_SCRIPT)"
+    );
+    target(
+        "build/coast-interface.crs",
+        "tools/forecast/interface.crs tools/forecast/api.crs tools/embed.crs src/forecast/drift_event.crs | crust-toolchain"
+    );
+    recipe("$(SEED) $< > $@.tmp");
+    recipe("mv $@.tmp $@");
+    target(
+        "build/solar.o",
+        "$(FORECAST) $(FORECAST_DRIVER) $(SOLAR_HOST) build.crs tools/build/libraries.crs | crust-toolchain"
+    );
+    recipe(
+        "$(CRUST) $(foreach h,$(SOLAR_HOST),--host $(h)) --library --object --export routeOpen --export routeClose --export routeNext --export routePeek --export routePower --export liveOpen --export liveMarkers --export liveSpin --export liveNavigation --export liveRead --export liveClose --export solarBegin --export solarNext --export solarEnd -o $@ $(FORECAST)"
+    );
+    target(
+        "build/aero-simd.o",
+        "$(AERO_SIMD) $(wildcard tools/simd/*.crs crust/lib/simd/*.crs crust/stages/llvm/simd/*.crs) $(LLVM_INPUTS) $(SEED) build.crs tools/build/libraries.crs"
+    );
+    recipe("$(SEED) tools/simd/build.crs ../../$@ $(addprefix ../../,$(AERO_SIMD))");
+}

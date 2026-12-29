@@ -36,6 +36,8 @@ make run
 
 The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. Set `JOBS` to change the number of SDL build jobs. The default is eight.
 
+To set the number of workers for the game, use `make run WORKERS=6` or `./build/apsides --workers 6`. Put `--workers` and the count before other options. The count includes the main thread. Use `--workers 1` to run on the main thread alone.
+
 The first build downloads the LLVM release for [Linux](../tools/llvm/release.json) or [Windows](../tools/llvm/windows.json) and checks the SHA-256 digest of the archive. Use Python 3 with `tarfile.data_filter` to extract the archive. The tools use approximately 12 GiB on Linux or 4 GiB on Windows in `build/toolchains/llvm`. Subsequent builds use this local copy.
 
 After you pull changes, run `git submodule update --init` before you build. This command selects the compiler and SDL3 versions for this revision.

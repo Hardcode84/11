@@ -10,3 +10,156 @@ fn instancePart(plan: read InstancePlan, s: read SurfaceStore, id: usize) -> usi
 const meshDirect: u32 = 0u32;
 const meshShared: u32 = 2u32;
 const meshDepthAlways: u32 = 6u32;
+const meshSeparate: u32 = 1u32;
+const meshIndexed: u32 = 3u32;
+const meshDepth: u32 = 4u32;
+const meshLate: u32 = 5u32;
+const meshAudit: u32 = 7u32;
+fn instanceRun(
+    jobs: read Executor,
+    w: read World,
+    s: mut SurfaceStore,
+    plan: mut InstancePlan,
+    store: mut AirScratch,
+    view: AirView,
+    side: usize,
+    parallel: bool,
+    mode: u32
+) -> Result!(SectionStats, Label) {
+    let value(success) = compareProjection(
+        read jobs,
+        read w,
+        mut s,
+        mut plan,
+        mut store,
+        view,
+        side,
+        parallel,
+        mode
+    ) else error(e) {
+        return err!(SectionStats, Label)(move e);
+    }
+    return ok!(SectionStats, Label)(store.stats);
+}
+fn separateModels(
+    plan: mut InstancePlan,
+    s: read SurfaceStore,
+    count: usize,
+    view: AirView
+) -> unit {
+    var items: *Placement = s.lists.storage.layers[0usize].storage.placements;
+    var meshes: *MeshBuilder = bakedMeshes(read s) -> drafts.buffers.ptr as *MeshBuilder;
+    var first: usize = 0usize;
+    var pointStart: usize = 0usize;
+    plan.count = 0usize;
+    var i: usize = 0usize;
+    while i < count {
+        var src: read SurfaceSource = read s.sources.base[i];
+        appendModel(
+            mut plan,
+            read meshes[src.mesh].storage,
+            read src,
+            mut first,
+            mut pointStart
+        );
+        plan.copies.base[i] = modelCopy(read items[i], view, src.retainOrigin, i);
+        i = i + 1usize;
+    }
+}
+fn compareGroups(
+    plan: mut InstancePlan,
+    s: mut SurfaceStore,
+    g: read AirGrid,
+    count: usize,
+    mode: u32
+) -> unit {
+    if mode >= meshIndexed {
+        phaseGroups(mut plan, mut s, read g, count);
+    } else {
+        var unsorted: InstanceView = instanceView(read plan, read s);
+        var first: usize = 0usize;
+        while first < count {
+            var extent: PhaseExtent = phaseExtent(
+                read plan,
+                read unsorted,
+                mut s,
+                first,
+                count
+            );
+            var group: SpanIndex = emptySpanIndex(extent.end - first);
+            unsorted.groups[first] = group;
+            phaseSort(read unsorted, read g, first, group);
+            first = extent.end;
+        }
+    }
+}
+fn compareProjection(
+    jobs: read Executor,
+    w: read World,
+    s: mut SurfaceStore,
+    plan: mut InstancePlan,
+    store: mut AirScratch,
+    view: AirView,
+    side: usize,
+    parallel: bool,
+    mode: u32
+) -> Result!(bool, Label) {
+    let value(count) = collectSurfaces(read w, mut s, mut plan, view) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if plan.count == 0usize {
+        return surfaceDirect(read jobs, mut s, mut store, view, side, parallel, count);
+    }
+    if mode == meshSeparate {
+        separateModels(mut plan, read s, count, view);
+    }
+    let value(g) = projectInstances(read jobs, mut s, mut plan, view, side, parallel, count) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    compareGroups(mut plan, mut s, read g, count, mode);
+    var refs: InstanceView = instanceView(read plan, read s);
+    if mode >= meshDepth && bakedMeshes(read s) -> caps.capacity > 0usize {
+        var minimumArea: f32 = 0f32;
+        if mode == meshDepth {
+            minimumArea = projectedArea(read g);
+        }
+        let value(deferred) = deferCaps(mut plan, read s, count, mut refs, minimumArea) else error(
+            e
+        ) {
+            return err!(bool, Label)(move e);
+        }
+        if mode != meshLate {
+            let value(depthReady) = reserveDepth(mut plan, read g, mut refs) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+        }
+    }
+    if mode == meshAudit {
+        pressureInvariant(!parallel, "Use one writer for the span counters");
+        var audit: SpanAudit = spanCounters();
+        var i: usize = 0usize;
+        while i < count {
+            refs.groups[i].audit = &audit;
+            i = i + refs.groups[i].count;
+        }
+        var result: Result!(bool, Label) = rasterInstances(
+            read jobs,
+            read s,
+            mut store,
+            g,
+            parallel,
+            read refs,
+            count
+        );
+        i = 0usize;
+        while i < count {
+            refs.groups[i].audit = null(*SpanAudit);
+            i = i + refs.groups[i].count;
+        }
+        store.audit = audit;
+        return move result;
+    }
+    return rasterInstances(read jobs, read s, mut store, g, parallel, read refs, count);
+}

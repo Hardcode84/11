@@ -10,8 +10,7 @@ Keep this experiment separate from flight.
 
 ## Procedure
 
-Run `make bench-aero`. Find "Shared mesh checks". For the single
-worker test, run `./build/aero-bench --single-worker --test`.
+Run `make bench-aero`. Find "Shared mesh checks".
 
 1. Get the placements from the assembled vehicle. Check the end caps
    at each axial joint. If the two caps stay in the mesh, project

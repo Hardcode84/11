@@ -22,6 +22,10 @@ Use `f32` by default. For each use of `f64`, give a numerical error bound or a t
 
 ## Source layout
 
+[build.crs](../build.crs) specifies the game sources, libraries, tools and release targets. [tests.crs](../tests.crs) specifies the test programs and fixtures. [benchmarks.crs](../benchmarks.crs) specifies the benchmarks and experiments. The Makefile builds the Crust seed compiler and runs the root script. GNU Make executes the rules that the script supplies.
+
+Use `make` to build the game. Use `make harness` to build `apsides-tests`. The two programs share the flight and graphics code. The game reads player input. The test program can run the flight checks or supply a sequence of actions to the graphics loop. The release archive contains only the game, its data, libraries, licenses and documentation.
+
 | Directory | Responsibility |
 | --- | --- |
 | `src/app/` | Start a session. Route events, file operations and frame requests. |
@@ -184,7 +188,9 @@ The [station tests](../tests/game/station.crs) connect two Tandems to adjacent r
 
 At startup, the application calls `available_parallelism()` to count the logical CPUs in the affinity mask. On Linux, Crust reads the mask of the calling thread. On Windows, Crust reads the process mask in the primary processor group. CPU time quotas can further limit the available CPU time.
 
-The game uses up to 16 logical CPUs. The forecast tool uses up to two. The pool width includes the host. A change to CPU affinity after startup leaves the pool width unchanged. If the query fails, startup stops with an error. To skip the query and run all tasks on the host, use `--single-worker` as the first argument.
+By default, the game uses up to 16 logical CPUs and the forecast tool uses up to two. Each program reads the CPU affinity at startup. If this query fails, startup stops with an error. A subsequent change to CPU affinity leaves the pool width unchanged.
+
+To specify the exact pool width, put `--workers N` before the other arguments. Use a positive decimal integer. The count includes the host. For example, `--workers 1` runs all tasks on the host. An explicit count takes precedence over the default limits and skips the affinity query. If the system cannot start the pool, the program reports an error. To set the count with Make, use a command such as `make test WORKERS=4`.
 
 The host reads files, processes SDL events and controls the order of simulation steps. When the host joins a group, it can run ready tasks from the pool. It uses the results after all tasks in the group finish. Keep the input and output buffers until all tasks in the group finish. This rule also applies if the pool rejects a task.
 
@@ -244,7 +250,7 @@ Time warp changes the rate of simulation updates. The playback clock stays at th
 
 The game, forecast tools, tests and benchmarks use the [Crust LLVM backend](../tools/llvm/package.crs). Clang compiles the LLVM IR at [level 3](../tools/llvm/options.crs) (`-O3`) with standard floating-point rules. GCC links the executables. The Crust seed and runtime libraries use the Crust build settings. Flight scripts use the Crust JIT.
 
-The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. The build uses `tools/vim.crs` to compile the CrVim library and its host adapter. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
+The Crust compiler checks ownership in the game sources and tests. The [source groups](../tools/build/sources.crs) specify the shared trusted adapters. Each target selects its adapters and passes them to [compile.crs](../compile.crs). The build compiles the JIT adapter separately with the Crust script API. The build uses `tools/vim.crs` to compile the CrVim library and its host adapter. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
 The game owns the script instances and the source files in memory. Each pad entry creates one instance for each assigned file. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device, the pipeline layout and the mesh buffers. `Presentation` owns the swapchain, its attachments, the terrain buffer, the graphics pipelines and both frame slots. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
 
@@ -262,7 +268,7 @@ Run `make audit-scale` to measure launch mass, fuel use and transfer costs. See 
 
 Run `make audit-entry` for the [atmospheric return checks](flight-heat.md). Compare exposed and protected entries, a reload at physical warp and two passes with cooling between them.
 
-Run `make audit-loom` for the [Loom round trip](player-guide.md#fly-to-loom-and-back). It runs with one worker and with the default pool. It checks the four burns, mission reload, change of focus, both landings and time acceleration.
+Run `make audit-loom` for the [Loom round trip](player-guide.md#fly-to-loom-and-back). It checks the four burns, mission reload, change of focus, both landings and time acceleration.
 
 Run `make audit-mission` to check the stock ascent at each site, contact across reference frames, time warp and the cost of fleet updates. Compare the output with the [mission audit](mission-audit.md).
 
@@ -272,7 +278,7 @@ Run `make experiment-power` to check [solar generation and battery events](solar
 
 See [pressure loads in flight](aerodynamic-flight.md) for the game model and [air loads after separation](aerodynamic-debris.md) for the contact tests. Run `make bench-aero` to compare [CPU methods for aerodynamic exposure](aerodynamic-experiment.md). See the [flight accuracy audit](aerodynamic-audit.md) for effects on fuel, mount failure and tick time.
 
-Run `make test` without a display. It runs the flight checks once with the default pool. To diagnose a scheduling problem, run `./build/apsides --single-worker --test` separately. The [map replay](flight-design.md#active-vehicle-on-the-map) checks the preset ascent, a 90-day coast, one hour of attitude hold, a retrograde burn and the displayed point of entry. The [stage tests](../tests/game/stage_clock.crs) check two simultaneous orbits, the first entry into air and the effect of a burn on the other stage. The [encounter tests](../tests/game/encounters.crs) check the map marker, the transition to individual ticks and close passes that start and end within one tick. The [impact tests](../tests/game/collisions.crs) check momentum, energy loss, contact after release and mount failure on the ground. The [wreck tests](../tests/game/wreck.crs) check the energy and momentum of the fragments, a save during motion, a collision after a change of focus and time warp after the last fragment stops. The [landing tests](../tests/game/landing.crs) check support loads, sliding, tipping, failure of the engine mount, a strike on a stationary vehicle and a second liftoff. The [leg tests](../tests/game/legs.crs) check symmetry, extension, load distribution, rebound, failure of one leg, retraction and the deployed models.
+Run `make test` without a display. It runs the flight checks once with the default pool. The [map replay](flight-design.md#active-vehicle-on-the-map) checks the preset ascent, a 90-day coast, one hour of attitude hold, a retrograde burn and the displayed point of entry. The [stage tests](../tests/game/stage_clock.crs) check two simultaneous orbits, the first entry into air and the effect of a burn on the other stage. The [encounter tests](../tests/game/encounters.crs) check the map marker, the transition to individual ticks and close passes that start and end within one tick. The [impact tests](../tests/game/collisions.crs) check momentum, energy loss, contact after release and mount failure on the ground. The [wreck tests](../tests/game/wreck.crs) check the energy and momentum of the fragments, a save during motion, a collision after a change of focus and time warp after the last fragment stops. The [landing tests](../tests/game/landing.crs) check support loads, sliding, tipping, failure of the engine mount, a strike on a stationary vehicle and a second liftoff. The [leg tests](../tests/game/legs.crs) check symmetry, extension, load distribution, rebound, failure of one leg, retraction and the deployed models.
 
 The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
@@ -280,7 +286,7 @@ Run `make test-audio` to check the mixer without an audio device.
 The test writes a six-second flight to `build/launch.wav` and reports the mean time per block with all voices active.
 Use `SDL_AUDIO_DRIVER=dummy make smoke` to check the SDL callback without speakers.
 
-Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. It drives the stock rover, saves the mission twice and loads the replacement file.
+Run `make smoke` with a display. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. It drives the stock rover, saves the mission twice and loads the replacement file.
 
 Run `make bundle` to build the package for your system.
 
@@ -291,7 +297,7 @@ Run `make bundle` to build the package for your system.
 
 Each build replaces the complete package directory next to the archive. Keep your own files outside this directory. Run `make test-bundle` to check that the next archive excludes deleted files and keeps all other entries.
 
-The [build workflow](../.github/workflows/build.yaml) builds both packages on each push and pull request. Each job checks the code layers and archive contents. It extracts the archive and runs the flight test with software Vulkan. Download the package from the artifacts of the successful job.
+The [build workflow](../.github/workflows/build.yaml) builds both packages on each push and pull request. Each job checks the code layers, command line and archive contents. It extracts the archive and runs `--list-gpus` with the game. It then copies `apsides-tests` into the extracted directory and runs the flight test with software Vulkan. Download the package from the artifacts of the successful job.
 
 ### Rebuild the shaders
 

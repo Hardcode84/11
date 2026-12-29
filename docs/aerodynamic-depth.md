@@ -12,7 +12,6 @@ uses this depth test.
 ## Procedure
 
 Run `make bench-aero`. Find "Cap samples" and "Depth blocks".
-Run `./build/aero-bench --single-worker --test` for one worker.
 
 1. Get the range of retained cap triangles for each group of copies.
    Sum their projected areas. Multiply each area by the number of
