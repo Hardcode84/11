@@ -14,8 +14,8 @@ fn meshPosition(sight: read Sight, patchTile: read TerrainTile, i: usize) -> Vec
     if widths <= 5f64 {
         return p.pos;
     }
-    var target: GroundPoint = parentSample(read patchTile, i);
-    return add(p.pos, mul(sub(target.pos, p.pos), fadeSlope(widths - 5f64)));
+    var target: Vec = parentPosition(read patchTile, i);
+    return add(p.pos, mul(sub(target, p.pos), fadeSlope(widths - 5f64)));
 }
 fn edgePoint(k: TileKey, side: u32, t: f64, offset: f64) -> Vec {
     var width: f64 = 2f64 / (1u32 << k.level) as f64;
@@ -77,6 +77,11 @@ fn verifyBoundary(
     var slot: usize = pageAt(coverageMap(read land), across);
     var other: read TerrainTile = pageData(read land, slot);
     expect(!sameTile(k, other.key), "Cross a tile boundary");
+    var stitchedEdge: bool = (tileJoins(read sight, k) & (1u32 << side)) != 0u32;
+    expect(
+        stitchedEdge == (other.key.level < k.level),
+        "Stitch only edges that touch a coarser tile"
+    );
     if other.key.level > k.level {
         return false;
     }
@@ -144,6 +149,30 @@ fn verifySurface(land: read Terrain, sight: read Sight) -> usize {
     checkContact(read land, read sight, read patchTile, 49usize);
     return slot;
 }
+fn verifySplitTint(
+    lists: read DrawLists,
+    slot: usize,
+    parent: read TerrainTile,
+    member: SolarMember,
+    k: TileKey,
+    j: u32
+) -> unit {
+    var x: u32 = (k.x % 2u32) * grid + j % 9u32;
+    var y: u32 = (k.y % 2u32) * grid + j / 9u32;
+    var a: usize = (x / 2u32 + 9u32 * (y / 2u32)) as usize;
+    var b: usize = ((x + 1u32) / 2u32 + 9u32 * ((y + 1u32) / 2u32)) as usize;
+    var left: [f32; 4] = terrainTint(parent.points[a], member);
+    var right: [f32; 4] = terrainTint(parent.points[b], member);
+    var packed: TerrainVertex = tileVertex(read lists, slot, j as usize);
+    var channel: usize = 0usize;
+    while channel < countof(left) {
+        expect(
+            packed.coarse[channel] == (left[channel] + right[channel]) * 0.5f32,
+            "Split preserves parent colour and signed elevation"
+        );
+        channel = channel + 1usize;
+    }
+}
 fn verifySplit(jobs: read Executor, land: mut Terrain, lists: mut DrawLists) -> unit {
     var cam: Survey = startSurvey();
     cam.altitude = worldRadius() * 6f64 / (512f64 * 0.16f64);
@@ -173,6 +202,14 @@ fn verifySplit(jobs: read Executor, land: mut Terrain, lists: mut DrawLists) -> 
                     k.x * grid + j % 9u32,
                     k.y * grid + j / 9u32,
                     grid << k.level
+                );
+                verifySplitTint(
+                    read lists,
+                    cover.pages[i].slot,
+                    read parent,
+                    above.world,
+                    k,
+                    j
                 );
                 var a: Vec = atVertex(read above, read parent, q);
                 var b: Vec = meshPosition(read lowerView, read subTile, j as usize);

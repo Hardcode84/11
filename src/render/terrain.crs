@@ -79,51 +79,73 @@ fn terrainCamera(s: read Sight) -> TerrainCamera {
             s.world.body.radius as f32
         ),
         up: landVector(mul(s.view.y, -s.lens * iy), (s.shift * iy) as f32),
-        forward: landVector(mul(s.view.z, -1f64), terrainAir(read s))
+        forward: landVector(
+            mul(s.view.z, -1f64),
+            1f32 / (s.lens as f32 * s.area.scale)
+        )
     };
 }
 fn terrainTint(p: GroundPoint, member: SolarMember) -> [f32; 4] {
     var shade: f32 = 0.46f32 + 0.69f32 * saturate(0.75f32 + p.slope * 1.1f32);
-    var grit: f32 = 0f32;
-    if p.height >= 0f32 {
-        grit = p.grit;
-    }
     if member.geo.kind != oceanLand {
-        shade = shade * (0.78f32 + 0.44f32 * saturate(0.5f32 + 0.6f32 * grit));
+        shade = shade * (0.90f32 + 0.2f32 * saturate(0.5f32 + 0.6f32 * p.grit));
     }
     var c: Vec32 = mul32(groundColour(p, member), shade);
     return make [f32; 4] {
         c.x,
         c.y,
         c.z,
-        grit
+        p.height
     };
 }
 fn terrainSample(patchTile: read TerrainTile, i: usize, member: SolarMember) -> TerrainVertex {
     var k: TileKey = patchTile.key;
     var p: GroundPoint = patchTile.points[i];
-    var parent: GroundPoint = parentSample(read patchTile, i);
+    var parent: Vec = parentPosition(read patchTile, i);
     var q: Vec = gridPosition(
         k.face,
         k.x * grid + i as u32 % 9u32,
         k.y * grid + i as u32 / 9u32,
         grid << k.level
     );
-    var day: f32 = saturate(
-        dot32(narrow(p.pos), vec32(-0.74f32, 0.52f32, -0.425f32)) / member.body.radius as f32
-    );
-    var light: f32 = 0.22f32 + 1.12f32 * day;
-    if member.geo.kind == twilightLand {
-        light = 1f32;
+    var seed: f32 = (1u32 + (member.geo.seed & 0x7fffffu32)) as f32;
+    if member.geo.kind == oceanLand {
+        seed = -seed;
     }
+    var tint: [f32; 4] = terrainTint(p, member);
     return make TerrainVertex {
         high: landVector(p.pos, airOpacity(member.body)),
-        low: landResidual(p.pos, 0f32),
-        delta: landVector(sub(parent.pos, p.pos), light),
+        low: landResidual(p.pos, seed),
+        delta: landVector(sub(parent, p.pos), inverseLightHeight(member)),
         cube: landVector(q, (1u32 << k.level) as f32 * 0.5f32),
-        fine: terrainTint(p, member),
-        coarse: terrainTint(parent, member)
+        fine: tint,
+        coarse: tint
     };
+}
+fn terrainMesh(
+    patchTile: read TerrainTile,
+    member: SolarMember,
+    mesh: mut[TerrainVertex; 81]
+) -> unit {
+    var i: usize = 0usize;
+    while i < countof(mesh) {
+        mesh[i] = terrainSample(read patchTile, i, member);
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < countof(mesh) {
+        var step: usize = parentStep(patchTile.key, i);
+        if step != 0usize {
+            var a: [f32; 4] = mesh[i - step].fine;
+            var b: [f32; 4] = mesh[i + step].fine;
+            var j: usize = 0usize;
+            while j < countof(a) {
+                mesh[i].coarse[j] = 0.5f32 * (a[j] + b[j]);
+                j = j + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
 }
 fn visibleBlocks(s: read Sight, patchTile: read TerrainTile, horizon: f64) -> u32 {
     var masks: [u32; 4] = {

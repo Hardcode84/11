@@ -45,19 +45,29 @@ The [surface function](../src/terrain/surface.crs) adds ridges and small rocks t
 
 Each [tile](../src/render/tiles.crs) contains 8 by 8 cells. A diagonal divides each cell into two triangles. Each division of a tile produces four smaller tiles. At the centre of a face, the approximate width of a cell at the finest level is `2 × radius / (grid × 2^groundLevel)`. The surface model sets `grid` and `groundLevel`.
 
-The viewer selects tiles from the position and height of the camera. It moves each new vertex from the midpoint of a parent edge or diagonal to the calculated surface. At a boundary with a larger tile, the intermediate vertices stay on the edge of that tile.
+The viewer selects tiles from the position and height of the camera. It moves each new vertex from the midpoint of a parent edge or diagonal to the calculated surface. At the midpoint, use the mean of the two endpoint colours and the mean of the two elevations. Change the colour and elevation at the same rate as the position. If you calculate the colour from the mean soil properties, the colour can change suddenly when the tile divides.
+
+Where a small tile touches a large tile, use only the shared vertices along the edge. This keeps both sides of the edge on the same line after the GPU rounds the screen coordinates.
 
 In the flight view, the distance from the camera to the vehicle sets a lower limit on cell size. As you move the camera closer, the renderer uses smaller cells. On the flat launch area, the renderer can use larger cells. This extra allowance decreases to zero at the edge of the area. The contact query always uses the full resolution.
 
-For each tile, measure the lateral distance from the focus on the cube. Count the part of this distance that exceeds the height above ground twice. Use the same distance rule for tile division and vertex movement. Divide a tile when the adjusted distance is less than three tile widths. Across one tile, the adjusted distance can increase by up to two widths. Thus, the parent vertices must stay at their surface positions up to five widths. Move the intermediate vertices to the parent edges between five and six widths.
+For each tile, measure the lateral distance `d` from the focus on the unit cube. Divide the camera height above ground by the body radius to get `h`. Use the largest of the camera detail limit, `d / 2` and `2 × d − h`. This keeps more small tiles near the focus. Use the same distance rule for tile division and vertex movement. Divide a tile when the adjusted distance is less than three tile widths. Across one tile, the adjusted distance can increase by up to two widths. Thus, the parent vertices must stay at their surface positions up to five widths. Move the intermediate vertices to the parent edges between five and six widths.
 
 The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of the body. It finds the cell at the physical grid level, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
 
+## Surface colour
+
+The [fragment shader](../shaders/solid.crs) uses the signed elevation at each pixel to locate the shore. On Lyra, the drainage map supplies the moisture, flow and slope for the ground colour. Steep slopes show more rock and less snow. The shader calculates light and haze at each pixel.
+
+The surface pattern uses the seed of the body and coordinates fixed to the body. The [vertex shader](../shaders/land.crs) separates the position into an origin and a local offset. The origin moves in steps of 96 m. This keeps the local coordinates small near the ground. Each step is a multiple of three so that the sum of the three origin coordinates divided by three is an integer.
+
+The shader estimates the ground area of a pixel from the camera lens, screen resolution, range and view angle. It selects a scale for the surface pattern and blends two adjacent scales during a change. Each scale is four times the length of the previous one. These details affect only the image. The contact query uses the same physical triangles at all view angles and resolutions.
+
 ## Terrain buffer
 
-The [device buffer](../src/native/terrain_buffer.crs) holds 4,096 tiles and their index data. It requires 36.375 MiB. Each tile has 81 vertices. Each vertex contains the surface position, the displacement to the parent surface, the cube coordinates and the colours at both levels. The [vertex shader](../shaders/land.crs) subtracts the camera position in two parts to keep small differences near the ground.
+The [device buffer](../src/native/terrain_buffer.crs) holds 4,096 tiles and their index data. It requires 36.375 MiB. Each tile has 81 vertices. Each vertex contains the surface position, the displacement to the parent surface, the cube coordinates, and the colour and signed elevation at both levels. The [vertex shader](../shaders/land.crs) subtracts the camera position in two parts to keep small differences near the ground.
 
-The CPU checks four blocks of 4 by 4 cells in each tile. A block can move out of view and return without a new vertex transfer. When a different tile takes its slot, load its vertices before the first draw. Keep the visible blocks together in one index range. Fill gaps with new blocks or with blocks from the end of the range. Each change to a block requires 96 indices.
+The CPU checks four blocks of 4 by 4 cells in each tile. A block can move out of view and return without a new vertex transfer. When a different tile takes its slot, load its vertices before the first draw. Keep the visible blocks together in one index range. Fill gaps with new blocks or with blocks from the end of the range. When the level of a neighbour changes, update the indices of the blocks along the shared edge. Each change to a block requires 96 indices.
 
 Both frame slots use the same device buffer. Before a transfer, wait for the previous vertex and index reads. Complete the transfer before the next draw reads the buffer. A frame with the same visible geometry requires only 96 bytes of camera data for terrain. The map and the editor retain the cache. A new swapchain starts with an empty cache.
 

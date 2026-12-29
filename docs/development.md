@@ -301,14 +301,14 @@ The [build workflow](../.github/workflows/build.yaml) builds both packages on ea
 
 ### Rebuild the shaders
 
-The repository contains five vertex shaders and four fragment shaders in Crust and SPIR-V. The terrain and the opaque meshes use the same fragment shader. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](../crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
+The repository contains five vertex shaders and five fragment shaders in Crust and SPIR-V. The terrain and the opaque meshes have separate fragment shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](../crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
 
 ```sh
 make shaders SHADER_LLVM="$LLVM_DIRECTORY" SPIRV_VAL="$(command -v spirv-val)"
 make smoke
 ```
 
-The shader build runs the Vulkan 1.2 validator on all nine modules.
+The shader build runs the Vulkan 1.2 validator on all ten modules.
 
 ## Commit checks
 
