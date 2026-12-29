@@ -9,7 +9,7 @@ leaves the [flight heat model](flight-heat.md) unchanged.
 
 ## Decision
 
-Use a maximum interval of 32 s for the next flight test. Halve the interval
+Use a maximum interval of 32 s for the coast tests. Halve the interval
 down to 4 s when the solar power calculation indicates a possible eclipse
 contact. Keep the rounding remainder between ticks. Use the same light
 samples for power and heat when both systems need them.
@@ -94,7 +94,51 @@ increment update lost 0.43921 K. Carrying the rounding remainder into
 the next increment gave tick 140,237. The orbit test in the table
 recalculates the flux as the vehicle moves.
 
-These results cover the common contribution on an initially cold vehicle.
-Before integration, test the first failure on a vehicle with a hot engine
-and a cooler pod. Stop the coast at the earliest power or thermal event.
-Check the part temperatures at that tick after a split request and reload.
+## First failure after engine cutoff
+
+The [replay](../experiments/star_heat/replay.crs) starts in a circular
+orbit at 400 Mm from Vesper. Run the engine at full thrust for 30 s.
+During the burn, accumulate the stellar contribution separately. Add it
+to all parts at cutoff. The engine core is then at 474.528 K and the pod
+is at 391.827 K. Measure time from cutoff at 60 ticks per second.
+
+The first calculation subtracted the common rise from each part at every
+tick. Rounding moved the engine warning from tick 14,059 to tick 14,058
+and the failure from tick 35,971 to tick 35,969. This changed the order
+of events for a battery that ran out at tick 35,970.
+
+The [coast calculation](../experiments/star_heat/mixed.crs) now keeps
+the initial skin and core temperatures for each part without the common
+rise. Calculate passive cooling from cutoff or reload to the end of the
+trial interval. Add the common rise at that time. Limit the request to
+the next power event. If a part reaches a warning or failure limit,
+halve the trial interval until the crossing is in a single tick.
+
+| Event | Tick after cutoff | Time (s) |
+| --- | ---: | ---: |
+| Engine warning | 14,059 | 234.317 |
+| Pod and tank warnings | 15,587 | 259.783 |
+| Engine failure | 35,971 | 599.517 |
+
+All seven runs gave these ticks with one worker and with eight logical
+CPUs available. At failure the pod was at 1,093.668 K. The temperature
+checks at the engine warning and failure agreed within 0.001 K.
+
+* Request one tick at a time for the reference run. Then request 60,000
+  ticks with a heat interval of one tick and again with a maximum of 32 s.
+  Repeat with requests of 1,009 ticks and reload at the engine warning.
+  In these four runs the battery runs out at tick 17,000.
+* Set the battery to last 35,970, 35,971 and 35,972 ticks in three more
+  runs. For the simultaneous events, reload at the engine warning and
+  check that the log shows power loss first. Stop at the first part
+  failure. In the last run the battery still has charge at that time.
+
+In one run with a single worker, the 60,000-tick requests took 20.51 ms
+with one light sample per tick and 0.30 ms with the 32 s interval.
+These times include light preparation and flight scheduling for the
+entire coast to failure. They exclude the burn and file operations.
+
+The replay uses a temporary file for the common rise and its rounding
+remainder. It restores the other temperatures from the mission save.
+For flight integration, write both values in the same transaction as the
+mission. This test ends before the failed engine separates.

@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn warmStage(jobs: read Executor, game: mut Game) -> StarRun {
+    var duration: i32 = 30i32 * tickRate;
+    requireSuccess(prepareLight(read jobs, mut game, duration));
+    dispatch(read jobs, mut game, press(actFull));
+    var shared: StarRun = coldStart();
+    var i: i32 = 0i32;
+    while i < duration {
+        var state: State = missionMotionState(
+            atRead!(Body)(read game.w.bodies, 0usize)
+        );
+        var input: StarInput = observerHeat(
+            read game.planet,
+            state,
+            i as f64 / tickRate as f64,
+            1i32
+        );
+        addSunlight(mut shared, input, 1i32);
+        expect(
+            scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+            "Advance the powered flight"
+        );
+        i = i + 1i32;
+    }
+    dispatch(read jobs, mut game, press(actCut));
+    prepareOrbits(mut game.w);
+    var j: usize = 0usize;
+    while j < game.w.n as usize {
+        var p: mut Part = atMut!(Part)(mut game.w.parts, j);
+        p.heat.skin = p.heat.skin + shared.rise;
+        p.heat.core = p.heat.core + shared.rise;
+        j = j + 1usize;
+    }
+    var motorPart: Part = tableValue!(Part)(read game.w.parts, game.w.engine as usize);
+    expect(
+        motorPart.heat.core > shared.rise + 50f32 && motorPart.heat.skin > shared.rise && motorPart.heat.core < heatAlert * thermalMargin(
+            read motorPart
+        ),
+        "Heat the engine below its warning threshold"
+    );
+    return shared;
+}
+record PassiveHeat {
+    skin: f32;
+    core: f32;
+}
+record MixedCoast {
+    epoch: u64;
+    initial: Table!(PassiveHeat);
+    next: Table!(PartHeat);
+}
+fn startCooling(w: read World, shared: read StarRun, windowHeat: mut MixedCoast) -> unit {
+    windowHeat.epoch = w.ticks;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        putValue!(PassiveHeat)(
+            mut windowHeat.initial,
+            i,
+            make PassiveHeat {
+                skin: p.heat.skin - shared.rise,
+                core: p.heat.core - shared.rise
+            }
+        );
+        i = i + 1usize;
+    }
+}
+fn cooledWithSun(p: Part, initial: PassiveHeat, end: f32, decay: Cooling) -> PartHeat {
+    p.heat.skin = initial.skin;
+    p.heat.core = initial.core;
+    coolPart(mut p, decay);
+    p.heat.skin = p.heat.skin + end;
+    p.heat.core = p.heat.core + end;
+    return p.heat;
+}
+fn coastTemperatures(w: read World, end: f32, count: i32, windowHeat: mut MixedCoast) -> bool {
+    var decay: Cooling = coolingOver(
+        (w.ticks - windowHeat.epoch + count as u64) as f32 / tickRate as f32
+    );
+    var changed: bool = false;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        var heat: PartHeat = cooledWithSun(
+            tableValue!(Part)(read w.parts, i),
+            tableValue!(PassiveHeat)(read windowHeat.initial, i),
+            end,
+            decay
+        );
+        var peak: f32 = max(heat.skin, heat.core);
+        var limit: f32 = thermalMargin(read p);
+        heat.warned = p.heat.warned && peak >= 0.65f32 * limit;
+        if peak >= limit || (!heat.warned && peak >= heatAlert * limit) {
+            changed = true;
+        }
+        putValue!(PartHeat)(mut windowHeat.next, i, heat);
+        i = i + 1usize;
+    }
+    return changed;
+}
+fn thermalSpan(
+    game: mut Game,
+    shared: mut StarRun,
+    windowHeat: mut MixedCoast,
+    span: i32,
+    step: i32
+) -> i32 {
+    var path: PanelPath = panelPath(read game.planet, read game.w, 0usize);
+    expect(path.coast && path.host == 0usize, "Coast around the star after cutoff");
+    var at: i32 = 0i32;
+    var h: i32 = step;
+    while at < span {
+        if h > span - at {
+            h = span - at;
+        }
+        var input: StarInput = starInput(mut game, read path, at, h);
+        var trial: StarRun = shared;
+        addSunlight(mut trial, input, h);
+        var edge: bool = coastTemperatures(read game.w, trial.rise, at + h, mut windowHeat);
+        if (edge && h > 1i32) || (input.refine && h > 4i32 * tickRate) {
+            h = h / 2i32;
+            continue;
+        }
+        shared = trial;
+        at = at + h;
+        if edge {
+            break;
+        }
+        h = step;
+    }
+    return at;
+}
+fn mixedStep(
+    jobs: read Executor,
+    game: mut Game,
+    shared: mut StarRun,
+    windowHeat: mut MixedCoast,
+    request: i32,
+    step: i32
+) -> i32 {
+    let value(power) = planPower(read game.planet, mut game.w, request) else error(e) {
+        requireSuccess(err!(bool, Label)(move e));
+        trap;
+    }
+    var lightTicks: i32 = power;
+    if lightTicks == 1i32 {
+        lightTicks = 2i32;
+    }
+    requireSuccess(prepareLight(read jobs, mut game, lightTicks));
+    var count: i32 = thermalSpan(mut game, mut shared, mut windowHeat, power, step);
+    var used: i32 = scheduledAdvance(read jobs, mut game, count);
+    expect(used == count, "Advance exactly to the first power or temperature boundary");
+    var i: usize = 0usize;
+    while i < game.w.n as usize {
+        var p: mut Part = atMut!(Part)(mut game.w.parts, i);
+        p.heat = tableValue!(PartHeat)(read windowHeat.next, i);
+        heatDamage(mut p, mut game.w.history, game.w.elapsed, i);
+        i = i + 1usize;
+    }
+    return used;
+}
