@@ -111,6 +111,10 @@ The preset ascent uses the local limits for a parking orbit. It selects a lower 
 
 In flight, **ALT M** gives the altitude of the centre of mass above the reference sphere of the current body. Near a solid surface, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
 
+**G** shows the acceleration that you feel in the vehicle. One g is 9.80665 m/s². On the pad, the reading depends on local gravity. In free fall, it is zero.
+
+The graph shows the last 10 seconds of flight time. Each column gives the highest reading in 0.2 seconds. The grey line marks 1 g. The scale increases above 4 g. Hold **Tab** to see the maximum value. A new graph starts when you switch vehicles, retry a flight or load a mission.
+
 ## Fly to Loom and back
 
 1. Start a new mission on Lyra. Use the first launch for this flight. In the assembly bay, press **L**, select **Stock Loom** and press **Enter**.
