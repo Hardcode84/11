@@ -61,7 +61,11 @@ The [fragment shader](../shaders/solid.crs) uses the signed elevation at each pi
 
 The surface pattern uses the seed of the body and coordinates fixed to the body. The [vertex shader](../shaders/land.crs) separates the position into an origin and a local offset. The origin moves in steps of 96 m. This keeps the local coordinates small near the ground. Each step is a multiple of three so that the sum of the three origin coordinates divided by three is an integer.
 
-The shader estimates the ground area of a pixel from the camera lens, screen resolution, range and view angle. It selects a scale for the surface pattern and blends two adjacent scales during a change. Each scale is four times the length of the previous one. These details affect only the image. The contact query uses the same physical triangles at all view angles and resolutions.
+The [surface pattern](../shaders/strata.crs) has eight layers. The largest grid spacing is 4,096 m. Each subsequent layer has one quarter of the grid spacing and 91% of the amplitude of the preceding layer. The smallest spacing is 0.25 m.
+
+The shader estimates the ground width of a pixel from the camera lens, screen resolution, range and view angle. A layer starts to appear when this width decreases to 29% of its grid spacing. It reaches full amplitude at 9%. As the camera gets closer, the shader adds the finer layers. Each fully visible layer keeps its position, scale and amplitude. The surface pattern affects only the image. The contact query uses the same physical triangles at all view angles and resolutions.
+
+Run `make test-terrain` to check the amplitude of each layer and the surface pattern across a change of origin.
 
 ## Terrain buffer
 
