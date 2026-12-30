@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn clickFlightButton(jobs: read Executor, game: mut Game, view: mut ViewState, action: u32) -> unit {
-    var h: InputState = newInput();
-    var items: [Button; 21] = flightButtons(h.area);
+fn flightControl(game: read Game, view: read ViewState, area: Viewport, action: u32) -> Button {
     var i: usize = 0usize;
-    while i < countof(items) {
-        if items[i].action == action && visibleButton(action, read game) {
-            var r: Rect = items[i].bounds;
-            clickAt(
-                read jobs,
-                mut game,
-                mut view,
-                r.x + 0.5f32 * r.w,
-                r.y + 0.5f32 * r.h
-            );
-            return;
+    while i < view.panes.count {
+        var id: usize = view.panes.order[i];
+        var buttons: [Button; 6] = paneControls(
+            id,
+            paneRect(read view.panes, read game, area, id)
+        );
+        var j: usize = 0usize;
+        while j < countof(buttons) {
+            if buttons[j].action == action {
+                return buttons[j];
+            }
+            j = j + 1usize;
         }
         i = i + 1usize;
     }
-    expect(false, "Find the requested button on the flight panel");
+    trap;
+}
+fn clickFlightButton(jobs: read Executor, game: mut Game, view: mut ViewState, action: u32) -> unit {
+    var area: Viewport = fitViewport(logicalWidth, logicalHeight);
+    var button: Button = flightControl(read game, read view, area, action);
+    expect(paneControlVisible(action, read game), "Show the requested control");
+    nodeButtonClick(read jobs, mut game, mut view, area, button);
 }
 fn checkButton(game: read Game, view: read ViewState, item: Button) -> unit {
     var h: InputState = newInput();
@@ -69,16 +74,28 @@ fn checkButtons(jobs: read Executor) -> unit {
     }
     dispatch(read jobs, mut game, press(actGoToPad));
     var h: InputState = newInput();
-    h.mx = 801f32;
-    h.my = 40f32;
-    expect(flightHit(read game, read h) == actNone, "Warp controls stay hidden on the pad");
+    var fast: Button = flightControl(read game, read view, h.area, actFaster);
+    h.mx = fast.bounds.x + 10f32;
+    h.my = fast.bounds.y + 10f32;
+    expect(
+        selectedAction(read game, read view, read h) == actNone,
+        "Warp controls stay hidden on the pad"
+    );
     dispatch(read jobs, mut game, press(actStage));
     requireSuccess(simulate(read jobs, mut game, 90i32));
-    var flight: [Button; 21] = flightButtons(fitViewport(logicalWidth, logicalHeight));
     i = 0usize;
-    while i < countof(flight) {
-        if visibleButton(flight[i].action, read game) {
-            checkButton(read game, read view, flight[i]);
+    while i < view.panes.count {
+        var id: usize = view.panes.order[i];
+        var flight: [Button; 6] = paneControls(
+            id,
+            paneRect(read view.panes, read game, h.area, id)
+        );
+        var j: usize = 0usize;
+        while j < countof(flight) {
+            if paneControlVisible(flight[j].action, read game) {
+                checkButton(read game, read view, flight[j]);
+            }
+            j = j + 1usize;
         }
         i = i + 1usize;
     }
@@ -122,7 +139,7 @@ fn checkCommands(jobs: read Executor) -> unit {
         "Waiting on the pad must leave the clock empty"
     );
     handleKey(read jobs, mut keys, mut view, read h, keySpace);
-    clickAt(read jobs, mut clicks, mut view, 139f32, 761f32);
+    clickFlightButton(read jobs, mut clicks, mut view, actStage);
     requireSuccess(
         replayFrame(read jobs, mut keys, mut keyboardCloud, controls, 1000000u64)
     );
@@ -143,7 +160,7 @@ fn checkCommands(jobs: read Executor) -> unit {
         "Mouse and keyboard launches must agree"
     );
     handleKey(read jobs, mut keys, mut view, read h, keySpace);
-    clickAt(read jobs, mut clicks, mut view, 139f32, 761f32);
+    clickFlightButton(read jobs, mut clicks, mut view, actStage);
     expect(
         keys.w.nb == 3i32 && clicks.w.nb == 3i32 && keys.w.next == 3u32 && clicks.w.next == keys.w.next && clicks.w.actions == (
             actionRelease | actionIgnite
@@ -153,10 +170,11 @@ fn checkCommands(jobs: read Executor) -> unit {
 }
 fn checkCutoff(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
     var h: InputState = newInput();
-    h.mx = 281f32;
-    h.my = 683f32;
+    var cut: Button = flightControl(read game, read view, h.area, actCut);
+    h.mx = cut.bounds.x + 15f32;
+    h.my = cut.bounds.y + 15f32;
     expect(
-        flightHit(read game, read h) == flightKey(keyX, false),
+        selectedAction(read game, read view, read h) == flightKey(keyX, false),
         "Bind the throttle button and X to the same action"
     );
     var engineId: usize = game.w.engine as usize;
@@ -184,4 +202,11 @@ fn checkCutoff(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit
     );
     handleClick(read jobs, mut game, mut view, read h);
     expect(game.w.throttle == 0f32 && game.w.event == evCut, "Cut thrust from the map");
+}
+fn selectedAction(game: read Game, view: read ViewState, h: read InputState) -> u32 {
+    var cmd: Command = pointerCommand(read game, read view, read h);
+    if cmd.kind == cmdAction {
+        return cmd.action;
+    }
+    trap;
 }

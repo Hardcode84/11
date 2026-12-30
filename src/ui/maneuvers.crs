@@ -205,12 +205,13 @@ fn nodeHeader(
     game: read Game,
     view: read ViewState,
     h: read InputState,
+    pane: Rect,
     section: usize
 ) -> bool {
     var nodes: read NodePlan = read game.w.nodes;
     var now: f64 = flightSeconds(read game.w);
     var n: usize = view.tool.selected;
-    g.origin = topRight(g.area);
+    g.origin = paneOrigin(pane, 1022f32, 68f32);
     if n == 0usize || n > nodes.count {
         text(mut g, 1036f32, 106f32, 1.5f32, muted, caption("CLICK PATH   ADD NODE"));
         text(mut g, 1036f32, 152f32, 1.5f32, muted, caption("RMB PATH   WARP HERE"));
@@ -222,9 +223,9 @@ fn nodeHeader(
     }
     var item: ImpulseNode = nodeAt(read nodes, n - 1usize);
     var tint: u32 = legColor(section);
-    var r: Rect = nodeEditorArea(g.area);
+    var r: Rect = nodeEditorArea(pane);
     g.origin = centered();
-    wash(mut g, r.x, r.y, r.w, r.h, ink, 0.64f32, 0.51f32);
+
     text(mut g, r.x + 10f32, r.y + 8f32, 1.6f32, tint, caption("NODE"));
     num(mut g, r.x + 90f32, r.y + 8f32, 1.6f32, tint, n as f32, 0i32);
     var timeTitle: Label = caption("IN S");
@@ -240,13 +241,20 @@ fn nodeHeader(
         absolute(item.epoch - now),
         1i32
     );
-    drawHelper(mut g, read h, read game.w, n - 1usize);
+    drawHelper(mut g, pane, read h, read game.w, n - 1usize);
     preciseReading(mut g, r.x + 271f32, r.y + 28f32, 1.5f32, mag(item.delta), 3i32);
-    drawNodeEditor(mut g, read h, view.steps, item, item.epoch > now);
+    drawNodeEditor(
+        mut g,
+        pane,
+        read h,
+        view.steps,
+        item,
+        item.epoch > now && !joined(read game.w)
+    );
     if item.epoch > now && mag(item.delta) > 0f64 {
-        drawWarpBurn(mut g, read h, view.lead, game.auto.count);
+        drawWarpBurn(mut g, pane, read h, view.lead);
     }
-    g.origin = nodeReadings(g.area, game.auto.count);
+    g.origin = nodeReadings(pane);
     if !nodeBurnPanel(mut g, read nodes, n, item.epoch <= now) {
         return false;
     }
@@ -260,14 +268,10 @@ fn nodePanel(
     g: mut Canvas,
     game: read Game,
     view: read ViewState,
-    h: read InputState,
     leg: read PlanLeg,
     selected: read BurnPlan
 ) -> unit {
     var n: usize = view.tool.selected;
-    if !nodeHeader(mut g, read game, read view, read h, n) {
-        return;
-    }
     var now: f64 = flightSeconds(read game.w);
     var nodes: read NodePlan = read game.w.nodes;
     if leg.index >= n {
@@ -301,6 +305,31 @@ fn hoverInsertion(g: mut Canvas, nodes: read NodePlan, best: read NodePick, now:
         hoverCountdown(mut g, best.position, tint, best.epoch - now);
     }
 }
+record PlanSummary {
+    leg: PlanLeg;
+    chosen: BurnPlan;
+    total: f64;
+    search: Rendezvous;
+}
+fn drawPlanNode(
+    g: mut Canvas,
+    m: read Camera,
+    leg: read PlanLeg,
+    trace: read BurnTrace,
+    p: Vec,
+    cursorPos: Vec,
+    selected: bool,
+    hover: bool
+) -> bool {
+    var powered: bool = leg.burn.fuel > 0f64;
+    if powered {
+        plotBurn(mut g, read m, read trace);
+    }
+    if !selected {
+        markNode(mut g, p, leg.index + 1usize, false, powered, leg.index + 1usize);
+    }
+    return hover && hitHandle(p, cursorPos, selected, powered) == 0usize;
+}
 fn drawPlan(
     g: mut Canvas,
     game: read Game,
@@ -308,7 +337,8 @@ fn drawPlan(
     h: read InputState,
     path: read ConicPath,
     trace: mut BurnTrace
-) -> bool {
+) -> PlanSummary {
+    var onMap: bool = game.screen.kind == inOrbit && !wideMap(read game, read view);
     var nodes: read NodePlan = read game.w.nodes;
     var tool: read NodeTool = read view.tool;
     var m: Camera = editCamera(read game, read view);
@@ -323,7 +353,9 @@ fn drawPlan(
     var hover: bool = canInsertNode(read game, read view, read h);
     var best: NodePick = emptyNodePick();
     var snap: NodePick = emptyNodePick();
-    markLegPlane(mut g, read m, read leg, read trace.search, cursorPos, mut snap);
+    if onMap {
+        markLegPlane(mut g, read m, read leg, read trace.search, cursorPos, mut snap);
+    }
     var total: f64 = 0f64;
     if hover {
         pickArc(read m, cursorPos, read leg, leg.stop, mut best);
@@ -334,19 +366,23 @@ fn drawPlan(
     while leg.next {
         var p: Vec = mapPoint(read m, pathPoint(read leg.path, leg.fraction));
         var selected: bool = tool.selected == leg.index + 1usize;
-        var powered: bool = leg.burn.fuel > 0f64;
-        if hover && hitHandle(p, cursorPos, selected, powered) != 0usize {
-            hover = false;
-        }
-        if powered {
-            plotBurn(mut g, read m, read trace);
+
+        if onMap {
+            hover = drawPlanNode(
+                mut g,
+                read m,
+                read leg,
+                read trace,
+                p,
+                cursorPos,
+                selected,
+                hover
+            );
         }
         if selected {
             chosen = leg.burn;
             active = p;
             found = true;
-        } else {
-            markNode(mut g, p, leg.index + 1usize, false, powered, leg.index + 1usize);
         }
         let value(next) = afterNode(
             read game.planet.ephemeris,
@@ -354,13 +390,14 @@ fn drawPlan(
             read leg,
             mut trace
         ) else error(e) {
-            if leg.burn.status == BURN_READY || tool.selected == 0usize {
-                center(mut g, 640f32, 108f32, 1.6f32, red, e);
-            }
+            center(mut g, 640f32, 108f32, 1.6f32, red, e);
             break;
         }
         total = total + mag(nodeAt(read nodes, leg.index).delta);
         leg = next;
+        if !onMap {
+            continue;
+        }
         markLegPlane(mut g, read m, read leg, read trace.search, cursorPos, mut snap);
         var tint: u32 = legColor(leg.index);
         var last: Vec = plotTransfer(
@@ -381,19 +418,17 @@ fn drawPlan(
         preferPlane(mut best, read snap);
         hoverInsertion(mut g, read nodes, read best, now);
     }
-    if found {
+    if found && onMap {
         g.layer = 0.10f32;
         drawHandles(mut g, active, tool.handle);
         markNode(mut g, active, tool.selected, true, chosen.fuel > 0f64, tool.selected);
     }
-    if !h.details && !view.logView.open {
-        g.layer = 0.08f32;
-        localTargetPlane(mut g, read game, read view, read leg);
-        g.origin = nodeReadings(g.area, game.auto.count);
-        drawPlanTotals(mut g, read trace.search, read leg, total, nodes.count);
-        nodePanel(mut g, read game, read view, read h, read leg, read chosen);
-    }
-    return leg.index == nodes.count;
+    return make PlanSummary {
+        leg: leg,
+        chosen: chosen,
+        total: total,
+        search: trace.search
+    };
 }
 fn drawPlanTotals(
     g: mut Canvas,
@@ -424,4 +459,42 @@ fn drawPlanTotals(
             mag(arrival.delta.vel)
         );
     }
+}
+
+fn drawManeuvers(
+    g: mut Canvas,
+    game: read Game,
+    view: read ViewState,
+    h: read InputState,
+    local: read LocalPreview,
+    r: Rect
+) -> unit {
+    var i: usize = view.tool.selected;
+    var section: usize = i;
+    if view.route.active && i > 0usize && i <= view.route.progress.count {
+        section = atRead!(RouteNode)(read view.route.nodes, i - 1usize).section as usize;
+    }
+    if nodeHeader(mut g, read game, read view, read h, r, section) {
+        if view.route.active {
+            if length(read view.route.issue) > 0f32 {
+                text(mut g, 1036f32, 193f32, 1.35f32, red, view.route.issue);
+            } else {
+                transitPanel(mut g, read game, read view);
+                if !view.route.progress.complete {
+                    text(mut g, 1036f32, 297f32, 1.4f32, muted, caption("PREDICTING"));
+                }
+            }
+        } else if local.ready {
+            var plan: read PlanSummary = read local.data.path;
+            nodePanel(mut g, read game, read view, read plan.leg, read plan.chosen);
+            drawPlanTotals(
+                mut g,
+                read plan.search,
+                read plan.leg,
+                plan.total,
+                game.w.nodes.count
+            );
+        }
+    }
+    drawBurnProgress(mut g, read game, r, read h);
 }

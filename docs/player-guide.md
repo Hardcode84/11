@@ -109,7 +109,35 @@ The preset ascent uses the local limits for a parking orbit. It selects a lower 
 7. Press **Esc** to pause. Rotate the map to compare the orbit with the equator. Press **Esc** again to continue.
 8. Press **/** for normal speed. Press **M** to see the rocket.
 
-In flight, **ALT M** gives the altitude of the centre of mass above the reference sphere of the current body. Near a solid surface, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
+## Flight panes
+
+Press **M** to switch between flight and the live map. The panes stay in position.
+Click a button on either edge to open a pane on that side. Click the same
+button again to close it. Click its copy on the opposite edge to move the pane.
+The function key opens the pane on its usual side or closes the open pane.
+
+Each new pane goes below the other panes on that side. If the panes need
+more space, the oldest pane on that side closes first. Use the mouse wheel
+outside the panes to zoom.
+
+| Key | Button | Instruments and controls |
+| --- | --- | --- |
+| F1 | LAND | Ground clearance, drift, slope and braking |
+| F2 | NAV | Navball, altitude, speed, acceleration, SAS and RCS |
+| F3 | LOG | Flight events and part failures |
+| F4 | ORB | Orbit, close passes and the solar chart |
+| F5 | SHIP | Propellant, temperature, battery, staging, guidance, gear and solar panels |
+| F6 | TGT | Target, relative motion, closest approach and map reference frame |
+| F7 | CMD | Mission clock, time warp, view, menus, scripts and frame rate |
+| F8 | NODE | Maneuver editor, burn helper and burn progress |
+| F9 | DOCK | Ports, camera, alignment, capture and propellant transfer |
+| F10 | SIM | Simulation time and limits on time warp |
+
+The flight starts with **CMD** and **SHIP** on the left and **NAV** on the right.
+Select a maneuver on the map to open **NODE**. You can then change the time
+and velocity in either view. The port camera opens **DOCK**.
+
+In **NAV**, **ALT M** gives the altitude of the centre of mass above the reference sphere of the current body. Near a solid surface, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
 
 **G** shows the acceleration that you feel in the vehicle. One g is 9.80665 m/s². On the pad, the reading depends on local gravity. In free fall, it is zero.
 
@@ -138,11 +166,11 @@ Press **M** to open the live map. Scroll out to see the moons and then the full 
 | Middle-click a diamond | Follow the point with the camera. |
 | **Alt** + click a body, a diamond or a vehicle | Select the target. Repeat to clear it. |
 | Click the violet **CA** ring | Follow the target and set the zoom to show the predicted pass. |
-| Click **FRAME** below **F8 SOLAR** | Change the reference frame for the planned path. |
-| **F9** | Show or hide nominal points in systems with several moons. |
+| Click **FRAME** in **F6 TGT** | Change the reference frame for the planned path. |
+| **Alt+F9** | Show or hide nominal points in systems with several moons. |
 | **Home** | Restore the orbit frame. Release the camera focus. Restore automatic zoom and the automatic forecast interval. |
 | **Left / Right** | Halve or double the time to show after the last node on a system path. |
-| **F8** | Pause the mission and open the [transfer preview](#preview-a-transfer). |
+| **Alt+F8** | Pause the mission and open the [transfer preview](#preview-a-transfer). |
 
 The camera keeps the selected object in the centre when you zoom. Flight instruments continue to show data for the vehicle you control. To edit a transfer, click its path at the applicable scale.
 
@@ -158,7 +186,7 @@ Watch for **VEHICLE IMPACT** if a part hits your vehicle. **DEBRIS IMPACT** indi
 
 ## Explore Vesper
 
-Press **M** in flight. Then press **F8** or click **F8 SOLAR**. The chart pauses the mission. On the pad and in the atmosphere, you can examine the bodies and their orbits.
+In flight or on the map, press **Alt+F8** or click **SKY** in **F4 ORB**. The chart pauses the mission. On the pad and in the atmosphere, you can examine the bodies and their orbits.
 
 The list starts with Vesper. Planets follow in order of increasing orbit size. The moons of each planet come directly after it.
 
@@ -184,7 +212,7 @@ The arrows show the direction of motion. The chart enlarges small bodies so you 
 
 ### Target a Lagrange point
 
-Open **F8** and select a planet to see L1 and L2 for the star and the planetary system. L1 is between the star and the system. L2 is on the far side of the system. Both points are unstable. Use small burns to correct drift.
+Press **Alt+F8** and select a planet to see L1 and L2 for the star and the planetary system. L1 is between the star and the system. L2 is on the far side of the system. Both points are unstable. Use small burns to correct drift.
 
 Select a moon to see its points with the bodies inside its orbit. Move the pointer over a diamond to see its number. Zoom in if the markers are close together.
 
@@ -208,7 +236,7 @@ Above the atmosphere, the chart starts with the position and velocity of the act
 | **Up / Down** | Add or subtract 10 m/s along the initial velocity relative to **BURN FRAME**. Hold **Shift** for 100 m/s or **Ctrl** for 1 m/s. |
 | **X** | Clear the burn and duration of this leg. |
 | **Enter** | Use the predicted position, velocity and time to start the next leg. |
-| **F8**, **M** or **Esc** | Discard the preview and return to the live map. |
+| **F8**, **M** or **Esc** | Discard the preview and return to the previous view. |
 
 The chart starts the path in cyan. The colour changes when the vehicle enters or leaves the sphere of influence of a body. The cross marks the vehicle at the end of the path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. The preview ends at the atmosphere, the terrain limit or the surface of the star.
 
@@ -224,7 +252,7 @@ Hold **Alt** and click a planet or moon to select it as the target. Repeat this 
 
 Select a body, a Lagrange point or another vehicle. The violet **CA** ring marks your vehicle at the predicted closest approach. The violet diamond at the other end of the line marks the target at the same time. You can see a miss even if the path stays outside the sphere of influence (SOI).
 
-Click the ring to examine the approach. Use **FRAME** below **F8 SOLAR** to change the view.
+Click the ring to examine the approach. Use **FRAME** in **F6 TGT** to change the view.
 
 | Frame | Path |
 | --- | --- |
@@ -277,7 +305,7 @@ On an airless body, **Terrain Limit** marks the maximum terrain height. The sola
 
 ### Use the landing instruments
 
-In flight, press **F1** or select **F1 LANDING**. Press **F1** again to close the panel. You can enable the panel before descent. **NO RADAR** stays on until you enter radar range above a solid body. Press **Tab** for flight data or open the event log to hide the panel temporarily.
+Press **F1** or select **LAND** in flight or on the live map. Press **F1** again to close the pane. You can open the pane before descent. **NO RADAR** stays on until you enter radar range above a solid body.
 
 - **VERT M/S** gives vertical speed. A negative value indicates descent. **DRIFT M/S** gives horizontal speed relative to the ground. The dial points north at the top and east at the right. The dot reaches the rim at 5 m/s.
 - **CLEAR M** estimates the gap below the hull and the deployed feet. **SLOPE DEG** gives the terrain angle below the vehicle.
@@ -302,7 +330,7 @@ The estimate covers up to two hours. Both vehicles must be above the atmosphere.
 
 1. Launch two **Tandem** vehicles and complete a [rendezvous](#rendezvous) above the atmosphere. Each vehicle has RCS and one **DOCKING PORT** on top of the command pod. For a custom design, keep the top of the pod free for the port. Select **AUX** and install a pair of **RADIAL CHUTE** packs on the sides of the pod.
 2. Select 1× with **/**. Press **X** to cut the throttle. Select the other vehicle with **Y**. Press **O** to point the nose at it. Use **[** or **]** to switch vehicles. Do the same on the second vehicle. Wait until both noses point at each other.
-3. Press **F2** for the [port camera](#use-the-port-camera). Press **C** on one vehicle to arm its port. The instruments measure the distance and speed between the port faces. Positive **CLOSING M/S** means the ports move closer.
+3. Press **Alt+F2** for the [port camera](#use-the-port-camera). Press **C** on one vehicle to arm its port. The instruments measure the distance and speed between the port faces. Positive **CLOSING M/S** means the ports move closer.
 4. Switch on RCS with **R**. Use **J** and **L** to bring **RIGHT M** to zero. Use **I** and **K** to bring **UP M** to zero. Apply short pulses of **H** to approach and **N** to brake. Keep **PORT M/S** below 0.25 m/s.
 5. Check for **DOCKED**. If the ports miss, use **N** to move back. Align the ports again. Press **C** to cancel an approach.
 
@@ -313,7 +341,7 @@ The ports lock automatically at a gap of 2.5 to 14 cm. The maximum lateral error
 1. Build one vehicle in the assembly building. Fit a **DOCKING PORT** on top of the pod or below a stack part. For a side connection, fit a **RADIAL PORT** to a cylinder. Use **X** to select symmetry.
 2. Fit a second port of the same type to the first port. The two faces lock together. Fit a tank or a pod to the back of the second port. For a stack that is already complete, click an occupied lower socket with **DOCKING PORT** to insert both ports.
 3. Save and launch the vehicle as usual. All sections use one name, one stage sequence and one set of flight scripts. Fuel can flow through the stack until you release the ports.
-4. After liftoff, press **X** to cut thrust. Click either port or press **F4** to select it. Check for **LOCKED TO PORT**. Press **C** to release this connection. For symmetric sections, release each pair separately.
+4. After liftoff, press **X** to cut thrust. Click either port or press **Alt+4** to select it. Check for **LOCKED TO PORT**. Press **C** to release this connection. For symmetric sections, release each pair separately.
 5. Press **[** or **]** to switch flights. The section with the original pod keeps the name, flight number and scripts. The scripts switch off. The other section gets a new flight number and a name such as `Tandem-2`. It starts with zero throttle and no scripts.
 
 Each section keeps its parts, remaining fuel and completed stages. When you retry a flight, only its section returns to the pad. You can save the mission before or after release.
@@ -323,14 +351,14 @@ Each section keeps its parts, remaining fuel and completed stages. When you retr
 In the assembly building, install **DOCKING PORT** on the pod or **RADIAL PORT** on the side of a cylinder. Use **X** for symmetry. Each copy has its own part number. Leave space for approaching vehicles. To try a complete design, load **Station** with **L**. Press **Enter** to go to the pad. Press **Space** to start the ascent. The upper stage carries four radial ports and one nose port.
 
 1. In orbit, select a flight with **Y**. The game selects the first free target port if one is available.
-2. Click your port in the external view or press **F4** to select the next one. The cyan ring and **FROM** identify the source.
-3. Click a port on the target flight or press **F5**. The violet ring and **TO** identify the destination. An amber **TO** indicates an occupied port. You can also click **FROM** or **TO** in either view. A change of port cancels an armed approach.
-4. Press **F6** for **CONTROL FROM HERE**. The selected port sets the axes for steering, SAS, the attitude indicator and manual RCS. **H** moves the vehicle out along the port axis. For a radial port, the top of the camera points toward the nose. Press **F6** again to return to the vehicle axes. On the original vehicle, you can also click the pod.
+2. Open **F9 DOCK** to see the port rings. Click your port in the external view or press **Alt+4** to select the next one. The cyan ring and **FROM** identify the source.
+3. Click a port on the target flight or press **Alt+F5**. The violet ring and **TO** identify the destination. An amber **TO** indicates an occupied port. You can also click **FROM** or **TO** in either view. A change of port cancels an armed approach.
+4. Press **Alt+F6** for **CONTROL FROM HERE**. The selected port sets the axes for steering, SAS, the attitude indicator and manual RCS. **H** moves the vehicle out along the port axis. For a radial port, the top of the camera points toward the nose. Press **Alt+F6** again to return to the vehicle axes. On the original vehicle, you can also click the pod.
 5. With pod control, **O** points the nose at the target vehicle. With port control, **O** aligns your port with the opposite of the target port axis. Use translation to bring the centers together.
 
 ### Use the port camera
 
-Select a free source port above the atmosphere. Press **F2** or select **PORT CAM**. This action also selects port control. Press **Y** to select a flight with a port. You can inspect the approach before you arm the port. Both ports must be above the atmosphere for capture.
+Select a free source port above the atmosphere. Press **Alt+F2** or select **CAM** in **F9 DOCK**. This action also selects port control. Press **Y** to select a flight with a port. You can inspect the approach before you arm the port. Both ports must be above the atmosphere for capture.
 
 The white crosshair shows the axis of your port. The green brackets show the center of the other port. If the target moves outside the central area, an amber arrow gives its direction. If **TARGET BEHIND** appears, check the approach direction in the external view.
 
@@ -346,15 +374,15 @@ For small corrections, press **Caps Lock**. Check for **FINE** next to the RCS c
 
 Keep both dots near the center. At large errors, the dot stops at the outer edge. Use the numbers to monitor the correction. Check the message below the crosshair. The target must also face your port.
 
-Press **F2** to return to the external view. The camera switch keeps the selected reference and arm state. Capture on the selected port returns you to the external view automatically.
+Press **Alt+F2** to return to the external view. The camera switch keeps the selected reference and arm state. Capture on the selected port returns you to the external view automatically.
 
 ### Plan a rendezvous
 
 Use [rendezvous.crs](../controllers/rendezvous.crs) for two nearby vehicles in vacuum orbits. The script plans a departure burn and an arrival burn. Both burns can change the orbital plane. The target must coast at a constant rotation rate. The script assumes that the path is clear.
 
-1. Cut thrust on both vehicles. Use **T** on the target to stop rotation. Press **T** again to release the hold. Select the chaser. Use **Y** to select the target. For docking, select the ports with **F4** and **F5**.
+1. Cut thrust on both vehicles. Use **T** on the target to stop rotation. Press **T** again to release the hold. Select the chaser. Use **Y** to select the target. For docking, select the ports with **Alt+4** and **Alt+F5**.
 2. Remove future nodes. Switch off `maneuver.crs` with its number key if you want to review the plan before execution. An active burn controller follows new nodes automatically.
-3. Press **F7**. Select `rendezvous.crs` and press **Enter**. Close the manager with **Esc**. Check **F3** for **TRANSFER PLANNED** or the reason for a stop.
+3. Press **Alt+F7**. Select `rendezvous.crs` and press **Enter**. Close the manager with **Esc**. Check **F3** for **TRANSFER PLANNED** or the reason for a stop.
 4. Press **M**. Check **TOTAL DV M/S**, the distance at final cutoff (**ARRIVE M**) and the relative speed (**ARRIVE M/S**). **MISS M** gives the minimum distance during the closest approach search. It can differ from the distance at cutoff.
 5. Check both nodes with **PgUp** and **PgDn**. The first burn is centered 60 seconds after planning starts. Check fuel, ignition times and clearance. The map uses the actual burn duration. A long burn can cause a large error in the transfer.
 6. To fly the plan, enable or load [maneuver.crs](../controllers/maneuver.crs) before the turn starts. To continue directly to docking, switch on **RCS** with **R**, arm capture with **C** and load `docking.crs` after the nodes appear. It waits until two seconds after the predicted final cutoff. A node edit during this wait cancels the approach.
@@ -365,10 +393,10 @@ The aim point is 50 m from the target center in the predicted direction of the p
 
 Use [docking.crs](../controllers/docking.crs) after rendezvous. Start in front of the target port, within 100 m. Check that the approach path is clear. The script uses the two port faces for guidance. It cannot plan a route around an obstruction.
 
-1. Select the target with **Y**. Use **F4** and **F5** to select the two ports. Check **FROM** and **TO**. Point the ports approximately at each other.
+1. Select the target with **Y**. Use **Alt+4** and **Alt+F5** to select the two ports. Check **FROM** and **TO**. Point the ports approximately at each other.
 2. Cut main thrust on both vehicles. Stop any other guidance script. Switch on **RCS** with **R**. Check the monopropellant supply. Use a layout that can translate on all three axes.
-3. Press **C** to arm capture. Press **F7**, select `docking.crs` and press **Enter**. Close the manager with **Esc**.
-4. Use **F2** to monitor the approach. The script turns your port toward the target and corrects sideways drift. It reduces the closing speed as the gap decreases. The usual speed, angle and offset limits apply.
+3. Press **C** to arm capture. Press **Alt+F7**, select `docking.crs` and press **Enter**. Close the manager with **Esc**.
+4. Use **Alt+F2** to monitor the approach. The script turns your port toward the target and corrects sideways drift. It reduces the closing speed as the gap decreases. The usual speed, angle and offset limits apply.
 5. Check **F3** for **DOCK COMPLETE** or the reason for an abort. To cancel before capture, press **C**. Use manual controls to brake if necessary. After capture, **C** releases the connection.
 
 A change of target or port cancels the approach. Manual translation also stops the script. If the target spins faster than 0.04 rad/s, the script disarms capture and tries to brake for up to eight seconds. If the jets lose authority, take manual control. To restart, select the ports, arm capture and press the script number.
@@ -402,7 +430,7 @@ You can use physical time warp and save the mission while docked. Each flight ke
 | N+ / N- | Orbit normal / opposite orbit normal |
 | R+ / R- | Outward / inward in the orbital plane, perpendicular to the velocity |
 
-For precise changes, select a node and use the panel at the top right of the map. Use the **<** and **>** buttons at the bottom of the panel to set the velocity step on the left and the time step on the right.
+For precise changes, select a node and use the **F8 NODE** pane in either view. Use the **<** and **>** buttons at the bottom of the panel to set the velocity step on the left and the time step on the right.
 
 - Use **−** or **+** on **PROGRADE**, **NORMAL** or **RADIAL OUT**. Each click moves that component to the next multiple of the step. For example, with a step of 0.1 m/s, **−** changes 0.035 m/s to zero. A second click gives −0.1 m/s. Click **0** to clear only that component.
 - Use **−** or **+** on **TIME T+ S** to move the node earlier or later by the selected time step. The other node times stay fixed. Keep the node in the future and between its neighbours.
@@ -439,7 +467,7 @@ You can fly manually or use a script. The map uses the actual vehicle state afte
 
 ### Monitor a burn
 
-The **MANEUVER** panel opens beside the navball 60 s before predicted ignition. If the engine has no burn solution, the panel uses the node time. The vehicle must be in free flight above the atmosphere. The node must have a nonzero velocity change and a valid orbital plane.
+Open **F8 NODE** to monitor the burn. The helper starts 60 s before predicted ignition. If the engine has no burn solution, the panel uses the node time. The vehicle must be in free flight above the atmosphere. The node must have a nonzero velocity change and a valid orbital plane.
 
 To change the helper for one maneuver, select the node on the map. Use **PgUp** or **PgDn** to select a node without a visible marker.
 
@@ -471,7 +499,7 @@ Each flight keeps its plan in the mission save. Retry clears the plan for that f
 
 ## Heat during flight
 
-Hold **Tab** to see the part closest to its temperature limit. **SKIN** or
+Open **F5 SHIP** to see the part closest to its temperature limit. **SKIN** or
 **CORE** identifies the hotter surface or interior. The display gives the
 temperature in kelvin. The bar shows the rise from 290 K to the limit.
 It appears automatically at 40%. It turns amber at 75% and red at 90%.
@@ -569,7 +597,7 @@ throttle again and enable the required attitude controls.
 
 1. Press **M** to open the live map.
 2. Right-click a point on your path. To select an event, right-click its marker. You can select **AP**, **PE**, **AN**, **DN**, **CA** or an amber ring at a change of reference body.
-3. Check the time remaining in seconds at the top of the display. Press **/** to cancel.
+3. Check the time remaining in seconds in **F7 CMD**. Press **/** to cancel.
 
 The game selects the speed and returns to 1× at the last tick at or before the selected time. The stop time stays fixed if the vehicle changes course. A second right-click on the path sets a new stop time. Use **,** or **.** to take manual control of the speed.
 
@@ -641,22 +669,22 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | A or D | Yaw left or right. At launch, D turns the nose east. |
 | Q or E | Roll left or right |
 | Left Shift or Left Ctrl | Increase or decrease liquid engine throttle |
-| X or **X CUT** beside the throttle gauge | Set liquid engine throttle to zero and switch off automatic control. Solid motors keep burning. |
+| X or **X CUT** in **F5 SHIP** | Set liquid engine throttle to zero and switch off automatic control. Solid motors keep burning. |
 | Z | Set full throttle. |
 | Space or the stage button | Activate the next numbered group |
 | T | Switch the stability assist system (SAS) on or off. SAS holds the attitude when you release the steering keys. |
 | Hold F | Temporarily reverse the SAS setting during manual flight |
 | Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
 | 1 to 8 | Switch one script on or off |
-| F7 | Open or close the script manager for this vehicle |
+| Alt+F7 | Open or close the script manager for this vehicle |
 | Alt-click a flight marker | Select that target or clear the same target. |
 | Y | Select the next target or clear the last target. |
 | V | Switch the speed display, velocity ring and prograde and retrograde holds between orbital and target-relative velocity. |
 | O | Point at the target or align the selected ports. Press again to release the hold. |
 | Caps Lock | Switch manual rotation and RCS translation between full strength and 10% (**FINE**). |
-| F2 | Switch between the port camera and the external flight view. |
-| F4 or F5 | Select the next source or target port. |
-| F6 | Switch control between the selected port and the pod. |
+| Alt+F2 | Switch between the port camera and the external flight view. |
+| Alt+4 or Alt+F5 | Select the next source or target port. |
+| Alt+F6 | Switch control between the selected port and the pod. |
 | C | Arm or disarm the selected pair of ports. Release the selected connection after capture. |
 | Enter while docked | Take up to 100 kg of fuel and oxidizer. |
 | Backspace while docked | Take up to 10 kg of monopropellant. |
@@ -714,8 +742,7 @@ Each vehicle keeps its last 128 events, including events that occurred while
 the window was closed. A mission save includes the log for each launch.
 A retry starts a new log.
 
-Use the mouse wheel over the log to scroll. Use Page Up and Page Down or
-the arrow buttons to move one page. Select **LIVE** to follow new events.
+Use the mouse wheel over the log to scroll. Use the arrow buttons to move one page. Select **LIVE** to follow new events.
 
 Each failed mount has a separate red row. The number after **P** is the
 part index that flight scripts use. The first part is P 0. The row gives
@@ -867,7 +894,7 @@ The engine stops when it runs out of either required liquid.
 **EXCESS FUEL OR OXIDIZER** indicates that some mass will remain in
 the tanks at cutoff. In flight, **PROP KG** includes both liquids
 and solid propellant. **ACTIVE KG** shows the mass that the active
-engines can use. Hold **Tab** to see the mass of each liquid.
+engines can use. Open **F5 SHIP** and hold **Tab** to see the mass of each liquid.
 
 ### Try the heavy launcher
 
@@ -1082,13 +1109,13 @@ The preset uses [ascent.crs](../controllers/ascent.crs) for guidance and staging
 
 Put your own `.crs` files in `controllers/` or its subdirectories. Press **G** in the bay to [assign scripts](flight-controllers.md#assign-scripts). Highlight a file and press **E** to [edit it in CrVim](flight-controllers.md#edit-a-script-in-the-bay). Press **F1** for the editor manual.
 
-Assign up to eight scripts. On the pad, in flight or on the map, press **1** to **8** or click a script row to switch that script on or off. Each script has private data. The game calls its handlers only while the script is on.
+Assign up to eight scripts. On the pad, in flight or on the map, press **1** to **8** or click a script row in **F7 CMD** to switch that script on or off. Each script has private data. The game calls its handlers only while the script is on.
 
 Press **G** to switch off all active scripts. When you switch off one or all scripts, the main throttle stays at its current setting. Press **X** to cut liquid thrust and switch off all active scripts. Solid motors continue to burn.
 
 If scripts request different values for one control in the same step, the game rejects all commands from those scripts and shows **Conflict**. You can switch them on again. A trap stops the failed instance. Reload the file to start a new instance. The other scripts continue.
 
-Press **F7** or click **Scripts** to [manage scripts on this vehicle](flight-controllers.md#manage-scripts-in-flight). The simulation pauses. Select a file or press **1** to **8** to select a loaded script. Press **Enter** to load the file or restart it from disk. Press **Delete** to unload it. Changes take effect immediately. Press **Esc** or **F7** to return to the flight.
+Press **Alt+F7** or click **Manage Scripts** in **F7 CMD** to [manage scripts on this vehicle](flight-controllers.md#manage-scripts-in-flight). The simulation pauses. Select a file or press **1** to **8** to select a loaded script. Press **Enter** to load the file or restart it from disk. Press **Delete** to unload it. Changes take effect immediately. Press **Esc** or **F7** to return to the flight.
 
 Press **E** to edit the selected file. In flight, save the file, close CrVim and press **Enter** to run the new code. In the bay, the game reloads an assigned script when you close CrVim after a save. See the [flight controller guide](flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
 

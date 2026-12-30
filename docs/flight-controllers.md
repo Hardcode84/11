@@ -19,7 +19,7 @@ Keep the program in `controllers/` or a subdirectory, for example `controllers/c
 
 ## Manage scripts in flight
 
-On the pad, in flight or on the map, press **F7** or click **Scripts**. The simulation pauses for all vehicles. Changes apply immediately to the selected vehicle. The design in the bay and the other vehicles keep their script lists.
+On the pad, in flight or on the map, press **Alt+F7** or click **Manage Scripts** in **F7 CMD**. The simulation pauses for all vehicles. Changes apply immediately to the selected vehicle. The design in the bay and the other vehicles keep their script lists.
 
 | Action | Procedure |
 | --- | --- |
@@ -74,7 +74,7 @@ In the bay, the game reloads an assigned file when you leave the editor after a 
 4. Press **Enter** to go to the pad. Press **Space** for the first stage.
 5. Press **M** to see the orbit. At engine cutoff, check that **PE M** exceeds the new target.
 
-The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. Each launch has its own instances. They keep their variables, callback schedule and status when you change vehicles or visit the bay. During flight, enabled scripts also run on the other vehicles. Each script controls only its own vehicle. **R** on the pause screen starts a new instance of each loaded revision. Press **F7** during flight to load edits. Manual mode skips initialization.
+The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. Each launch has its own instances. They keep their variables, callback schedule and status when you change vehicles or visit the bay. During flight, enabled scripts also run on the other vehicles. Each script controls only its own vehicle. **R** on the pause screen starts a new instance of each loaded revision. Press **Alt+F7** during flight to load edits. Manual mode skips initialization.
 
 Use only local scripts that you trust. The JIT limits access to host data. It cannot guarantee progress or limit the time to compile a program.
 
@@ -185,7 +185,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.lateral` | `f32` | Speed across the selected course in m/s. The positive direction is the cross product of `up` and `courseDirection`. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
 | `flight.targetId` | `u64` | Launch ID of the selected vehicle. Zero for all other targets. |
-| `flight.targetBody` | `usize` | Use the body ID from the [system catalogue](../src/solar/catalogue.crs) plus one. Vesper is 1 and Cinder is 20. The F8 row can differ from this number. For a stellar L1 or L2 target, use the planet number. For a lunar point, use the moon number. Zero for a vehicle or no target. |
+| `flight.targetBody` | `usize` | Use the body ID from the [system catalogue](../src/solar/catalogue.crs) plus one. Vesper is 1 and Cinder is 20. The solar chart row can differ from this number. For a stellar L1 or L2 target, use the planet number. For a lunar point, use the moon number. Zero for a vehicle or no target. |
 | `flight.targetPoint` | `u32` | Lagrange point number from 1 to 5. Zero for all other targets. |
 | `flight.relativePosition` | `Vec` | Target position minus own position in metres. |
 | `flight.relativeVelocity` | `Vec` | Target velocity minus own velocity in m/s. |
@@ -406,7 +406,7 @@ When you switch a script off or it calls `disengage()`, the main throttle stays 
 
 ## Errors
 
-Move the pointer over a failed script to see its diagnostic. The console gives the full message. A load or compilation error prevents that script from starting. Press **F7** to load a corrected file.
+Move the pointer over a failed script to see its diagnostic. The console gives the full message. A load or compilation error prevents that script from starting. Press **Alt+F7** to load a corrected file.
 
 A trap, an invalid command or an exhausted poll allowance gives the script the status **Trapped**. The game discards all its commands for this step before it checks for conflicts. This includes commands from earlier handlers in the step. The game destroys the instance. Use **Reload** to create a new instance. Other scripts and the simulation continue at the selected speed. Retry starts a new flight.
 

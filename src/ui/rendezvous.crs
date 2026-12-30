@@ -1,34 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn drawRelativePlane(g: mut Canvas, path: read ConicPath, other: read Conic) -> unit {
-    var plane: RelativePlane = orbitPlane(path.arc.initial, other.initial);
-    if plane.angle < 0f64 {
-        return;
-    }
-    g.origin = bottomLeft(g.area);
-    targetReading(mut g, 329f32, caption("REL INC DEG"), degrees64(plane.angle), 2i32);
-    g.origin = centered();
+record LocalPreview {
+    ready: bool;
+    data: PreviewData!(PlanSummary when ready, Label when !ready);
 }
-fn routeInfo(w: read World, view: read ViewState, h: read InputState) -> bool {
-    return portStatus(read w) == portIdle && !h.details && !view.logView.open;
+fn noPlan() -> LocalPreview {
+    return make LocalPreview {
+        ready: false,
+        data: make PreviewData!(PlanSummary, Label) {
+            status: caption("")
+        }
+    };
 }
-fn drawRoute(
+fn routeInfo(w: read World, h: read InputState) -> bool {
+    return portStatus(read w) == portIdle && !h.details;
+}
+fn paneForecast(game: read Game, view: read ViewState) -> bool {
+    return (view.panes.side[nodePane] != 0i32 && game.w.nodes.count != 0usize) || (
+        view.panes.side[targetPane] != 0i32 && hasTarget(read game.w)
+    );
+}
+fn prepareRendezvous(
     g: mut Canvas,
     game: read Game,
     view: read ViewState,
-    h: read InputState,
-    prediction: read MapPreview
+    m: read Camera,
+    trace: mut BurnTrace,
+    visible: bool
 ) -> Result!(bool, Problem) {
-    if view.route.active {
-        drawTransit(mut g, read game, read view, read h);
-        return ok!(bool, Problem)(true);
-    }
-    if joined(read game.w) || wideMap(read game, read view) {
-        return ok!(bool, Problem)(true);
-    }
-    var trace: BurnTrace = blankTrace();
-    var m: Camera = editCamera(read game, read view);
-    var showInfo: bool = routeInfo(read game.w, read view, read h);
     if game.w.tracking.id != 0u64 {
         var craft: read StoredFlight = storedFlight(
             read game.mission.others,
@@ -40,62 +39,126 @@ fn drawRoute(
             return err!(bool, Problem)(move e);
         }
         if other.visible {
-            plotOrbit(mut g, read m, read other.data.path, targetArc);
-            if prediction.visible && showInfo {
-                trace.search = beginRendezvous(read game.w, read other.data.path);
-                drawRelativePlane(
-                    mut g,
-                    read prediction.data.path,
-                    read trace.search.target
-                );
+            if game.screen.kind == inOrbit && !wideMap(read game, read view) {
+                plotOrbit(mut g, read m, read other.data.path, targetArc);
             }
-        }
-        if showInfo && !trace.search.active {
-            g.origin = bottomLeft(g.area);
-            text(
-                mut g,
-                30f32,
-                393f32,
-                1.45f32,
-                muted,
-                caption("CA REQUIRES TWO VACUUM PATHS")
-            );
-            g.origin = centered();
-        }
-    }
-    if prediction.visible {
-        var planComplete: bool = drawPlan(
-            mut g,
-            read game,
-            read view,
-            read h,
-            read prediction.data.path,
-            mut trace
-        );
-        if trace.search.active {
-            drawLocalPass(mut g, read m, read trace.search, planComplete);
+            if visible && portStatus(read game.w) == portIdle {
+                trace.search = beginRendezvous(read game.w, read other.data.path);
+            }
         }
     }
     return ok!(bool, Problem)(true);
 }
-
-fn drawLocalPass(
+fn drawRoute(
     g: mut Canvas,
-    m: read Camera,
-    search: read Rendezvous,
-    planComplete: bool
-) -> unit {
-    if !planComplete {
-        g.origin = bottomLeft(g.area);
-        text(mut g, 30f32, 398f32, 1.45f32, amber, caption("CA BLOCKED BY PLAN"));
+    game: read Game,
+    view: read ViewState,
+    h: read InputState,
+    prediction: read MapPreview
+) -> Result!(LocalPreview, Problem) {
+    var map: bool = game.screen.kind == inOrbit;
+    if view.route.active {
+        if map {
+            drawTransit(mut g, read game, read view, read h);
+        }
+        return ok!(LocalPreview, Problem)(noPlan());
+    }
+    if joined(read game.w) || (
+        map && wideMap(read game, read view) && !paneForecast(read game, read view)
+    ) {
+        return ok!(LocalPreview, Problem)(noPlan());
+    }
+    var trace: BurnTrace = blankTrace();
+    var m: Camera = editCamera(read game, read view);
+    let value(ready) = prepareRendezvous(
+        mut g,
+        read game,
+        read view,
+        read m,
+        mut trace,
+        prediction.visible
+    ) else error(e) {
+        return err!(LocalPreview, Problem)(move e);
+    }
+    if !prediction.visible {
+        return ok!(LocalPreview, Problem)(noPlan());
+    }
+    var plan: PlanSummary = drawPlan(
+        mut g,
+        read game,
+        read view,
+        read h,
+        read prediction.data.path,
+        mut trace
+    );
+    if map && !wideMap(read game, read view) && !h.details && trace.search.active && plan.leg.index == game.w.nodes.count {
         g.origin = centered();
+        g.layer = 0.08f32;
+        drawIntercept(
+            mut g,
+            read m,
+            read trace.search.best,
+            localPassKind(read trace.search)
+        );
+    }
+    return ok!(LocalPreview, Problem)(
+        make LocalPreview {
+            ready: true,
+            data: make PreviewData!(PlanSummary, Label) {
+                path: plan
+            }
+        }
+    );
+}
+fn localPassKind(search: read Rendezvous) -> u32 {
+    if search.best.seconds == search.until {
+        return pathEnd;
+    }
+    return closestTarget;
+}
+fn localReadings(
+    g: mut Canvas,
+    game: read Game,
+    view: read ViewState,
+    prediction: read MapPreview,
+    local: read LocalPreview,
+    r: Rect
+) -> unit {
+    if game.w.tracking.id == 0u64 {
+        if local.ready {
+            localTargetPlane(mut g, read game, read view, read local.data.path.leg, r);
+        }
         return;
     }
-    g.origin = centered();
-    g.layer = 0.08f32;
-    var kind: u32 = closestTarget;
-    if search.best.seconds == search.until {
-        kind = pathEnd;
+    g.origin = passOrigin(r);
+    if !local.ready || !prediction.visible || !local.data.path.search.active {
+        text(
+            mut g,
+            30f32,
+            393f32,
+            1.45f32,
+            muted,
+            caption("CA REQUIRES TWO VACUUM PATHS")
+        );
+        return;
     }
-    drawIntercept(mut g, read m, read search.best, kind, 0f64);
+    var search: read Rendezvous = read local.data.path.search;
+    var plane: RelativePlane = orbitPlane(
+        prediction.data.path.arc.initial,
+        search.target.initial
+    );
+    if plane.angle >= 0f64 {
+        targetReading(
+            mut g,
+            329f32,
+            caption("REL INC DEG"),
+            degrees64(plane.angle),
+            2i32
+        );
+    }
+    if local.data.path.leg.index != game.w.nodes.count {
+        text(mut g, 30f32, 398f32, 1.45f32, amber, caption("CA BLOCKED BY PLAN"));
+        return;
+    }
+    interceptData(mut g, read search.best, localPassKind(read search), 0f64);
 }

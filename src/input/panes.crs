@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn removePane(panes: mut Panes, id: usize) -> unit {
+    var i: usize = 0usize;
+    while panes.order[i] != id {
+        i = i + 1usize;
+    }
+    panes.count = panes.count - 1usize;
+    while i < panes.count {
+        panes.order[i] = panes.order[i + 1usize];
+        i = i + 1usize;
+    }
+    panes.side[id] = 0i32;
+}
+fn closePane(game: mut Game, view: mut ViewState, id: usize) -> unit {
+    removePane(mut view.panes, id);
+    if id == logPane {
+        view.logView.end = 0u64;
+    } else if id == simPane {
+        game.diagnostics.open = false;
+        clearDiagnostics(mut game.diagnostics);
+    }
+}
+fn fitPanes(game: mut Game, view: mut ViewState, area: Viewport) -> unit {
+    if !activeFlight(game.screen) {
+        return;
+    }
+    var available: f32 = screenHeight(area) - paneTop - 8f32;
+    var left: f32 = available;
+    var right: f32 = available;
+    var i: usize = view.panes.count;
+    while i > 0usize {
+        i = i - 1usize;
+        var id: usize = view.panes.order[i];
+        var cost: f32 = paneSize(read game, id).h + paneGap;
+        if view.panes.side[id] == leftSide {
+            left = left - cost;
+            if left < 0f32 {
+                closePane(mut game, mut view, id);
+            }
+        } else {
+            right = right - cost;
+            if right < 0f32 {
+                closePane(mut game, mut view, id);
+            }
+        }
+    }
+}
+fn togglePane(game: mut Game, view: mut ViewState, area: Viewport, id: usize, side: i32) -> unit {
+    var old: i32 = view.panes.side[id];
+    if old == side {
+        closePane(mut game, mut view, id);
+        return;
+    }
+    if old != 0i32 {
+        removePane(mut view.panes, id);
+    } else if id == simPane {
+        let value(opened) = openDiagnostics(mut game.diagnostics) else error(e) {
+            game.notice = e;
+            return;
+        }
+    }
+    view.panes.order[view.panes.count] = id;
+    view.panes.count = view.panes.count + 1usize;
+    view.panes.side[id] = side;
+    fitPanes(mut game, mut view, area);
+}
+fn showPane(game: mut Game, view: mut ViewState, area: Viewport, id: usize) -> unit {
+    if view.panes.side[id] == 0i32 {
+        togglePane(mut game, mut view, area, id, preferredSide(id));
+    }
+}
+fn paneKey(game: mut Game, view: mut ViewState, h: read InputState, key: i32) -> bool {
+    if !activeFlight(game.screen) || key < keyF1 || key > keyF10 || h.alt {
+        return false;
+    }
+    var id: usize = (key - keyF1) as usize;
+    var side: i32 = view.panes.side[id];
+    if side == 0i32 {
+        side = preferredSide(id);
+    }
+    togglePane(mut game, mut view, h.area, id, side);
+    return true;
+}
+fn paneCommand(game: read Game, h: read InputState, id: usize, r: Rect) -> Command {
+    if id == logPane {
+        return press(logHit(read h, r));
+    }
+    if id == scriptPane && !game.w.crashed {
+        if contains(read h, manageScriptsButton(r).bounds) {
+            return press(actManageScripts);
+        }
+        var slot: usize = scriptHit(read game, read h, r);
+        if slot < game.auto.count {
+            return make Command {
+                kind: cmdToggleScript,
+                script: slot
+            };
+        }
+    }
+    if id == dockPane {
+        var choice: u32 = selectorHit(read game, read h, dockCorner(r));
+        if choice != actNone {
+            return press(choice);
+        }
+    }
+    var items: [Button; 6] = paneControls(id, r);
+    var i: usize = 0usize;
+    while i < countof(items) {
+        var item: Button = items[i];
+        if contains(read h, item.bounds) && paneControlVisible(item.action, read game) {
+            return press(item.action);
+        }
+        i = i + 1usize;
+    }
+    return press(actNone);
+}
+fn clickPane(jobs: read Executor, game: mut Game, view: mut ViewState, h: read InputState) -> bool {
+    if !activeFlight(game.screen) {
+        return false;
+    }
+    var id: usize = tabAt(read h);
+    if id < paneCount {
+        togglePane(mut game, mut view, h.area, id, tabSide(read h));
+        return true;
+    }
+    id = paneAt(read view.panes, read game, read h);
+    if id == paneCount {
+        return false;
+    }
+    var r: Rect = paneRect(read view.panes, read game, h.area, id);
+    if id == nodePane {
+        editNodePanel(mut game, mut view, read h, r, 0i32);
+        return true;
+    }
+    if id == targetPane && frameControl(read game, read h) && contains(
+        read h,
+        frameButton(r).bounds
+    ) {
+        nextMapFrame(read game, mut view);
+        return true;
+    }
+    if id == orbitPane && contains(read h, chartButton(r)) {
+        openChart(mut game, mut view);
+        return true;
+    }
+    var cmd: Command = paneCommand(read game, read h, id, r);
+    if cmd.kind == cmdAction && cmd.action == actLog {
+        closePane(mut game, mut view, logPane);
+    } else {
+        handleCommand(read jobs, mut game, mut view, cmd);
+    }
+    return true;
+}
