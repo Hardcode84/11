@@ -137,6 +137,13 @@ The flight starts with **CMD** and **SHIP** on the left and **NAV** on the right
 Select a maneuver on the map to open **NODE**. You can then change the time
 and velocity in either view. The port camera opens **DOCK**.
 
+**T+** in **CMD** shows the time since launch. Read the clock as hours,
+minutes and seconds. After 24 hours, the clock shows full days (**D**)
+before the time. After 365 days, it also shows full years (**Y**).
+For example, `1Y 12D 03:04:05.6` means 1 year, 12 days, 3 hours,
+4 minutes and 5.6 seconds. All vehicles use the same time units on all bodies.
+The map, the flight log and the maneuver editor use this clock format.
+
 In **NAV**, **ALT M** gives the altitude of the centre of mass above the reference sphere of the current body. Near a solid surface, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
 
 **G** shows the acceleration that you feel in the vehicle. One g is 9.80665 m/s². On the pad, the reading depends on local gravity. In free fall, it is zero.
@@ -174,11 +181,11 @@ Press **M** to open the live map. Scroll out to see the moons and then the full 
 
 The camera keeps the selected object in the centre when you zoom. Flight instruments continue to show data for the vehicle you control. To edit a transfer, click its path at the applicable scale.
 
-The solid line shows the vacuum coast from the current position and velocity. It starts in cyan and changes colour at each change of reference body. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. On a local orbit, **AIR** marks the first contact with the atmosphere. **AIR IN S** gives the time to contact in seconds. On a transfer, **LOCAL FLIGHT** marks entry into an atmosphere or the terrain region. Prediction stops there.
+The solid line shows the vacuum coast from the current position and velocity. It starts in cyan and changes colour at each change of reference body. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. On a local orbit, **AIR** marks the first contact with the atmosphere. **AIR IN** gives the time to contact. On a transfer, **LOCAL FLIGHT** marks entry into an atmosphere or the terrain region. Prediction stops there.
 
 The blue dashed lines show the coast paths of released stages. A small amber dot marks the end of the coast. The thin blue circle shows the top of the atmosphere (**AIR LIMIT KM**). On an airless body, the circle shows the maximum terrain height (**TERRAIN KM**). Below this limit, only the stage marker stays on the map. The **PE M** and **AP M** readings are in metres. The gold dashed line shows the equatorial plane. The parts of a path behind the body are dark.
 
-A coral ring marked **CA** shows the closest approach for the next pair of coasting bodies. **CLOSE PASS** shows the body numbers. Body 0 is the active vehicle. The numbers beside the stage markers identify the other bodies. Read the times to entry, closest approach and exit in seconds. **MIN M** gives the minimum distance between the centers of mass in meters.
+A coral ring marked **CA** shows the closest approach for the next pair of coasting bodies. **CLOSE PASS** shows the body numbers. Body 0 is the active vehicle. The numbers beside the stage markers identify the other bodies. Read the times to entry, closest approach and exit. **MIN M** gives the minimum distance between the centers of mass in meters.
 
 The search covers up to two hours of coast inside the local gravity region. The warning distance is at least 25 m. It increases for large vehicles. The clock uses individual physics ticks throughout a close pass. The marker shows the closest approach if both bodies stay on their orbits. Parts can touch before the bodies reach the marker.
 
@@ -264,10 +271,10 @@ In each frame, you can insert, drag and adjust maneuver nodes. The burn directio
 
 | Reading | Meaning |
 | --- | --- |
-| **CA IN D** or **CA IN S** | Time to closest approach in days or seconds |
+| **CA IN** | Time to closest approach |
 | **MISS M** or **MISS KM** | Distance between the vehicle and the target at the indicated time |
 | **CA M/S** | Speed relative to the target at closest approach |
-| **SOI IN S** | Time to the next predicted entry into the target SOI |
+| **SOI IN** | Time to the next predicted entry into the target SOI |
 | **ALT KM** | Height above the nominal radius of a target body |
 
 If the path stops at the atmosphere or terrain limit of the target, **ENTRY** gives the time and speed there. **END** gives the state at the forecast limit when the path has no complete pass. Press **Right** to extend a system path. The estimate for another vehicle covers up to two hours of coast.
@@ -284,7 +291,7 @@ The map adds sections while **PREDICTING** is visible. You can edit the sections
 
 The map calculates the path through all reachable nodes. The automatic forecast then shows up to 730 days of coast. If the vehicle completes a revolution around a planet or moon, the automatic forecast ends there. If there are no nodes, the interval starts at the current time.
 
-Press **Left** to halve the displayed interval or **Right** to double it. Use a longer interval to see more revolutions in a region where several bodies affect the flight. For a stable parking orbit, the map shows up to one revolution after the last burn. **D** indicates days and **S** indicates seconds. **Home** restores the automatic interval and resets the camera. The forecast stops at the clock limit.
+Press **Left** to halve the displayed interval or **Right** to double it. Use a longer interval to see more revolutions in a region where several bodies affect the flight. For a stable parking orbit, the map shows up to one revolution after the last burn. Read the interval in the [flight clock format](#flight-panes). **Home** restores the automatic interval and resets the camera. The forecast stops at the clock limit.
 
 The flight display shows the present reference body, altitude in kilometres and speed in metres per second. The horizon and the prograde and retrograde holds use this body as their reference.
 
@@ -309,9 +316,9 @@ Press **F1** or select **LAND** in flight or on the live map. Press **F1** again
 
 - **VERT M/S** gives vertical speed. A negative value indicates descent. **DRIFT M/S** gives horizontal speed relative to the ground. The dial points north at the top and east at the right. The dot reaches the rim at 5 m/s.
 - **CLEAR M** estimates the gap below the hull and the deployed feet. **SLOPE DEG** gives the terrain angle below the vehicle.
-- The amber ring marks the estimated impact point if you cut thrust. An arrow points to a site outside the view in front of the camera. **IMPACT S** gives the time to contact. **SITE DEG** gives the slope at the ring.
+- The amber ring marks the estimated impact point if you cut thrust. An arrow points to a site outside the view in front of the camera. **IMPACT** gives the time to contact. **SITE DEG** gives the slope at the ring.
 - **BRAKE M** gives the vertical distance to stop at full thrust. **NEED %** gives the throttle to stop at ground level if you start now. A value above 100% indicates insufficient power for this descent. **NEED KN** gives the required force when there is no common throttle estimate.
-- **BURN IN S** estimates the last time to start a full vertical burn. Reduce drift, point the thrust up and start early. Allow time to turn. Adjust throttle as you slow down. **TOO LATE** indicates that the stopping distance exceeds the estimated height.
+- **BURN IN** estimates the last time to start a full vertical burn. Reduce drift, point the thrust up and start early. Allow time to turn. Adjust throttle as you slow down. **TOO LATE** indicates that the stopping distance exceeds the estimated height.
 
 The impact estimate uses gravity and surface rotation. It excludes drag, parachutes, structures and other vehicles. The brake estimate assumes constant mass and local acceleration. The panel gives guidance only. It never sends controls.
 
@@ -320,7 +327,7 @@ The impact estimate uses gravity and surface rotation. It excludes drag, parachu
 1. Launch two vehicles. Use **BAY** to keep the first flight when you prepare the second vehicle.
 2. In the orbital map, hold **Alt** and click the other flight marker. A normal click transfers control to that flight. If markers overlap, press **Y** to go through the flights in launch order. After the last flight, **Y** clears the target. Each flight keeps its target when you switch vehicles or load a saved mission.
 3. Find the violet dashed orbit. Read the angle between the two orbital planes in **REL INC DEG**. To decrease the angle, [plan a burn at a crossing](#plan-an-approach).
-4. Adjust your [maneuvers](#plan-a-maneuver). The violet **CA** ring and diamond show your position and the target position at the predicted closest approach. Read the time from now in **CA IN S**, the distance between the centers of mass in **MISS M** or **MISS KM**, and the relative speed at that time in **CA M/S**. Decrease both the distance and the speed.
+4. Adjust your [maneuvers](#plan-a-maneuver). The violet **CA** ring and diamond show your position and the target position at the predicted closest approach. Read the time from now in **CA IN**, the distance between the centers of mass in **MISS M** or **MISS KM**, and the relative speed at that time in **CA M/S**. Decrease both the distance and the speed.
 5. For the final approach, press **/** for 1×. Check **REL M/S**. A positive **CLOSING M/S** means the range decreases. Press **O** to point the nose at the target. This switches off the flight scripts. The violet diamond on the attitude indicator gives the target direction. A bar across the diamond means the target is behind you.
 6. Arm [RCS](#use-the-reaction-control-system) with **R**. Use short pulses to bring the cyan velocity ring toward the target diamond. Use **N** to brake when the nose points at the target. Reduce relative speed before the vehicles touch. A small closing speed can occur with a large sideways speed.
 
@@ -418,7 +425,7 @@ You can use physical time warp and save the mission while docked. Each flight ke
 
 ## Plan a maneuver
 
-1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the path. A ring in the colour of the path surrounds a plus sign where a click will add a node. **T-** shows the flight time to that point in hours, minutes and seconds. For transfers of one day or more, **D** gives the number of full days. Click to add the node. Drag the numbered center along the path to change the time.
+1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the path. A ring in the colour of the path surrounds a plus sign where a click will add a node. **T-** shows the time to that point in the [flight clock format](#flight-panes). Click to add the node. Drag the numbered center along the path to change the time.
 2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. For fine adjustment, hold **Alt** when you start the drag. Each display unit then changes the velocity by 0.001 m/s. Drag back to decrease it.
 3. Check the solid yellow line. It shows the path from ignition to cutoff. The next coast starts at cutoff. Each planned coast has a different colour. Dashed lines show these coasts at all zoom levels.
 4. Click a coast segment to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.
@@ -433,7 +440,7 @@ You can use physical time warp and save the mission while docked. Each flight ke
 For precise changes, select a node and use the **F8 NODE** pane in either view. Use the **<** and **>** buttons at the bottom of the panel to set the velocity step on the left and the time step on the right.
 
 - Use **−** or **+** on **PROGRADE**, **NORMAL** or **RADIAL OUT**. Each click moves that component to the next multiple of the step. For example, with a step of 0.1 m/s, **−** changes 0.035 m/s to zero. A second click gives −0.1 m/s. Click **0** to clear only that component.
-- Use **−** or **+** on **TIME T+ S** to move the node earlier or later by the selected time step. The other node times stay fixed. Keep the node in the future and between its neighbours.
+- Use **−** or **+** on the **T+** row to move the node earlier or later by the selected time step. The other node times stay fixed. Keep the node in the future and between its neighbours.
 - You can also turn the mouse wheel over a row. Scroll up to increase the value or down to decrease it.
 
 The initial steps are 0.1 m/s and 1 s. The velocity steps range from 0.001 to 100 m/s. The time steps range from 0.1 s to one day.
@@ -446,16 +453,16 @@ Read the values for the selected node.
 
 | Label | Value |
 | --- | --- |
-| IN S | Seconds to the center of the burn |
-| TIME T+ S | Time of the burn centre in seconds after launch |
+| IN or AGO | Time to or since the centre of the burn |
+| T+ | Time from launch to the centre of the burn |
 | DV M/S | Requested velocity change in m/s |
-| IGN IN S | Seconds to ignition |
-| IGN S NEEDS SUN | Seconds to ignition. The vehicle needs solar energy before cutoff. |
-| BURN S | Time from ignition to cutoff in seconds |
+| IGN IN | Time to ignition |
+| IGN SUN REQ | Time to ignition. The vehicle needs solar energy before cutoff. |
+| BURN | Time from ignition to cutoff |
 | PROP KG | Total mass of fuel and oxidizer necessary for this burn in kg |
 | FINAL AP KM, FINAL PE KM | Predicted altitudes after the last burn in km |
-| AIR IN S | Seconds to atmospheric entry |
-| TERRAIN IN S | Seconds to the maximum terrain height on an airless body |
+| AIR IN | Time to atmospheric entry |
+| TERRAIN IN | Time to the maximum terrain height on an airless body |
 
 The prediction uses the active liquid engines at full thrust. It reduces thrust on the last step if necessary. It includes gravity and the decrease in mass. Each burn uses the fuel that remains after the previous burn. The vehicle must point in the specified direction at ignition and keep that direction through cutoff.
 
@@ -475,7 +482,7 @@ To change the helper for one maneuver, select the node on the map. Use **PgUp** 
 - Select **HELPER OFF** or **DISMISS** to stop measurement, remove the yellow ring and disable the manual warp alert for that node. The maneuver and its script stay active.
 - If neither button is highlighted, the helper starts automatically. A node with zero velocity change has no helper.
 
-1. Read **IGN IN S** for the time to ignition. **T- S** and **T+ S** give the time before and after the centre of the burn.
+1. Read **IGN IN** for the time to ignition. **T-** and **T+** give the time before and after the centre of the burn.
 2. Point the nose at the yellow ring with three lines. A cross in the ring shows the opposite direction. Turn until the ring has no cross. Keep the ring at the centre of the navball.
 3. Compare **SPENT M/S** with **PLAN M/S**. The first value includes engine thrust and RCS translation only while the helper is on. **LEFT M/S** gives the size of the necessary correction. The bar fills as this correction decreases.
 4. Decrease thrust as **LEFT M/S** approaches zero. If you thrust in the wrong direction or go past the target, the correction increases. The ring shows the new direction. Check the orbit after cutoff.
@@ -597,7 +604,7 @@ throttle again and enable the required attitude controls.
 
 1. Press **M** to open the live map.
 2. Right-click a point on your path. To select an event, right-click its marker. You can select **AP**, **PE**, **AN**, **DN**, **CA** or an amber ring at a change of reference body.
-3. Check the time remaining in seconds in **F7 CMD**. Press **/** to cancel.
+3. Check the time remaining in **F7 CMD**. Press **/** to cancel.
 
 The game selects the speed and returns to 1× at the last tick at or before the selected time. The stop time stays fixed if the vehicle changes course. A second right-click on the path sets a new stop time. Use **,** or **.** to take manual control of the speed.
 
@@ -737,7 +744,7 @@ To build your own vehicle, add **MONO TANK** to the stack. Select **4×** symmet
 
 ### Read the flight log
 
-Press F3 in flight or on the map. The log shows elapsed time in seconds.
+Press F3 in flight or on the map. The log shows the time since launch to the nearest 0.01 s.
 Each vehicle keeps its last 128 events, including events that occurred while
 the window was closed. A mission save includes the log for each launch.
 A retry starts a new log.
