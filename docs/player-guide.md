@@ -589,6 +589,8 @@ A **red multiplier** shows the rate achieved when the last update fell short. Th
 
 Above 1×, the game pauses 60 seconds before the first manual ignition on any flight. If less time remains, the game pauses immediately. Check the flight number and the node number. Select **Resume at 1×**. Switch to that flight if necessary. The selected rate stays on the display until you resume.
 
+Press **.** again to increase the speed. The game gives one warning per node and keeps the burn helper active. If you move the node to a different time, the game gives a new warning. You can adjust the velocity without a second warning. The mission file stores which warnings you received.
+
 The pause applies to a free vehicle under manual control. An active flight script controls the flight clock through its callbacks. Disable all active scripts to get the manual warning.
 
 A docked assembly can coast after the joints settle. Each flight must have one body in a parking orbit. Release attitude hold and stop thrust. Steering, thrust or a close approach starts detailed simulation again.
