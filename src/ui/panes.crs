@@ -11,31 +11,21 @@ const nodePane: usize = 7usize;
 const dockPane: usize = 8usize;
 const simPane: usize = 9usize;
 const paneCount: usize = 10usize;
-const leftSide: i32 = -1i32;
-const rightSide: i32 = 1i32;
-const paneTop: f32 = 16f32;
+const toolbarHeight: f32 = 40f32;
 const dockGuideWidth: f32 = 538f32;
 const paneGap: f32 = 8f32;
+const titleHeight: f32 = 29f32;
 
 record Panes {
-    side: [i32; 10];
     order: [usize; 10];
     count: usize;
+    position: [Anchor; 10];
+    dragging: usize;
+    grab: Anchor;
 }
 fn initialPanes() -> Panes {
+    var home: Anchor = centered();
     return make Panes {
-        side: make [i32; 10] {
-            0i32,
-            rightSide,
-            0i32,
-            0i32,
-            leftSide,
-            0i32,
-            leftSide,
-            0i32,
-            0i32,
-            0i32
-        },
         order: make [usize; 10] {
             scriptPane,
             fuelPane,
@@ -48,8 +38,35 @@ fn initialPanes() -> Panes {
             0usize,
             0usize
         },
-        count: 3usize
+        count: 3usize,
+        position: make [Anchor; 10] {
+            home,
+            home,
+            home,
+            home,
+            home,
+            home,
+            home,
+            home,
+            home,
+            home
+        },
+        dragging: paneCount,
+        grab: home
     };
+}
+fn paneIndex(panes: read Panes, id: usize) -> usize {
+    var i: usize = panes.count;
+    while i > 0usize {
+        i = i - 1usize;
+        if panes.order[i] == id {
+            return i;
+        }
+    }
+    return paneCount;
+}
+fn paneOpen(panes: read Panes, id: usize) -> bool {
+    return paneIndex(read panes, id) != paneCount;
 }
 fn paneName(id: usize) -> Label {
     if id == landPane {
@@ -111,22 +128,9 @@ fn paneTitle(id: usize) -> Label {
     }
     return caption("SIMULATION");
 }
-fn preferredSide(id: usize) -> i32 {
-    if id == navPane || id == nodePane || id == dockPane || id == targetPane {
-        return rightSide;
-    }
-    return leftSide;
-}
-fn paneTab(area: Viewport, id: usize, side: i32) -> Rect {
-    var x: f32 = 8f32 - area.extraX;
-    if side == rightSide {
-        x = logicalWidth - 54f32 + area.extraX;
-    }
-    return boundsAt(x, paneTop - area.extraY + id as f32 * 46f32, 46f32, 42f32);
-}
 fn instrumentHeight(game: read Game, id: usize) -> f32 {
     if id == navPane {
-        return 400f32;
+        return 378f32;
     }
     if id == orbitPane {
         if hasApproach(read game.w) {
@@ -189,7 +193,7 @@ fn paneSize(game: read Game, id: usize) -> Rect {
         width = 432f32;
         heightPx = diagnosticHeight(read game.diagnostics);
     } else if id == scriptPane {
-        heightPx = 165f32 + game.auto.count as f32 * 31f32;
+        heightPx = 109f32 + game.auto.count as f32 * 31f32;
         if flightCount(read game.mission.others) > 0usize {
             heightPx = heightPx + 22f32;
         }
@@ -209,89 +213,61 @@ fn paneSize(game: read Game, id: usize) -> Rect {
     }
     return boundsAt(0f32, 0f32, width, heightPx);
 }
-record PaneLayout {
-    left: f32;
-    right: f32;
-}
-fn startLayout(area: Viewport) -> PaneLayout {
-    return make PaneLayout {
-        left: paneTop - area.extraY,
-        right: paneTop - area.extraY
+fn paneHome(game: read Game, id: usize) -> Anchor {
+    var offset: Anchor = make Anchor {
+        x: paneGap,
+        y: toolbarHeight + paneGap
     };
-}
-fn placePane(
-    layout: mut PaneLayout,
-    game: read Game,
-    area: Viewport,
-    id: usize,
-    side: i32
-) -> Rect {
-    var r: Rect = paneSize(read game, id);
-    if side == leftSide {
-        r.x = 62f32 - area.extraX;
-        r.y = layout.left;
-        layout.left = r.y + r.h + paneGap;
-    } else {
-        r.x = logicalWidth - 62f32 + area.extraX - r.w;
-        r.y = layout.right;
-        layout.right = r.y + r.h + paneGap;
+    if id == navPane || id == nodePane || id == dockPane || id == targetPane {
+        offset.x = -paneGap;
     }
-    return r;
+    if id == fuelPane {
+        offset.y = offset.y + paneSize(read game, scriptPane).h + paneGap;
+    } else if id == landPane || id == logPane || id == orbitPane || id == targetPane || id == nodePane {
+        offset.y = -paneGap;
+    }
+    return offset;
+}
+// Positive offsets measure from the left or top. Negative offsets measure from the opposite edge.
+fn paneAxis(offset: f32, span: f32, extra: f32, start: f32) -> f32 {
+    if offset < 0f32 {
+        offset = span + offset;
+    }
+    return clamp(offset, start, span - paneGap) - extra;
 }
 fn paneRect(panes: read Panes, game: read Game, area: Viewport, id: usize) -> Rect {
-    var layout: PaneLayout = startLayout(area);
-    var i: usize = 0usize;
-    while i < panes.count {
-        var item: usize = panes.order[i];
-        if panes.side[item] == panes.side[id] {
-            var r: Rect = placePane(mut layout, read game, area, item, panes.side[item]);
-            if item == id {
-                return r;
-            }
-        }
-        i = i + 1usize;
+    var r: Rect = paneSize(read game, id);
+    var offset: Anchor = panes.position[id];
+    if offset.x == 0f32 {
+        offset = paneHome(read game, id);
     }
-    trap;
+    r.x = paneAxis(offset.x, screenWidth(area) - r.w, area.extraX, paneGap);
+    r.y = paneAxis(
+        offset.y,
+        screenHeight(area) - r.h,
+        area.extraY,
+        toolbarHeight + paneGap
+    );
+    return r;
 }
 fn paneAt(panes: read Panes, game: read Game, h: read InputState) -> usize {
-    var side: i32 = tabSide(read h);
-    var layout: PaneLayout = startLayout(h.area);
-    var i: usize = 0usize;
-    while i < panes.count {
+    var i: usize = panes.count;
+    while i > 0usize {
+        i = i - 1usize;
         var id: usize = panes.order[i];
-        if panes.side[id] == side {
-            var r: Rect = placePane(mut layout, read game, h.area, id, side);
-            if contains(read h, r) {
-                return id;
-            }
-            if h.my < r.y + r.h {
-                break;
-            }
+        if contains(read h, paneRect(read panes, read game, h.area, id)) {
+            return id;
         }
-        i = i + 1usize;
-    }
-    return paneCount;
-}
-fn tabSide(h: read InputState) -> i32 {
-    if h.mx < logicalWidth * 0.5f32 {
-        return leftSide;
-    }
-    return rightSide;
-}
-fn tabAt(h: read InputState) -> usize {
-    var side: i32 = tabSide(read h);
-    var i: usize = 0usize;
-    while i < paneCount {
-        if contains(read h, paneTab(h.area, i, side)) {
-            return i;
-        }
-        i = i + 1usize;
     }
     return paneCount;
 }
 fn overPane(game: read Game, view: read ViewState, h: read InputState) -> bool {
     return activeFlight(game.screen) && (
-        tabAt(read h) < paneCount || paneAt(read view.panes, read game, read h) < paneCount
+        view.panes.dragging != paneCount || overToolbar(read h) || paneAt(
+            read view.panes,
+            read game,
+            read h
+        ) < paneCount
     );
 }
 fn paneOrigin(r: Rect, x: f32, y: f32) -> Anchor {
@@ -299,4 +275,14 @@ fn paneOrigin(r: Rect, x: f32, y: f32) -> Anchor {
         x: r.x - x,
         y: r.y - y
     };
+}
+fn paneGrip(r: Rect, id: usize) -> Rect {
+    if id == orbitPane {
+        r.w = chartButton(r).x - r.x;
+    } else if id == logPane {
+        var buttons: [Button; 4] = logButtons(r);
+        r.w = buttons[0usize].bounds.x - r.x;
+    }
+    r.h = titleHeight;
+    return r;
 }

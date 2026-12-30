@@ -112,13 +112,14 @@ The preset ascent uses the local limits for a parking orbit. It selects a lower 
 ## Flight panes
 
 Press **M** to switch between flight and the live map. The panes stay in position.
-Click a button on either edge to open a pane on that side. Click the same
-button again to close it. Click its copy on the opposite edge to move the pane.
-The function key opens the pane on its usual side or closes the open pane.
+Click a button in the top row or press its function key to open or close
+a pane. A line below a button shows that the pane is open.
 
-Each new pane goes below the other panes on that side. If the panes need
-more space, the oldest pane on that side closes first. Use the mouse wheel
-outside the panes to zoom.
+Drag a pane by its title. Its edges snap to the sides of the screen and
+to nearby panes. You can move each pane independently. Panes can overlap.
+Click the visible part of a pane to bring it to the front. If a pane is
+fully covered, close it and open it again. It returns to the same position.
+Use the mouse wheel outside the panes to zoom.
 
 | Key | Button | Instruments and controls |
 | --- | --- | --- |
@@ -128,7 +129,7 @@ outside the panes to zoom.
 | F4 | ORB | Orbit, close passes and the solar chart |
 | F5 | SHIP | Propellant, temperature, battery, staging, guidance, gear and solar panels |
 | F6 | TGT | Target, relative motion, closest approach and map reference frame |
-| F7 | CMD | Mission clock, time warp, view, menus, scripts and frame rate |
+| F7 | CMD | View, menus and scripts |
 | F8 | NODE | Maneuver editor, burn helper and burn progress |
 | F9 | DOCK | Ports, camera, alignment, capture and propellant transfer |
 | F10 | SIM | Simulation time and limits on time warp |
@@ -137,7 +138,11 @@ The flight starts with **CMD** and **SHIP** on the left and **NAV** on the right
 Select a maneuver on the map to open **NODE**. You can then change the time
 and velocity in either view. The port camera opens **DOCK**.
 
-**T+** in **CMD** shows the time since launch. Read the clock as hours,
+The top row shows the frame rate (**FPS**) at the right. After launch,
+click **<** or **>** to change the warp speed. Click the multiplier to
+return to 1×.
+
+**T+** in the top row shows the time since launch. Read the clock as hours,
 minutes and seconds. After 24 hours, the clock shows full days (**D**)
 before the time. After 365 days, it also shows full years (**Y**).
 For example, `1Y 12D 03:04:05.6` means 1 year, 12 days, 3 hours,
@@ -604,7 +609,7 @@ throttle again and enable the required attitude controls.
 
 1. Press **M** to open the live map.
 2. Right-click a point on your path. To select an event, right-click its marker. You can select **AP**, **PE**, **AN**, **DN**, **CA** or an amber ring at a change of reference body.
-3. Check the time remaining in **F7 CMD**. Press **/** to cancel.
+3. Check **WARP T-** in the top row for the time remaining. Press **/** to cancel.
 
 The game selects the speed and returns to 1× at the last tick at or before the selected time. The stop time stays fixed if the vehicle changes course. A second right-click on the path sets a new stop time. Use **,** or **.** to take manual control of the speed.
 
