@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn clampedRocket(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    dispatch(read jobs, mut game, press(actManual));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    var index: i32 = partIndexFor(read game, scriptName("stock.launch-clamp"));
+    var view: ViewState = startViews();
+    var wall: Vec = add(
+        atRead!(Part)(read game.w.parts, 1usize).pos,
+        vec(0.86f64, 0f64, 0f64)
+    );
+    clickMount(read jobs, mut game, mut view, index, wall);
+    expect(
+        game.launch.ok && game.w.n == 5i32 && game.w.actions == (actionIgnite | actionRelease),
+        "Place two launch clamps with first-stage release"
+    );
+    return move game;
+}
+fn clampOrigin(b: read Body) -> Vec {
+    return sub(b.pos, global(read b.pose, b.center));
+}
+fn checkLaunchClamps(jobs: read Executor) -> unit {
+    var game: Game = clampedRocket(read jobs);
+    checkClampView(read jobs, read game, 2usize);
+    var staged: Schedule = stagePlan(read game.plan);
+    replaceSchedule(mut game.plan.schedule, move staged);
+    game.plan.schedule.custom = true;
+    setGroup(mut game.plan.schedule, 3usize, 0usize, 2u32);
+    setGroup(mut game.plan.schedule, 3usize, 1usize, 3u32);
+    rebuild(mut game);
+    enterPad(read jobs, mut game);
+    var base: Vec = clampOrigin(atRead!(Body)(read game.w.bodies, 0usize));
+    var fuel: f32 = fuelLeft(read game.w);
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    expect(
+        b.anchors == 2usize && mag(sub(clampOrigin(read b), base)) < 1e-6f64 && game.w.ticks == 120u64 && game.w.elapsed == 0f64,
+        "Clamps suspend the idle vehicle"
+    );
+    drop b;
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 30i32));
+    expect(
+        game.w.nb == 1i32 && game.w.phase == padIgnited && fuelLeft(read game.w) < fuel && mag(
+            sub(clampOrigin(atRead!(Body)(read game.w.bodies, 0usize)), base)
+        ) < 1e-6f64,
+        "Hold the rocket under full thrust"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 15i32));
+    expect(
+        game.w.nb == 2i32 && atRead!(Body)(read game.w.bodies, 0usize).anchors == 1usize && game.w.elapsed == 0f64 && mag(
+            sub(clampOrigin(atRead!(Body)(read game.w.bodies, 0usize)), base)
+        ) < 1e-6f64,
+        "One clamp still holds the vehicle"
+    );
+    checkClampView(read jobs, read game, 1usize);
+    checkClampRestore(read jobs, mut game, base);
+}
+fn checkClampRestore(jobs: read Executor, game: mut Game, base: Vec) -> unit {
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.nb == 3i32 && atRead!(Body)(read game.w.bodies, 0usize).anchors == 0usize && speed(
+            atRead!(Body)(read game.w.bodies, 0usize)
+        ) == 0f32,
+        "Release the last clamp without a kick after restore"
+    );
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    expect(
+        game.w.phase == flying && clampOrigin(
+            atRead!(Body)(read game.w.bodies, 0usize)
+        ).y > base.y + 1f64,
+        "Depart after the final release"
+    );
+    checkClampView(read jobs, read game, 0usize);
+    var patch: SurfacePatch = blankPatch(read game.w, false);
+    expect(
+        !strikePart(
+            mut game.w,
+            3usize,
+            zero(),
+            vec(500f64, 0f64, 0f64),
+            read patch,
+            1000f64
+        ),
+        "Impact cannot dislodge a released tower"
+    );
+    var i: usize = 1usize;
+    while i < 3usize {
+        var post: read Body = atRead!(Body)(read game.w.bodies, i);
+        expect(
+            post.grounded && speed(read post) == 0f32 && post.anchors == 1usize && mag(
+                sub(clampOrigin(read post), base)
+            ) < 1e-6f64,
+            "Leave fixed clamp debris on the pad"
+        );
+        i = i + 1usize;
+    }
+    requireSuccess(simulate(read jobs, mut game, 180i32));
+    returnToBay(read jobs, mut game, true);
+    enterPad(read jobs, mut game);
+    expect(game.screen.kind == inAssembly, "Block a second tower in the same position");
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    expect(game.screen.kind == inFlight, "Allow a rocket that fits between the old towers");
+}
+fn checkPadGravity(jobs: read Executor) -> unit {
+    var game: Game = clampedRocket(read jobs);
+    enterPad(read jobs, mut game);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var start: f64 = clampOrigin(read b).y;
+    var motorPart: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    expect(
+        near(
+            start + motorPart.pos.y - motorPart.half - groundWorld(read b).body.radius,
+            1.5f64,
+            1e-6f64
+        ),
+        "Raise the engine above the pad"
+    );
+    drop b;
+    requireSuccess(simulate(read jobs, mut game, 15i32));
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).load > 1000f32,
+        "Weight loads the clamps before staging"
+    );
+    dispatch(read jobs, mut game, press(actCut));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 15i32));
+    expect(
+        game.w.nb == 3i32 && clampOrigin(atRead!(Body)(read game.w.bodies, 0usize)).y < start - 0.1f64,
+        "Release at zero thrust lets the rocket fall"
+    );
+    var unsupported: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    h.alt = true;
+    handleKey(read jobs, mut unsupported, mut view, read h, keyEnter);
+    expect(unsupported.screen.kind == inAssembly, "Reserve Alt+Enter for window controls");
+    h.alt = false;
+    handleKey(read jobs, mut unsupported, mut view, read h, keyEnter);
+    var core: mut Body = atMut!(Body)(mut unsupported.w.bodies, 0usize);
+    core.pos.y = core.pos.y + 2f64;
+    var initial: f64 = core.pos.y;
+    drop core;
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(
+        replayFrame(read jobs, mut unsupported, mut cloud, idlePilot(), 250000u64)
+    );
+    expect(
+        unsupported.w.phase == padReady && atRead!(Body)(read unsupported.w.bodies, 0usize).pos.y < initial - 0.1f64,
+        "Apply gravity before the first stage"
+    );
+}
+fn checkClampView(jobs: read Executor, game: read Game, attached: usize) -> unit {
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var cloud: Exhaust = emptyExhaust();
+    var lists: DrawLists = newDrawLists();
+    let value(drawn) = display(
+        read jobs,
+        mut lists,
+        read game,
+        read view,
+        read h,
+        read cloud
+    ) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    var p: read Part = atRead!(Part)(read game.w.parts, 3usize);
+    var layer: usize = 1usize;
+    var end: usize = game.w.nb as usize + 1usize;
+    if game.screen.kind == inAssembly {
+        layer = 0usize;
+        end = 1usize;
+    }
+    var towers: usize = 0usize;
+    var arms: usize = 0usize;
+    while layer < end {
+        var i: usize = 0usize;
+        while i < layerInstances(read lists, layer) {
+            var item: Placement = layerPlacement(read lists, layer, i);
+            var tr: Transform = item.transform;
+            var axis: Vec32 = vec32(tr.up[0usize], tr.up[1usize], tr.up[2usize]);
+            if item.mesh == partMeshStart + p.definition as usize {
+                expect(
+                    ab(length32(axis) - 2f32 * p.half as f32) < 1e-5f32,
+                    "Draw each tower at its fitted height"
+                );
+                towers = towers + 1usize;
+            }
+            if item.mesh == pistonMesh {
+                expect(
+                    ab(length32(axis) - (clampReach * p.width) as f32) < 1e-5f32,
+                    "Span the gap from the tower to the cylinder"
+                );
+                arms = arms + 1usize;
+            }
+            i = i + 1usize;
+        }
+        layer = layer + 1usize;
+    }
+    expect(
+        towers == 2usize && arms == attached,
+        "Show both towers and only the attached clamp arms"
+    );
+}

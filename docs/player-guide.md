@@ -158,7 +158,7 @@ The graph shows the last 10 seconds of flight time. Each column gives the highes
 ## Fly to Loom and back
 
 1. Start a new mission on Lyra. Use the first launch for this flight. In the assembly bay, press **L**, select **Stock Loom** and press **Enter**.
-2. Keep the four fixed solar panels, saved heading, stages and three scripts. Press **Enter** to go to the pad. Press **Space** once.
+2. Keep the four fixed solar panels, saved heading, stages and three scripts. Press **Shift+Enter** in the bay. This activates the first stage at mission time zero. A delay on the pad will cause the program to miss the launch window.
 3. Press **M**. Zoom out and hold **Alt** while you click the moon **Loom**. Select the moon before 610 s of flight time. Keep it as the target until the return burn ends.
 4. Press **F3** to check for **LOOM TRANSFER**. Use **.** to accelerate time during coasts. Leave the maneuver nodes and controls unchanged. The [flight program](../controllers/loom.crs) uses the launch time and the stock parking orbit to set the departure.
 5. Watch the lander enter low orbit around Loom and extend its legs. After landing, the vehicle waits until flight time 109,000 s before liftoff. It returns to Lyra and opens the parachute below 1 km above terrain.
@@ -785,7 +785,7 @@ The wheel motors use no propellant. The wheels can slip. A steep slope can cause
 4. Press **M** to open the map. Click an amber marker to select another vehicle, or press **]**. The number beside the vehicle name is its flight ID.
 5. In the bay, press **F** or click **Flights** to see all flights. Click a row to resume that flight. You can also use **Up**, **Down** and **Enter**. Press **Esc** to keep editing the design.
 
-The mission clock advances during flight and on the map. It stops in the bay, in menus and on the pad before launch. **T+** shows elapsed time for the selected vehicle. A change of vehicle sets the time multiplier to 1×. If any vehicle needs individual physics ticks, the same time limit applies to all vehicles.
+The mission clock runs on the pad, in flight and on the map. It stops in the bay and in menus. **T+** shows the time since liftoff for the selected vehicle. A change of vehicle sets the time multiplier to 1×. If any vehicle needs individual physics ticks, the same time limit applies to all vehicles.
 
 The pad must be clear of other vehicles and detached stages before launch. Vehicles and loose parts from different launches can collide. An impact can move a parked vehicle or break a mount. These checks continue when you select a different vehicle. Time warp switches to individual physics steps before a close pass.
 
@@ -793,7 +793,13 @@ Use [Save Mission](#save-files) to keep all flights and the design in the bay fo
 
 ### Launch and staging
 
-The vehicle stays on the pad until you press **Space** or click the stage button. You can set the throttle and select guidance before ignition. The engines use no fuel before ignition. The bay shows the first group’s TWR in amber if it is 1 or less. If thrust is too low after ignition, increase the throttle or activate more engines. The mission clock starts at liftoff.
+Gravity, contact forces, electrical loads and heating start when you go to the pad. A vehicle without clamps rests on its lowest parts. It can tip over or break before ignition.
+
+To hold the vehicle above the pad, select **FIT** in the bay. Select **LAUNCH CLAMP** and click the side of a cylinder. Use **X** for symmetry. Each tower extends to the ground. The bottom of the vehicle is 1.5 m above the pad. Keep the path below each clamp clear.
+
+Press **V** to see the stage list. Each clamp has a **DROP** action in the first group. To run the engines before release, move all clamp actions to a later group. The engines use propellant while the clamps hold the vehicle. The last clamp releases the vehicle without a push. If thrust is too low, the vehicle falls. Each tower stays on the pad as fixed debris. A new vehicle must clear these towers. To remove the towers, discard their flight.
+
+Press **Space** or click the stage button to activate the next group. You can set the throttle and select guidance before ignition. The engines use no fuel before ignition. The bay shows the first group’s TWR in amber if it is 1 or less. If thrust is too low after ignition, increase the throttle or activate more engines. **T+** stays at zero until liftoff.
 
 Each exhaust plume follows the nozzle as it turns. A larger nozzle produces a wider plume. Liquid engines have blue flames. Solid motors have orange flames and emit sparks. As air density decreases, the plume expands and the smoke becomes thinner. Above the atmosphere, the engines produce no smoke.
 
@@ -1104,6 +1110,7 @@ undo, you cannot redo the discarded edits.
 | V | Switch between the vehicle list and the stage list |
 | G or Shift+G | Open the script picker or select manual control |
 | Enter or Space | Move the vehicle to the launch pad |
+| Shift+Enter | Move the vehicle to the pad and activate the first stage immediately |
 
 ## Set the stages
 
@@ -1116,7 +1123,7 @@ Press **V**. The first column gives the activation order. One command activates 
 
 For example, select **Fire Apogee** on the preset and click **Split**. The separator now operates one command before the upper engine starts. To try the sequence manually, press **Shift+G**, then **Enter**. Use **Space** for each group. Each booster has an ignition action. Each side decoupler has a release action. The automatic sequence releases outer branches first. You can change the order for each copy. An inner decoupler releases all the parts that remain attached to it.
 
-After a manual stage edit, new parts from the catalog start with their actions off. Copied sections keep their action groups. New copies use the stage settings of the first copy on that parent. The editor removes empty groups and keeps the remaining groups in order. **U** undoes an edit.
+After a manual stage edit, new launch clamps go in the first group. Other new parts from the catalog start with their actions off. Copied sections keep their action groups. New copies use the stage settings of the first copy on that parent. The editor removes empty groups and keeps the remaining groups in order. **U** undoes an edit.
 
 ## Assign flight scripts
 

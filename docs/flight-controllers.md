@@ -149,7 +149,7 @@ Capture stops flight control on both vehicles. An active script with a connectio
 
 ## Timing and pilot control
 
-Step 1 starts after the first stage command. Each step takes 1/60 s of simulation time. The step number advances during a low-thrust pad hold. Mission time starts at liftoff. Pause stops the simulation. Time acceleration preserves every scheduled call.
+Step 1 starts after the first stage command. Each step takes 1/60 s of simulation time. The step number advances while the engines run against the clamps or at low thrust on the pad. The common mission clock runs from pad entry. The vehicle timer `flight.elapsed` starts at liftoff. Pause stops the simulation. Time acceleration preserves every scheduled call.
 
 A handler for step K reads the state at the end of step K − 1. Its controls apply to step K. During a coast, the clock can advance directly to this state. A pending fuel event requires a check at the start of the next step. A steering target requires a control calculation at each step. A script that only observes events can stay on during a long coast.
 
@@ -175,7 +175,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | --- | --- | --- |
 | `flight.missionTick` | `u64` | Number of completed steps on the common system clock. All launches use this clock. |
 | `flight.step` | `u64` | Current vehicle step. Zero at pad entry. A reload keeps the current step. |
-| `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
+| `flight.elapsed`, `flight.duration` | `f64` | Time since liftoff and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the reference sphere of the current body and distance from its centre in metres. |
 | `flight.radar` | `f32` | Height of the mass centre above terrain in metres. The minimum value in range is zero. A value of −1 indicates no solid surface or a position out of range. The upper limit is the higher of 10 km and the top of the atmosphere, measured from the reference sphere. |
 | `flight.grounded` | `bool` | The vehicle is at rest on the ground. |

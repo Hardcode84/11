@@ -130,6 +130,9 @@ fn releasePair(w: read World, p: read Part, direction: Vec) -> ReleasePair {
 }
 fn applyMountPush(w: mut World, push: MountPush, scale: f64) -> unit {
     var b: mut Body = atMut!(Body)(mut w.bodies, push.body);
+    if b.anchors > 0usize {
+        return;
+    }
     var j: Vec = mul(push.impulse, scale);
     b.vel = add(b.vel, global(read b.pose, mul(j, 1f64 / b.mass)));
     b.spin = add(b.spin, impulseSpin(read b, sub(push.joint, b.center), j));
@@ -195,7 +198,9 @@ fn regroupMounts(w: mut World, kick: bool, broken: bool) -> unit {
             properties(mut w, i);
             var piece: mut Body = atMut!(Body)(mut w.bodies, i as usize);
             recenter(mut piece, old);
-            if piece.fractureRate > 0f64 {
+            if piece.anchors > 0usize {
+                piece.grounded = piece.members.end - piece.members.begin == 1usize;
+            } else if piece.fractureRate > 0f64 {
                 var offset: Vec = global(read piece.pose, sub(piece.center, old));
                 piece.vel = add(piece.vel, mul(offset, piece.fractureRate));
             }
@@ -215,7 +220,7 @@ fn finishRelease(w: mut World, kick: bool) -> unit {
             atMut!(Part)(mut w.parts, i as usize).fail = false;
             if localMate(read w, i) == atRead!(Part)(read w.parts, i as usize).parent {
                 disconnectLocal(mut w, i);
-            } else if kick {
+            } else if kick && atRead!(Part)(read w.parts, i as usize).features != launchClamp() {
                 var pair: ReleasePair = stageImpulse(
                     read w,
                     atRead!(Part)(read w.parts, i as usize)
@@ -233,13 +238,16 @@ fn finishRelease(w: mut World, kick: bool) -> unit {
     scan(mut w);
 }
 fn canStage(w: read World) -> bool {
-    if roverReady(read w) {
+    if startRover(read w) {
         return true;
     }
     if (w.actions & actionDeploy) != 0u32 {
         return safeDeployment(atRead!(Body)(read w.bodies, 0usize));
     }
     return w.next != 0u32;
+}
+fn startRover(w: read World) -> bool {
+    return roverReady(read w) && w.next == 0u32 && atRead!(Body)(read w.bodies, 0usize).anchors == 0usize;
 }
 fn roverReady(w: read World) -> bool {
     return w.phase == padReady && w.wheels > 0i32 && !hasIgnition(read w);
@@ -263,8 +271,17 @@ fn activateGroup(w: mut World) -> unit {
         i = i + 1usize;
     }
 }
+fn startStageClock(w: mut World) -> unit {
+    if w.phase == padReady {
+        w.launchTick = w.launchTick + w.ticks;
+        w.ticks = 0u64;
+        w.watch.through = 0u64;
+        w.breaks.count = 0usize;
+    }
+}
 fn stageVehicle(w: mut World) -> unit {
-    if roverReady(read w) {
+    if startRover(read w) {
+        startStageClock(mut w);
         w.phase = flying;
         announce(mut w, evReady);
         return;
@@ -277,6 +294,7 @@ fn stageVehicle(w: mut World) -> unit {
         announce(mut w, evChuteUnsafe);
         return;
     }
+    startStageClock(mut w);
     var actions: u32 = w.actions;
     w.completed = w.next;
     w.nodes.wake = 0u64;
@@ -294,6 +312,13 @@ fn stageVehicle(w: mut World) -> unit {
         appendEvent(mut w.history, w.elapsed, evSeparated, w.completed as i32);
     } else {
         scan(mut w);
+    }
+    if w.phase == padIgnited && w.wheels > 0i32 && !hasIgnition(read w) && atRead!(Body)(
+        read w.bodies,
+        0usize
+    ).anchors == 0usize {
+        w.phase = flying;
+        announce(mut w, evReady);
     }
     if (actions & actionDeploy) != 0u32 {
         if hasOpenChute(read w, 0i32) {

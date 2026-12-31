@@ -209,6 +209,8 @@ h_i = I_i delta_omega - external_angular_impulse_i + r_i × b_i
 
 The external angular impulse is about the part center. Test impact limits in N·s and N·m·s. Dividing a collision impulse by the frame duration gives a force that changes with the frame rate.
 
+A launch clamp fixes its connected assembly in the surface frame. The assembly stays rigid until the last clamp releases. Calculate the part loads with zero linear and angular acceleration. Divide the total reaction force equally between the clamps. Divide the remaining moment about the center of the clamp joints equally between them. Check the usual mount limits. After separation, the tower stays fixed and can take impacts. The arm disconnects without an impulse.
+
 For sustained ground support, include the support reaction in the continuous load calculation. If the solver gives a support impulse, average it over its physics interval. Account for each impulse once. Test a stationary vehicle on its legs under gravity and a single off-center touchdown.
 
 ### Release and failure

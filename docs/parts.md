@@ -240,6 +240,8 @@ For a command pod, set `p.features = commandModule`. Select the pod to replace t
 
 For a radial parachute, use `sideMount | recovery` and select `canopyMesh` for the pack. You can install symmetric groups on the sides of pods and cylinders. Each radial parachute has half the drag area of a standard parachute at the same airspeed and opening fraction. Set the mass in the part definition. Each copy of either type has its own stage action.
 
+For a launch clamp, set `p.features = launchClamp()` and `p.mesh = clampMesh`. Set `heightM` to the height of the attachment area and `radiusM` to the tower radius. The tower stays vertical on a sloped wall. Its axis is 2.5 radii from the wall. The game sets the tower length to reach the pad. Each copy has a separate release action. See `stock.launch-clamp` in the [stock definitions](../parts/stock/vehicle.crs).
+
 For fins, use `sideMount | stabilizer`. Use each of these configurations separately. See the stock [command modules](../parts/stock/systems.crs), [parachute and fins](../parts/stock/vehicle.crs) and [the example parts](../parts/custom/expedition.crs).
 
 For a docking port, set `p.features = dockingPort` and `p.mesh = portMesh`. Use the top socket of the command pod. The outer end of the part is the contact face.
