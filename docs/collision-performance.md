@@ -326,6 +326,88 @@ The largest overlap was between the incoming tank and the detached capsule.
 After the work count reaches 96, [resumeAtStrike](../src/sim/impact.crs) marks the body
 and [bodySweep](../src/sim/traffic.crs) excludes it from later searches in that tick.
 A trial without this rule applied a second impulse of 117,484 N·s to the same pair
-about 25 µs later and split the incoming ship. Test a correction for the remaining
-overlap that adds no second bounce. Keep the work limit. Measure the overlap and energy
-over subsequent ticks before changing the flight solver.
+about 25 µs later and split the incoming ship.
+
+## Motion after breakup
+
+Run the [recovery test](../experiments/contacts/recovery.crs) with
+`make WORKERS=8 bench-contact-recovery`. Each case lasts 300 ticks.
+One limited body step means that the debris search reduced the travel of one
+body for one tick. The test checks the pair and visit limits at each tick.
+
+| Case | Limited body steps at `2a21d9d` | With axis selection |
+| --- | ---: | ---: |
+| 100 fragments and a crossing ship | 28,908 | 0 |
+| 1,000 fragments and a crossing ship | 151,656 | 0 |
+| 1,000 parts in a 50 mm column | 299,766 | 299,766 |
+
+The spacers are 125 mm long and 2 m in diameter. When the stack turns,
+a coordinate axis can include much of the diameter in each interval.
+The search then exhausts the pair budget. A single incomplete search can
+limit travel for a long chain of neighbours.
+The [axis selection](../src/native/debris_host.crs) also
+considers the longitudinal axis of a part. The search uses the same work limits.
+
+For both crossings, a separate trace recorded each call to `recordImpact`
+in order. It included both part indices, the other launch ID, time, speed
+and impulse. At the end of tick one, it recorded each body's position,
+velocity, spin and orientation. The binary traces were identical before
+and after the change with one and eight workers.
+
+The packed case starts with only 0.05 mm between centres. The hulls overlap
+on all axes. The travel limit is 5 mm per body before the first impact.
+At tick 300 the limit was still active. The solver selected 50,241 distinct
+pairs and every body had at least one contact. The test counts pairs in a
+separate table. The game has no such table.
+
+## Position correction trial
+
+Run `make WORKERS=8 experiment-contact-projection` to repeat the recovery test
+with [position correction](../experiments/contacts/projection.crs).
+For each tick, keep the first 96 impact records between launches.
+At the end of the tick, check these pairs in reverse order.
+Use free bodies in the same frame. Exclude docked assemblies.
+Move the centres apart along the current contact normal in inverse proportion
+to mass. Limit the total correction per pair to a quarter of the smaller radius.
+Keep velocities and spins unchanged.
+
+| Fragments | Solver | Maximum overlap in mm at ticks 1, 2, 3, 4 | Incoming impacts through tick 4 | Kinetic energy at tick 4, % of initial |
+| ---: | --- | --- | ---: | ---: |
+| 100 | Flight | 1,404 / 422 / 0 / 0 | 15 | 90.58 |
+| 100 | Trial | 1,154 / 1,125 / 128 / 0 | 16 | 90.16 |
+| 1,000 | Flight | 1,151 / 1,151 / 126 / 0 | 15 | 89.54 |
+| 1,000 | Trial | 901 / 0 / 0 / 0 | 14 | 90.01 |
+
+Both solvers damaged two incoming parts on tick one and three on tick two.
+The shielded rear pod took no damage. The correction made the smaller
+crossing last one tick longer and caused an extra impact. Keep the correction
+in the experiment. A replacement must also check the path of each correction
+against other nearby hulls.
+
+## Frame time during a crossing
+
+Run `make WORKERS=8 bench-contact-frames` with a Vulkan display.
+The [frame test](../experiments/contacts/frames.crs) starts with eight stationary
+frames. It then advances the 1,000-fragment crossing by one tick per frame for
+64 frames. The test disables the application frame delay. The frame timer
+starts before flight simulation and stops when the presentation call returns.
+It includes draw list preparation, uploads and waits for previous frames.
+The GPU can still have work in progress at that time.
+
+The test used a Threadripper PRO 7995WX, a Radeon PRO W7900 with RADV and
+a 1440 × 960 Weston headless display. Each row includes three runs.
+The process used CPU 32 for one worker and CPUs 32–39 for eight workers.
+All times are in milliseconds.
+
+| Workers | First frames | Median flight | Median draw lists | Median frame | Frame P95 | Maximum | Frames over 16.67 ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 52.26 / 50.21 / 50.81 | 69.83 | 1.40 | 71.49 | 90.63 | 97.06 | 192 of 192 |
+| 8 | 12.12 / 12.35 / 12.09 | 12.52 | 0.96 | 13.63 | 15.96 | 17.52 | 1 of 192 |
+
+In the same CPU sets, the reference program in `make experiment-contacts`
+gave these median times for tick one over 11 runs. These times exclude rendering.
+
+| Workers | 100 distant | 100 crossing | 1,000 distant | 1,000 crossing |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.34 | 10.60 | 42.98 | 46.42 |
+| 8 | 1.36 | 2.54 | 8.96 | 10.73 |

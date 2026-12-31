@@ -100,8 +100,13 @@ the ground or have a full tick of local motion left. This includes
 bodies in contact with the ground. Use the standard search for
 orbital thrust, partial steps and motion after an impact.
 
-1. Select the axis with the largest spread of part centres. Subtract
-   a common velocity and acceleration along this axis. Include the
+1. Compare two axes. Use the coordinate axis with the largest spread
+   of part centres and the longitudinal axis of the middle part in
+   the list. For each axis, sum the absolute distances from the middle
+   centre along that axis. Divide by the sum of the projected hull
+   radii. Select the axis with the larger ratio. Use the coordinate
+   axis for a tie. Subtract a common velocity and acceleration along
+   the selected axis. Include the
    rotation of each part in its interval. Test pairs with overlapping
    intervals. Skip pairs on the same body and pairs at rest.
 2. For N parts, permit 16 N interval comparisons and at most
