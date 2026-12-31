@@ -295,6 +295,8 @@ Run `make audit-loom` for the [Loom round trip](player-guide.md#fly-to-loom-and-
 
 Run `make audit-mission` to check the stock ascent at each site, contact across reference frames, time warp and the cost of fleet updates. Compare the output with the [mission audit](mission-audit.md).
 
+Run `make audit-traffic WORKERS=8` to measure ship collision searches and full simulation ticks. See the [collision performance audit](collision-performance.md) for the test conditions.
+
 Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](task-scheduling.md) for the test conditions and results.
 
 Run `make experiment-power` to check [solar generation and battery events](solar-power.md) during time warp.
