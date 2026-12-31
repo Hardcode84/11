@@ -205,3 +205,98 @@ The median tick times for 100 fragments were 1.63 ms with a distant ship and 7.1
 For 1,000 fragments, the times were 9.32 ms and 15.27 ms.
 Both crossings still gave 16 impacts.
 The baseline included separate phase timers. The new run measured only the full tick.
+
+## One force calculation per tick
+
+Keep the current flight solver. The single step caused damage to a shielded pod.
+Two local impact steps prevented that damage and reduced the cost of both crossings.
+But this method increased the cost of the distant case with 1,000 fragments by 12%.
+
+Run the [contact experiment](../experiments/contacts/replay.crs) on Linux with eight workers.
+Select eight available cores. This test used cores 48 through 55 on a Threadripper PRO 7995WX.
+
+```sh
+taskset -c 48-55 make -sj6 WORKERS=8 experiment-contacts
+```
+
+The three programs use the same flight scheduler, parts, pressure model and input states.
+The build selects the fleet interval function and the iteration count for each trial.
+
+- **Reference** uses the [flight loop](../src/native/intervals.crs). It searches again after an impact.
+- **Single** prepares the loads once. It collects the predicted contacts in time order.
+  It makes four passes to calculate the impulses. It applies the changes to the final motion and checks the joints.
+- **Bounded** uses the same loads for the full tick. It can stop the two bodies at a fast impact,
+  apply the impulse and repeat the search. It permits up to two such stops per collision island.
+  It then makes eight passes over the remaining contacts.
+
+Both trials require unpowered flight in one reference frame. They exclude docked vehicles,
+terrain contact and changes of flight mode during the interval. The local stops apply only
+to bodies in local motion. The cap limits the number of search rounds. The cost of each round
+still depends on the number of candidate pairs.
+
+Make a new flight for each sample. Put the distant ship 5 km above the initial stack position
+to keep both launches clear of terrain. Use the same crossing as in the breakup test.
+Measure one call to `scheduledAdvance` for one tick. Exclude setup and the final hull check.
+The table gives the median of 11 samples in milliseconds.
+
+| Fragments | Second launch | Reference | Single | Bounded |
+| ---: | --- | ---: | ---: | ---: |
+| 100 | Distant | 1.472 | 1.546 | 1.508 |
+| 100 | Crossing | 7.076 | 2.680 | 3.786 |
+| 1,000 | Distant | 8.816 | 9.789 | 9.855 |
+| 1,000 | Crossing | 15.015 | 10.929 | 12.056 |
+
+### Cost of the contact checks
+
+A separate run measured the phases of [solveRows](../experiments/contacts/solve.crs).
+With 1,000 fragments and a distant ship, the solver still had 705 contacts between
+fragments. The reference selects at most one local pair per body in the debris queue.
+The trial uses all predicted contacts. An earlier impulse can change the motion of
+a body before the next predicted contact.
+
+With a hull check for each positive impulse, the final check took 2.336 ms.
+The trial now reuses the initial contact if neither body received an earlier impulse.
+This reduced the check to 1.788 ms. All reported flight results stayed the same.
+Contact prediction from the list took 0.220 ms. The eight impulse passes took 0.076 ms.
+With a crossing ship, the list had 718 contacts. The final check took 1.855 ms and
+the eight passes took 0.078 ms. Reducing the pass count would save little time.
+
+### Check the outcome
+
+Reject a method if it misses a fast impact, causes false damage or changes the breakup.
+Compare the impulse, the outgoing velocity and the largest overlap with the reference.
+The command reports the differences for review. A successful exit confirms that the
+replays ran and the common checks passed.
+
+| Fragments | Method | Hits on incoming ship | Damaged parts on ship | Peak impulse N·s | Capsule X velocity m/s | Max overlap m |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 100 | Reference | 16 | 2 | 93,316 | −184.880 | 1.404 |
+| 100 | Single | 1 | 1 | 92,944 | −185.376 | 1.410 |
+| 100 | Bounded | 16 | 2 | 93,316 | −184.866 | 1.404 |
+| 1,000 | Reference | 16 | 2 | 81,238 | −186.727 | 1.152 |
+| 1,000 | Single | 16 | 2 | 81,304 | −186.765 | 1.150 |
+| 1,000 | Bounded | 16 | 2 | 81,290 | −186.758 | 1.151 |
+
+In the 100-fragment case, the first heavy impact delayed the next contact by about 21 µs.
+Many predicted contacts were less than 2 µs apart. The single step could not correct the
+first delay without changing the order of the contacts. In the 1,000-fragment case,
+the heavy impact came last. The earlier impulses changed the gap by only 15 µm in the
+single step. This still exceeded the 1 µm contact margin. Both trials now estimate a new
+time from the gap and closing speed. They check the hulls once more if the new time
+does not exceed the next contact time in that island or the end of the tick.
+
+The deflection test sends a pod at 390 m/s towards a rear pod. All three methods damaged
+the rear pod on a clear path. With a third pod in the path, only the single step damaged
+the rear pod. The bounded method registered two hits on the clear path. The reference
+registered three. All methods passed the orbital pass at a 15 m offset, the 4,170 m/s
+orbital impact with changes of focus and time warp, and the independent collision tests.
+The landing check uses the normal single-ship solver in all three programs.
+Runs with 2, 8 and 16 workers gave identical results at the precision shown, except for timings.
+
+The largest overlap was between the incoming tank and the detached capsule.
+After the work count reaches 96, [resumeAtStrike](../src/sim/impact.crs) marks the body
+and [bodySweep](../src/sim/traffic.crs) excludes it from later searches in that tick.
+A trial without this rule applied a second impulse of 117,484 N·s to the same pair
+about 25 µs later and split the incoming ship. Test a correction for the remaining
+overlap that adds no second bounce. Keep the work limit. Measure the overlap and energy
+over subsequent ticks before changing the flight solver.
