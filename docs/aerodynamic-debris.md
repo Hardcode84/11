@@ -38,10 +38,10 @@ Each worker reuses its own buffers for transformed geometry and
 the image. The tasks read the same mesh catalog. Keep the 304² budget for the primary body
 and all assemblies.
 
-During a repeat calculation at the same time in a tick, reuse a
-detached part's pressure result only if its velocity and spin in
-body coordinates agree exactly. Exclude parts with movable legs
-from this reuse. Apply the density, damping and canopy loads again.
+Calculate the pressure on each active part once per physics tick.
+Use the tick duration for the impulse limit. If a body breaks apart
+during the tick, the fragments start with the motion at separation.
+Project each fragment separately on the next tick.
 
 For a body with one part, [limit the air impulse](../src/aero/wind.crs)
 for translation and rotation together. A long array can have a large
@@ -194,7 +194,10 @@ limit for many ticks.
 
 The [contact tests](../experiments/aero/crowd.crs) check these cases.
 
-- A projectile at 500 m/s breaks two mounts at the time of impact.
+- A projectile at 500 m/s breaks the mount of the tank that it hits.
+  The other mount stays intact through the next tick.
+- At 1,200 m/s the other mount fails under continuous load at the start
+  of the next tick. Check both times in the flight log.
 - A falling part wakes a body at rest on the pad.
 - All 1,600 parts on a grid with 10 m spacing keep full motion.
 - A spacer at 1,500 m/s hits a motor even if the search for the
@@ -335,8 +338,15 @@ of the debris queue on the full mission.
 | 100 | 1.32 | 196.81 | 1.57 | 205.08 | 7.30 |
 | 1,000 | 8.82 | — | 8.99 | — | 16.47 |
 
-The distant launch kept the same 104 and 1,004 pressure passes.
+Before the [change to one force calculation per tick](collision-performance.md#one-force-calculation-per-tick),
+the distant launch kept the same 104 and 1,004 pressure passes.
 The crossing tests used 120 and 1,019 passes. The second vehicle
 had 16 and 15 contacts. Each contact can change the next time of
 impact between flights. The 1,000-part crossing also took 21.78 ms
 in a separate run. This exceeds the 16.67 ms interval.
+
+With one force calculation per tick, the fragment cloud used 100 and
+1,000 pressure projections in both tests. The incoming vehicle used
+one projection in each crossing. The two crossings registered 14 and
+13 contacts. The [flight benchmark](collision-performance.md#one-force-calculation-per-tick)
+gives the times and the impulse comparison.

@@ -48,7 +48,8 @@ fn crowdMeasure(jobs: read Executor, game: mut Game) -> unit {
 }
 fn crowdTrials(jobs: read Executor) -> unit {
     airPrint(caption("Debris contact tests"));
-    crowdImpact(read jobs);
+    crowdImpact(read jobs, 500f64, false);
+    crowdImpact(read jobs, 1200f64, true);
     crowdSleep(read jobs);
     crowdPlane(read jobs, 40usize, 10000f64, true);
     crowdPlane(read jobs, 32usize, 1000f64, false);
@@ -112,7 +113,7 @@ fn spreadCloud(w: mut World) -> unit {
         i = i + 1usize;
     }
 }
-fn crowdImpact(jobs: read Executor) -> unit {
+fn crowdImpact(jobs: read Executor, shotSpeed: f64, secondBreak: bool) -> unit {
     airPrint(caption("Impact on attached parts"));
     var game: Game = mixedFragments(read jobs, 100i32, 3i32);
     spreadCloud(mut game.w);
@@ -122,32 +123,64 @@ fn crowdImpact(jobs: read Executor) -> unit {
     drop w;
     var podBody: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
     podBody.pos = add(target, vec(5f64, 0f64, 0f64));
-    podBody.vel.x = -500f64;
+    podBody.vel.x = -shotSpeed;
     drop podBody;
     crowdMeasure(read jobs, mut game);
     expect(
-        debrisStats(read game.w).tested > 0usize && game.w.nb == 100i32 && game.w.collision.count == 1u64,
-        "Break the surviving stage with one impact"
+        debrisStats(read game.w).tested > 0usize && game.w.nb == 99i32 && game.w.collision.count == 1u64 && windPasses(
+            read game.w
+        ) == 1usize,
+        "Project the moving pod once and break one mount on impact"
     );
     var time: f64 = game.w.collision.time;
+    var tickEnd: f64 = game.w.elapsed;
     expect(
-        time > 0f64 && time < game.w.elapsed && absolute(game.w.failureTime - time) < 1e-10f64,
-        "Split at the contact time"
+        time > 0f64 && time < tickEnd && absolute(game.w.failureTime - time) < 1e-10f64 && atRead!(
+            Part
+        )(read game.w.parts, 99usize).failure.impact,
+        "Separate the struck tank at the impact time"
     );
-    var total: u64 = game.w.history.total;
+    checkBreakLog(read game.w, time, tickEnd, false);
+    windTick(read jobs, mut game);
+    if secondBreak {
+        expect(
+            game.w.nb == 100i32 && game.w.failureTime == tickEnd && !atRead!(Part)(
+                read game.w.parts,
+                98usize
+            ).failure.impact,
+            "Check the remaining mount under continuous load at the next tick boundary"
+        );
+    } else {
+        expect(game.w.nb == 99i32, "Keep the remaining mount below its load limit");
+    }
+    checkBreakLog(read game.w, time, tickEnd, secondBreak);
+}
+fn checkBreakLog(w: read World, time: f64, tickEnd: f64, secondBreak: bool) -> unit {
+    var total: u64 = w.history.total;
     var breaks: usize = 0usize;
-    while total > oldestEntry(read game.w.history) {
+    while total > oldestEntry(read w.history) {
         total = total - 1u64;
-        var item: LogEntry = game.w.history.entries[(total % logCapacity) as usize];
+        var item: LogEntry = w.history.entries[(total % logCapacity) as usize];
         if item.kind == evBroken {
-            expect(
-                absolute(item.time - time) < 1e-10f64,
-                "Log each broken mount at its impact time"
-            );
+            if item.subject == 99i32 {
+                expect(
+                    absolute(item.time - time) < 1e-10f64,
+                    "Log impact damage at the impact time"
+                );
+            } else {
+                expect(
+                    item.subject == 98i32 && item.time == tickEnd,
+                    "Log load damage at the tick boundary"
+                );
+            }
             breaks = breaks + 1usize;
         }
     }
-    expect(breaks == 2usize, "Log both broken mounts");
+    var expected: usize = 1usize;
+    if secondBreak {
+        expected = 2usize;
+    }
+    expect(breaks == expected, "Log each broken mount once");
 }
 fn crowdPlane(jobs: read Executor, side: usize, height: f64, tree: bool) -> unit {
     airPrint(caption("Separated grid"));

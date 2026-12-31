@@ -101,35 +101,29 @@ fn baseForce(p: mut Part, field: read ForceField) -> unit {
 }
 fn totalForces(w: mut World, id: i32) -> unit {
     var coupled: bool = joined(read w);
+    var applied: Wrench = partWrench(read w, atRead!(Body)(read w.bodies, id as usize));
     var b: mut Body = atMut!(Body)(mut w.bodies, id as usize);
+    b.force = applied.force;
+    b.torque = applied.torque;
     b.orbitJetStep = b.localFrame == 0usize && id == 0i32 && (w.rcs.enabled || coupled) && b.track.mode == localMotion && mag(
         b.pos
     ) > physicsRadius(groundWorld(read b)) && mag(b.pos) < groundWorld(read b).body.inner;
-    b.force = zero();
-    b.torque = zero();
     var remaining: MemberRange = b.members;
-    while remaining.begin < remaining.end {
+    while b.orbitJetStep && remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
-        var p: read Part = atRead!(Part)(read w.parts, i);
-        if p.power > 0f32 {
+        if atRead!(Part)(read w.parts, i).power > 0f32 {
             b.orbitJetStep = false;
         }
-        var arm: Vec = sub(p.pos, b.center);
-        b.force = add(b.force, p.force);
-        b.torque = add(b.torque, add(p.torque, wedge(arm, p.force)));
     }
 }
 fn angularAccel(b: read Body) -> Vec {
+    return torqueAccel(read b, b.torque);
+}
+fn torqueAccel(b: read Body, torque: Vec) -> Vec {
     return global(
         read b.inv,
-        sub(b.torque, wedge(b.spin, global(read b.inertia, b.spin)))
+        sub(torque, wedge(b.spin, global(read b.inertia, b.spin)))
     );
-}
-fn forceLoads(w: mut World, id: i32) -> bool {
-    var b: read Body = atRead!(Body)(read w.bodies, id as usize);
-    var a: Vec = mul(b.force, 1f64 / b.mass);
-    var alpha: Vec = angularAccel(read b);
-    return recover(mut w, id, a, alpha);
 }
 fn partForce(p: mut Part, field: read ForceField) -> unit {
     baseForce(mut p, read field);
@@ -137,4 +131,27 @@ fn partForce(p: mut Part, field: read ForceField) -> unit {
         p.torque,
         wedge(p.flex.shift, sub(p.force, mul(field.gravity, p.mass)))
     );
+}
+
+fn forceLoads(w: mut World, id: i32) -> bool {
+    var b: read Body = atRead!(Body)(read w.bodies, id as usize);
+    var applied: Wrench = partWrench(read w, read b);
+    var a: Vec = mul(applied.force, 1f64 / b.mass);
+    var alpha: Vec = torqueAccel(read b, applied.torque);
+    drop b;
+    return recover(mut w, id, a, alpha);
+}
+fn partWrench(w: read World, b: read Body) -> Wrench {
+    var applied: Wrench = wrench(zero(), zero());
+    var remaining: MemberRange = b.members;
+    while remaining.begin < remaining.end {
+        var i: usize = nextMember(read w.members, mut remaining);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        applied.force = add(applied.force, p.force);
+        applied.torque = add(
+            applied.torque,
+            add(p.torque, wedge(sub(p.pos, b.center), p.force))
+        );
+    }
+    return applied;
 }

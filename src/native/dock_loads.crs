@@ -7,42 +7,62 @@ fn loadAcceleration(lanes: *TrafficLane, n: usize, root: usize) -> AssemblyAccel
     while i < n {
         applied = addWrench(
             applied,
-            memberForce(read lanes[i].w -> bodies.base[0usize], total.center)
+            memberForce(read lanes[i].w[0usize], total.center)
         );
         i = lanes[i].next;
     }
     return dockAcceleration(read total, applied, lanes[root].prior.omega);
 }
-fn checkAssemblyLoads(lanes: *TrafficLane, n: usize, root: usize, s: *Structure) -> Result!(
-    bool,
-    Label
-) {
-    var tree: TreeSpan = lanes[root].tree;
-    var motion: AssemblyAcceleration = loadAcceleration(lanes, n, root);
-    var i: usize = root;
-    if !solveLocks(lanes, s, tree, read motion) {
-        return err!(bool, Label)(caption("DOCK LOAD SOLVER DID NOT CONVERGE"));
+fn solveDockLoads(lanes: *TrafficLane, n: usize, s: *Structure) -> Result!(bool, Label) {
+    var root: usize = 0usize;
+    var changed: bool = false;
+    while root < n {
+        if lanes[root].root == root && lanes[root].next < n && lanes[root].step.plan.spans.base[
+            0usize
+        ].left > 0f64 {
+            var tree: TreeSpan = lanes[root].tree;
+            var motion: AssemblyAcceleration = loadAcceleration(lanes, n, root);
+            if !solveLocks(lanes, s, tree, read motion) {
+                return err!(bool, Label)(caption("DOCK LOAD SOLVER DID NOT CONVERGE"));
+            }
+            if releaseOverloads(lanes, s, tree) {
+                changed = true;
+                rebuildAssemblies(lanes, n);
+                let value(bound) = rebuildStructure(lanes, n, s) else error(e) {
+                    return err!(bool, Label)(move e);
+                }
+                continue;
+            }
+        }
+        root = root + 1usize;
     }
-    if releaseOverloads(lanes, s, tree) {
-        return ok!(bool, Label)(true);
+    return ok!(bool, Label)(changed);
+}
+fn fleetStructure(lanes: *TrafficLane, n: usize, s: *Structure) -> Result!(bool, Label) {
+    let value(bound) = ensureStructure(lanes, n, s) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(changed) = solveDockLoads(lanes, n, s) else error(e) {
+        return err!(bool, Label)(move e);
     }
     var failed: bool = false;
+    var i: usize = 0usize;
     while i < n {
-        if checkDockMounts(mut lanes[i].w[0usize]) {
-            splitFailed(mut lanes[i].w[0usize], mut lanes[i].step.plan);
+        if tickStructure(
+            mut lanes[i].w[0usize],
+            lanes[i].step.first,
+            mut lanes[i].step.plan
+        ) {
             failed = true;
         }
-        i = lanes[i].next;
+        i = i + 1usize;
     }
-    return ok!(bool, Label)(failed);
+    if failed {
+        pruneAssemblies(lanes, n);
+    }
+    return ok!(bool, Label)(failed || changed);
 }
-fn beginFleetLoads(
-    jobs: read Executor,
-    land: read Atlas,
-    lanes: *TrafficLane,
-    batch: *SupportLane,
-    n: usize
-) -> Result!(bool, Label) {
+fn beginFleetLoads(land: read Atlas, lanes: *TrafficLane, batch: *SupportLane, n: usize) -> bool {
     var i: usize = 0usize;
     var active: bool = false;
     while i < n {
@@ -50,13 +70,8 @@ fn beginFleetLoads(
             i = i + 1usize;
             continue;
         }
-        let value(first) = beginInterval(
-            read jobs,
-            mut lanes[i].w[0usize],
-            mut lanes[i].step.plan
-        ) else error(e) {
-            return err!(bool, Label)(move e);
-        }
+        var first: i32 = firstMoving(read lanes[i].w[0usize]);
+        beginInterval(mut lanes[i].w[0usize], mut lanes[i].step.plan);
         lanes[i].step.first = first;
         lanes[i].step.broken = false;
         if startLoads(
@@ -70,58 +85,47 @@ fn beginFleetLoads(
         }
         i = i + 1usize;
     }
-    return ok!(bool, Label)(active);
+    return active;
 }
-fn prepareFleet(
-    jobs: read Executor,
+fn prepareFleetSupports(
     land: read Atlas,
     maps: mut GroundMaps,
     lanes: *TrafficLane,
-    n: usize,
-    s: *Structure
-) -> Result!(bool, Label) {
+    n: usize
+) -> *SupportLane {
     var batch: *SupportLane = fleetSupports(lanes, n);
-    while true {
-        let value(active) = beginFleetLoads(read jobs, read land, lanes, batch, n) else error(e) {
-            return err!(bool, Label)(move e);
-        }
-        if active && solveSupports(read land, mut maps, batch, n) {
-            resetFleetLoads(lanes, n, false);
-            continue;
-        }
-        if finishFleetLoads(read land, mut maps, batch, n) {
-            resetFleetLoads(lanes, n, false);
-            continue;
-        }
-        let value(bound) = ensureStructure(lanes, n, s) else error(e) {
-            return err!(bool, Label)(move e);
-        }
-        var failed: bool = false;
-        var i: usize = 0usize;
-        while i < n {
-            if lanes[i].root == i && lanes[i].next < n && commonInterval(lanes, n, i) > 0f64 {
-                let value(broken) = checkAssemblyLoads(lanes, n, i, s) else error(e) {
-                    return err!(bool, Label)(move e);
-                }
-                failed = failed || broken;
-            }
-            i = i + 1usize;
-        }
-        if !failed {
-            matchSupports(batch, n);
-            return ok!(bool, Label)(true);
-        }
-        if !pruneAssemblies(lanes, n) {
-            rebuildAssemblies(lanes, n);
-        }
-        resetFleetLoads(lanes, n, true);
+    while beginFleetLoads(read land, lanes, batch, n) && solveSupports(
+        read land,
+        mut maps,
+        batch,
+        n
+    ) {
+        resetFleetLoads(lanes, n, false);
     }
+    return batch;
+}
+fn finishFleet(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    batch: *SupportLane,
+    n: usize
+) -> unit {
+    finishFleetLoads(read land, mut maps, batch, n);
+    var i: usize = 0usize;
+    while i < n {
+        if lanes[i].root == i && lanes[i].next < n {
+            commonInterval(lanes, n, i);
+        }
+        i = i + 1usize;
+    }
+    matchSupports(batch, n);
 }
 fn resetFleetLoads(lanes: *TrafficLane, n: usize, split: bool) -> unit {
     var i: usize = 0usize;
     while i < n {
         lanes[i].frozen = false;
-        discardLoads(mut lanes[i].step.plan, lanes[i].w -> nb, split);
+        resetIntervals(mut lanes[i].step.plan, lanes[i].w -> nb, split);
         i = i + 1usize;
     }
 }
@@ -176,14 +180,6 @@ fn bindLoads(
         if v.part == 0usize {
             dockResiduals(mut w[0usize], read motion);
         }
-        j = j + 1usize;
-    }
-    j = tree.start;
-    while j < tree.end {
-        var v: mut StructuralNode = mut s -> nodes.base[s -> order.base[j]];
-        var w: *World = lanes[v.lane].w;
-        var p: mut Part = mut w -> parts.base[v.part];
-        v.load = nodeLoad(read w -> bodies.base[0usize], read p, motion.center);
         j = j + 1usize;
     }
     j = tree.firstEdge;

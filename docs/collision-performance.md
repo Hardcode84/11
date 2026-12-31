@@ -53,7 +53,7 @@ Without the extra collision, the three medians were 447, 486 and 2,243 µs.
    Refit the boxes after a change in flex or panel deployment. Rebuild the tree on demand after a change of part ownership.
 4. Select the earliest event. For equal times, give local contacts priority, then use launch order and part indices.
    Advance independent groups to the event in parallel. Process terrain contacts in launch order to preserve the shared terrain budget.
-5. After an impact, keep the forces and predictions for flights that can continue on the same path.
+5. After an impact, keep the contact predictions for flights that can continue on the same path.
    Check each changed flight against all other flights. A new contact can join two islands.
    A change of search deadline invalidates the saved pair predictions.
 
@@ -208,7 +208,36 @@ The baseline included separate phase timers. The new run measured only the full 
 
 ## One force calculation per tick
 
-Keep the current flight solver. The single step caused damage to a shielded pod.
+The [flight loop](../src/sim/step.crs) applies the continuous impulses before it searches for impacts.
+It checks continuous mount loads after the initial support calculation.
+Only the motion, contact reactions and impact damage depend on the contact intervals.
+Fuel depletion changes the mean thrust for the tick. It adds no contact interval.
+
+Use the command below and compare the reference program with revision `334aeff`.
+These times are the medians of 11 samples in milliseconds with eight workers.
+
+| Fragments | Second launch | Before | Once per tick |
+| ---: | --- | ---: | ---: |
+| 100 | Distant | 1.472 | 1.401 |
+| 100 | Crossing | 7.076 | 2.493 |
+| 1,000 | Distant | 8.816 | 9.052 |
+| 1,000 | Crossing | 15.015 | 10.977 |
+
+For a separate count, trace calls to `windPass` and `forceLoads` for body zero of
+the three-part incoming ship in the 1,000-fragment crossing.
+Each count decreased from 17 to one. The [crossing test](../experiments/aero/fragments.crs)
+checks the number of pressure projections for both launches.
+
+The incoming ship sustained damage to two parts in both crossings.
+The recorded impact count changed from 16 to 14 with 100 fragments and from
+16 to 13 with 1,000 fragments. In the larger crossing the peak impulse changed
+from 81,238 to 81,297 N·s. The outgoing capsule velocity along X changed from
+−186.727 to −186.801 m/s. Maximum overlap changed from 1.152 to 1.151 m.
+The limit on the contact search still permits this overlap.
+
+## Contact search trials before the change
+
+The following measurements used revision `334aeff`. Keep the current flight solver. The single step caused damage to a shielded pod.
 Two local impact steps prevented that damage and reduced the cost of both crossings.
 But this method increased the cost of the distant case with 1,000 fragments by 12%.
 

@@ -100,7 +100,7 @@ Cache the dry contributions to `M`, `s` and `I_O`. For each tank that changes, s
 
 For the first model, assume that fuel moves with the tank until removal. Represent exhaust thrust by a force at the nozzle. Neglect the motion of fuel in the feed lines. Use the same mass flow for thrust and tank depletion.
 
-Hold the masses constant during each integration interval. At the end of the interval, remove the consumed fuel with its local rigid velocity. Keep the pose and velocity of the material frame continuous. For a change from `c_old` to `c_new`, use the body-to-world rotation `R`. Express the angular velocity `omega` in world axes.
+Hold the masses constant during each physics tick. At the end of the tick, remove the consumed fuel with its local rigid velocity. Keep the pose and velocity of the material frame continuous. For a change from `c_old` to `c_new`, use the body-to-world rotation `R`. Express the angular velocity `omega` in world axes.
 
 ```text
 delta = R (c_new - c_old)
@@ -108,11 +108,15 @@ x_new = x_old + delta
 v_new = v_old + omega × delta
 ```
 
-Here `x` and `v` refer to the current center of mass. Keep `omega` unchanged during this mass update. Apply the thrust impulse only once. Split an interval at tank depletion. Check the burn against the ideal rocket equation as the step size decreases.
+Here `x` and `v` refer to the current center of mass. Keep `omega` unchanged during this mass update. Apply the thrust impulse only once.
+
+Calculate the [propellant demand](../src/sim/propellant.crs) for one tick. Draw fuel and oxidizer separately. Use the side tanks first. Divide the demand equally between the available tanks in a row. If a tank becomes empty, divide the remainder between the other tanks. Use the next row for any remaining demand. If the total supply is insufficient, decrease the mean thrust for the tick in proportion to the available burn time. Use the same rule for solid motors and reaction control jets. Report empty tanks at the end of the tick.
+
+Check the burn against the ideal rocket equation as the step size decreases.
 
 ## 3. Advance an active vehicle
 
-Start with a fixed step of 1/60 s. Split a step at a scheduled release, fuel cutoff or detected time of impact. Use the same simulation time for all bodies that can interact.
+Use a fixed physics tick of 1/60 s. Apply scheduled releases at tick boundaries. The contact solver can divide the motion within a tick. Use the same simulation time for all bodies that can interact.
 
 For each interval, use one local inertial frame. Express all vectors and inertia tensors in its axes. Let `x` be the vehicle center of mass. Each force `f` acts at a point `q` on a specified part. Keep pure torques as separate inputs.
 
@@ -126,11 +130,13 @@ alpha = inverse(I) (tau - omega × (I omega))
 
 For uniform gravity, assign `m_i g` to every part at its center. Use those contributions once in the body sum. This gives zero support load in free fall.
 
-1. Read the controls. Calculate the available propellant and the interval duration.
-2. Evaluate thrust, gravity, aerodynamic forces and control torques. Keep the loads on each part.
-3. Calculate the free motion. Solve the active contacts and mechanisms with the same body masses and inertias.
-4. Recover the continuous loads and the impact impulses at the attachments. Use the geometry at the time of each load.
-5. Advance the pose. Apply the mass update. Process releases and failures at the interval boundary.
+Use this sequence for [one flight](../src/sim/step.crs) and for [multiple flights](../src/native/mission.crs).
+
+1. Apply the controls. Calculate the propellant supply and mean thrust for the full tick.
+2. Calculate thrust, aerodynamic forces, gravity and control torques at the initial pose. Apply the change in velocity and spin from thrust, air and controls once.
+3. Solve the initial supports. Include their reactions in the continuous mount loads. Check the mounts and advance the elastic response once per tick. If a mount fails, separate the parts and check the supports again.
+4. Advance motion with gravity and contact reactions. At each impact, apply the impulse and check for impact damage. Repeat the contact search for the remaining time. A change of motion affects the next contact immediately. The next calculation of air loads and continuous mount loads occurs on the next tick.
+5. Apply the mass and heat changes once to each part on its current body.
 6. Publish the completed state. Interpolate between completed states for display.
 
 For the first free-flight integrator, update linear velocity before position. Integrate angular momentum in inertial axes with the applied torque. Calculate angular velocity from the current inertia and angular momentum. Advance orientation with a unit quaternion for the rotation over the interval. Normalize the result. Recalculate angular momentum after a mass change from the new inertia and angular velocity.
@@ -237,7 +243,7 @@ An ideal passive lock can dissipate kinetic energy. Check that the lock conserve
 
 The flight solver keeps the part numbers and parent links of each flight. A locked port identifies the flight and part on the opposite face. On a change of connections, the solver builds a spanning tree over the parts of each connected assembly. It keeps each extra edge for the stiffness calculation. A pair installed before launch is a parent link in one vehicle. A manual release divides the part list and assigns a flight number to the new section.
 
-All connected flights use the same time interval for their main bodies. The first fuel supply to run out can shorten the interval. The solver sums the forces and moments about the center of mass of the assembly. It uses the full inertia tensor to get angular acceleration. Each part contributes its inertial force and moment, less its applied loads. The solver sums these contributions from the leaves to the root. It calculates the reaction at each mount and at the midpoint between each pair of locked faces.
+All connected flights use the same time interval for their main bodies. Each flight calculates its propellant supply for the full tick. The solver sums the forces and moments about the center of mass of the assembly. It uses the full inertia tensor to get angular acceleration. Each part contributes its inertial force and moment, less its applied loads. The solver sums these contributions from the leaves to the root. It calculates the reaction at each mount and at the midpoint between each pair of locked faces.
 
 For each extra edge, the solver finds three force components and three moment components that close the gap in displacement and rotation. It uses conjugate gradients. Each iteration requires one pass up the tree and one pass down the tree. The calculation uses the stiffness of each flexible mount. A lock between flights has a linear stiffness of 500 MN/m and a rotational stiffness of 200 MN·m/rad in each direction. These values set the load distribution in a loop. The connected flights keep a common rigid motion.
 
@@ -300,7 +306,7 @@ The game uses one body for each connected tree. Each part can specify a [flexibl
 1. Sum the reactions from the leaves to the root. Reverse the sign of the reaction to get the load on each branch. Calculate the moment at the mount.
 2. Divide each force or moment component by its stiffness. Add the relative motions from the root to each part. Include the displacement from rotation about each joint.
 3. Remove the displacement of the center of mass. Remove the rigid rotation that has the same angular momentum as the displacement field for a unit time interval. Apply the same projection to the two bending shapes.
-4. Calculate the mass matrix for the two shapes. Include the inertia of each part about its own center. Solve the two equations with the current mass distribution and a constant load over the accepted time interval.
+4. Calculate the mass matrix for the two shapes. Include the inertia of each part about its own center. Solve the two equations with the current mass distribution and a constant load over one physics tick.
 5. Replace the static contribution of the two bending shapes with the calculated dynamic response. Keep axial displacement, shear, twist and the remaining bending components in static equilibrium.
 
 The two shapes describe bending in the two transverse directions of each mount. For mount `i`, let `c_i = 1 / k_i` for bending stiffness `k_i`. Let `C` be the sum of these compliances. A unit change of one coordinate turns each mount by `c_i / C` radians about its corresponding transverse axis. Each coordinate has stiffness `1 / C`. The damping ratio is the mean of the mount ratios with weights `c_i / C`. The two principal axes of the projected mass matrix give the two independent oscillators. Each oscillator uses the closed form solution for a damped spring.
@@ -315,13 +321,13 @@ For each type of stock side decoupler, the shear force and impulse limits increa
 
 The solver makes a fixed number of passes over the part array per active flexible body. The calculation for multiple load paths between flights uses the static deflections described in section 4.
 
-The engine, fins, pod instruments, exhaust and collision shapes use the local deflections. The contact search holds the part shape fixed in the body frame during each trial interval. The solver updates the shape when it accepts the interval.
+The engine, fins, pod instruments, exhaust and collision shapes use the local deflections. The contact search holds the part shape fixed in the body frame during each trial interval. The solver updates the continuous deflection before the first impact search of the tick.
 
-For sustained contact, use the mean bending velocity over the support interval. Calculate the free displacement and the displacement per unit force from the same oscillator solution. Include the response of both modes in the effective mass. Each change in contact force or torque changes the velocity at all the contact points on that vessel. A fixed initial bending velocity can cause the contact forces to increase the vibration.
+For sustained contact, use the mean bending velocity over the support interval. Use the current bend as the equilibrium position for the support calculation. Use the current modal velocity and the displacement per unit force to predict the motion at the contact. Include the response of both modes in the effective mass. Each change in contact force or torque changes the velocity at all the contact points on that vessel. A fixed initial bending velocity can cause the contact forces to increase the vibration.
 
 When the full rim touches the pad, keep the same four points on the rim. A short interval of duration `t` can correct a fraction `t / tick_duration` of the initial closing speed at a rigid support on an assembled vehicle. This permits small temporary penetration. It prevents an arbitrarily large mount load when the rim changes contact near the end of a tick. Calculate the full support force for gravity. Use the separate impulse calculation for touchdown.
 
-An impact that leaves the tree intact can excite both modes. The increase in vibration energy is limited to the ground impact loss or half the nominal loss for each body in a two-body impact. The mount check uses the larger of the applied and elastic bending moments at the start of each interval. A peak between samples can escape this check. To detect such a failure inside an interval, find the first crossing of the strength limit in the two oscillator solutions. End the interval at that time and separate the parts before the next force calculation.
+An impact that leaves the tree intact can excite both modes. The increase in vibration energy is limited to the ground impact loss or half the nominal loss for each body in a two-body impact. The continuous mount check uses the larger of the applied and elastic bending moments at the start of each tick. A peak between ticks can escape this check. Each impact has a separate impulse check at the time of contact.
 
 After fuel removal, project the motion about the new center of mass. At separation, [transfer the motion](../src/sim/elastic_transfer.crs) of each group to its new body. Apply opposite separation impulses at the same point in space. Check the remaining mounts on each body separately.
 

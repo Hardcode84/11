@@ -226,8 +226,11 @@ fn surfaceInterval(land: read Atlas, w: read World, id: i32, t: f64, work: mut u
     }
     return t;
 }
-fn needsLoads(span: read VesselStep) -> bool {
-    return span.left > 0f64 && span.motion != freeOrbit && span.prepared == 0f64;
+fn physicalStep(span: read VesselStep) -> bool {
+    return span.left > 0f64 && span.motion != freeOrbit;
+}
+fn needsInterval(span: read VesselStep) -> bool {
+    return physicalStep(read span) && span.prepared == 0f64;
 }
 fn nearbyBodies(land: read Atlas, w: mut World, first: i32, plan: mut TickPlan) -> bool {
     var id: i32 = first;
@@ -238,7 +241,7 @@ fn nearbyBodies(land: read Atlas, w: mut World, first: i32, plan: mut TickPlan) 
         bufferMut!(VesselStep)(mut plan.spans, id as usize).active = false;
         bufferMut!(VesselStep)(mut plan.spans, id as usize).seen = false;
         bufferMut!(VesselStep)(mut plan.spans, id as usize).continuing = false;
-        if needsLoads(read span) {
+        if needsInterval(read span) {
             bufferMut!(VesselStep)(mut plan.spans, id as usize).group = id as usize;
             bufferMut!(VesselStep)(mut plan.spans, id as usize).rootLane = plan.lane;
             bufferMut!(VesselStep)(mut plan.spans, id as usize).coupled = false;
@@ -246,7 +249,13 @@ fn nearbyBodies(land: read Atlas, w: mut World, first: i32, plan: mut TickPlan) 
             bufferMut!(VesselStep)(mut plan.spans, id as usize).flexible = false;
             bufferMut!(VesselStep)(mut plan.spans, id as usize).shared = false;
             bufferMut!(VesselStep)(mut plan.spans, id as usize).restPart = -1i32;
-            totalForces(mut w, id);
+            var body: mut Body = atMut!(Body)(mut w.bodies, id as usize);
+            body.force = mul(
+                toLocal(read body.pose, remoteGravity(read body)),
+                body.mass
+            );
+            body.torque = zero();
+            drop body;
             bufferMut!(VesselStep)(mut plan.spans, id as usize).continuing = atRead!(Body)(
                 read w.bodies,
                 id as usize
@@ -323,18 +332,14 @@ fn finishLoads(
     first: i32,
     plan: mut TickPlan,
     precise: bool
-) -> bool {
+) -> unit {
     var id: i32 = first;
-    var broken: bool = false;
     var reach: f64 = 0f64;
     while id < w.nb {
         var span: mut VesselStep = bufferMut!(VesselStep)(mut plan.spans, id as usize);
-        if needsLoads(read span) {
+        if needsInterval(read span) {
             if !span.active {
                 atMut!(Body)(mut w.bodies, id as usize).support = 0f64;
-            }
-            if (id != 0i32 || !joined(read w)) && forceLoads(mut w, id) {
-                broken = true;
             }
             span.motionScale = 1f64;
             if !plan.strikeAtCursor || span.offset < plan.cursor {
@@ -354,14 +359,9 @@ fn finishLoads(
         }
         id = id + 1i32;
     }
-    if broken {
-        splitFailed(mut w, mut plan);
-    } else {
-        retainLoads(mut plan, first, w.nb);
-    }
-    return broken;
+    alignIntervals(mut plan, first, w.nb);
 }
-fn discardLoads(plan: mut TickPlan, n: i32, split: bool) -> unit {
+fn resetIntervals(plan: mut TickPlan, n: i32, split: bool) -> unit {
     var id: usize = 0usize;
     while id < n as usize {
         var span: mut VesselStep = bufferMut!(VesselStep)(mut plan.spans, id);
@@ -374,7 +374,7 @@ fn discardLoads(plan: mut TickPlan, n: i32, split: bool) -> unit {
         id = id + 1usize;
     }
 }
-fn retainLoads(plan: mut TickPlan, first: i32, n: i32) -> unit {
+fn alignIntervals(plan: mut TickPlan, first: i32, n: i32) -> unit {
     var id: usize = first as usize;
     while id < n as usize {
         var member: VesselStep = bufferValue!(VesselStep)(read plan.spans, id);
@@ -416,7 +416,7 @@ fn recordBreak(sites: mut BreakSites, tickId: u64, index: usize) -> unit {
     }
 }
 fn splitFailed(w: mut World, plan: mut TickPlan) -> unit {
-    discardLoads(mut plan, w.nb, true);
+    resetIntervals(mut plan, w.nb, true);
     var index: usize = 1usize;
     var next: usize = w.nb as usize;
     while index < w.n as usize {
@@ -460,34 +460,107 @@ fn advanceClock(w: mut World, first: i32, plan: read TickPlan) -> unit {
         }
     }
 }
-fn beginInterval(jobs: read Executor, w: mut World, plan: mut TickPlan) -> Result!(i32, Label) {
-    plan.strikeAtCursor = false;
-    plan.work = plan.work + w.nb as usize;
-    interval(mut w, mut plan);
+fn beginTickForces(jobs: read Executor, w: mut World, plan: mut TickPlan) -> Result!(bool, Label) {
+    planFuel(mut w, plan.duration);
     var first: i32 = 0i32;
     if w.phase == padIgnited && !liftOff(mut w) {
         first = 1i32;
     }
     let value(prepared) = applyForces(read jobs, mut w, first, mut plan) else error(e) {
-        return err!(i32, Label)(move e);
+        return err!(bool, Label)(move e);
     }
-    return ok!(i32, Label)(first);
+    if first == 0i32 && w.nodes.tracking != 0usize {
+        measureBurn(mut w, bufferRead!(VesselStep)(read plan.spans, 0usize));
+    }
+    var id: i32 = first;
+    while id < w.nb {
+        var span: read VesselStep = bufferRead!(VesselStep)(read plan.spans, id as usize);
+        if physicalStep(read span) {
+            totalForces(mut w, id);
+            var b: mut Body = atMut!(Body)(mut w.bodies, id as usize);
+            var dt: f64 = span.seconds;
+            if span.motion == localMotion {
+                var accel: Vec = sub(
+                    mul(global(read b.pose, b.force), 1f64 / b.mass),
+                    remoteGravity(read b)
+                );
+                b.vel = add(b.vel, mul(accel, dt));
+            }
+            b.spin = add(b.spin, global(read b.inv, mul(b.torque, dt)));
+        }
+        id = id + 1i32;
+    }
+    return ok!(bool, Label)(true);
 }
-fn prepareInterval(
+fn tickStructure(w: mut World, first: i32, plan: mut TickPlan) -> bool {
+    var failed: bool = false;
+    var id: i32 = first;
+    while id < w.nb {
+        var span: read VesselStep = bufferRead!(VesselStep)(read plan.spans, id as usize);
+        if physicalStep(read span) {
+            var broken: bool = false;
+            if id == 0i32 && joined(read w) {
+                broken = checkDockMounts(mut w);
+            } else {
+                broken = forceLoads(mut w, id);
+            }
+            failed = failed || broken;
+            if !broken && atRead!(Body)(read w.bodies, id as usize).compliance > 0f64 {
+                elasticResponse(mut w, id, span.left);
+                measureHull(mut w, id);
+            }
+        }
+        id = id + 1i32;
+    }
+    if failed {
+        splitFailed(mut w, mut plan);
+    }
+    return failed;
+}
+fn firstMoving(w: read World) -> i32 {
+    if w.phase == padIgnited {
+        return 1i32;
+    }
+    return 0i32;
+}
+fn beginInterval(w: mut World, plan: mut TickPlan) -> unit {
+    plan.strikeAtCursor = false;
+    plan.work = plan.work + w.nb as usize;
+    prepareWheels(mut w, read plan);
+}
+fn intervalSupports(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    w: mut World,
+    first: i32,
+    plan: mut TickPlan
+) -> bool {
+    while true {
+        beginInterval(mut w, mut plan);
+        var precise: bool = refining(read plan);
+        if !prepareLoads(read land, mut maps, mut w, first, mut plan) {
+            return precise;
+        }
+    }
+}
+fn prepareTickMotion(
     land: read Atlas,
     maps: mut GroundMaps,
     jobs: read Executor,
     w: mut World,
     plan: mut TickPlan
-) -> Result!(i32, Label) {
-    while true {
-        let value(first) = beginInterval(read jobs, mut w, mut plan) else error(e) {
-            return err!(i32, Label)(move e);
-        }
-        if !prepareLoads(read land, mut maps, mut w, first, mut plan) {
-            return ok!(i32, Label)(first);
-        }
+) -> Result!(bool, Label) {
+    let value(ready) = beginTickForces(read jobs, mut w, mut plan) else error(e) {
+        return err!(bool, Label)(move e);
     }
+    beginGroundTick(mut maps);
+    var first: i32 = firstMoving(read w);
+    var precise: bool = intervalSupports(read land, mut maps, mut w, first, mut plan);
+    if tickStructure(mut w, first, mut plan) {
+        precise = intervalSupports(read land, mut maps, mut w, first, mut plan);
+    }
+    finishLoads(read land, mut maps, mut w, first, mut plan, precise);
+    return ok!(bool, Label)(true);
 }
 fn moveInterval(
     land: read Atlas,
@@ -509,16 +582,6 @@ fn startMotion(
     plan: mut TickPlan,
     inlineWork: bool
 ) -> Result!(usize, Label) {
-    if first == 1i32 && bufferValue!(VesselStep)(read plan.spans, 0usize).seconds > 0f64 {
-        drain(
-            mut w,
-            0i32,
-            bufferValue!(VesselStep)(read plan.spans, 0usize).seconds
-        );
-    }
-    if first == 0i32 && w.nodes.tracking != 0usize {
-        measureBurn(mut w, bufferRead!(VesselStep)(read plan.spans, 0usize));
-    }
     return advanceMotions(read jobs, mut w, first, mut plan, inlineWork);
 }
 fn endMotion(
@@ -573,7 +636,7 @@ fn advanceInterval(
         resumeAtStrike(read w, mut plan, hit.first, hit.second, hit.time);
         resumeAtStrike(read w, mut plan, hit.second, hit.first, hit.time);
         if hit.time == 0f64 {
-            discardLoads(mut plan, w.nb, false);
+            resetIntervals(mut plan, w.nb, false);
             if resolveStrike(read land, mut maps, mut w, hit, eventTime) {
                 splitFailed(mut w, mut plan);
             }
@@ -589,7 +652,7 @@ fn advanceInterval(
     var fractured: bool = hit.hit && resolveStrike(read land, mut maps, mut w, hit, eventTime);
     var pending: bool = remainingSteps(mut plan, read w);
     if hit.hit {
-        discardLoads(mut plan, w.nb, false);
+        resetIntervals(mut plan, w.nb, false);
     }
     if broken || fractured {
         splitFailed(mut w, mut plan);
@@ -624,6 +687,9 @@ fn remainingSteps(plan: mut TickPlan, w: read World) -> bool {
             span.left = 0f64;
         }
         span.seconds = span.left;
+        if span.entry {
+            span.motion = localMotion;
+        }
         span.entry = false;
         var orbitBody: read Body = atRead!(Body)(read w.bodies, id);
         var track: read FlightCoast = read orbitBody.track;
@@ -650,6 +716,13 @@ fn integrateTick(
     var sleeping: bool = atRead!(Body)(read w.bodies, 0usize).grounded;
     var plan: TickPlan = beginStep(read w, dt);
     plan.cost = cost;
+    var started: u64 = startCost(read plan.cost);
+    let value(ready) = prepareTickMotion(read land, mut maps, read jobs, mut w, mut plan) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    finishLoadsCost(mut plan.cost, started);
     var pending: bool = true;
     while pending {
         let value(finishedStep) = stepBodies(read land, mut maps, read jobs, mut w, mut plan) else error(
@@ -663,6 +736,7 @@ fn integrateTick(
     if sleeping {
         w.elapsed = plan.start + dt;
     }
+    finishFuel(mut w, dt);
     coolFlight(mut w, dt as f32, 1u64);
     return ok!(bool, Label)(true);
 }
