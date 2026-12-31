@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn clampedRocket(jobs: read Executor) -> Game {
+fn clampedRocket(jobs: read Executor, tanks: i32) -> Game {
     var game: Game = newGame(read jobs);
     dispatch(read jobs, mut game, press(actNew));
     dispatch(read jobs, mut game, press(actManual));
-    quickAdd(mut game, tank);
+    var i: i32 = 0i32;
+    while i < tanks {
+        quickAdd(mut game, tank);
+        i = i + 1i32;
+    }
     quickAdd(mut game, motor);
     var index: i32 = partIndexFor(read game, scriptName("stock.launch-clamp"));
     var view: ViewState = startViews();
@@ -14,7 +18,9 @@ fn clampedRocket(jobs: read Executor) -> Game {
     );
     clickMount(read jobs, mut game, mut view, index, wall);
     expect(
-        game.launch.ok && game.w.n == 5i32 && game.w.actions == (actionIgnite | actionRelease),
+        game.launch.ok && game.w.n == tanks + 4i32 && game.w.actions == (
+            actionIgnite | actionRelease
+        ),
         "Place two launch clamps with first-stage release"
     );
     return move game;
@@ -23,8 +29,12 @@ fn clampOrigin(b: read Body) -> Vec {
     return sub(b.pos, global(read b.pose, b.center));
 }
 fn checkLaunchClamps(jobs: read Executor) -> unit {
-    var game: Game = clampedRocket(read jobs);
-    checkClampView(read jobs, read game, 2usize);
+    var game: Game = clampedRocket(read jobs, 1i32);
+    var tall: Game = clampedRocket(read jobs, 4i32);
+    var shortCells: usize = checkClampView(read jobs, read game, 2usize, 0usize);
+    var tallCells: usize = checkClampView(read jobs, read tall, 2usize, 0usize);
+    expect(tallCells > shortCells, "Add truss sections for a taller stack");
+    drop tall;
     var staged: Schedule = stagePlan(read game.plan);
     replaceSchedule(mut game.plan.schedule, move staged);
     game.plan.schedule.custom = true;
@@ -57,7 +67,7 @@ fn checkLaunchClamps(jobs: read Executor) -> unit {
         ) < 1e-6f64,
         "One clamp still holds the vehicle"
     );
-    checkClampView(read jobs, read game, 1usize);
+    checkClampView(read jobs, read game, 1usize, 1usize);
     checkClampRestore(read jobs, mut game, base);
 }
 fn checkClampRestore(jobs: read Executor, game: mut Game, base: Vec) -> unit {
@@ -80,7 +90,7 @@ fn checkClampRestore(jobs: read Executor, game: mut Game, base: Vec) -> unit {
         ).y > base.y + 1f64,
         "Depart after the final release"
     );
-    checkClampView(read jobs, read game, 0usize);
+    checkClampView(read jobs, read game, 0usize, 0usize);
     var patch: SurfacePatch = blankPatch(read game.w, false);
     expect(
         !strikePart(
@@ -115,7 +125,7 @@ fn checkClampRestore(jobs: read Executor, game: mut Game, base: Vec) -> unit {
     expect(game.screen.kind == inFlight, "Allow a rocket that fits between the old towers");
 }
 fn checkPadGravity(jobs: read Executor) -> unit {
-    var game: Game = clampedRocket(read jobs);
+    var game: Game = clampedRocket(read jobs, 1i32);
     enterPad(read jobs, mut game);
     var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
     var start: f64 = clampOrigin(read b).y;
@@ -136,7 +146,7 @@ fn checkPadGravity(jobs: read Executor) -> unit {
     );
     dispatch(read jobs, mut game, press(actCut));
     dispatch(read jobs, mut game, press(actStage));
-    requireSuccess(simulate(read jobs, mut game, 15i32));
+    checkClampBurst(read jobs, mut game);
     expect(
         game.w.nb == 3i32 && clampOrigin(atRead!(Body)(read game.w.bodies, 0usize)).y < start - 0.1f64,
         "Release at zero thrust lets the rocket fall"
@@ -162,7 +172,7 @@ fn checkPadGravity(jobs: read Executor) -> unit {
         "Apply gravity before the first stage"
     );
 }
-fn checkClampView(jobs: read Executor, game: read Game, attached: usize) -> unit {
+fn checkClampView(jobs: read Executor, game: read Game, attached: usize, moving: usize) -> usize {
     var view: ViewState = startViews();
     var h: InputState = newInput();
     var cloud: Exhaust = emptyExhaust();
@@ -178,41 +188,79 @@ fn checkClampView(jobs: read Executor, game: read Game, attached: usize) -> unit
         diagnose(read e);
         trap;
     }
-    var p: read Part = atRead!(Part)(read game.w.parts, 3usize);
+    var p: read Part = atRead!(Part)(read game.w.parts, game.w.n as usize - 2usize);
     var layer: usize = 1usize;
     var end: usize = game.w.nb as usize + 1usize;
     if game.screen.kind == inAssembly {
         layer = 0usize;
         end = 1usize;
     }
-    var towers: usize = 0usize;
+    var cells: usize = 0usize;
+    var height: f32 = 0f32;
     var arms: usize = 0usize;
+    var folding: usize = 0usize;
+    var reach: f32 = (clampReach * p.width) as f32;
     while layer < end {
         var i: usize = 0usize;
         while i < layerInstances(read lists, layer) {
             var item: Placement = layerPlacement(read lists, layer, i);
             var tr: Transform = item.transform;
-            var axis: Vec32 = vec32(tr.up[0usize], tr.up[1usize], tr.up[2usize]);
-            if item.mesh == partMeshStart + p.definition as usize {
+            var size: f32 = length32(
+                vec32(tr.up[0usize], tr.up[1usize], tr.up[2usize])
+            );
+            if item.mesh == towerCellMesh {
                 expect(
-                    ab(length32(axis) - 2f32 * p.half as f32) < 1e-5f32,
-                    "Draw each tower at its fitted height"
+                    ab(size - 2.6f32 * p.width as f32) < 1e-5f32,
+                    "Keep the truss pitch fixed"
                 );
-                towers = towers + 1usize;
+                cells = cells + 1usize;
+            }
+            if item.mesh == towerPostsMesh || item.mesh == towerBaseMesh || item.mesh == towerHeadMesh {
+                height = height + size;
             }
             if item.mesh == pistonMesh {
-                expect(
-                    ab(length32(axis) - (clampReach * p.width) as f32) < 1e-5f32,
-                    "Span the gap from the tower to the cylinder"
-                );
-                arms = arms + 1usize;
+                if ab(size - reach) < 1e-5f32 {
+                    arms = arms + 1usize;
+                } else {
+                    expect(size > 0f32 && size < reach, "Retract the released arm");
+                    folding = folding + 1usize;
+                }
             }
             i = i + 1usize;
         }
         layer = layer + 1usize;
     }
     expect(
-        towers == 2usize && arms == attached,
-        "Show both towers and only the attached clamp arms"
+        cells >= 4usize && ab(height - 4f32 * p.half as f32) < 1e-5f32,
+        "Repeat the frame to fill both towers"
     );
+    expect(arms == attached && folding == moving, "Animate each released clamp independently");
+    return cells;
+}
+fn checkClampBurst(jobs: read Executor, game: mut Game) -> unit {
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 1i32));
+    expect(
+        cloud.count == 2usize * burstSize && countParticles(read cloud, spark, false) > 0usize && countParticles(
+            read cloud,
+            vapor,
+            false
+        ) > 0usize && countParticles(read cloud, chip, false) == 0usize,
+        "Release both clamps with sparks and vapor at zero throttle"
+    );
+    var i: usize = 0usize;
+    while i < cloud.count {
+        var p: read Part = atRead!(Part)(read game.w.parts, 3usize + i / burstSize);
+        var b: read Body = atRead!(Body)(read game.w.bodies, p.body as usize);
+        var joint: Vec = add(b.pos, global(read b.pose, sub(p.joint, b.center)));
+        expect(
+            mag(sub(cloud.particles[i].pos, joint)) < p.width * 0.3f64,
+            "Emit from the released joint"
+        );
+        i = i + 1usize;
+    }
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 1i32));
+    expect(cloud.count == 2usize * burstSize, "Emit once per release");
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 13i32));
+    checkClampView(read jobs, read game, 0usize, 2usize);
 }

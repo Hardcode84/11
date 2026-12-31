@@ -797,7 +797,7 @@ Gravity, contact forces, electrical loads and heating start when you go to the p
 
 To hold the vehicle above the pad, select **FIT** in the bay. Select **LAUNCH CLAMP** and click the side of a cylinder. Use **X** for symmetry. Each tower extends to the ground. The bottom of the vehicle is 1.5 m above the pad. Keep the path below each clamp clear.
 
-Press **V** to see the stage list. Each clamp has a **DROP** action in the first group. To run the engines before release, move all clamp actions to a later group. The engines use propellant while the clamps hold the vehicle. The last clamp releases the vehicle without a push. If thrust is too low, the vehicle falls. Each tower stays on the pad as fixed debris. A new vehicle must clear these towers. To remove the towers, discard their flight.
+Press **V** to see the stage list. Each clamp has a **DROP** action in the first group. To run the engines before release, move all clamp actions to a later group. The engines use propellant while the clamps hold the vehicle. Each connection opens immediately. The arm then retracts into the tower. The last clamp releases the vehicle without a push. If thrust is too low, the vehicle falls. Each tower stays on the pad as fixed debris. A new vehicle must clear these towers. To remove the towers, discard their flight.
 
 Press **Space** or click the stage button to activate the next group. You can set the throttle and select guidance before ignition. The engines use no fuel before ignition. The bay shows the first group’s TWR in amber if it is 1 or less. If thrust is too low after ignition, increase the throttle or activate more engines. **T+** stays at zero until liftoff.
 
