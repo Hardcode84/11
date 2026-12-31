@@ -820,7 +820,7 @@ The legs need clearance to extend. A foot can touch the ground during extension.
 
 Friction can tip the vehicle onto its side. If a rigid part of the main vehicle hits the surface at 11 m/s or more perpendicular to the surface, **WRECK** appears. You lose control of that vehicle. Guidance stops and the throttle goes to zero. A solid motor that still has fuel continues to burn. A mount can break at a lower speed.
 
-A hard surface impact leaves scorch marks and exposed metal on all parts of the section that hits the ground. A hard collision between vehicles marks the parts that touch. A broken mount leaves marks on both connected parts. Normal staging and undocking keep the paint intact. The mission file keeps the damage. A retry restores the original finish.
+A hard surface impact leaves scorch marks and exposed metal on all parts of the section that hits the ground. A hard collision between vehicles marks the parts that touch. A broken mount leaves marks on both connected parts. Each intact part keeps its battery charge and draws power from its own section. Normal staging and undocking keep the paint intact. The mission file keeps the damage. A retry restores the original finish.
 
 The clock keeps running. Detached sections can bounce, roll and hit other vehicles. Use the usual camera and time controls to watch the debris. Press **[** or **]** to select another vehicle. Press **R** to retry from the pad or **B** to keep the wreck and return to the bay. To clear a blocked pad, select the wreck, press **Esc** and select **Discard Flight**.
 

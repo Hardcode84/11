@@ -7,8 +7,10 @@
 See the [player guide](player-guide.md#electrical-power) for part ratings
 and controls. Each intact battery keeps its own charge. The batteries
 on one body supply the load in proportion to their charge. They receive
-surplus energy in proportion to their free capacity. Damage disconnects
-the part. Docked vehicles keep separate circuits.
+surplus energy in proportion to their free capacity. A hard impact or
+thermal failure disconnects the damaged part. A broken mount leaves
+each intact part on the circuit of its own section. Docked vehicles
+keep separate circuits.
 
 Each [array](../src/render/wings.crs) has 32 rigid plates.
 The width of each plate equals the height of the housing.

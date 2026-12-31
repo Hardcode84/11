@@ -77,6 +77,9 @@ fn contribution(p: read Part, arm: Vec, power: f64, matrix: mut Axes) -> Vec {
 fn wheelLimits() -> Vec {
     return vec(18000f64, 3500f64, 18000f64);
 }
+fn hasWheel(p: read Part) -> bool {
+    return p.features == commandModule && p.damage != partDamage;
+}
 record ControlFrame {
     pose: Axes;
     center: Vec;
@@ -194,7 +197,9 @@ fn actuate(w: mut World, dt: f64) -> unit {
     };
     var peak: f64 = 1f64;
     var solution: Vec = zero();
+    w.wheelTrim = false;
     if !w.crashed && !driving(read w) {
+        w.wheelTrim = !w.blackout && aimAttitude(read w);
         var b: read Body = atRead!(Body)(read w.bodies, 0usize);
         var drive: TurnAuthority = turnAuthority(read w, read b, false, rcsDemand(read w));
         solution = allocateTorque(read w, read b.inertia, read b.inv, read drive);
@@ -204,6 +209,48 @@ fn actuate(w: mut World, dt: f64) -> unit {
         }
     }
     applyAllocation(mut w, read frame, solution, peak, dt);
+}
+fn wheelSetting(solution: Vec) -> Vec {
+    return vec(
+        clamp64(solution.x, -1f64, 1f64),
+        clamp64(solution.y, -1f64, 1f64),
+        clamp64(solution.z, -1f64, 1f64)
+    );
+}
+record AirWrench {
+    force: Vec32;
+    moment: Vec32;
+}
+fn trimAirMoment(w: mut World, air: AirWrench) -> unit {
+    var rows: MemberRange = atRead!(Body)(read w.bodies, 0usize).members;
+    while rows.begin < rows.end {
+        var index: usize = nextMember(read w.members, mut rows);
+        if hasWheel(atRead!(Part)(read w.parts, index)) {
+            trimWheel(mut w, index, air);
+            return;
+        }
+    }
+}
+fn trimWheel(w: mut World, index: usize, air: AirWrench) -> unit {
+    var moment: Vec32 = air.moment;
+    if joined(read w) {
+        var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+        var arm: Vec32 = narrow(
+            toLocal(read b.pose, sub(b.pos, w.group.motion.pos))
+        );
+        moment = add32(moment, cross32(arm, air.force));
+    }
+    var modulePart: mut Part = atMut!(Part)(mut w.parts, index);
+    var local: Vec = rotate(
+        deltaRotation(modulePart.flex.turn, -1f64),
+        widen(moment)
+    );
+    var limits: Vec = wheelLimits();
+    var trim: Vec = vec(local.x / limits.x, local.y / limits.y, local.z / limits.z);
+    var prior: Vec = w.wheelCommand;
+    w.wheelCommand = wheelSetting(sub(prior, trim));
+    var change: Vec = componentProduct(limits, sub(w.wheelCommand, prior));
+    modulePart.torque = add(modulePart.torque, flexAxis(read modulePart, change));
 }
 fn applyAllocation(
     w: mut World,
@@ -217,11 +264,7 @@ fn applyAllocation(
         solution = zero();
     }
     var cg: Vec = frame.center;
-    w.wheelCommand = vec(
-        clamp64(solution.x, -1f64, 1f64),
-        clamp64(solution.y, -1f64, 1f64),
-        clamp64(solution.z, -1f64, 1f64)
-    );
+    w.wheelCommand = wheelSetting(solution);
     var i: usize = 0usize;
     while i < w.n as usize {
         var p: mut Part = atMut!(Part)(mut w.parts, i);

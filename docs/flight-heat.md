@@ -7,7 +7,7 @@ installation, warnings and corrective action. The game uses heat from
 airflow, propulsion and direct sunlight near the star.
 The maneuver forecast stops at atmospheric entry.
 See the [flight audit and design proposal](thermal-design.md) for the
-retrograde hold and electrical faults and the proposed coating trial.
+return tests and the proposed coating trial.
 
 ## Heat input
 
@@ -106,23 +106,21 @@ For the parallel run, use `./build/entry-bench --test`. The test starts
 at the top of the atmosphere on Lyra. It uses retrograde hold and opens
 the parachute below 500 m when deployment is safe. The table gives
 the initial periapsis before drag. The clock runs at 60 ticks per second.
-These results are from the first flight tests. The
-[current return test](thermal-design.md#flight-audit) loses retrograde
-alignment during the fast return with a shield.
+The table gives the results with eight workers.
 
 | Speed (km/s) | Periapsis (km) | Shield | Result |
 | ---: | ---: | --- | --- |
-| 2.08 | 20 | No | The pod reached 758.8 K and landed at tick 32,315. |
-| 2.95 | 20 | No | The log recorded a warning. The pod failed at 52.400 s. |
-| 2.95 | 20 | Yes | The shield reached 1,266.5 K. The pod stayed at 290 K and landed at tick 15,709. |
-| 2.95 | 51 | Yes | The shield reached 822.3 K and 883.0 K on two successive passes. It cooled to 290 K between passes. |
+| 2.08 | 20 | No | The pod reached 758.2 K and landed at tick 32,435. |
+| 2.95 | 20 | No | The log recorded a warning. The pod failed at 52.417 s. |
+| 2.95 | 20 | Yes | The shield reached 1,266.2 K. The pod stayed at 290 K and landed at tick 15,855. |
+| 2.95 | 51 | Yes | The shield reached 822.0 K and 882.7 K on two successive passes. It cooled to 290 K between passes. |
 
-Before thermal damage, both exposed pods landed. With heat, the fast
-exposed pod failed at the same time after a reload at 40 s and a switch
-to 2× physical warp. One worker and a pool on eight logical CPUs gave
-the same temperatures to 0.1 K and the same event times. In this run,
-600 updates at 2× took a mean of 0.88 ms per update with one worker and
-0.22 ms with the pool. These CPU times exclude rendering.
+The fast exposed pod failed on the same tick after a reload at 40 s
+and a switch to 2× physical warp. During the fast shielded return,
+the angle from retrograde stayed below 0.3 degrees above 1 km/s.
+During attitude hold, the reaction wheels oppose the aerodynamic
+moment from the current pressure pass. The total command on each axis
+stays within the wheel torque limit. A larger moment can turn the vehicle.
 
 The [game tests](../tests/game/heat.crs) compare 600 physical ticks
 after engine cutoff with a single coast of the same duration. The
