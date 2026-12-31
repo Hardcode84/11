@@ -15,16 +15,6 @@ fn intervalEnd(w: read World, plan: read TickPlan) -> f64 {
     }
     return end;
 }
-fn contactReach(b: read Body, span: read VesselStep, end: f64) -> f64 {
-    if b.grounded {
-        return b.hullRadius;
-    }
-    var dt: f64 = end - span.offset;
-    if span.motion == localMotion {
-        return b.hullRadius + motionRange(read b, dt);
-    }
-    return b.hullRadius + dt * (mag(b.vel) + gravityLimit(read b) * dt);
-}
 fn partThickness(p: read Part) -> f64 {
     if p.extension > 0u32 {
         return lesser64(
@@ -73,72 +63,70 @@ fn scanTraffic(
         searchStrike(read w, read other, p, q, lo, hi, gap, mut hit);
     }
 }
-record TrafficBound {
-    center: Vec;
+record BodySweep {
+    origin: Vec;
+    rate: Vec;
     radius: f64;
+    frame: usize;
+    enabled: bool;
+    fixed: bool;
 }
-fn trafficBound(
+fn bodySweep(b: read Body, span: read VesselStep, end: f64) -> BodySweep {
+    var rate: Vec = zero();
+    var radius: f64 = b.hullRadius;
+    if !b.grounded {
+        rate = mul(b.vel, span.motionScale);
+        var dt: f64 = end - span.offset;
+        radius = radius + 0.5f64 * sweepAcceleration(read b, read span) * sq(dt);
+    }
+    return make BodySweep {
+        origin: sub(b.pos, mul(rate, span.offset)),
+        rate: rate,
+        radius: radius,
+        frame: b.localFrame,
+        enabled: span.impactPeer < 0i32 && span.offset <= end && (
+            span.left > 0f64 || b.grounded
+        ),
+        fixed: b.grounded
+    };
+}
+fn missionBound(
     w: read World,
     b: read Body,
     span: read VesselStep,
-    end: f64,
-    mission: bool
-) -> TrafficBound {
-    var bound: TrafficBound = make TrafficBound {
-        center: b.pos,
-        radius: contactReach(read b, read span, end)
-    };
-    if mission && b.localFrame != 0usize {
-        var member: SolarMember = groundWorld(read b);
-        var basis: Axes = surfaceAxes(member, liveEpoch(read w), span.offset);
-        var origin: State = sweepOrigin(read w, read b, span.offset);
-        bound.center = add(global(read basis, b.pos), origin.pos);
-        bound.radius = bound.radius + end * (
-            mag(origin.vel) + mag(wedge(surfaceRate(member), b.pos)) + 128f64 * end
-        );
-    }
-    return bound;
-}
-fn nearFlights(
-    w: read World,
-    a: read TickPlan,
-    other: read World,
-    b: read TickPlan,
+    local: BodySweep,
     end: f64
-) -> bool {
-    var i: usize = 0usize;
-    while i < w.nb as usize {
-        var x: read Body = atRead!(Body)(read w.bodies, i);
-        var j: usize = 0usize;
-        while j < other.nb as usize {
-            var y: read Body = atRead!(Body)(read other.bodies, j);
-            if !x.grounded || !y.grounded {
-                var mission: bool = x.localFrame != y.localFrame;
-                var first: TrafficBound = trafficBound(
-                    read w,
-                    read x,
-                    bufferRead!(VesselStep)(read a.spans, i),
-                    end,
-                    mission
-                );
-                var second: TrafficBound = trafficBound(
-                    read other,
-                    read y,
-                    bufferRead!(VesselStep)(read b.spans, j),
-                    end,
-                    mission
-                );
-                var d: Vec = sub(first.center, second.center);
-                var reach: f64 = first.radius + second.radius + contactSkin;
-                if lengthSquared(d) <= sq(reach) {
-                    return true;
-                }
-            }
-            j = j + 1usize;
-        }
-        i = i + 1usize;
+) -> BodySweep {
+    if b.localFrame == 0usize {
+        return local;
     }
-    return false;
+    var member: SolarMember = groundWorld(read b);
+    var basis: Axes = surfaceAxes(member, liveEpoch(read w), span.offset);
+    var origin: State = sweepOrigin(read w, read b, span.offset);
+    var omega: Vec = surfaceRate(member);
+    var rate: Vec = add(
+        origin.vel,
+        global(read basis, velocityAtOffset(local.rate, omega, b.pos))
+    );
+    var dt: f64 = end - span.offset;
+    var travel: f64 = dt * mag(local.rate);
+    var driftRadius: f64 = 0.5f64 * mag(originAcceleration(read b)) * sq(dt) + dt * mag(omega) * travel + 0.5f64 * sq(
+        dt
+    ) * lengthSquared(omega) * mag(b.pos);
+    local.radius = local.radius + driftRadius;
+    local.origin = sub(
+        add(origin.pos, global(read basis, b.pos)),
+        mul(rate, span.offset)
+    );
+    local.rate = rate;
+    local.frame = 0usize;
+    return local;
+}
+fn overlapFlight(a: read BodySweep, b: read BodySweep, end: f64) -> bool {
+    var d: Vec = sub(a.origin, b.origin);
+    var travel: Vec = mul(sub(a.rate, b.rate), end);
+    var r: f64 = a.radius + b.radius + contactSkin;
+    return chordMinimum(d, add(d, travel)) <= r;
 }
 record TrafficStep {
     queued: usize;

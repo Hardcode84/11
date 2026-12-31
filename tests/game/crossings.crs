@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn exhaustiveStrike(
+    a: read World,
+    left: read TickPlan,
+    b: read World,
+    right: read TickPlan
+) -> Strike {
+    var best: Strike = clearInterval(left.duration);
+    var i: usize = 0usize;
+    while i < a.n as usize {
+        var j: usize = 0usize;
+        while j < b.n as usize {
+            var x: ShapeMotion = shapeMotion(read a, read left, i);
+            var y: ShapeMotion = shapeMotion(read b, read right, j);
+            if atRead!(Body)(read a.bodies, x.body).localFrame != atRead!(Body)(
+                read b.bodies,
+                y.body
+            ).localFrame {
+                missionSweep(read a, mut x, left.duration);
+                missionSweep(read b, mut y, left.duration);
+            }
+            var hit: Strike = clearInterval(left.duration);
+            scanTraffic(
+                read a,
+                read b,
+                x,
+                y,
+                greater64(x.offset, y.offset),
+                left.duration,
+                mut hit
+            );
+            if earlierContact(hit, best) {
+                best = hit;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return best;
+}
+fn compareSearch(
+    jobs: read Executor,
+    a: read World,
+    b: read World,
+    offset: f64,
+    scale: f64
+) -> bool {
+    var dt: f64 = 1f64 / tickRate as f64;
+    var left: TickPlan = beginStep(read a, dt);
+    var right: TickPlan = beginStep(read b, dt);
+    right.lane = 1usize;
+    var span: mut VesselStep = bufferMut!(VesselStep)(mut right.spans, 0usize);
+    span.offset = offset;
+    span.left = dt - offset;
+    span.seconds = span.left;
+    span.motionScale = scale;
+    drop span;
+    var reference: Strike = exhaustiveStrike(read a, read left, read b, read right);
+    var hit: Strike = clearInterval(dt);
+    var batch: ContactBatch = startCrossing(read a, read left, read b, read right, dt, false);
+    var i: usize = 0usize;
+    while i < a.nb as usize {
+        var j: usize = 0usize;
+        while j < b.nb as usize {
+            var x: read Body = atRead!(Body)(read a.bodies, i);
+            var y: read Body = atRead!(Body)(read b.bodies, j);
+            var p: read VesselStep = bufferRead!(VesselStep)(read left.spans, i);
+            var q: read VesselStep = bufferRead!(VesselStep)(read right.spans, j);
+            var u: BodySweep = bodySweep(read x, read p, dt);
+            var v: BodySweep = bodySweep(read y, read q, dt);
+            if u.frame != v.frame {
+                u = missionBound(read a, read x, read p, u, dt);
+                v = missionBound(read b, read y, read q, v, dt);
+            }
+            if overlapFlight(read u, read v, dt) {
+                expect(
+                    searchBodies(read jobs, mut batch, read left, i, read right, j, mut hit),
+                    "Search the two hulls"
+                );
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    expect(flushContacts(read jobs, mut batch, mut hit), "Complete the hull search");
+    expect(
+        reference.hit == hit.hit && reference.first == hit.first && reference.second == hit.second && reference.time == hit.time && reference.depth == hit.depth && lengthSquared(
+            sub(hit.axis, reference.axis)
+        ) == 0f64 && lengthSquared(sub(hit.offsetFromFirst, reference.offsetFromFirst)) == 0f64,
+        "Match the first contact from all part pairs"
+    );
+    return hit.hit;
+}
+fn checkHullSearch(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    setUpTraffic(read jobs, mut game);
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 182i32,
+        "Coast to an opposing pass"
+    );
+    var other: World = copyWorld(read storedFlight(read game.mission.others, 0usize).w);
+    expect(
+        compareSearch(read jobs, read other, read game.w, 0f64, 1f64),
+        "Find a fast orbital strike"
+    );
+    var a: mut Body = atMut!(Body)(mut other.bodies, 0usize);
+    a.track.mode = localMotion;
+    a.pose = identity();
+    a.vel = vec(4100f64, 10f64, 0f64);
+    a.spin = vec(0f64, 0f64, 3f64);
+    var origin: Vec = a.pos;
+    drop a;
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    b.track.mode = localMotion;
+    b.pose = identity();
+    b.vel = vec(3850f64, 10f64, 0f64);
+    b.spin = vec(0f64, 2f64, 1f64);
+    drop b;
+    var i: usize = 0usize;
+    var hits: usize = 0usize;
+    while i < 32usize {
+        var offset: f64 = (i % 4usize) as f64 * 0.001f64;
+        atMut!(Body)(mut game.w.bodies, 0usize).pos = add(
+            origin,
+            vec(5f64 + 4100f64 * offset, 0f64, (i as f64 - 16f64) * 0.25f64)
+        );
+        if compareSearch(
+            read jobs,
+            read other,
+            read game.w,
+            offset,
+            1f64 - 0.01f64 * (i % 3usize) as f64
+        ) {
+            hits = hits + 1usize;
+        }
+        i = i + 1usize;
+    }
+    expect(
+        hits > 0usize && hits < 32usize,
+        "Test hits and misses with rotation and unequal start times"
+    );
+    atMut!(Part)(mut game.w.parts, 1usize).flex.shift = vec(0f64, 0f64, -0.2f64);
+    measureHull(mut game.w, 0i32);
+    atMut!(Body)(mut game.w.bodies, 0usize).pos = add(origin, vec(4f64, 0f64, 2.1f64));
+    expect(
+        compareSearch(read jobs, read other, read game.w, 0f64, 1f64),
+        "Refit the tree after a change in flex"
+    );
+    atMut!(Part)(mut game.w.parts, 1usize).fail = true;
+    release(mut game.w, false);
+    expect(game.w.nb == 2i32, "Split the test stack");
+    compareSearch(read jobs, read other, read game.w, 0f64, 1f64);
+    drop other;
+    checkPanelBounds(read jobs);
+    var reed: Game = reedCapsules(read jobs);
+    shellApproach(mut reed.w, 5usize, 1.5f64, -150f64);
+    reedPeer(editFlight(mut reed.mission.others, 0usize), -1.5f64, 150f64);
+    expect(
+        compareSearch(
+            read jobs,
+            read storedFlight(read reed.mission.others, 0usize).w,
+            read reed.w,
+            0f64,
+            1f64
+        ),
+        "Find the strike across the atmosphere boundary"
+    );
+}
+fn crossingFleet(jobs: read Executor, pairs: usize) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    var i: usize = 0usize;
+    while i < 2usize * pairs {
+        if i != 0usize {
+            dispatch(read jobs, mut game, press(actReturnToBay));
+        }
+        launchTraffic(read jobs, mut game, 1f64);
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+        b.pose = identity();
+        b.pos = vec(0f64, 700000f64, 1000f64 * (2f64 + (i / 2usize) as f64 - pairs as f64));
+        b.vel = vec(2200f64, 0f64, 0f64);
+        if i % 2usize != 0usize {
+            b.pos.x = 4f64;
+            b.vel.x = 2000f64;
+        }
+        i = i + 1usize;
+    }
+    expect(
+        scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+        "Advance through independent impacts"
+    );
+    return move game;
+}
+fn checkCollisionIslands(jobs: read Executor) -> unit {
+    var solo: Game = crossingFleet(read jobs, 1usize);
+    var fleet: Game = crossingFleet(read jobs, 3usize);
+    var expected: ImpactReport = solo.w.collision;
+    expect(expected.count > 0u64 && expected.impulse > 0f64, "Strike the other capsule");
+    var actual: ImpactReport = fleet.w.collision;
+    expect(
+        actual.count == expected.count && actual.time == expected.time && actual.impulse == expected.impulse && actual.first == expected.first && actual.second == expected.second,
+        "Preserve the impact across independent islands"
+    );
+    var target: read Body = atRead!(Body)(read solo.w.bodies, 0usize);
+    var body: read Body = atRead!(Body)(read fleet.w.bodies, 0usize);
+    expect(
+        body.pos.x == target.pos.x && body.vel.x == target.vel.x,
+        "Preserve motion after an independent impact"
+    );
+    var i: usize = 0usize;
+    while i < 5usize {
+        var hit: ImpactReport = storedFlight(read fleet.mission.others, i).w.collision;
+        expect(hit.count > 0u64 && hit.impulse > 0f64, "Resolve all simultaneous impacts");
+        i = i + 1usize;
+    }
+}
+
+fn checkPanelBounds(jobs: read Executor) -> unit {
+    var game: Game = panelVehicle(read jobs, scriptName("stock.station-array"), 2i32);
+    var peer: World = copyWorld(read game.w);
+    var p: read Part = atRead!(Part)(read game.w.parts, 3usize);
+    var axis: Vec = p.radialDir;
+    drop p;
+    var b: mut Body = atMut!(Body)(mut peer.bodies, 0usize);
+    b.pos = add(b.pos, mul(axis, 13f64));
+    b.vel = sub(b.vel, mul(axis, 180f64));
+    drop b;
+    expect(
+        !compareSearch(read jobs, read game.w, read peer, 0f64, 1f64),
+        "Pass the stowed panel"
+    );
+    setWing(mut game.w, 3usize, true);
+    advanceWings(mut game.w, 480u32);
+    expect(
+        compareSearch(read jobs, read game.w, read peer, 0f64, 1f64),
+        "Hit the same panel after deployment"
+    );
+}

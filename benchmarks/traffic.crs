@@ -101,17 +101,27 @@ fn scanLaunches(jobs: read Executor, game: read Game, impact: bool, repeats: usi
         var start: u64 = clockUs();
         var j: usize = 0usize;
         while j < repeats {
-            let value(hit) = searchPairs(
-                read jobs,
+            var batch: ContactBatch = startCrossing(
                 read a,
                 read left,
                 read b,
                 read right,
-                dt
-            ) else error(e) {
-                logController(read e);
-                trap;
-            }
+                dt,
+                false
+            );
+            var hit: Strike = clearInterval(dt);
+            expect(
+                searchBodies(
+                    read jobs,
+                    mut batch,
+                    read left,
+                    0usize,
+                    read right,
+                    0usize,
+                    mut hit
+                ) && flushContacts(read jobs, mut batch, mut hit),
+                "Run contact tasks"
+            );
             expect(hit.hit == impact, "Detect only the crossing impact");
             j = j + 1usize;
         }
@@ -189,6 +199,66 @@ fn stockPass(jobs: read Executor) -> unit {
     scanLaunches(read jobs, read game, false, 32usize);
     formationTicks(read jobs, mut game);
 }
+fn islandTick(jobs: read Executor, impact: bool) -> u64 {
+    var game: Game = benchmarkStack(read jobs, 100i32, tank);
+    var i: usize = 0usize;
+    while i < 16usize {
+        if i != 0usize {
+            dispatch(read jobs, mut game, press(actReturnToBay));
+        }
+        launchTraffic(read jobs, mut game, 1f64);
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+        circularStage(mut b, 690000f64);
+        b.pose = identity();
+        b.pos.z = 1000f64 * (i / 2usize) as f64 + 2.001f64 * (i % 2usize) as f64;
+        i = i + 1usize;
+    }
+    expect(
+        scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+        "Start eight independent pairs"
+    );
+
+    if impact {
+        dispatch(read jobs, mut game, press(actReturnToBay));
+        dispatch(read jobs, mut game, press(actNew));
+        quickAdd(mut game, tank);
+        quickAdd(mut game, motor);
+        launchTraffic(read jobs, mut game, 1f64);
+        circularStage(atMut!(Body)(mut game.w.bodies, 0usize), 720000f64);
+        dispatch(read jobs, mut game, press(actReturnToBay));
+        launchTraffic(read jobs, mut game, -1f64);
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+        circularStage(mut b, 720000f64);
+        b.pos.y = 35f64;
+        b.vel.y = -b.vel.y;
+    }
+    var start: u64 = clockUs();
+    expect(scheduledAdvance(read jobs, mut game, 1i32) == 1i32, "Advance independent pairs");
+    var elapsed: u64 = clockUs() - start;
+    expect(
+        (game.w.collision.count > 0u64) == impact,
+        "Keep the crossing separate from the formation"
+    );
+    i = 0usize;
+    while i < 16usize && i < flightCount(read game.mission.others) {
+        checkClearLaunch(read storedFlight(read game.mission.others, i).w);
+        i = i + 1usize;
+    }
+    return elapsed;
+}
+fn islandPass(jobs: read Executor, impact: bool) -> unit {
+    var samples: Table!(u64) = sizedTable!(u64)(trafficSamples);
+    var i: usize = 0usize;
+    while i < trafficSamples {
+        recordTrafficTime(mut samples, i, islandTick(read jobs, impact));
+        i = i + 1usize;
+    }
+    report("Independent pairs", 8f32, 0i32);
+    if impact {
+        report("Additional crossing", 1f32, 0i32);
+    }
+    reportTrafficTicks(read samples);
+}
 fn tests(jobs: read Executor) -> i32 {
     report("Workers", workerCount(read jobs) as f32, 0i32);
     crossingPass(read jobs, 15f64);
@@ -207,5 +277,7 @@ fn tests(jobs: read Executor) -> i32 {
     }
     smallFleet(read jobs, 100usize, 10usize, 5f64);
     smallFleet(read jobs, 200usize, 10usize, 5f64);
+    islandPass(read jobs, false);
+    islandPass(read jobs, true);
     return 0i32;
 }

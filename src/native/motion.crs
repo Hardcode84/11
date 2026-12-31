@@ -35,10 +35,13 @@ fn sampleOrbitLane(data: *u8, index: usize) -> unit {
     var id: usize = batch -> ids[index];
     sampleSpan(mut batch -> bodies[id], batch -> step, read batch -> spans[id]);
 }
-fn sampleOrbits(jobs: read Executor, w: mut World, step: u64, plan: read TickPlan) -> Result!(
-    bool,
-    Label
-) {
+fn sampleOrbits(
+    jobs: read Executor,
+    w: mut World,
+    step: u64,
+    plan: read TickPlan,
+    inlineWork: bool
+) -> Result!(bool, Label) {
     var batch: OrbitBatch = uninit;
     batch.ids = workViews(read w).ids.base;
     var count: usize = 0usize;
@@ -55,9 +58,17 @@ fn sampleOrbits(jobs: read Executor, w: mut World, step: u64, plan: read TickPla
         }
         id = id + 1usize;
     }
-    if count == 1usize {
-        var single: usize = batch.ids[0usize];
-        sampleSpan(mut w.bodies.base[single], step, read plan.spans.base[single]);
+    if count == 1usize || inlineWork {
+        var k: usize = 0usize;
+        while k < count {
+            var single: usize = batch.ids[k];
+            sampleSpan(
+                mut w.bodies.base[single],
+                step,
+                read plan.spans.base[single]
+            );
+            k = k + 1usize;
+        }
     } else if count > 1usize {
         batch.step = step;
         batch.spans = &plan.spans.base[0usize];
@@ -73,14 +84,14 @@ fn sampleOrbits(jobs: read Executor, w: mut World, step: u64, plan: read TickPla
 record MotionBatch {
     bodies: *Body;
     ids: *usize;
-    results: [Result!(bool, Label); 8];
+    results: *Result!(bool, Label);
     spans: *VesselStep;
 }
 opaque;
 fn moveBody(data: *u8, index: usize) -> unit {
     var batch: *MotionBatch = data as *MotionBatch;
     var id: usize = batch -> ids[index];
-    batch -> results[index] = advanceBody(mut batch -> bodies[id], read batch -> spans[id]);
+    batch -> results[id] = advanceBody(mut batch -> bodies[id], read batch -> spans[id]);
 }
 fn needsMotion(b: read Body) -> bool {
     return !b.grounded && b.track.mode != freeOrbit;
@@ -113,7 +124,7 @@ fn finishMotion(
     var groundCount: usize = 0usize;
     var i: usize = 0usize;
     while i < count {
-        var result: Result!(bool, Label) = batch.results[i];
+        var result: Result!(bool, Label) = batch.results[batch.ids[i]];
         if !result.ok {
             return move result;
         }
@@ -171,21 +182,23 @@ fn finishMotion(
     }
     return ok!(bool, Label)(broken);
 }
-fn motionPass(
-    land: read Atlas,
-    maps: mut GroundMaps,
+fn advanceMotions(
     jobs: read Executor,
     w: mut World,
     first: i32,
-    plan: mut TickPlan
-) -> Result!(bool, Label) {
+    plan: mut TickPlan,
+    inlineWork: bool
+) -> Result!(usize, Label) {
     var batch: MotionBatch = uninit;
     batch.bodies = w.bodies.base;
     batch.spans = plan.spans.base;
-    batch.ids = workViews(read w).ids.base;
+    var work: WorkViews = workViews(read w);
+    batch.results = work.moves.base;
+    var start: usize = 0usize;
     var i: usize = first as usize;
-    var broken: bool = false;
+
     while i < w.nb as usize {
+        batch.ids = &work.ids.base[start];
         var count: usize = 0usize;
         while i < w.nb as usize && count < groundLanes {
             if needsMotion(read w.bodies.base[i]) && plan.spans.base[i].seconds > 0f64 {
@@ -201,11 +214,41 @@ fn motionPass(
         if count == 0usize {
             break;
         }
-        if count == 1usize {
-            moveBody(&batch as *u8, 0usize);
+        if count == 1usize || inlineWork {
+            var k: usize = 0usize;
+            while k < count {
+                moveBody(&batch as *u8, k);
+                k = k + 1usize;
+            }
         } else if runBatch(read jobs, count, &batch as *u8, moveBody) != TASK_OK {
-            return err!(bool, Label)(caption("BODY TASK FAILED"));
+            return err!(usize, Label)(caption("BODY TASK FAILED"));
         }
+        start = start + count;
+    }
+    return ok!(usize, Label)(start);
+}
+fn completeMotions(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    plan: mut TickPlan,
+    total: usize
+) -> Result!(bool, Label) {
+    var work: WorkViews = workViews(read w);
+    var batch: MotionBatch = uninit;
+    batch.bodies = w.bodies.base;
+    batch.spans = plan.spans.base;
+    batch.results = work.moves.base;
+    var broken: bool = false;
+    var start: usize = 0usize;
+    while start < total {
+        var count: usize = total - start;
+        if count > groundLanes {
+            count = groundLanes;
+        }
+        batch.ids = &work.ids.base[start];
+        start = start + count;
         let value(result) = finishMotion(
             read land,
             mut maps,

@@ -36,17 +36,34 @@ fn shapeMotion(w: read World, plan: read TickPlan, i: usize) -> ShapeMotion {
     var p: read Part = atRead!(Part)(read w.parts, i);
     var id: usize = p.body as usize;
     var b: read Body = atRead!(Body)(read w.bodies, id);
-    var span: VesselStep = bufferValue!(VesselStep)(read plan.spans, id);
-    var reach: f64 = partReach(read p, b.center);
+    return hullMotion(
+        read b,
+        bufferRead!(VesselStep)(read plan.spans, id),
+        id,
+        i,
+        partReach(read p, b.center)
+    );
+}
+fn sweepAcceleration(b: read Body, span: read VesselStep) -> f64 {
+    if span.motion != localMotion {
+        if b.track.solar {
+            return greater64(gravityLimit(read b), mag(b.sky.gravity));
+        }
+        return gravityLimit(read b);
+    }
+    var acc: f64 = 2f64 * mag(b.force) / b.mass;
+    if b.orbitJetStep {
+        acc = acc + 4f64 * gravityLimit(read b);
+    }
+    return acc;
+}
+fn hullMotion(b: read Body, span: read VesselStep, id: usize, i: usize, reach: f64) -> ShapeMotion {
     var torque: Vec = b.torque;
     if span.motion == freeOrbit {
         torque = zero();
     }
     var ballistic: bool = span.motion != localMotion;
-    var acc: f64 = gravityLimit(read b);
-    if !ballistic {
-        acc = 2f64 * mag(b.force) / b.mass;
-    }
+    var acc: f64 = sweepAcceleration(read b, read span);
     var turn: f64 = mag(b.spin);
     var alpha: f64 = 0f64;
     if b.track.mode == freeOrbit {
@@ -78,9 +95,12 @@ fn shapeMotion(w: read World, plan: read TickPlan, i: usize) -> ShapeMotion {
         offset: span.offset
     };
 }
+fn roundBounds(p: read Part) -> bool {
+    return (p.features & landingGear) != 0i32 || p.travel > 0u32 || p.extension > 0u32 || p.mountShift != 0f32 || p.mesh == flushAdapterMesh || p.features == noseMount;
+}
 fn projectedExtent(w: read World, path: ShapeMotion, axis: Vec) -> f64 {
     var p: read Part = atRead!(Part)(read w.parts, path.part);
-    if p.travel > 0u32 || p.extension > 0u32 || p.mountShift != 0f32 {
+    if roundBounds(read p) {
         return hullExtent(read p);
     }
     var b: read Body = atRead!(Body)(read w.bodies, path.body);
@@ -95,6 +115,13 @@ fn projectedExtent(w: read World, path: ShapeMotion, axis: Vec) -> f64 {
     }
     return p.half * absolute(inner(up, axis)) + p.width * mag(wedge(up, axis));
 }
+fn originAcceleration(b: read Body) -> Vec {
+    var p: Vec = b.sky.relative.pos;
+    return sub(
+        b.sky.gravity,
+        attraction(p, mag(p), groundWorld(read b).body.mu)
+    );
+}
 // Offset from a body frame to the mission frame during one tick.
 fn sweepOrigin(w: read World, b: read Body, t: f64) -> State {
     var start: Epoch = liveEpoch(read w);
@@ -105,12 +132,7 @@ fn sweepOrigin(w: read World, b: read Body, t: f64) -> State {
         dt = dt + (start.ticks - b.sky.time.ticks) as f64 / ticksPerSecond as f64;
     }
     var origin: State = relativeState(b.sky.relative, b.sky.motion);
-    var p: Vec = b.sky.relative.pos;
-    var r: f64 = mag(p);
-    var acc: Vec = sub(
-        b.sky.gravity,
-        attraction(p, r, groundWorld(read b).body.mu)
-    );
+    var acc: Vec = originAcceleration(read b);
     return motionState(
         add(origin.pos, mul(add(origin.vel, mul(acc, 0.5f64 * dt)), dt)),
         add(origin.vel, mul(acc, dt))
@@ -400,6 +422,9 @@ fn sweepLine(w: read World, path: ShapeMotion) -> State {
     var p: read Part = atRead!(Part)(read w.parts, path.part);
     var b: read Body = atRead!(Body)(read w.bodies, path.body);
     var v: Vec = mul(b.vel, path.motionScale);
+    if b.grounded {
+        v = zero();
+    }
     if path.mission && b.localFrame != 0usize {
         var sample: Body = tableValue!(Body)(read w.bodies, path.body);
         sample.vel = v;
@@ -416,7 +441,7 @@ fn missionSweep(w: read World, path: mut ShapeMotion, end: f64) -> unit {
     }
     var omega: f64 = mag(surfaceRate(groundWorld(read b)));
     var speedBound: f64 = mag(b.vel) + path.curvature * end;
-    path.curvature = path.curvature + 128f64 + 2f64 * omega * (
+    path.curvature = path.curvature + mag(originAcceleration(read b)) + 2f64 * omega * (
         speedBound + path.turn * path.reach
     ) + sq(omega) * (mag(b.pos) + speedBound * end + path.reach);
     path.turn = path.turn + omega;

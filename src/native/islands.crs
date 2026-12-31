@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record Crossing {
+    left: usize;
+    right: usize;
+    first: usize;
+    second: usize;
+    next: usize;
+    strike: Strike;
+}
+record TrafficGraph {
+    edges: Table!(Crossing);
+    count: usize;
+    end: f64;
+}
+fn emptyTrafficGraph() -> TrafficGraph {
+    return make TrafficGraph {
+        edges: emptyTable!(Crossing)(),
+        count: 0usize,
+        end: 0f64
+    };
+}
+record Island {
+    moved: usize;
+    parent: usize;
+    first: usize;
+    task: usize;
+    next: usize;
+    result: Result!(bool, Label);
+}
+opaque;
+fn islandRoot(lanes: *TrafficLane, i: usize) -> usize {
+    while lanes[i].island.parent != i {
+        lanes[i].island.parent = lanes[lanes[i].island.parent].island.parent;
+        i = lanes[i].island.parent;
+    }
+    return i;
+}
+fn connectIsland(lanes: *TrafficLane, i: usize, j: usize) -> unit {
+    var a: usize = islandRoot(lanes, i);
+    var b: usize = islandRoot(lanes, j);
+    if a < b {
+        lanes[b].island.parent = a;
+    } else {
+        lanes[a].island.parent = b;
+    }
+}
+fn prepareSweeps(lanes: *TrafficLane, n: usize, end: f64) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        lanes[i].island.parent = i;
+        lanes[i].island.first = ~0usize;
+        lanes[i].island.next = n;
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        var w: *World = lanes[i].w;
+        connectIsland(lanes, i, lanes[i].root);
+        lanes[i].sweeps = workViews(read w[0usize]).sweeps.base;
+        var k: usize = 0usize;
+        while k < w -> nb as usize {
+            var span: read VesselStep = read lanes[i].step.plan.spans.base[k];
+            if span.shared {
+                connectIsland(lanes, i, span.rootLane);
+            }
+            if !lanes[i].frozen {
+                lanes[i].sweeps[k] = bodySweep(read w -> bodies.base[k], read span, end);
+            }
+            k = k + 1usize;
+        }
+        i = i + 1usize;
+    }
+}
+fn admitCrossing(a: read TrafficLane, b: read TrafficLane, x: usize, y: usize, end: f64) -> bool {
+    var u: read BodySweep = read a.sweeps[x];
+    var v: read BodySweep = read b.sweeps[y];
+    if !u.enabled || !v.enabled || (u.fixed && v.fixed) {
+        return false;
+    }
+    if u.frame == v.frame {
+        return overlapFlight(read u, read v, end);
+    }
+    var p: BodySweep = missionBound(
+        read a.w[0usize],
+        read a.w -> bodies.base[x],
+        read a.step.plan.spans.base[x],
+        u,
+        end
+    );
+    var q: BodySweep = missionBound(
+        read b.w[0usize],
+        read b.w -> bodies.base[y],
+        read b.step.plan.spans.base[y],
+        v,
+        end
+    );
+    return overlapFlight(read p, read q, end);
+}
+fn addCrossings(lanes: *TrafficLane, i: usize, j: usize, g: mut TrafficGraph) -> Result!(
+    bool,
+    Label
+) {
+    var a: *World = lanes[i].w;
+    var b: *World = lanes[j].w;
+    var x: usize = 0usize;
+    while x < a -> nb as usize {
+        var y: usize = 0usize;
+        while y < b -> nb as usize {
+            if admitCrossing(read lanes[i], read lanes[j], x, y, g.end) &&!(
+                x == 0usize && y == 0usize && sameAssembly(read a[0usize], read b[0usize])
+            ) {
+                if g.count == g.edges.capacity {
+                    let value(space) = growTable!(Crossing)(
+                        mut g.edges,
+                        2usize * g.count + 1usize
+                    ) else error(e) {
+                        return err!(bool, Label)(move e);
+                    }
+                }
+                g.edges.base[g.count] = make Crossing {
+                    left: i,
+                    right: j,
+                    first: x,
+                    second: y,
+                    next: ~0usize,
+                    strike: clearInterval(g.end)
+                };
+                g.count = g.count + 1usize;
+                connectIsland(lanes, i, j);
+            }
+            y = y + 1usize;
+        }
+        x = x + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
+fn keepCrossings(lanes: *TrafficLane, g: mut TrafficGraph, end: f64) -> unit {
+    var kept: usize = 0usize;
+    var k: usize = 0usize;
+    if end == g.end {
+        while k < g.count {
+            var edge: read Crossing = read g.edges.base[k];
+            if lanes[edge.left].frozen && lanes[edge.right].frozen {
+                connectIsland(lanes, edge.left, edge.right);
+                g.edges.base[kept] = edge;
+                kept = kept + 1usize;
+            }
+            k = k + 1usize;
+        }
+    }
+    g.count = kept;
+}
+record IslandBatch {
+    count: usize;
+    lanes: *TrafficLane;
+    edges: *Crossing;
+    jobs: *Executor;
+    end: f64;
+    parallel: bool;
+}
+opaque;
+fn predictIsland(batch: read IslandBatch, root: usize) -> Result!(bool, Label) {
+    var k: usize = batch.lanes[root].island.first;
+    while k != ~0usize {
+        var edge: *Crossing = &batch.edges[k];
+        var a: *TrafficLane = &batch.lanes[edge -> left];
+        var b: *TrafficLane = &batch.lanes[edge -> right];
+        var work: ContactBatch = startCrossing(
+            read a -> w[0usize],
+            read a -> step.plan,
+            read b -> w[0usize],
+            read b -> step.plan,
+            batch.end,
+            batch.parallel
+        );
+        var hit: Strike = clearInterval(batch.end);
+        while k != ~0usize && batch.edges[k].left == edge -> left && batch.edges[k].right == edge -> right {
+            var member: read Crossing = read batch.edges[k];
+            if !searchBodies(
+                read batch.jobs[0usize],
+                mut work,
+                read a -> step.plan,
+                member.first,
+                read b -> step.plan,
+                member.second,
+                mut hit
+            ) {
+                return err!(bool, Label)(caption("CONTACT TASK FAILED"));
+            }
+            k = member.next;
+        }
+        if !flushContacts(read batch.jobs[0usize], mut work, mut hit) {
+            return err!(bool, Label)(caption("CONTACT TASK FAILED"));
+        }
+        edge -> strike = hit;
+    }
+    return ok!(bool, Label)(true);
+}
+fn predictIslandTask(data: *u8, index: usize) -> unit {
+    var batch: *IslandBatch = data as *IslandBatch;
+    var root: usize = batch -> lanes[index].island.task;
+    batch -> lanes[root].island.result = predictIsland(read batch[0usize], root);
+}
+fn runPredictions(
+    jobs: read Executor,
+    lanes: *TrafficLane,
+    n: usize,
+    g: read TrafficGraph,
+    kept: usize
+) -> Result!(bool, Label) {
+    var k: usize = g.count;
+    while k > kept {
+        k = k - 1usize;
+        var root: usize = islandRoot(lanes, g.edges.base[k].left);
+        g.edges.base[k].next = lanes[root].island.first;
+        lanes[root].island.first = k;
+    }
+    var count: usize = 0usize;
+    var i: usize = n;
+    while i > 0usize {
+        i = i - 1usize;
+        var root: usize = islandRoot(lanes, i);
+        if root != i {
+            lanes[i].island.next = lanes[root].island.next;
+            lanes[root].island.next = i;
+        } else if lanes[i].island.first != ~0usize {
+            lanes[count].island.task = i;
+            count = count + 1usize;
+        }
+    }
+    var batch: IslandBatch = make IslandBatch {
+        count: n,
+        lanes: lanes,
+        edges: g.edges.base,
+        jobs: &jobs,
+        end: g.end,
+        parallel: count > 1usize
+    };
+    if count == 1usize {
+        return predictIsland(read batch, lanes[0usize].island.task);
+    }
+    return dispatchIslands(read jobs, mut batch, count, predictIslandTask);
+}
+fn dispatchIslands(
+    jobs: read Executor,
+    batch: mut IslandBatch,
+    count: usize,
+    task: fn(*u8, usize) -> unit
+) -> Result!(bool, Label) {
+    var lanes: *TrafficLane = batch.lanes;
+    if runBatch(read jobs, count, &batch as *u8, task) != TASK_OK {
+        return err!(bool, Label)(caption("ISLAND TASK FAILED"));
+    }
+    var i: usize = 0usize;
+    while i < count {
+        var result: Result!(bool, Label) = lanes[lanes[i].island.task].island.result;
+        if !result.ok {
+            return err!(bool, Label)(result.data.error);
+        }
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
+fn chooseCrossing(best: mut TrafficHit, edge: read Crossing) -> unit {
+    if !edge.strike.hit {
+        return;
+    }
+    if edge.strike.time == best.hit.time && best.hit.hit && best.a != best.b {
+        if edge.left < best.a || (
+            edge.left == best.a && (
+                edge.right < best.b || (
+                    edge.right == best.b && earlierContact(edge.strike, best.hit)
+                )
+            )
+        ) {
+            best = make TrafficHit {
+                a: edge.left,
+                b: edge.right,
+                hit: edge.strike
+            };
+        }
+        return;
+    }
+    chooseTraffic(mut best, edge.left, edge.right, edge.strike);
+}
+fn connectCrossings(lanes: *TrafficLane, n: usize, g: mut TrafficGraph) -> Result!(bool, Label) {
+    var changed: usize = n;
+    var i: usize = n;
+    while i > 0usize {
+        i = i - 1usize;
+        lanes[i].island.next = changed;
+        if !lanes[i].frozen {
+            changed = i;
+        }
+    }
+    i = 0usize;
+    while i < n {
+        var j: usize = i + 1usize;
+        if lanes[i].frozen {
+            j = lanes[i].island.next;
+        }
+        while j < n {
+            let value(added) = addCrossings(lanes, i, j, mut g) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+            if lanes[i].frozen {
+                j = lanes[j].island.next;
+            } else {
+                j = j + 1usize;
+            }
+        }
+        lanes[i].island.next = n;
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
+fn predictCrossings(
+    jobs: read Executor,
+    lanes: *TrafficLane,
+    n: usize,
+    g: mut TrafficGraph,
+    best: mut TrafficHit
+) -> Result!(bool, Label) {
+    var end: f64 = best.hit.time;
+    var i: usize = 0usize;
+    if g.end != end {
+        while i < n {
+            lanes[i].frozen = false;
+            i = i + 1usize;
+        }
+    }
+    prepareSweeps(lanes, n, end);
+    keepCrossings(lanes, mut g, end);
+    var kept: usize = g.count;
+    g.end = end;
+    let value(connected) = connectCrossings(lanes, n, mut g) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    let value(predictions) = runPredictions(read jobs, lanes, n, read g, kept) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    i = 0usize;
+    while i < g.count {
+        chooseCrossing(mut best, read g.edges.base[i]);
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
+fn advanceIsland(batch: read IslandBatch, i: usize) -> Result!(bool, Label) {
+    while i < batch.count {
+        var lane: *TrafficLane = &batch.lanes[i];
+        if !lane -> frozen {
+            let value(total) = startMotion(
+                read batch.jobs[0usize],
+                mut lane -> w[0usize],
+                lane -> step.first,
+                mut lane -> step.plan,
+                batch.parallel
+            ) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+            lane -> island.moved = total;
+            if total == 0usize {
+                let value(sampled) = finishInterval(
+                    read batch.jobs[0usize],
+                    mut lane -> w[0usize],
+                    lane -> step.first,
+                    read lane -> step.plan,
+                    batch.parallel
+                ) else error(e) {
+                    return err!(bool, Label)(move e);
+                }
+            }
+        }
+        i = lane -> island.next;
+    }
+    return ok!(bool, Label)(true);
+}
+fn advanceIslandTask(data: *u8, index: usize) -> unit {
+    var batch: *IslandBatch = data as *IslandBatch;
+    var root: usize = batch -> lanes[index].island.task;
+    batch -> lanes[root].island.result = advanceIsland(read batch[0usize], root);
+}
+fn moveIslands(
+    jobs: read Executor,
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    n: usize
+) -> Result!(bool, Label) {
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    while i < n {
+        if lanes[i].island.parent == i {
+            var j: usize = i;
+            while j < n && lanes[j].frozen {
+                j = lanes[j].island.next;
+            }
+            if j < n {
+                lanes[count].island.task = i;
+                count = count + 1usize;
+            }
+        }
+        i = i + 1usize;
+    }
+    var batch: IslandBatch = make IslandBatch {
+        count: n,
+        lanes: lanes,
+        edges: null(*Crossing),
+        jobs: &jobs,
+        end: 0f64,
+        parallel: count > 1usize
+    };
+    if count == 1usize {
+        let value(moved) = advanceIsland(read batch, lanes[0usize].island.task) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+    } else {
+        let value(moved) = dispatchIslands(read jobs, mut batch, count, advanceIslandTask) else error(
+            e
+        ) {
+            return err!(bool, Label)(move e);
+        }
+    }
+    i = 0usize;
+    while i < n {
+        if !lanes[i].frozen && lanes[i].island.moved > 0usize {
+            let value(broken) = endMotion(
+                read land,
+                mut maps,
+                read jobs,
+                mut lanes[i].w[0usize],
+                lanes[i].step.first,
+                mut lanes[i].step.plan,
+                lanes[i].island.moved
+            ) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+            lanes[i].step.broken = broken;
+        }
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
