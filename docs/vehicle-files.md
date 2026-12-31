@@ -46,6 +46,13 @@ Each other row gives the index of its parent. The parent must come before the ro
 
 For a tank, adapter or flat solid booster with a copy count of zero, level 4 specifies an upper socket on a side stack. The parent must have an open top. Level 0 specifies a lower socket or the outer face of a side decoupler. The slot is zero in both cases. A nose cone uses level 0 and a copy count of zero. Its slot sets the angle about the upper socket. A tank or booster with a positive copy count attaches directly to the cylinder wall. The level selects the height and the slot selects the angle. A fixed booster has one ignition action. Only a separate decoupler adds a release action to the stock booster assembly.
 
+For a direct side attachment, levels 5 through 9 put the center of the
+part at 10%, 30%, 50%, 70% or 90% of the parent height. Measure from
+the bottom of the parent. Levels 0 through 4 keep the full mount
+between the ends of the parent. If the mount is as long as the parent
+or longer, these five levels all give the center position. Use levels
+0 through 4 for side decouplers and other surface equipment.
+
 Use one row for each port. An axial port on the pod top uses slot 0 and level 0. An axial port below a stack part uses slot 1 and level 0. A radial port on a cylinder uses the usual side mount fields.
 
 To connect two ports, make the first port the parent of a second port of the same type. Set the copy count to zero. The second row inherits the copies of its parent. Use slot 0 and level 4 above the pod, slot 1 and level 0 below the stack, or slot 0 and level 0 for a radial pair. Attach a cylinder or pod to the second port with copy count 0, slot 0 and the same level as the second port.

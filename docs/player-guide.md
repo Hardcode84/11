@@ -995,8 +995,11 @@ the joint. Press **F3** to see which load broke a joint.
 ### Build a side stack
 
 To attach a tank or a booster directly, select it in the parts list.
-Click the curved wall of a cylinder between the rings. Use **X** to
-change the number of copies. These joints stay closed during staging.
+Move the pointer up or down the curved wall between the rings.
+The center of the part snaps to one of five heights, even if the
+part is longer than the cylinder. Use **X** to change the number
+of copies. Click to attach all copies at the same height.
+These joints stay closed during staging.
 To release a side stack in flight, install a side decoupler first.
 
 Select **Side Decoup.**, **Light Side** or **Heavy Side**. Use **LENGTH**
