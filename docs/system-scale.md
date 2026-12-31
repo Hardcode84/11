@@ -8,7 +8,7 @@ Keep Lyra at its current size. The stock ascent uses 3.47 km/s. This is close to
 - Keel can cost less to land on than Loom. A good departure time matters more than distance.
 - A small probe stage changes the available delta-v more than a larger first stage in some designs. Check the duration of a burn before you use that delta-v.
 
-Run `make audit-scale` from the source directory. Use the stock [catalogue](../src/solar/catalogue.crs), [parts](../parts/stock), [rocket](../designs/Rocket.ship) and [ascent controller](../controllers/ascent.crs). All days in this report have 86,400 seconds. Distances between bodies refer to their centres or group centres of mass.
+Run `make audit-scale` from the source directory. Use the stock [catalogue](../planets), [parts](../parts/stock), [rocket](../designs/Rocket.ship) and [ascent controller](../controllers/ascent.crs). All days in this report have 86,400 seconds. Distances between bodies refer to their centres or group centres of mass.
 
 ## Launch tests
 
@@ -87,7 +87,7 @@ Check local thrust before descent. The Wren supplies 11 kN. The full probe stage
 
 ## Scale and travel time
 
-Vesper has seven planets and twelve moons. The [body data](../src/solar/catalogue.crs) specify the orbit of each planet group around Vesper. For a moon, the orbit is relative to the centre of mass of the bodies inside its orbit. For example, Reed and Bell are 5,400 km apart. Reed moves about 2,400 km from their common centre. Keel orbits both of them.
+Vesper has seven planets and twelve moons. The [body data](../planets) specify the orbit of each planet group around Vesper. For a moon, the orbit is relative to the centre of mass of the bodies inside its orbit. For example, Reed and Bell are 5,400 km apart. Reed moves about 2,400 km from their common centre. Keel orbits both of them.
 
 | Body | Radius (km) | Gravity (m/s²) | Air height (km) | Semimajor axis (km) | Period | Eccentricity | Inclination (°) |
 |---|---:|---:|---:|---:|---:|---:|---:|

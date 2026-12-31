@@ -78,9 +78,9 @@ See [live map forecast time at 60 FPS](map-forecast-timing.md) for measurements 
 
 ## Use the Vesper system
 
-Use `--vesper` in place of the star, planet and moon definitions. The [body catalogue](../src/solar/catalogue.crs) gives the system order, physical data and initial orbits. The [solar chart](player-guide.md#explore-vesper) uses the same catalogue.
+Use `--system` in place of the star, planet and moon definitions. The [body catalogue](../planets) gives the system order, physical data and initial orbits. The [solar chart](player-guide.md#explore-vesper) uses the same catalogue.
 
-The catalogue sets the minimum region radius for each planet. The [stellar point calculation](flight-design.md#stellar-l1-and-l2) can increase this radius to include L1 and L2. The game and `--vesper` use the same gravity field. To test a specified transition with a fixed radius, use `--star` and `--planet`.
+The catalogue sets the minimum region radius for each planet. The [stellar point calculation](flight-design.md#stellar-l1-and-l2) can increase this radius to include L1 and L2. The game and `--system` use the same gravity field. To test a specified transition with a fixed radius, use `--star` and `--planet`.
 
 For a single ship or a fleet, put the uppercase body name in the frame field of `--ship`. For example, use `LYRA` for a state relative to the centre of Lyra. Use `BELL` for a state relative to the moving binary companion. Give position and velocity in nonrotating axes. A numeric planetary frame refers to the centre of mass of the full planetary system.
 
@@ -149,7 +149,7 @@ Put `--fleet meters` after the world data. Give one `--ship` for each vessel. Pu
 
 The two ships start 40 m apart on opposite sides of the planet's inner boundary. The first ship starts its burn at 1 s. The ships come within 10 m at approximately 1.5 s. Each ship changes gravity domain during the encounter. Separation increases to 10 m at approximately 2.5 s. The burn ends at 3 s.
 
-Read the events in time order. Ship IDs start at 0 in input order. A pair event gives both IDs. A flight event gives the frame before the change. Use `--stop` before `--star` or `--vesper` to stop at the first event. A surface contact ends the path of that ship. Other ships continue to the deadline. The [fleet cursor](flight-design.md#fleet-forecast-api) reports approaches without changing the flight plans.
+Read the events in time order. Ship IDs start at 0 in input order. A pair event gives both IDs. A flight event gives the frame before the change. Use `--stop` before `--star` or `--system` to stop at the first event. A surface contact ends the path of that ship. Other ships continue to the deadline. The [fleet cursor](flight-design.md#fleet-forecast-api) reports approaches without changing the flight plans.
 
 ## Receive a drift event
 

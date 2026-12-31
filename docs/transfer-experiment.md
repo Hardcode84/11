@@ -14,7 +14,7 @@ departure. Launch the vehicle and start the search at 620 s of flight.
 Use the position, velocity, mass, active engine and fuel from the flight.
 
 Use the stock departure as a control in each case. The control applies
-762.6744 m/s along the velocity vector at 82,689.75 s of flight. At launch time
+762.6453 m/s along the velocity vector at 82,689.75 s of flight. At launch time
 zero, fly the control and the new plans from the same saved parking orbit.
 For the other launch times, check the control with the same forecast.
 

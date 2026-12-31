@@ -87,7 +87,7 @@ for each failure. The code links open the current files.
   include script prediction, a save and reload, single ticks and warp to Pip.
 - The [solar forecast](../src/forecast/transfer.crs) supplies the coast for
   [live flight](../src/forecast/live.crs), the
-  [F8 chart](../src/forecast/vesper.crs) and
+  [F8 chart](../src/forecast/system.crs) and
   [script queries](../src/game/script_plan.crs). The chart and script can
   apply impulses. The [maneuver planner](../src/game/route.crs) and
   [node queries](../src/game/node_events.crs) use the same forecast with
@@ -214,7 +214,7 @@ the chart draws. It is separate from the physical closest approach.
 | 30 days | 2 | 19 km |
 
 All four runs reach the terrain limit of Pip at 9,664.598 s.
-[solarAdvance](../src/forecast/vesper.crs#L168) divides the requested
+[solarAdvance](../src/forecast/system.crs#L168) divides the requested
 duration into 256 equal intervals. At 30 days the first interval exceeds
 the entire flight. [chartTrail](../src/ui/solar.crs#L159) draws a
 straight line from departure to contact.
@@ -256,7 +256,7 @@ gravity. The 1.652% figure in `potential.md` applies to the study pair.
 ### A grazing flight gives two false region changes
 
 ```sh
-build/forecast --vesper --ship 2800000 0 1000 6465000000 0 0 0 -8616.608362643276 0 3579728
+build/forecast --system --ship 2800000 0 1000 6465000000 0 0 0 -8616.608362643276 0 3579728
 ```
 
 The client reports entry into the Lyra system at 3,579,726.320680539 s

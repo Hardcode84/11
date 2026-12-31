@@ -140,7 +140,7 @@ Compare the [100-flight results](solar-power.md#mission-scheduler).
 | --- | --- | --- |
 | Vehicle assembly and parts | [Custom parts](parts.md), parametric sections, symmetry, stage editing, saved designs and seven stock designs | Compare the fuel and delta-v shown in the bay with actual cutoff and separation on an asymmetric launcher. |
 | Local flight and damage | [Pressure loads](aerodynamic-flight.md), elastic mounts, landing gear, wheels, terrain, structures, breakup and sleep | Land on uneven rotating terrain, wait through warp, drive or relaunch and strike a detached part. |
-| Gravity and navigation | Six planets, twelve moons, prescribed paths, analytic parking, numerical transitions, target approaches, plane crossings and Lagrange points | Check the first encounter after a finite burn. Repeat after a correction and a long coast. |
+| Gravity and navigation | Seven planets, twelve moons, prescribed paths, analytic parking, numerical transitions, target approaches, plane crossings and Lagrange points | Check the first encounter after a finite burn. Repeat after a correction and a long coast. |
 | Mission operations | [Rendezvous and docking](player-guide.md#dock-two-vehicles), propellant transfer, multiple launches, event log and script state in one mission save | Add named saves and a recovery point before a long trip. |
 | Automation | [Crust controllers](flight-controllers.md), editor, parallel scripts, ordered callbacks, conflict detection and forecast queries | Check a background burn while another flight reaches a manual stop. Verify callback order and fuel use after a reload. |
 | Presentation and delivery | SDL3, Vulkan, sound, map, port camera, Linux and Windows packages | Check legibility, frame time and audio on hardware during approach and breakup. Software Vulkan smoke tests verify the display path only. |
@@ -153,31 +153,31 @@ The test uses the flight scheduler and the [map forecast](../benchmarks/loom/bur
 
 | Burn | Ignition (s) | Cutoff (s) | Predicted fuel (kg) | Fuel left (kg) | Periapsis (m) | Error (m) | Apoapsis (m) | Error (m) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Leave Lyra orbit | 82,663.667 | 82,715.833 | 904.048 | 1,510.06 | 82,696.0 | 0.0 | 8,535,527 | −24 |
-| Capture at Loom | 105,394.717 | 105,411.967 | 298.766 | 1,211.29 | 16,938.0 | +0.2 | 17,025.1 | −0.2 |
-| Start descent | 106,844.183 | 106,855.817 | 201.462 | 1,009.83 | −145,442.0 | 0.0 | 16,979.5 | 0.0 |
-| Adjust Lyra entry | 128,087.700 | 128,092.300 | 15.874 | 324.10 | 20,000.4 | 0.0 | 11,067,538 | 0.0 |
+| Leave Lyra orbit | 82,663.667 | 82,715.833 | 904.020 | 1,510.10 | 82,703.2 | 0.0 | 8,532,516.8 | −24 |
+| Capture at Loom | 105,381.817 | 105,399.050 | 298.709 | 1,211.39 | 16,969.5 | +0.2 | 17,064.9 | −0.2 |
+| Start descent | 106,844.183 | 106,855.817 | 201.469 | 1,009.92 | −145,440.2 | 0.0 | 17,011.4 | 0.0 |
+| Adjust Lyra entry | 128,088.967 | 128,091.033 | 7.111 | 338.68 | 20,000.4 | 0.0 | 9,629,431.2 | 0.0 |
 
-The 60 Wh probe supplies its 10 W load for six hours in darkness. Four fixed panels on the lander tank add 48 kg. They can supply power after separation. The replay checks for at least one hour of stored power at the end of each scheduled batch on the active lander. The map marks the departure as dependent on sunlight. The probe had 57.72 Wh after landing on Loom and 60.00 Wh after landing on Lyra.
+The 60 Wh probe supplies its 10 W load for six hours in darkness. Four fixed panels on the lander tank add 48 kg. They can supply power after separation. The replay checks for at least one hour of stored power at the end of each scheduled batch on the active lander. The map marks the departure as dependent on sunlight. The probe had 57.68 Wh after landing on Loom and 60.00 Wh after landing on Lyra.
 
-The revised vehicle reached a parking orbit of 80.005 × 87.382 km with 2,414.11 kg of propellant. The program commands 762.6744 m/s at 82,689.75 s. A descent burn of 222 m/s fits the remaining propellant in the transfer stage. The previous 240 m/s burn exceeded that supply.
+The revised vehicle reached a parking orbit of 80.005 × 87.382 km with 2,414.12 kg of propellant. The program commands 762.6453 m/s at 82,689.75 s. A descent burn of 222 m/s fits the remaining propellant in the transfer stage. The previous 240 m/s burn exceeded that supply.
 
-All four burns started and ended on the predicted ticks. Each fuel error was below 0.001 kg. The forecast uses the local acceleration at each end of the burn for the half-tick velocity correction. On a control flight with a 762.6772 m/s departure, use of ignition gravity at both ends gave an approach error of 1,032 m. With the correction, the error was 23 m. On the stock flight, the predicted incoming periapsis was 16,939.2 m. At 105,000 s the measured value was 16,962.6 m.
+All four burns started and ended on the predicted ticks. Each fuel error was below 0.001 kg. The forecast uses the local acceleration at each end of the burn for the half-tick velocity correction. On a control flight with a 762.6772 m/s departure, use of ignition gravity at both ends gave an approach error of 1,032 m. With the correction, the error was 23 m. On the stock flight, the predicted incoming periapsis was 16,974.6 m. At 105,000 s the measured value was 16,998.3 m.
 
-At 105,100 s the test saves the mission. It flies the capture, loads the save, launches a rover on Lyra and keeps the rover in focus through capture. At 106,000 s it selects the lander again. Both passes gave a 16,938.3 m periapsis and a 17,024.9 m apoapsis. The position difference was below 0.1 mm. The test compares event types, subjects and times, and the remaining fuel.
+At 105,100 s the test saves the mission. It flies the capture, loads the save, launches a rover on Lyra and keeps the rover in focus through capture. At 106,000 s it selects the lander again. Both passes gave a 16,969.8 m periapsis and a 17,064.6 m apoapsis. The position difference was below 0.1 mm. The test compares event types, subjects and times, and the remaining fuel.
 
 | Landing | First load on a foot (s) | Speed before contact (m/s) | Mass (kg) | Fuel left (kg) | Damaged parts on the lander |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Loom | 107,078.333 | 0.647 | 1,482.85 | 704.85 | 0 of 12 |
-| Lyra | 129,133.650 | 3.693 | 1,102.10 | 324.10 | 0 of 12 |
+| Loom | 107,077.683 | 0.648 | 1,483.39 | 705.39 | 0 of 12 |
+| Lyra | 129,318.633 | 3.180 | 830.96 | 52.96 | 0 of 12 |
 
-The lander retracts its legs at 128,500 s before atmospheric entry. It extends them at 128,850 s for landing. The highest part temperature during the [return](flight-heat.md) was 987.2 K. The radar height was 4.54 m at first contact on Lyra.
+The lander retracts its legs at 128,500 s before atmospheric entry. Below 70 km, it fires the engine against the direction of travel until the speed decreases to 1,600 m/s. It extends the legs at 8 km. The highest part temperature during the [return](flight-heat.md) was 794.5 K. The radar height was 4.67 m at first contact on Lyra.
 
 Three results changed the flight controls and simulation.
 
 - With speed feedback alone the lander hit Loom at 9.869 m/s. The descent program now includes the 2 m/s² deceleration of the target speed curve. It uses height above terrain for the last part of the descent.
-- In the earlier flight, two pieces of the released stage still moved at 79 and 105 m/s at 107,200 s. Physical ticks continued until the debris came to rest. With the panels, at 107,869.817 s the mission advanced 60,000 ticks in one batch. The [two-rover test](../tests/game/worlds.crs) isolates a second cause of slow warp. With both vehicles at rest on different worlds, the approach check reduced 60,000 ticks to 15,958. A pair of fixed sites now permits the complete batch. The lander lifted off at 109,000 s.
-- The return path had a periapsis of 20,000.4 m at 128,500 s. The lander entered the atmosphere at approximately 128,730 s. In the first recovery test, full parachute drag at deployment put 139 kN on a joint with a limit of 125 kN. The canopy now opens over three seconds. The [recovery test](../tests/game/recovery.crs) saves after one second and checks the remaining travel after a load.
+- In the earlier flight, two pieces of the released stage still moved at 79 and 105 m/s at 107,200 s. Physical ticks continued until the debris came to rest. With the panels, at 107,200 s the mission advanced 60,000 ticks in one batch. The [two-rover test](../tests/game/worlds.crs) isolates a second cause of slow warp. With both vehicles at rest on different worlds, the approach check reduced 60,000 ticks to 15,958. A pair of fixed sites now permits the complete batch. The lander lifted off at 109,000 s.
+- The return path had a periapsis of 20,010.8 m at 128,500 s. The lander entered the atmosphere at approximately 128,870 s. In the first recovery test, full parachute drag at deployment put 139 kN on a joint with a limit of 125 kN. The canopy now opens over three seconds. The [recovery test](../tests/game/recovery.crs) saves after one second and checks the remaining travel after a load.
 
 ## Next flight checks
 

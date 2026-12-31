@@ -167,6 +167,8 @@ Each active script receives the resume event first. Target and port selection ev
 
 ## Inputs
 
+Use `bodyId(name)` to get a stable `usize` key from the exact uppercase name in the [catalogue](../planets). This function calculates a key for any string. A key alone does not confirm that the body is present. Zero indicates no body. A chart row or an array index can change when you add a body.
+
 Use the `flight` record in all handlers. Use the event pointer only during its callback. Copy the field values to keep them. Part and row indices start at zero. The display adds one to the row index. Stage numbers start at one.
 
 | Field | Type | Meaning |
@@ -178,14 +180,14 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.radar` | `f32` | Height of the mass centre above terrain in metres. The minimum value in range is zero. A value of −1 indicates no solid surface or a position out of range. The upper limit is the higher of 10 km and the top of the atmosphere, measured from the reference sphere. |
 | `flight.grounded` | `bool` | The vehicle is at rest on the ground. |
 | `flight.legsDown` | `bool` | The serviceable landing legs are fully extended. False if no leg can operate. |
-| `flight.originBody` | `usize` | Catalogue index of the body at the mission origin. This index stays the same when the vehicle changes its reference body. |
-| `flight.referenceBody` | `usize` | Index of the current reference body in the system catalogue. |
+| `flight.originBody` | `usize` | ID of the body at the mission origin. This ID stays the same when the reference body changes. |
+| `flight.referenceBody` | `usize` | ID of the current reference body. For example, compare it with `bodyId("LYRA")`. |
 | `flight.orbitFloor` | `f32` | Upper limit of terrain or air in metres above the reference radius. Keep periapsis above this altitude. |
 | `flight.orbitCeiling` | `f32` | Limit of the inner gravity region in metres above the reference radius. Keep apoapsis below this altitude. |
 | `flight.lateral` | `f32` | Speed across the selected course in m/s. The positive direction is the cross product of `up` and `courseDirection`. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
 | `flight.targetId` | `u64` | Launch ID of the selected vehicle. Zero for all other targets. |
-| `flight.targetBody` | `usize` | Use the body ID from the [system catalogue](../src/solar/catalogue.crs) plus one. Vesper is 1 and Cinder is 20. The solar chart row can differ from this number. For a stellar L1 or L2 target, use the planet number. For a lunar point, use the moon number. Zero for a vehicle or no target. |
+| `flight.targetBody` | `usize` | ID of the target body. Use `bodyId("LOOM")` for Loom. Use the planet ID for a stellar point and the moon ID for a lunar point. Zero for a vehicle or no target. |
 | `flight.targetPoint` | `u32` | Lagrange point number from 1 to 5. Zero for all other targets. |
 | `flight.relativePosition` | `Vec` | Target position minus own position in metres. |
 | `flight.relativeVelocity` | `Vec` | Target velocity minus own velocity in m/s. |

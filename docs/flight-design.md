@@ -273,7 +273,7 @@ Use the same field for prediction, thrust and warp. For the nominal flight, the 
 
 #### Stellar L1 and L2
 
-The game and the `--vesper` forecast use the [catalogue](../src/solar/catalogue.crs). For each planet, include all its moons in the mass and use the centre of mass of the group. Calculate the [two collinear roots](../src/forecast/stellar_pair.crs) with the mass fraction `f = μgroup / (μstar + μgroup)`. Subtract `1 − f` from each root to get the signed offset `k` from the group. Let `U` be the vector from the star to the group. The target position and velocity relative to the group are `k U` and `k U′`. Use the full velocity on an ellipse.
+The game and the `--system` forecast use the [catalogue](../planets). For each planet, include all its moons in the mass and use the centre of mass of the group. Calculate the [two collinear roots](../src/forecast/stellar_pair.crs) with the mass fraction `f = μgroup / (μstar + μgroup)`. Subtract `1 − f` from each root to get the signed offset `k` from the group. Let `U` be the vector from the star to the group. The target position and velocity relative to the group are `k U` and `k U′`. Use the full velocity on an ellipse.
 
 1. Find the minimum distance to L1 at periapsis and the maximum distance to L2 at apoapsis. Call these distances A and B. Let D be the outer limit of the local field.
 2. Require `A > 1.5 D`. Keep the local field through D. End the inner transition at `0.8 A`. Start the outer transition at `1.1 B`. Use the larger of the configured radius and `1.35 B` for the region boundary.

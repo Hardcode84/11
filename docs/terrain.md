@@ -2,7 +2,7 @@
 
 # Planetary terrain
 
-The flight view and the contact solver use the same surface on each solid body. The [catalogue](../src/solar/catalogue.crs) specifies the radius, terrain type, seed and maximum relief of each body. The launch site selection has no effect on the terrain.
+The flight view and the contact solver use the same surface on each solid body. The [catalogue](../planets) specifies the radius, terrain type, seed and maximum relief of each body. The launch site selection has no effect on the terrain.
 
 The [surface generator](../src/terrain/worlds.crs) uses the drainage atlas for Lyra. For the other solid bodies, it samples noise in three dimensions along the radial unit vector. The terrain type selects a profile for crater rims, ice ridges, volcanic plateaus or dunes. The profile changes gradually to a level surface around the launch pad. The grid level decreases on small bodies to keep the size of the contact triangles in the same range. The terrain caches use the seed to distinguish the surfaces.
 
@@ -127,7 +127,7 @@ The sliding test starts an empty motor on the terrain with the velocity from the
 
 The [recovery test](../tests/game/landing.crs) starts a vehicle with its engine 8 mm below the pad. Check the depth after each of six ticks. The load must stay within 0.01% of the vehicle weight. The speed at the rim must stay below 0.1 mm/s. Check that the vehicle goes to sleep.
 
-Run `make test-terrain` to test the terrain with the default task pool. Run `./build/lyra --smoke` after the viewer build to test Vulkan presentation on a display. The smoke test opens all three views and exits.
+Run `make test-terrain` to test the terrain with the default task pool. Run `./build/terrain-viewer --smoke` after the viewer build to test Vulkan presentation on a display. The smoke test opens all three views and exits.
 
 The [geometry checks](../experiments/terrain/boundaries.crs) compare both sides of each tile boundary over a mountain site and near a cube corner. They cover all 12 cube edges. They also compare all four child grids with the parent surface at a change of level. The contact checks use the centres of both triangles in a cell. The position tolerance is 0.00000001 m in body coordinates before projection.
 
