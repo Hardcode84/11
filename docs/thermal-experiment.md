@@ -856,6 +856,12 @@ use mode 4 for the reference and repeat the final request at 60 Hz
 from the reference state. To use 60 Hz for the full flight, run
 `APSIDES_THERMAL_DIRECT=1 make experiment-thermal`.
 
+Start the inward orbit on the positive Z axis. Point the vehicle away
+from the star. Use negative X for the tangential velocity. This keeps
+the first rotation group in continuous sunlight. On the positive X
+axis, Cinder crosses the stellar disc at the start of the test. The
+eclipse check then divides the group into short intervals.
+
 For a vehicle in orbit around a planet or moon, subtract its apoapsis
 radius from the lower bound on the distance of the host from the star.
 For an ellipse around the star, let r be the initial radius, e the

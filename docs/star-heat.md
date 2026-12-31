@@ -24,9 +24,10 @@ on all nine paths.
 
 ## Model
 
-Let F be the square of the ratio of the reference orbital radius to the
+Let F be the square of the ratio of the reference distance to the
 distance from the star. The [power calculation](../src/game/sun.crs) uses
-the semimajor axis of the home planet as the reference. Let V be the
+the flux distance from the [star definition](../planets/vesper.crs).
+Let V be the
 visible fraction of the stellar disc after occlusion by planets and moons.
 Ignore all vehicle geometry and orientation. For F at or below 4, skip the
 shadow calculation for heat. This puts the cutoff at 3.2 Gm in the stock

@@ -6,6 +6,8 @@ See the [flight controls](player-guide.md#heat-during-flight) for shield
 installation, warnings and corrective action. The game uses heat from
 airflow, propulsion and direct sunlight near the star.
 The maneuver forecast stops at atmospheric entry.
+See the [flight audit and design proposal](thermal-design.md) for the
+retrograde hold and electrical faults and the proposed coating trial.
 
 ## Heat input
 
@@ -28,8 +30,8 @@ of 1 m. The result gives the skin input in watts.
 An engine adds 0.003 times its actual thrust times its exhaust speed
 to the core, in watts. For each RCS block, add the magnitudes of the
 two thrust components. The [flight step](../src/sim/propellant.crs)
-applies both heat inputs for the accepted interval only. A second force
-calculation before contact cannot apply the same heat twice.
+applies both heat inputs once per physical tick. Contact steps share
+the same pressure calculation.
 
 ## Stellar heat
 
@@ -104,6 +106,9 @@ For the parallel run, use `./build/entry-bench --test`. The test starts
 at the top of the atmosphere on Lyra. It uses retrograde hold and opens
 the parachute below 500 m when deployment is safe. The table gives
 the initial periapsis before drag. The clock runs at 60 ticks per second.
+These results are from the first flight tests. The
+[current return test](thermal-design.md#flight-audit) loses retrograde
+alignment during the fast return with a shield.
 
 | Speed (km/s) | Periapsis (km) | Shield | Result |
 | ---: | ---: | --- | --- |

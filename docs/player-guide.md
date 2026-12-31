@@ -514,7 +514,7 @@ Each flight keeps its plan in the mission save. Retry clears the plan for that f
 Open **F5 SHIP** to see the part closest to its temperature limit. **SKIN** or
 **CORE** identifies the hotter surface or interior. The display gives the
 temperature in kelvin. The bar shows the rise from 290 K to the limit.
-It appears automatically at 40%. It turns amber at 75% and red at 90%.
+It turns amber at 75% and red at 90%.
 Press **F3** to find **HIGH TEMPERATURE** and **OVERHEATED** in the flight
 log. Each entry identifies the part.
 
