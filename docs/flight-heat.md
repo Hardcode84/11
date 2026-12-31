@@ -110,17 +110,17 @@ The table gives the results with eight workers.
 
 | Speed (km/s) | Periapsis (km) | Shield | Result |
 | ---: | ---: | --- | --- |
-| 2.08 | 20 | No | The pod reached 758.2 K and landed at tick 32,435. |
+| 2.08 | 20 | No | The pod reached 758.2 K and landed at tick 32,417. |
 | 2.95 | 20 | No | The log recorded a warning. The pod failed at 52.417 s. |
-| 2.95 | 20 | Yes | The shield reached 1,266.2 K. The pod stayed at 290 K and landed at tick 15,855. |
+| 2.95 | 20 | Yes | The shield reached 1,266.2 K. The pod stayed at 290 K and landed at tick 15,835. |
 | 2.95 | 51 | Yes | The shield reached 822.0 K and 882.7 K on two successive passes. It cooled to 290 K between passes. |
 
 The fast exposed pod failed on the same tick after a reload at 40 s
 and a switch to 2× physical warp. During the fast shielded return,
-the angle from retrograde stayed below 0.3 degrees above 1 km/s.
-During attitude hold, the reaction wheels oppose the aerodynamic
-moment from the current pressure pass. The total command on each axis
-stays within the wheel torque limit. A larger moment can turn the vehicle.
+the angle from retrograde stayed below 0.4 degrees above 1 km/s.
+SAS corrects the attitude and angular velocity after a disturbance.
+The torque limits of the actuators apply. A larger aerodynamic
+moment can turn the vehicle.
 
 The [game tests](../tests/game/heat.crs) compare 600 physical ticks
 after engine cutoff with a single coast of the same duration. The

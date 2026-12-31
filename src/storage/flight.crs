@@ -26,7 +26,38 @@ fn saveRecovery(io: mut Archive, w: mut World) -> unit {
         }
     }
 }
-fn saveControls(io: mut Archive, w: mut World) -> unit {
+const savedStandby: i32 = 262144i32;
+const savedTrim: i32 = 524288i32;
+fn saveAssist(io: mut Archive, w: mut World, flags: i32) -> unit {
+    var mode: i32 = w.sasMode;
+    if !w.sasEnabled && mode == stability {
+        mode = 0i32;
+    }
+    saveI32(mut io, mut mode);
+    var standby: bool = (flags & savedStandby) != 0i32;
+    if mode < -1i32 || mode > pointTarget || (mode == pointTarget && !hasTarget(read w)) || (
+        standby && (mode == 0i32 || mode == stability)
+    ) {
+        rejectSave(mut io, caption("INVALID SAS MODE"));
+        return;
+    }
+    if io.loading {
+        w.sasEnabled = mode != 0i32 && !standby;
+        w.sasMode = mode;
+        if mode == 0i32 {
+            w.sasMode = stability;
+        }
+    }
+    if (flags & savedTrim) != 0i32 {
+        saveF32(mut io, mut w.turnTrim.x);
+        saveF32(mut io, mut w.turnTrim.y);
+        saveF32(mut io, mut w.turnTrim.z);
+        if length32(w.turnTrim) > maxTurnTrim + 1e-7f32 {
+            rejectSave(mut io, caption("INVALID ATTITUDE TRIM"));
+        }
+    }
+}
+fn saveControls(io: mut Archive, w: mut World, flags: i32) -> unit {
     saveFlag(mut io, mut w.parking);
     saveFlag(mut io, mut w.braking);
     saveF32(mut io, mut w.throttle);
@@ -37,11 +68,9 @@ fn saveControls(io: mut Archive, w: mut World) -> unit {
     saveVector(mut io, mut w.rollRef);
     saveFlag(mut io, mut w.invertSas);
     saveVector(mut io, mut w.target);
-    saveI32(mut io, mut w.hold);
+    saveAssist(mut io, mut w, flags);
     saveRecovery(mut io, mut w);
-    if w.throttle < 0f32 || w.throttle > 1f32 || w.hold < -1i32 || w.hold > pointTarget || (
-        w.hold == pointTarget && !hasTarget(read w)
-    ) {
+    if w.throttle < 0f32 || w.throttle > 1f32 {
         rejectSave(mut io, caption("INVALID PILOT CONTROLS"));
     }
 }
@@ -106,6 +135,12 @@ fn flightFlags(w: read World) -> i32 {
             flags = flags | savedMeters;
         }
     }
+    if !w.sasEnabled && w.sasMode != stability {
+        flags = flags | savedStandby;
+    }
+    if lengthSquared32(w.turnTrim) > 0f32 {
+        flags = flags | savedTrim;
+    }
     if w.fineControl {
         flags = flags | savedFineControl;
     }
@@ -138,7 +173,7 @@ fn saveFlightHeader(io: mut Archive, w: mut World, original: usize) -> i32 {
     if io.loading && !io.failed {
         w.fineControl = (flags & savedFineControl) != 0i32;
         w.phase = flags & ~(
-            savedHistory | savedNodes | savedMeters | savedRcs | savedTarget | savedSky | savedDock | savedFineControl
+            savedHistory | savedNodes | savedMeters | savedRcs | savedTarget | savedSky | savedDock | savedFineControl | savedStandby | savedTrim
         );
     }
     return flags;
@@ -189,7 +224,7 @@ fn saveFlightDetails(io: mut Archive, w: mut World, original: usize, flags: i32)
         saveHistory(mut io, mut w, original);
     }
     savePlanState(mut io, mut w.nodes, flags);
-    saveControls(mut io, mut w);
+    saveControls(mut io, mut w, flags);
     saveDamage(mut io, mut w);
     saveFlightVehicles(mut io, mut w, flags);
     validateBus(mut io, read w);
@@ -334,6 +369,9 @@ fn saveControllers(io: mut Archive, auto: mut Autopilot, w: mut World) -> unit {
             clearGuidance(mut w, mut auto);
         } else {
             updatePilot(mut w, mut auto);
+            if auto.steering {
+                w.controlMode = auto.aim.mode;
+            }
         }
     }
 }
@@ -384,7 +422,7 @@ fn validateBus(io: mut Archive, w: read World) -> unit {
     var bus: Circuit = circuit(read w, 0usize);
     if busOffline(read w, read bus) != w.blackout || (
         w.blackout && (
-            w.gridEvent == POWER_RESTORED || w.throttle != 0f32 || w.rcs.enabled || w.hold != 0i32 || w.invertSas
+            w.gridEvent == POWER_RESTORED || w.throttle != 0f32 || w.rcs.enabled || w.sasEnabled || w.invertSas
         )
     ) || (!w.blackout && w.gridEvent == POWER_LOST) {
         rejectSave(mut io, caption("INVALID ELECTRICAL STATE"));

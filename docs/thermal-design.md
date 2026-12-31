@@ -13,9 +13,8 @@ identified two faults. Both have regression tests.
 1. **Retrograde hold.** In the [entry test](../benchmarks/entry.crs)
    at 2.95 km/s and a 20 km periapsis, the capsule turned over with
    retrograde hold on. At 75 s the exposed pod received 2.15 MW.
-   It reached 454.8 K. The controller corrected the rate error but
-   omitted the aerodynamic moment. The [wheel control](../src/sim/actuators.crs)
-   now uses the current air loads. The pod stays at 290 K. See the
+   It reached 454.8 K. The [turn controller](../src/sim/turn.crs)
+   now corrects the rate error faster. The pod stays at 290 K. See the
    [flight results](flight-heat.md#flight-checks).
 2. **Electrical supply.** A failed parachute mount disconnected the
    battery and removed the 10 W load of the pod. This allowed control

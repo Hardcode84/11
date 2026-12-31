@@ -157,7 +157,9 @@ On the pad, in flight or on the map, click a script row or press its number key 
 
 After release, select each vehicle and use the number keys to enable its scripts.
 
-Press **G** during flight to switch all active scripts off. If all scripts are off, **G** switches on all available scripts. Steering, throttle changes, SAS selection and manual staging in flight switch off all active scripts and clear the steering target.
+Press **G** during flight to switch all active scripts off. If all scripts are off, **G** switches on all available scripts. Manual steering, throttle changes and manual staging in flight switch off all active scripts and clear the steering target.
+
+In flight, you can select an [SAS mode](player-guide.md#select-a-direction-for-sas) while a script runs. A script steering command has priority until the script releases steering or stops. If SAS is on, **HOLD** uses the attitude at release. The other modes use the current reference vector. If SAS is off, the vehicle can continue to rotate freely. A script that only controls staging or throttle leaves SAS active.
 
 The game records depletion of fuel, oxidizer, solid propellant or monopropellant during the physics step. If both liquids run out in the same tank in one step, you receive one event. If they run out in different steps, you receive two events. A tank can become empty while a second tank still supplies the same engine. Two motors that run out of fuel together cause two events. Released parts cannot cause new events.
 

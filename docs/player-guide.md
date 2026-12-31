@@ -333,7 +333,7 @@ The impact estimate uses gravity and surface rotation. It excludes drag, parachu
 2. In the orbital map, hold **Alt** and click the other flight marker. A normal click transfers control to that flight. If markers overlap, press **Y** to go through the flights in launch order. After the last flight, **Y** clears the target. Each flight keeps its target when you switch vehicles or load a saved mission.
 3. Find the violet dashed orbit. Read the angle between the two orbital planes in **REL INC DEG**. To decrease the angle, [plan a burn at a crossing](#plan-an-approach).
 4. Adjust your [maneuvers](#plan-a-maneuver). The violet **CA** ring and diamond show your position and the target position at the predicted closest approach. Read the time from now in **CA IN**, the distance between the centers of mass in **MISS M** or **MISS KM**, and the relative speed at that time in **CA M/S**. Decrease both the distance and the speed.
-5. For the final approach, press **/** for 1×. Check **REL M/S**. A positive **CLOSING M/S** means the range decreases. Press **O** to point the nose at the target. This switches off the flight scripts. The violet diamond on the attitude indicator gives the target direction. A bar across the diamond means the target is behind you.
+5. For the final approach, press **/** for 1×. Check **REL M/S**. A positive **CLOSING M/S** means the range decreases. Press **O** to point the nose at the target. If a script controls steering, press **G** to stop the scripts first. The violet diamond on the attitude indicator gives the target direction. A bar across the diamond means the target is behind you.
 6. Arm [RCS](#use-the-reaction-control-system) with **R**. Use short pulses to bring the cyan velocity ring toward the target diamond. Use **N** to brake when the nose points at the target. Reduce relative speed before the vehicles touch. A small closing speed can occur with a large sideways speed.
 
 The estimate covers up to two hours. Both vehicles must be above the atmosphere. The calculation includes your planned burns and assumes the target coasts. It stops at atmospheric entry or the map limit. If a node blocks the plan, correct or delete that node. Check the estimate again after either vehicle changes course.
@@ -684,15 +684,15 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | X or **X CUT** in **F5 SHIP** | Set liquid engine throttle to zero and switch off automatic control. Solid motors keep burning. |
 | Z | Set full throttle. |
 | Space or the stage button | Activate the next numbered group |
-| T | Switch the stability assist system (SAS) on or off. SAS holds the attitude when you release the steering keys. |
+| T | Switch the stability assist system (SAS) on or off. Keep the selected mode. |
 | Hold F | Temporarily reverse the SAS setting during manual flight |
-| Click Prograde or Retrograde | Point along or against the velocity vector. Click again to release the hold. |
+| HOLD, PRO, RET, TGT in F2 NAV | Select the attitude reference and switch SAS on. |
 | 1 to 8 | Switch one script on or off |
 | Alt+F7 | Open or close the script manager for this vehicle |
 | Alt-click a flight marker | Select that target or clear the same target. |
 | Y | Select the next target or clear the last target. |
 | V | Switch the speed display, velocity ring and prograde and retrograde holds between orbital and target-relative velocity. |
-| O | Point at the target or align the selected ports. Press again to release the hold. |
+| O | Select TGT to point at the target or align the selected ports. |
 | Caps Lock | Switch manual rotation and RCS translation between full strength and 10% (**FINE**). |
 | Alt+F2 | Switch between the port camera and the external flight view. |
 | Alt+4 or Alt+F5 | Select the next source or target port. |
@@ -730,6 +730,21 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 
 Each flight starts with full manual control. The **FINE** setting stays with the vehicle when you switch flights or load a saved mission. Throttle, rover controls, SAS and script commands keep their usual strength.
 
+### Select a direction for SAS
+
+Open **F2 NAV** in flight or on the map. Select a mode to switch SAS on. The first mode is **HOLD**. Press **T** to switch SAS off. Press **T** again to use the same mode.
+
+| Mode | When you release the steering keys or a script releases steering |
+| --- | --- |
+| HOLD | Keep the direction and roll angle at release. |
+| PRO | Point along the velocity vector. |
+| RET | Point against the velocity vector. |
+| TGT | Point at the selected target. With port control, align the two ports if a target port is available. |
+
+Use **V** to change the velocity reference for **PRO** and **RET**. Below 0.1 m/s in that reference frame, SAS changes to **HOLD**. If you clear a target, **TGT** and target-relative velocity modes change to **HOLD**.
+
+**T SAS WAIT** indicates that a script controls steering. The selected mode starts when the script releases steering. Press **G** to stop all active scripts.
+
 **T** controls automatic stabilization. **R** controls the jets. The two switches are independent. The same rules apply to a docked assembly.
 
 | SAS | RCS | When you release the steering keys in space |
@@ -739,7 +754,7 @@ Each flight starts with full manual control. The **FINE** setting stays with the
 | On | Off | The reaction wheels and available engine gimbals stop the rotation and hold the attitude. |
 | On | On | The jets also help stop the rotation and hold the attitude. |
 
-When you release the steering keys, SAS uses the available torque and the inertia of the vehicle to stop the turn. For docked vehicles, SAS uses the inertia of the full assembly.
+SAS uses the available torque and the inertia of the vehicle to turn to the selected direction. For docked vehicles, SAS uses the inertia of the full assembly.
 
 Hold **F** to reverse the SAS setting temporarily. Release **F** to restore it. To stop a turn with SAS off, apply the opposite steering command.
 
@@ -803,7 +818,7 @@ Press **Space** or click the stage button to activate the next group. You can se
 
 Each exhaust plume follows the nozzle as it turns. A larger nozzle produces a wider plume. Liquid engines have blue flames. Solid motors have orange flames and emit sparks. As air density decreases, the plume expands and the smoke becomes thinner. Above the atmosphere, the engines produce no smoke.
 
-The first stage command keeps your program selection. Steering, throttle changes, SAS selection and subsequent manual stage commands cancel automatic control. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. Liquid engines use the current throttle setting. The stage button controls the parts that stay with the pod. A released stage can deploy its own parachutes. An unsafe manual deployment blocks its entire group. Reduce speed and altitude before you try again.
+On the pad, select SAS to cancel automatic control. The first stage command keeps your program selection. In flight, manual steering, throttle changes and subsequent manual stage commands cancel automatic control. Solid motors burn until the fuel is gone. A released booster continues to fly. Each separator releases all parts below it. Liquid engines use the current throttle setting. The stage button controls the parts that stay with the pod. A released stage can deploy its own parachutes. An unsafe manual deployment blocks its entire group. Reduce speed and altitude before you try again.
 
 ### Land and launch again
 

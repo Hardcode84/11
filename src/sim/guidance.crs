@@ -9,14 +9,14 @@ fn instrumentPose(w: read World) -> Axes {
 fn pointNose(w: mut World, direction: Vec) -> f32 {
     w.target = direction;
     var sensor: Axes = instrumentPose(read w);
-    if w.pilot {
+    if w.controlMode != 0u32 {
         sensor = partFrame(read w, 0i32);
     }
     var target: Vec = toLocal(read sensor, direction);
     var transverse: f64 = norm(target.x, target.z);
     var error: f32 = atan2_64(transverse, target.y) as f32;
     var scale: f32 = error;
-    if w.pilot {
+    if w.controlMode != 0u32 {
         scale = min(1f32, 2f32 * error);
     }
     w.command = vec(0f64, 0f64, -scale as f64);
@@ -30,23 +30,32 @@ fn courseTangent(w: read World, upDir: Vec) -> Vec {
     var plane: Rotation = rotation(w.course as f64);
     return normal(wedge(vec(plane.s, 0f64, -plane.c), upDir));
 }
+fn velocityMode(mode: i32) -> bool {
+    return mode == 1i32 || mode == -1i32;
+}
+fn switchSasOff(w: mut World) -> unit {
+    w.sasEnabled = false;
+    w.invertSas = false;
+    w.turnTrim = zero32();
+}
+fn holdHere(w: mut World) -> unit {
+    w.sasMode = stability;
+    captureAttitude(mut w);
+}
 fn assist(w: read World) -> i32 {
-    if !w.invertSas || w.pilot {
-        return w.hold;
+    if w.controlMode != 0u32 || w.sasEnabled == w.invertSas {
+        return 0i32;
     }
-    if w.hold == 0i32 {
-        return stability;
-    }
-    return 0i32;
+    return w.sasMode;
 }
 fn aimAttitude(w: read World) -> bool {
-    if w.pilot {
+    if w.controlMode != 0u32 {
         return w.controlMode == aimDirection;
     }
     return lengthSquared32(w.stick) == 0f32 && underControl(read w);
 }
 fn attitudeFeedback(w: read World) -> bool {
-    if w.pilot {
+    if w.controlMode != 0u32 {
         return w.controlMode == aimDirection || w.controlMode == aimTrack || w.controlMode == aimRate;
     }
     return assist(read w) != 0i32;
@@ -55,6 +64,7 @@ fn captureAttitude(w: mut World) -> unit {
     var sensor: Axes = instrumentPose(read w);
     w.target = sensor.y;
     w.rollRef = sensor.z;
+    w.turnTrim = zero32();
 }
 fn manualAxes(input: Vec, fine: bool) -> Vec {
     if fine {
@@ -86,7 +96,8 @@ fn referenceCommand(w: mut World) -> unit {
         pointNose(mut w, target);
         w.command.y = atan2(up.x as f32, up.z as f32) as f64;
     } else {
-        var dir: Vec = mul(navVelocity(read w), mode as f64);
+        var dir: Vec = zero();
+        var minimum: f64 = 1e-6f64;
         if mode == pointTarget {
             dir = surfaceDirection(
                 atRead!(Body)(read w.bodies, 0usize),
@@ -95,9 +106,14 @@ fn referenceCommand(w: mut World) -> unit {
             if portControl(read w) && w.tracking.port >= 0i32 {
                 dir = mul(w.tracking.face.normalAxis, -1f64);
             }
+        } else {
+            dir = mul(navVelocity(read w), mode as f64);
+            minimum = 0.1f64;
         }
-        if mag(dir) > 1e-6f64 {
-            pointNose(mut w, normal(dir));
+        if lengthSquared(dir) < sq(minimum) {
+            holdHere(mut w);
+            return;
         }
+        pointNose(mut w, normal(dir));
     }
 }

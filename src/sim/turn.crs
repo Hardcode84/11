@@ -39,14 +39,38 @@ fn turnRate(inertia: read Axes, drive: read TurnAuthority, rotationError: Vec) -
     var rate: f64 = lesser64(0.65f64, lesser64(limit, angle * 1.8f64));
     return mul(axis, rate);
 }
-fn turnDemand(spin: Vec, inertia: read Axes, drive: read TurnAuthority, rotationError: Vec) -> Vec {
+const maxTurnTrim: f32 = 0.06f32;
+fn turnDemand(
+    spin: Vec,
+    inertia: read Axes,
+    drive: read TurnAuthority,
+    rotationError: Vec,
+    dt: f64,
+    correction: mut Vec32
+) -> Vec {
     var rate: Vec = turnRate(read inertia, read drive, rotationError);
-    var gain: f64 = 6f64 / (1f64 + 6f64 * drive.slew);
-    var torque: Vec = global(read inertia, mul(sub(rate, spin), gain));
+    var gain: f64 = 18f64 / (1f64 + 18f64 * drive.slew);
+    var error: Vec = sub(rate, spin);
+    var settling: bool = lengthSquared(rotationError) <= sq(0.05f64) && lengthSquared(spin) <= sq(
+        0.003f64
+    );
+    if !settling {
+        correction = zero32();
+    }
+    var torque: Vec = global(read inertia, mul(add(error, widen(correction)), gain));
     var gyro: Vec = wedge(spin, global(read inertia, spin));
     var trim: Vec = global(read drive.inv, sub(gyro, drive.bias));
     var change: Vec = global(read drive.inv, torque);
-    return limitMagnitude(add(trim, limitMagnitude(change)));
+    var demand: Vec = add(trim, limitMagnitude(change));
+    if settling && lengthSquared(demand) < 1f64 {
+        var next: Vec32 = add32(correction, mul32(narrow(error), dt as f32 * 0.8f32));
+        var size: f32 = length32(next);
+        if size > maxTurnTrim {
+            next = mul32(next, maxTurnTrim / size);
+        }
+        correction = next;
+    }
+    return limitMagnitude(demand);
 }
 fn turnDuration(w: read World, target: Vec, coasting: bool) -> f64 {
     var b: Body = tableValue!(Body)(read w.bodies, 0usize);
@@ -54,6 +78,7 @@ fn turnDuration(w: read World, target: Vec, coasting: bool) -> f64 {
     if mag(global(read drive.inv, drive.bias)) > 1f64 {
         return -1f64;
     }
+    var correction: Vec32 = zero32();
     var elapsed: f64 = 0f64;
     var steps: usize = 0usize;
     while steps < 4096usize {
@@ -61,9 +86,16 @@ fn turnDuration(w: read World, target: Vec, coasting: bool) -> f64 {
         if mag(offset) < 0.0001f64 && mag(b.spin) < 0.0001f64 {
             return elapsed;
         }
-        var allocation: Vec = turnDemand(b.spin, read b.inertia, read drive, offset);
-        var torque: Vec = add(drive.bias, global(read drive.matrix, allocation));
         var dt: f64 = lesser64(0.08f64, turnLimit / greater64(1f64, mag(b.spin)));
+        var allocation: Vec = turnDemand(
+            b.spin,
+            read b.inertia,
+            read drive,
+            offset,
+            dt,
+            mut correction
+        );
+        var torque: Vec = add(drive.bias, global(read drive.matrix, allocation));
         turnBody(mut b, dt, torque);
         elapsed = elapsed + dt;
         steps = steps + 1usize;
