@@ -225,6 +225,13 @@ Add 3 kg for the fittings and 2 kg for each meter of height.
 Set the skin heat capacity to 15,840 A J/K.
 The fin shares the core temperature of its parent.
 
+Use `foldingRadiator(&p, ratingWK, spanM, ticks)` after `cylinder`.
+Use the dimensions and travel limits for [folding panels](#electrical-equipment).
+Set a positive cooling rate in W/K at full extension. This helper
+sets passive cooling to zero. A damaged or folded radiator supplies
+zero active cooling. A wing with zero solar output keeps its initial
+orientation relative to the mount.
+
 ## Electrical equipment
 
 After `cylinder`, set `p.electric.storageWh` for battery capacity in Wh
@@ -307,6 +314,14 @@ On a tank or adapter, the axis of a side mount is perpendicular to the wall at t
 Use separate parts for the RCS tank and the nozzle block. See the stock [tanks](../parts/stock/monopropellant.crs) and [nozzle block](../parts/stock/rcs.crs). Use `rcsMesh` only with `rcsBlock`. Keep both gimbal settings at zero. The two nozzle pairs can operate together. Each pair can fire in one direction at a time. All attached blocks use the same supply of monopropellant. Each tank supplies a fraction of the flow in proportion to its remaining mass of monopropellant. Separation disconnects the tanks and blocks on the released section.
 
 Set `p.engine.fuelPercent` after `liquidEngine` to change the mass ratio. For example, `p.engine.fuelPercent = 16u32;` specifies 16 kg of fuel and 84 kg of oxidizer per 100 kg of propellant. Set `100u32` for an engine that uses only fuel. The ratio applies to the total mass flow at all throttle settings. Tanks in **AUTO** use the ratio of their connected engine. See [Set the tank mixture](player-guide.md#set-the-tank-mixture).
+
+For a [nuclear engine](../parts/stock/nuclear.crs), set the fuel
+percentage to 100. Use `reactorMesh` with `liquidDrive` for a long
+casing and a short movable nozzle. The model uses `paint` for the
+band and ribs. All engines supply internal heat in W equal to 0.003
+times the actual thrust in N times the exhaust speed in m/s.
+Use `thermal.passive` to set the fraction of normal passive cooling.
+Set `thermal.limitW` for the maximum heat transfer to the parent.
 
 You can combine liquid fuel storage, a liquid engine and a decoupler on one part. The engine can use its own fuel and fuel from tanks above it in the same section. A decoupler stops fuel flow across its upper joint. Press **V** to change the ignition and release groups.
 

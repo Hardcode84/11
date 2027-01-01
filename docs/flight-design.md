@@ -714,7 +714,7 @@ Calculate the first inward crossing of the air boundary for each body. Advance i
 
 Keep a separate epoch for free rotation. For rotation about a principal axis, the angular velocity is constant. For a vehicle with equal transverse moments, calculate the rotation about the fixed angular momentum and the rotation about the vehicle axis. Use individual steps for general rotation, control torque or structural loads. The center can stay on the same orbit during these steps.
 
-Small errors in the spin of a separated stage can prevent a coast. Allow a small error only near a stable principal axis. The sine of the angle between angular velocity and angular momentum must be at most 10⁻⁸. Also check the distance from the other principal moments. Use the following test for angular velocity ω and inertia tensor I.
+Small errors in the spin after engine cutoff or separation can prevent a coast. For a vehicle with three different principal moments, keep residual spin constant up to 10⁻⁸ rad/s. At this rate, the vehicle turns less than 0.05 degrees per day. At higher rates, allow a small error only near a stable principal axis. The sine of the angle between angular velocity and angular momentum must be at most 10⁻⁸. Also check the distance from the other principal moments. Use the following test for angular velocity ω and inertia tensor I.
 
 1. Calculate the moment m = (ω · Iω) / |ω|². Subtract m from each diagonal entry of I.
 2. Let P be the sum of the three principal minors of order two of this new matrix. On a principal axis, P is the product of the differences between the other two moments and m. A negative product identifies the unstable intermediate axis.

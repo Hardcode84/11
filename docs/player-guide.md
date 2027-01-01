@@ -598,6 +598,38 @@ when the air heats the surface.
 An overheated part can break away with the parts attached to it.
 If the command module fails, you lose control.
 
+## Nuclear transfer stages
+
+Select **LIQ** in the bay. Use a nuclear thermal rocket (NTR) for a
+long burn in space. Each engine has a specific impulse of 897 s.
+Set the connected tanks to **AUTO**. The engine uses only fuel
+(hydrogen). Oxidizer stays in the tank.
+
+| Engine | Mass | Length | Thrust | Heat at full power | Recommended pair |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 2M NTR ATOM | 1,600 kg | 4.8 m | 64 kN | 1,689.6 kW | 2 × HEAT WING |
+| 3M NTR QUARK | 3,600 kg | 7.2 m | 144 kN | 3,801.6 kW | 2 × HEAT WING XL |
+
+1. Select the engine. Read **TARGET W/K** for the cooling rate at full power.
+2. Select **AUX** and set symmetry to **2X**.
+3. Attach the wings to the upper engine casing. The tank joint limits heat flow.
+4. Press **P** to check clearance. Keep the wings folded during launch.
+5. In space, press **0** to deploy the wings before a long burn.
+6. Monitor the core temperature in **F5 SHIP**. The warning starts at
+   770 K. Reduce throttle or press **X** to stop heating. The engine
+   fails at 930 K. Leave the wings open to cool the engine after cutoff.
+
+| Radiator | Mass per wing | Span | Travel time | Cooling per open wing |
+| --- | ---: | ---: | ---: | ---: |
+| HEAT WING | 450 kg | 9.6 m | 8 s | 1,800 W/K |
+| HEAT WING XL | 1,012.5 kg | 14.4 m | 12 s | 4,050 W/K |
+
+The target assumes 290 K surroundings. It gives the radiator capacity
+that removes the full heat input at the warning temperature.
+Allow more capacity near the star. Cooling increases with the exposed
+area. A folded wing adds thermal mass and gives zero radiator cooling.
+The wings stay parallel to the vehicle axis. They work in shadow.
+
 ## Electrical power
 
 Each stock command module starts with 60 Wh of charge and uses 10 W.
@@ -639,19 +671,19 @@ of Lyra with the cells toward the star.
 | LARGE ARRAY | 80 kg | 1,000 W | 4.8 m | 5 s |
 | ORBIT ARRAY | 220 kg | 3,200 W | 9.6 m | 8 s |
 
-Press **P** in the assembly bay to see all arrays at full extension.
-The arrays start folded when you move to the pad. On the pad or in
-flight, press **9** to select each array in turn and return to **ALL ARRAYS**.
+Press **P** in the assembly bay to see all folding panels at full extension.
+Solar arrays and radiator wings start folded on the pad.
+Press **9** to select each panel in turn and return to **ALL PANELS**.
+**SOLAR** identifies an array. **COOL** identifies a radiator.
 Press **0** to deploy or retract the selection. If the selection has
-mixed positions, **0** deploys all selected arrays. The bar shows mean
-extension. Before ignition, the arrays can move while the mission clock
-and battery charge stay fixed. The **NET W** display starts at ignition.
+mixed positions, **0** deploys all selected panels. The bar shows mean
+extension. Panel motion and battery use start on the pad.
 A script can change the setting on its next call. Use **1** to **8**
 to stop the applicable script before manual control.
 
-Retract the arrays before atmospheric entry. Air loads can break the
-mounts. Springs can deploy the arrays with an empty battery. If power
-fails during retraction, the springs open the arrays again.
+Retract the panels before atmospheric entry. Air loads can break the
+mounts. Springs can deploy the panels with an empty battery. If power
+fails during retraction, the springs open the panels again.
 
 The folded plates move out of the housing together. Then the array
 unfolds and turns toward the star. Each plate keeps its full width.
@@ -980,7 +1012,8 @@ the adapter, use a **Fuel Tank** with the same dimensions.
 
 Select a liquid engine to see the mass percentages of **FUEL** and
 oxidizer (**OX**) that it uses. Lift engines use 14% fuel and 86%
-oxidizer. Upper stage engines use 16% fuel and 84% oxidizer.
+oxidizer. Chemical upper stage engines use 16% fuel and 84% oxidizer.
+[Nuclear engines](#nuclear-transfer-stages) use 100% fuel.
 
 Select a fuel tank. Keep **AUTO** below the colored bar to match
 the connected engine. A tank without an engine shows 14% fuel.

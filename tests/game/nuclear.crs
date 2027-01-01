@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn nuclearStage(jobs: read Executor, drive: ScriptName, cooler: ScriptName) -> Game {
+    var game: Game = partsGame(read jobs);
+    setScripts(read jobs, mut game, blankScripts());
+    quickAdd(mut game, longTank);
+    var engineIndex: i32 = partIndexFor(read game, drive);
+    quickAdd(mut game, engineIndex);
+    selectRow(mut game, 2i32);
+    game.ed.count = 2i32;
+    if definition(read game.catalog, engineIndex).spec.radiusM > 1f64 {
+        game.ed.twist = 2i32;
+    }
+    var radiator: i32 = partIndexFor(read game, cooler);
+    quickAdd(mut game, radiator);
+    expect(
+        game.launch.ok && game.w.n == 5i32 && atRead!(Part)(read game.w.parts, 3usize).parent == 2i32 && atRead!(
+            Part
+        )(read game.w.parts, 4usize).parent == 2i32,
+        "Attach the radiator pair to the reactor"
+    );
+    expect(
+        engineFuel(read game.w, 2i32) == 6800f64 && partReading(read game.w, 1usize).oxidizer == 0f64,
+        "Use pure fuel for the nuclear stage"
+    );
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    return move game;
+}
+
+fn checkNuclearBurn(jobs: read Executor, game: mut Game, cooled: bool) -> unit {
+    var i: usize = 2usize;
+    while i < 5usize {
+        var p: mut Part = atMut!(Part)(mut game.w.parts, i);
+        p.heat.core = 479.8f32;
+        p.heat.skin = p.heat.core;
+        p.heat.mean = p.heat.core;
+        p.heat.lastPeak = p.heat.core;
+        i = i + 1usize;
+    }
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    var engine: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    var consumed: f64 = 6800f64 - engineFuel(read game.w, 2i32);
+    expect(
+        engine.power == 1f32 && engine.engine.exhaust == 8800f32 && near(
+            consumed,
+            engine.engine.thrust as f64 / 8800f64,
+            1e-7f64
+        ),
+        "Use the nuclear exhaust speed for mass flow"
+    );
+    expect(
+        engine.heat.warned != cooled && (engine.heat.core < 479.8f32) == cooled,
+        "At full power only the deployed pair keeps the reactor below the warning"
+    );
+}
+fn checkNuclearStage(jobs: read Executor) -> unit {
+    var game: Game = nuclearStage(
+        read jobs,
+        scriptName("stock.atom"),
+        scriptName("stock.heat-wing")
+    );
+    var folded: read Part = atRead!(Part)(read game.w.parts, 3usize);
+    expect(
+        radiatorCooling(read folded) == 0f32 && usableWing(read folded),
+        "Stow the radiator at launch"
+    );
+    drop folded;
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 240i32));
+    var halfway: read Part = atRead!(Part)(read game.w.parts, 3usize);
+    expect(
+        ab(radiatorCooling(read halfway) - 900f32) < 0.001f32 && halfway.hinge == 0f32,
+        "Expose half the cooling area without solar tracking"
+    );
+    drop halfway;
+    var files: SaveFixture = saveFixture("/heat-wing.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 240i32));
+    checkNuclearBurn(read jobs, mut game, false);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 240i32));
+    expect(
+        radiatorCooling(atRead!(Part)(read game.w.parts, 3usize)) == 1800f32 && circuit(
+            read game.w,
+            0usize
+        ).trackingW == 0f32,
+        "Finish deployment after reload without producing electricity"
+    );
+    checkNuclearBurn(read jobs, mut game, true);
+    dispatch(read jobs, mut game, press(actCut));
+    var batch: i32 = scheduledAdvance(read jobs, mut game, 36000i32);
+    expect(
+        batch == 36000i32 && atRead!(Part)(read game.w.parts, 2usize).heat.core < 200f32,
+        "Cool through the deployed wings in one coast"
+    );
+    var large: Game = nuclearStage(
+        read jobs,
+        scriptName("stock.quark"),
+        scriptName("stock.heat-wing-xl")
+    );
+    dispatch(read jobs, mut large, press(actPanels));
+    requireSuccess(simulate(read jobs, mut large, 720i32));
+    checkNuclearBurn(read jobs, mut large, true);
+    dispatch(read jobs, mut large, press(actCut));
+    expect(
+        scheduledAdvance(read jobs, mut large, 36000i32) == 36000i32,
+        "Coast the full-size stage after cutoff"
+    );
+}

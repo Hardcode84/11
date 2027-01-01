@@ -224,8 +224,8 @@ On `flight`, they give the charge, capacity, demand and mean generation
 for the last interval. On `PartInfo`, they give the charge, capacity,
 demand and rated panel output of one part.
 
-For an intact retractable array on the controlled vehicle, `deployable`
-is true. Read `deployRequested` for the target position and `extension`
+For an intact folding solar array or radiator wing on the controlled
+vehicle, `deployable` is true. Stock radiator wings have zero `solarW`. Read `deployRequested` for the target position and `extension`
 for the actual position. The latter is an `f32` from 0 (folded) to
 1 (fully open). The pilot can change the target between callbacks.
 
@@ -376,7 +376,7 @@ The estimate includes acceleration and braking. It uses the current mass distrib
 | --- | --- |
 | `stage()` | Activate the next group from the assembly bay. Use this command in an event or periodic handler. An absent or unsafe group causes a script error. |
 | `setPanel(i, extended)` | Supply a `usize` part index with `deployable` set. Use `true` to deploy or `false` to retract. An invalid target causes a script fault. |
-| `setPanels(extended)` | Send the same request to each attached, intact retractable array. Request each array only once per step. |
+| `setPanels(extended)` | Send the same request to each attached, intact solar array or radiator wing that can fold. Send only one request per panel per step. |
 | `setLegs(extended)` | Use `true` to extend the legs and `false` to retract them. Full travel takes 1.5 s. Repeated requests in the same direction keep the legs in motion until they reach the end. Opposite requests from two scripts cause a conflict. Check the flight log for a blocked move or absent legs. |
 | `pointAt(&direction)` | Turn toward a fixed vector in the planet frame and brake to a stop. |
 | `trackDirection(&direction)` | Follow a moving direction. Update the vector as it changes, as in the ascent script. |
@@ -400,7 +400,7 @@ A `Vec` has three `f64` fields, `x`, `y` and `z`. Use `pointingError(&direction)
 
 ## Simultaneous commands
 
-The game collects the commands from all scripts before it changes the vehicle. It compares steering requests, translation vectors, main throttle, landing gear, each array and each engine command. Equal values are compatible. A main throttle request conflicts with a different power request for any engine. Scripts can control different engines independently. A cutoff requests zero throttle. All requests for the next stage refer to the same group. The game activates that group once.
+The game collects the commands from all scripts before it changes the vehicle. It compares steering requests, translation vectors, main throttle, landing gear, each folding panel and each engine command. Equal values are compatible. A main throttle request conflicts with a different power request for any engine. Scripts can control different engines independently. A cutoff requests zero throttle. All requests for the next stage refer to the same group. The game activates that group once.
 
 If two scripts request different values for the same control, both show **Conflict**. The game discards all commands from each script in the conflict. For example, if one script requests separation and 40 percent throttle and another requests 80 percent throttle, the game rejects the separation and both throttle commands. A third script can still steer. Press the number key of one of the stopped scripts to start its callbacks again.
 
