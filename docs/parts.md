@@ -111,6 +111,39 @@ To make a tapered tank, call `fuelTank` or `monopropellantTank` after `adapter`.
 
 For a given length, the cylindrical [stock tanks](../parts/stock/tanks.crs) and [solid boosters](../parts/stock/solids.crs) use the 2 m version as a reference. Multiply the dry mass, fuel capacity and mount limits by the square of the diameter ratio. For example, a 3 m tank has 2.25 times the fuel capacity of a 2 m tank of the same length. The solid motor thrust uses the same factor. The burn time stays constant.
 
+## Surface heating
+
+By default, the entire surface has one temperature. To divide the surface,
+call `skinRegion` after you set the dimensions and before you register the
+part. Each call takes a name, a percentage of the total skin heat capacity,
+three plane coefficients and an offset. You can make up to three cuts.
+Use `skinRest` after the last cut to name the remaining region.
+Its default name is `SKIN`.
+
+```crs
+var tank: Blueprint = uninit;
+cylinder(&tank, 500f32, 4f64, 1f64);
+fuelTank(&tank, 3000f32);
+skinRegion(&tank, "BOTTOM", 25f32, 0f32, 1f32, 0f32, -1.5f32);
+skinRegion(&tank, "LEFT", 35f32, 1f32, 0f32, 0f32, 0f32);
+skinRest(&tank, "RIGHT");
+registerPart("custom.split", "SPLIT TANK", &tank);
+```
+
+For coefficients a, b and c, a point belongs to the first region where
+a·x + b·y + c·z ≤ offset. Use coordinates in meters from the part center.
+The local Y axis points toward the top of the part. The planes turn with
+the part. The first cut in the example takes the bottom 0.5 m. The second
+cut divides the remaining surface along the X axis. The right side has
+40% of the skin heat capacity.
+
+Use a distinct part label of one to six characters for each region.
+The name `CORE` is reserved for the interior. Use a finite, nonzero
+normal for each plane. Give each region at least 0.01% of the total
+capacity. Include the remaining region in this check. Put the cuts
+where they intersect the surface. A region with no exposed surface
+can receive heat only through exchange or stellar heating.
+
 ## Heat shields
 
 Use a cylinder with the barrel or striped mesh. Set both feature bits.

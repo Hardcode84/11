@@ -2,6 +2,7 @@
 
 const logHeatWarning: u32 = 47u32;
 const logOverheat: u32 = 48u32;
+const exchangeSeconds: f32 = 34f32;
 const ambientK: f32 = 290f32;
 const heatAlert: f32 = 0.75f32;
 const thermalBurstSpeed: f64 = 4f64;
@@ -12,20 +13,20 @@ record StellarHeat {
     residual: f32;
 }
 record PartTemperatures {
-    skin: f32;
+    skin: SkinValues;
     core: f32;
 }
 // Temperatures are rises above ambient in kelvin. Watts is the current aerodynamic input.
 record PartHeat {
     initial: PartTemperatures;
-    skin: f32;
+    skin: SkinValues;
     core: f32;
-    watts: f32;
+    watts: SkinValues;
     warned: bool;
     ruined: bool;
 }
 fn peakExcess(p: read Part) -> f32 {
-    return max(p.heat.skin, p.heat.core);
+    return max(peakSkin(p.heat.skin), p.heat.core);
 }
 fn thermalMargin(p: read Part) -> f32 {
     if (p.features & heatShield) != 0i32 {
@@ -45,13 +46,14 @@ fn skinCapacity(p: read Part) -> f32 {
     }
     return 48f32 * max(p.dryMass, face);
 }
-// Add only the input for an accepted interval. Force trials can repeat.
+// Apply the input once per accepted interval.
 fn addHeat(p: mut Part, seconds: f32) -> bool {
     if p.heat.ruined {
         return false;
     }
-    if p.heat.watts > 0f32 {
-        p.heat.skin = p.heat.skin + p.heat.watts * seconds / skinCapacity(read p);
+    var exposed: bool = skinSum(p.heat.watts) > 0f32;
+    if exposed {
+        heatSurface(mut p, seconds);
     }
     var throttle: f32 = p.power;
     if p.mesh == rcsMesh {
@@ -61,36 +63,40 @@ fn addHeat(p: mut Part, seconds: f32) -> bool {
         var internal: f32 = 0.003f32 * throttle * p.engine.thrust * p.engine.exhaust;
         p.heat.core = p.heat.core + internal * seconds / (752f32 * p.dryMass);
     }
-    return throttle > 0f32 || p.heat.watts > 0f32;
+    return throttle > 0f32 || exposed;
 }
 record Cooling {
     loss: f32;
     exchange: f32;
+    seconds: f32;
 }
 fn coolingOver(dt: f32) -> Cooling {
     return make Cooling {
+        seconds: dt,
         loss: exp32(-dt / 240f32),
-        exchange: 1f32 - exp32(-dt / 34f32)
+        exchange: 1f32 - exp32(-dt / exchangeSeconds)
     };
 }
 fn localHeat(p: read Part, rise: f32) -> PartTemperatures {
     return make PartTemperatures {
-        skin: max(0f32, p.heat.skin - rise),
+        skin: subtractFloor(p.heat.skin, rise),
         core: max(0f32, p.heat.core - rise)
     };
 }
 fn afterCooling(p: read Part, source: PartTemperatures, cooling: Cooling, rise: f32) -> PartTemperatures {
-    if source.skin == 0f32 && source.core == 0f32 {
+    if peakSkin(source.skin) == 0f32 && source.core == 0f32 {
         return make PartTemperatures {
-            skin: rise,
+            skin: uniformSkin(read p.skin, rise),
             core: rise
         };
     }
-    var skin: f32 = skinCapacity(read p);
-    var share: f32 = skin / (skin + 752f32 * p.dryMass);
-    var transfer: f32 = (source.skin - source.core) * cooling.exchange;
+    var capacity: f32 = skinCapacity(read p);
+    var share: f32 = capacity / (capacity + 752f32 * p.dryMass);
+    var mean: f32 = skinMean(read p.skin, source.skin);
+    var transfer: f32 = (mean - source.core) * cooling.exchange;
+    var cooled: f32 = (mean - transfer * (1f32 - share)) * cooling.loss;
     return make PartTemperatures {
-        skin: (source.skin - transfer * (1f32 - share)) * cooling.loss + rise,
+        skin: cooledSkin(read p.skin, source.skin, mean, cooled, share, cooling, rise),
         core: (source.core + transfer * share) * cooling.loss + rise
     };
 }
@@ -104,7 +110,7 @@ fn setTemperature(p: mut Part, pair: PartTemperatures) -> unit {
     p.heat.skin = pair.skin;
     p.heat.core = pair.core;
     if peakExcess(read p) < 1e-20f32 {
-        p.heat.skin = 0f32;
+        p.heat.skin = emptySkin();
         p.heat.core = 0f32;
     }
     if peakExcess(read p) < 0.65f32 * thermalMargin(read p) {
@@ -172,7 +178,7 @@ fn heatDamage(p: mut Part, history: mut FlightLog, time: f64, index: usize) -> b
     }
     timedEvent(mut history, time, logOverheat, index as i32);
     p.heat.ruined = true;
-    p.heat.skin = min(limit, p.heat.skin);
+    p.heat.skin = limitSkin(p.heat.skin, limit);
     p.heat.core = min(limit, p.heat.core);
     p.damage = partDamage;
     p.lit = false;

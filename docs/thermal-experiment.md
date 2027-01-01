@@ -60,17 +60,18 @@ Each cell gives the highest pod skin temperature. Use a 20 km periapsis
 and 20 kg of ablator for the shield cases. Keep the pressure and motion
 history the same for each column.
 
-The [experiment build](../experiments/thermal/pressure.crs) adds three
-sums to each pressure load. For each visible span, use the velocity at
-its center. Include angular velocity about the center of the part.
+The experiment uses the [flight pressure calculation](../src/aero/pressure.crs)
+and the regions of the [stock command module](../parts/stock/systems.crs).
+For each visible span, use the velocity at its center. Include angular velocity about the center of the part.
 For zero spin, the test compares total heat input with the result from
 the pressure force at each tick. The tolerance is 0.1% plus 0.1 W.
 A separate check gives local speeds of 90 and 110 m/s on opposite sides
 of a part that moves at 100 m/s.
 
-For the upright 2.3 m pod, put the zone boundaries at 0.22 and 1.51 m
-above the base. Give the base, barrel and nose 28%, 49% and 23% of
-the skin heat capacity. Use the same fractions for radiation, convection
+The original test used boundaries at 0.22 and 1.51 m above the base
+of the upright 2.3 m pod. The stock part now sets the boundaries at
+10% and 66% of its height. The base, wall and nose use 28%, 49% and
+23% of the skin heat capacity. Use the same fractions for radiation, convection
 and conductance to the core. Each zone has a link to the same core.
 For lateral transfer, decrease each temperature difference from the
 capacity-weighted mean by the same fraction per step. This conserves

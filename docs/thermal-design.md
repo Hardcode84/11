@@ -25,8 +25,9 @@ identified two faults. Both have regression tests.
 
 The [pressure raster](../src/aero/native/facets.crs) already identifies
 the exposed part, position, normal and local velocity. The
-[reduction](../src/aero/pressure.crs) adds all heat on a part into one
-value. A small hot nose thus shares its energy with the full skin.
+[reduction](../src/aero/pressure.crs) distributes the input between
+the [regions in the part definition](parts.md#surface-heating).
+The stock command modules have separate base, wall and nose regions.
 All ordinary parts have the same 1,100 K limit. The only stock shield
 has a diameter of 2.24 m, a mass of 220 kg and a limit of 1,800 K.
 Each part cools independently in air and in vacuum.
@@ -52,23 +53,12 @@ bridge. A side tank outside the outline must remain exposed.
 
 ### Heat input and storage
 
-* Use one pressure pass per physical tick. Assign each visible span to
-  the base, wall or nose of the part from its local surface geometry.
-  Use the part frame for tilted and inverted parts. Define the regions
-  when the part mesh is built. Keep one skin for a part without distinct
-  regions. Compare the sum of the inputs with the original heat load.
+* Keep the [regional skin model](flight-heat.md#cooling-and-failure)
+  and its single pressure pass. Give the coated face its own region.
+  Test the heat load for tilted and inverted parts.
 * Define heat capacity, maximum temperature and coating properties in
   the part blueprint. Validate them when the catalogue loads. Keep
-  one limit per part in the first trial. Divide the skin capacity by
-  surface area. Keep one core. Use f32 for thermal calculations.
-* For passive cooling, use the capacity-weighted mean of the skin
-  temperatures and the core temperature in the current two-temperature
-  solution. Give each zone a share of the core conductance proportional
-  to its capacity. Let C be total skin capacity, G the total conductance
-  to the core and τ the lateral transfer time. Multiply each difference
-  from the mean by exp(−t × (1/240 + G/C + 1/τ)). Add the new mean.
-  The weighted differences sum to zero. This preserves energy during
-  exchange and permits one update per coast interval. Start with τ = 10 s.
+  one limit per part in the first trial. Use f32 for thermal calculations.
 * For a coated face, limit the energy removed to the least of the
   incident aerodynamic energy, the energy above the coating threshold
   and the remaining coating mass times the energy per kilogram. Apply

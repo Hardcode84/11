@@ -511,9 +511,12 @@ Each flight keeps its plan in the mission save. Retry clears the plan for that f
 
 ## Heat during flight
 
-Open **F5 SHIP** to see the part closest to its temperature limit. **SKIN** or
-**CORE** identifies the hotter surface or interior. The display gives the
-temperature in kelvin. The bar shows the rise from 290 K to the limit.
+Open **F5 SHIP** to see the part closest to its temperature limit.
+The display shows the hottest region and its temperature in kelvin.
+On a command module, **BASE**, **WALL** and **NOSE** identify the three
+surface regions. **SKIN** indicates a single surface. **CORE** indicates
+the interior. A custom part can have different region names. The bar
+shows the rise from 290 K to the limit.
 It turns amber at 75% and red at 90%.
 Press **F3** to find **HIGH TEMPERATURE** and **OVERHEATED** in the flight
 log. Each entry identifies the part.
@@ -1169,7 +1172,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS24`. The game rejects earlier missions. Version 24 identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS25`. The game rejects earlier missions. Version 25 stores the temperature of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 
