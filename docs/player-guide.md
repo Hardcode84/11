@@ -186,7 +186,9 @@ Press **M** to open the live map. Scroll out to see the moons and then the full 
 
 The camera keeps the selected object in the centre when you zoom. Flight instruments continue to show data for the vehicle you control. To edit a transfer, click its path at the applicable scale.
 
-The solid line shows the vacuum coast from the current position and velocity. It starts in cyan and changes colour at each change of reference body. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. On a local orbit, **AIR** marks the first contact with the atmosphere. **AIR IN** gives the time to contact. On a transfer, **LOCAL FLIGHT** marks entry into an atmosphere or the terrain region. Prediction stops there.
+The solid line shows the vacuum coast from the current position and velocity. It starts in cyan and changes colour at each change of reference body. During thrust, **COAST IF CUT** shows the path for immediate engine cutoff. The prediction stops at **AIR** for atmospheric entry or **TERRAIN** for the terrain limit. The marker gives the speed in m/s relative to the centre of that body. The terrain limit is the maximum terrain height. The vehicle can travel farther before it touches the ground.
+
+Move the pointer along the path to see the time to that point and the predicted speed in m/s. The speed indication can change where the path changes colour. Each section uses the centre of its reference body. Camera movement and the selected map frame have no effect on this value.
 
 The blue dashed lines show the coast paths of released stages. A small amber dot marks the end of the coast. The thin blue circle shows the top of the atmosphere (**AIR LIMIT KM**). On an airless body, the circle shows the maximum terrain height (**TERRAIN KM**). Below this limit, only the stage marker stays on the map. The **PE M** and **AP M** readings are in metres. The gold dashed line shows the equatorial plane. The parts of a path behind the body are dark.
 
@@ -250,7 +252,7 @@ Above the atmosphere, the chart starts with the position and velocity of the act
 | **Enter** | Use the predicted position, velocity and time to start the next leg. |
 | **F8**, **M** or **Esc** | Discard the preview and return to the previous view. |
 
-The chart starts the path in cyan. The colour changes when the vehicle enters or leaves the sphere of influence of a body. The cross marks the vehicle at the end of the path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. The preview ends at the atmosphere, the terrain limit or the surface of the star.
+The chart starts the path in cyan. The colour changes when the vehicle enters or leaves the sphere of influence of a body. The cross marks the vehicle at the end of the path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. The preview ends at the atmosphere, the terrain limit or the surface of the star. The cross shows the speed at this limit. Move the pointer along the chart path to see the estimated speed in m/s.
 
 Live flight and the chart use the same [Vesper gravity model](forecast.md#use-the-vesper-system). Preview burns and elapsed time apply only to the chart.
 
@@ -430,7 +432,7 @@ You can use physical time warp and save the mission while docked. Each flight ke
 
 ## Plan a maneuver
 
-1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the path. A ring in the colour of the path surrounds a plus sign where a click will add a node. **T-** shows the time to that point in the [flight clock format](#flight-panes). Click to add the node. Drag the numbered center along the path to change the time.
+1. When the vehicle is above the atmosphere, press **M**. Move the pointer near the path. A ring in the colour of the path surrounds a plus sign where a click will add a node. **T-** shows the time to that point in the [flight clock format](#flight-panes). The value to its right gives the predicted speed in m/s. Click to add the node. Drag the numbered center along the path to change the time.
 2. Drag a handle away from the node to increase the change in velocity in that direction. One display unit changes the velocity by 1 m/s. For fine adjustment, hold **Alt** when you start the drag. Each display unit then changes the velocity by 0.001 m/s. Drag back to decrease it.
 3. Check the solid yellow line. It shows the path from ignition to cutoff. The next coast starts at cutoff. Each planned coast has a different colour. Dashed lines show these coasts at all zoom levels.
 4. Click a coast segment to add another node. Each node uses the orbit that results from the previous maneuver. Drag a node between its neighbors to change its time. Changes to an earlier node keep the times of the later nodes.

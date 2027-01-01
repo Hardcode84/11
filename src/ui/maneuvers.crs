@@ -50,25 +50,6 @@ fn decimalWidth(n: usize) -> f32 {
     }
     return digits;
 }
-fn hoverCountdown(g: mut Canvas, p: Vec, tint: u32, remaining: f64) -> unit {
-    var places: usize = 0usize;
-    if remaining < 59.95f64 {
-        places = 1usize;
-    }
-    var t: ClockText = clockText(remaining, places);
-    var width: f32 = 27f32 + clockWidth(read t, 1.5f32);
-    var x: f32 = max(
-        10f32 - g.area.extraX,
-        min(p.x as f32 - width * 0.5f32, logicalWidth + g.area.extraX - width - 10f32)
-    );
-    var y: f32 = p.y as f32 - 40f32;
-    if y < 9f32 - g.area.extraY {
-        y = p.y as f32 + 30f32;
-    }
-    wash(mut g, x - 5f32, y - 4f32, width + 10f32, 19f32, ink, 0.7f32, 0.7f32);
-    text(mut g, x, y, 1.5f32, tint, caption("T-"));
-    drawClockText(mut g, x + 27f32, y, 1.5f32, paper, read t);
-}
 fn markInsertion(g: mut Canvas, p: Vec, tint: u32) -> unit {
     var x: f32 = p.x as f32;
     var y: f32 = p.y as f32;
@@ -273,12 +254,57 @@ fn nodePanel(
         planApsides(mut g, read leg, now);
     }
 }
-fn hoverInsertion(g: mut Canvas, nodes: read NodePlan, best: read NodePick, now: f64) -> unit {
-    if fitsEpoch(read nodes, best.index, best.index, best.epoch, now) {
-        var tint: u32 = legColor(best.section);
-        markInsertion(mut g, best.position, tint);
-        hoverCountdown(mut g, best.position, tint, best.epoch - now);
+fn hoverCoast(
+    g: mut Canvas,
+    game: read Game,
+    view: read ViewState,
+    m: read Camera,
+    path: read ConicPath,
+    cursorPos: Vec
+) -> unit {
+    var best: NodePick = emptyNodePick();
+    var hit: ArcHit = hitArc(read m, cursorPos, read path, 1f64, read best);
+    if hit.fraction >= 0f64 {
+        var depth: f32 = g.layer;
+        var y: State = pathStateAt(read path, hit.fraction);
+        g.layer = 0.12f32;
+        hoverCountdown(
+            mut g,
+            read game,
+            read view,
+            mapPoint(read m, y.pos),
+            aqua,
+            pathSeconds(read path, hit.fraction),
+            mag(y.vel) as f32
+        );
+        g.layer = depth;
     }
+}
+fn hoverInsertion(
+    g: mut Canvas,
+    game: read Game,
+    view: read ViewState,
+    best: read NodePick
+) -> unit {
+    var now: f64 = flightSeconds(read game.w);
+    var tint: u32 = burnTint;
+    if !best.powered {
+        if !fitsEpoch(read game.w.nodes, best.index, best.index, best.epoch, now) {
+            return;
+        }
+        tint = legColor(best.section);
+        markInsertion(mut g, best.position, tint);
+    }
+    g.layer = 0.12f32;
+    hoverCountdown(
+        mut g,
+        read game,
+        read view,
+        best.position,
+        tint,
+        best.epoch - now,
+        best.speed
+    );
 }
 record PlanSummary {
     leg: PlanLeg;
@@ -294,11 +320,15 @@ fn drawPlanNode(
     p: Vec,
     cursorPos: Vec,
     selected: bool,
+    best: mut NodePick,
     hover: bool
 ) -> bool {
     var powered: bool = leg.burn.fuel > 0f64;
     if powered {
         plotBurn(mut g, read m, read trace);
+        if hover {
+            pickBurnArc(mut best, read m, cursorPos, read trace, read leg.burn);
+        }
     }
     if !selected {
         markNode(mut g, p, leg.index + 1usize, false, powered, leg.index + 1usize);
@@ -317,7 +347,6 @@ fn drawPlan(
     var nodes: read NodePlan = read game.w.nodes;
     var tool: read NodeTool = read view.tool;
     var m: Camera = editCamera(read game, read view);
-    var now: f64 = flightSeconds(read game.w);
     var leg: PlanLeg = planLeg(
         read game.planet.ephemeris,
         read game.w,
@@ -326,6 +355,7 @@ fn drawPlan(
     );
     var cursorPos: Vec = vec(h.mx as f64, h.my as f64, 0f64);
     var hover: bool = canInsertNode(read game, read view, read h);
+    var partial: bool = leg.stop < 1f64;
     var best: NodePick = emptyNodePick();
     var snap: NodePick = emptyNodePick();
     if onMap {
@@ -351,6 +381,7 @@ fn drawPlan(
                 p,
                 cursorPos,
                 selected,
+                mut best,
                 hover
             );
         }
@@ -386,12 +417,26 @@ fn drawPlan(
         );
         if !leg.next {
             var o: Orbit = elementsAround(leg.path.arc.initial, leg.path.domain.body);
-            drawPathEnd(mut g, read m, read leg.path, read o, last, tint, 9f32);
+            drawPathEnd(
+                mut g,
+                read game,
+                read view,
+                read m,
+                read leg.path,
+                read o,
+                last,
+                tint,
+                9f32
+            );
         }
     }
     if hover {
         preferPlane(mut best, read snap);
-        hoverInsertion(mut g, read nodes, read best, now);
+        if partial && best.epoch == 0f64 {
+            hoverCoast(mut g, read game, read view, read m, read path, cursorPos);
+        } else {
+            hoverInsertion(mut g, read game, read view, read best);
+        }
     }
     if found && onMap {
         g.layer = 0.10f32;

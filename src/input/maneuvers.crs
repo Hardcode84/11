@@ -3,6 +3,8 @@
 record NodePick {
     position: Vec;
     distance: f64;
+    speed: f32;
+    powered: bool;
     index: usize;
     section: usize;
     epoch: f64;
@@ -12,6 +14,8 @@ fn emptyNodePick() -> NodePick {
     return make NodePick {
         position: zero(),
         distance: 100f64,
+        speed: 0f32,
+        powered: false,
         index: 0usize,
         section: 0usize,
         epoch: 0f64,
@@ -50,7 +54,10 @@ fn finishArcPick(
         best.index = leg.index;
         best.section = section;
         best.epoch = leg.start + pathSeconds(read leg.path, f);
-        best.position = mapPoint(read m, pathPoint(read leg.path, f));
+        var sample: State = pathStateAt(read leg.path, f);
+        best.position = mapPoint(read m, sample.pos);
+        best.speed = mag(sample.vel) as f32;
+        best.powered = false;
     }
 }
 fn pickArc(
@@ -60,16 +67,26 @@ fn pickArc(
     stop: f64,
     best: mut NodePick
 ) -> unit {
+    var hit: ArcHit = hitArc(read m, cursorPos, read leg.path, stop, read best);
+    finishArcPick(read m, read leg, stop, hit, 0usize, mut best);
+}
+fn hitArc(
+    m: read Camera,
+    cursorPos: Vec,
+    path: read ConicPath,
+    stop: f64,
+    best: read NodePick
+) -> ArcHit {
     var hit: ArcHit = beginArcPick(read best);
-    var last: Vec = arcPoint(read m, read leg.path, stop, 0usize);
+    var last: Vec = arcPoint(read m, read path, stop, 0usize);
     var i: usize = 1usize;
     while i <= mapSegments {
-        var next: Vec = arcPoint(read m, read leg.path, stop, i);
+        var next: Vec = arcPoint(read m, read path, stop, i);
         testSegment(mut hit, cursorPos, last, next, i);
         last = next;
         i = i + 1usize;
     }
-    finishArcPick(read m, read leg, stop, hit, 0usize, mut best);
+    return hit;
 }
 fn mapControls(game: read Game, view: read ViewState) -> bool {
     return game.screen.kind == inOrbit && !joined(read game.w) && (
@@ -129,7 +146,7 @@ fn pickLeg(
             pickLegPlane(read m, read leg, read trace.search, cursorPos, mut snap);
         }
     }
-    if warp && leg.next {
+    if best.handle == 0usize && leg.next {
         pickBurnArc(mut best, read m, cursorPos, read trace, read leg.burn);
     }
     return false;
@@ -137,17 +154,29 @@ fn pickLeg(
 fn pickRoute(
     trace: mut BurnTrace,
     warp: bool,
-    cache: read LiveCache,
-    w: read World,
-    tool: read NodeTool,
+    game: read Game,
+    view: read ViewState,
+    area: Viewport,
     m: read Camera,
     cursorPos: Vec,
     leg: PlanLeg
 ) -> Result!(NodePick, Label) {
     var best: NodePick = emptyNodePick();
     var snap: NodePick = emptyNodePick();
+    var w: read World = read game.w;
     if warp {
         pickLiveWarp(mut best, mut snap, read w, read m, cursorPos, leg);
+        snapPathEnd(
+            mut snap,
+            read game,
+            read view,
+            area,
+            read m,
+            cursorPos,
+            leg,
+            orbitalMotion(read w, 0usize),
+            -5f32
+        );
     }
     var first: usize = leg.index;
     while true {
@@ -156,7 +185,7 @@ fn pickRoute(
             mut snap,
             read trace,
             warp,
-            read tool,
+            read view.tool,
             read m,
             cursorPos,
             read leg
@@ -166,7 +195,12 @@ fn pickRoute(
         if !leg.next {
             break;
         }
-        let value(next) = afterNode(read cache, read w, read leg, mut trace) else error(e) {
+        let value(next) = afterNode(
+            read game.planet.ephemeris,
+            read w,
+            read leg,
+            mut trace
+        ) else error(e) {
             if best.handle != 0usize || best.epoch > 0f64 || snap.epoch > 0f64 {
                 break;
             }
@@ -175,7 +209,17 @@ fn pickRoute(
         leg = next;
     }
     if warp && !leg.next && leg.index != first {
-        snapPathEnd(mut snap, read m, cursorPos, leg, leg.path.arc.initial, 9f64);
+        snapPathEnd(
+            mut snap,
+            read game,
+            read view,
+            area,
+            read m,
+            cursorPos,
+            leg,
+            leg.path.arc.initial,
+            9f32
+        );
     }
     if warp && trace.search.active && leg.index == w.nodes.count {
         snapIntercept(
@@ -216,9 +260,9 @@ fn localPick(
     return pickRoute(
         mut trace,
         warp,
-        read game.planet.ephemeris,
-        read game.w,
-        read view.tool,
+        read game,
+        read view,
+        h.area,
         read m,
         cursorPos,
         leg
@@ -243,6 +287,9 @@ fn nodeClick(game: mut Game, view: mut ViewState, h: read InputState) -> unit {
     acceptPick(mut game, mut view, cursorPos, chosen);
 }
 fn acceptPick(game: mut Game, view: mut ViewState, cursorPos: Vec, chosen: NodePick) -> unit {
+    if chosen.powered && chosen.handle == 0usize {
+        return;
+    }
     if view.route.active && !sameNodes(read view.route, read game.w) {
         game.notice = caption("PLAN CHANGED");
         return;
@@ -445,14 +492,15 @@ fn pickCurve(
     fromTime: u64,
     p: read RoutePoint,
     launch: u64
-) -> unit {
+) -> f64 {
     var nearest: Vec = add(
         c.a,
         mul(sub(c.b, c.a), segmentFractionXY(c.a, c.b, cursorPos))
     );
     if distanceSquaredXY(nearest, cursorPos) > sq(sqrt64(best.distance) + c.errorBound) {
-        return;
+        return -1f64;
     }
+    var fraction: f64 = -1f64;
     var last: Vec = c.a;
     var i: usize = 1usize;
     while i <= c.pieces {
@@ -461,9 +509,10 @@ fn pickCurve(
         var footOnLine: Vec = lerpVec(last, next, t);
         var distance: f64 = distanceSquaredXY(footOnLine, cursorPos);
         if distance < best.distance {
-            var fraction: f64 = c.extent * (((i - 1usize) as f64 + t) / c.pieces as f64);
+            fraction = c.extent * (((i - 1usize) as f64 + t) / c.pieces as f64);
             best.distance = distance;
             best.position = footOnLine;
+            best.powered = p.powered;
             best.index = p.leg;
             best.section = p.section as usize;
             best.epoch = (
@@ -473,6 +522,26 @@ fn pickCurve(
         last = next;
         i = i + 1usize;
     }
+    return fraction;
+}
+fn trackSpeed(game: read Game, route: read FlightRoute, i: usize, at: u64, f: f64) -> f32 {
+    var b: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+    if b.time.ticks == at || f == 1f64 {
+        return length32(b.velocity);
+    }
+    var start: State = uninit;
+    if i > 0usize && atRead!(RoutePoint)(read route.points, i - 1usize).time.ticks == at {
+        start = routeState(atRead!(RoutePoint)(read route.points, i - 1usize));
+    } else {
+        var origin: State = skyMotion(
+            read game.planet.ephemeris,
+            skyTarget(b.reference, 0u32),
+            at
+        );
+        start = relativeState(origin, orbitalMotion(read game.w, 0usize));
+    }
+    var dt: f64 = (b.time.ticks - at) as f64 / ticksPerSecond as f64;
+    return mag(passSample(start, routeState(read b), dt, f).vel) as f32;
 }
 fn pickTransit(showPlane: bool, game: read Game, view: read ViewState, cursorPos: Vec) -> NodePick {
     var m: Camera = editCamera(read game, read view);
@@ -521,7 +590,7 @@ fn pickTrack(
                 ) as f64 / ticksPerSecond as f64;
                 snapWarp(mut snap, cursorPos, curve.b, zero(), epoch);
             }
-            if !vertexPoint.gap && (warp || !vertexPoint.powered) && curve.extent > 0f64 {
+            if !vertexPoint.gap && curve.extent > 0f64 {
                 if showPlane {
                     var mark: PlaneMarker = routePlaneMarker(
                         read route,
@@ -538,7 +607,7 @@ fn pickTrack(
                         vertexPoint.section as usize
                     );
                 }
-                pickCurve(
+                var f: f64 = pickCurve(
                     mut best,
                     cursorPos,
                     read curve,
@@ -546,6 +615,9 @@ fn pickTrack(
                     read vertexPoint,
                     game.w.launchTick * unitsPerTick()
                 );
+                if f >= 0f64 {
+                    best.speed = trackSpeed(read game, read route, i, at, f);
+                }
             }
         }
         i = i + 1usize;

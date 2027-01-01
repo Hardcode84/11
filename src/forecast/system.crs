@@ -199,15 +199,36 @@ fn solarPoint(map: read StarMap, cursor: read SolarCursor, q: read SolarRequest)
 }
 fn solarArrival(map: read StarMap, c: read SolarCursor, plot: mut SolarPlot) -> unit {
     var index: usize = livePrimary(read map, c.zone);
-    plot.zone = c.zone;
-    if c.ended {
-        plot.contact = index + c.coast.end.body;
-        return;
-    }
     var host: usize = cursorHost(read map, read c);
-    var w: read PlanetarySystem = systemAt(read map, c.zone);
+    plot.zone = c.zone;
     plot.reference = index + host;
-    plot.arrival = asSI(bodyRelative(read w, host, c.through, zoneMotion(read c)));
+    if c.ended {
+        plot.contact = plot.reference;
+        plot.arrival = asSI(zoneMotion(read c));
+    } else {
+        var w: read PlanetarySystem = systemAt(read map, c.zone);
+        plot.arrival = asSI(bodyRelative(read w, host, c.through, zoneMotion(read c)));
+    }
+}
+fn trailSpeed(
+    map: read StarMap,
+    c: read SolarCursor,
+    zone: usize,
+    host: usize,
+    ship: State
+) -> TrailSpeed {
+    var rate: f32 = mag(ship.vel) as f32;
+    var incoming: f32 = rate;
+    if c.zone != zone || cursorHost(read map, read c) != host {
+        var r: Region = regionAt(read map, zone);
+        var y: State = planetaryState(read r, c.through, c.absoluteState);
+        var old: State = bodyRelative(systemAt(read map, zone), host, c.through, y);
+        incoming = (mag(old.vel) * velocityUnit()) as f32;
+    }
+    return make TrailSpeed {
+        incoming: incoming,
+        outgoing: rate
+    };
 }
 // For a closed parking orbit, show the last revolution in the local view.
 fn trailEpoch(c: read SolarCursor, q: read SolarRequest) -> Epoch {
@@ -268,9 +289,16 @@ fn curveInterval(y: State, radius: f64, acceleration: f64, ticks: u64) -> u64 {
     return ticks;
 }
 // Keep both endpoints and all changes of domain.
-fn appendTrail(plot: mut SolarPlot, point: Vec, time: Epoch, crossing: u8) -> bool {
+fn appendTrail(
+    plot: mut SolarPlot,
+    point: Vec,
+    time: Epoch,
+    crossing: u8,
+    rates: TrailSpeed
+) -> bool {
     if plot.n != 0usize && time.ticks == plot.end.ticks {
         plot.path[plot.n - 1usize] = point;
+        plot.speeds[plot.n - 1usize].outgoing = rates.outgoing;
         plot.crossing[plot.n - 1usize] = crossing | plot.crossing[plot.n - 1usize];
         return true;
     }
@@ -299,6 +327,7 @@ fn appendTrail(plot: mut SolarPlot, point: Vec, time: Epoch, crossing: u8) -> bo
         }
         while index < 256usize {
             plot.path[index] = plot.path[index + 1usize];
+            plot.speeds[index] = plot.speeds[index + 1usize];
             plot.crossing[index] = plot.crossing[index + 1usize];
             index = index + 1usize;
         }
@@ -306,6 +335,7 @@ fn appendTrail(plot: mut SolarPlot, point: Vec, time: Epoch, crossing: u8) -> bo
     }
     plot.crossing[plot.n] = crossing;
     plot.path[plot.n] = point;
+    plot.speeds[plot.n] = rates;
     plot.n = plot.n + 1usize;
     plot.end = time;
     return true;
@@ -356,20 +386,26 @@ fn solarAdvance(
         }
         calls = calls + 1usize;
         if event.status != batchPending || cursor.through.ticks > plot.end.ticks {
+            solarArrival(read map, read cursor, mut plot);
+            var rates: TrailSpeed = trailSpeed(
+                read map,
+                read cursor,
+                zone,
+                host,
+                plot.arrival
+            );
             if !appendTrail(
                 mut plot,
                 solarPoint(read map, read cursor, read request),
                 cursor.through,
-                trailChange(read map, read cursor, zone, host, event.changes)
+                trailChange(read map, read cursor, zone, host, event.changes),
+                rates
             ) {
                 return err!(bool, Problem)(
                     problem("TOO MANY CROSSINGS. SHORTEN THE CHART INTERVAL")
                 );
             }
         }
-    }
-    if cursor.through.ticks == plot.end.ticks {
-        solarArrival(read map, read cursor, mut plot);
     }
     plot.evaluations = cursor.evaluations;
     plot.complete = cursor.ended || plot.end.ticks == end;
