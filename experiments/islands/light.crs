@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn bandSlots() -> usize {
+    return islandSpan as usize / (4usize * tickRate as usize) + 2usize;
+}
+
+record LightBand {
+    start: i32;
+    end: i32;
+    initial: StellarHeat;
+    target: f32;
+    finalK: f32;
+}
+fn bandRise(b: read LightBand, at: i32) -> f32 {
+    if at == b.end {
+        return b.finalK;
+    }
+    return stellarStep(b.initial, b.target, at - b.start).rise;
+}
+fn trialSun(
+    planet: read FlightPlanet,
+    w: mut World,
+    path: read PanelPath,
+    at: i32,
+    ticks: i32
+) -> StarInput {
+    let value(light) = heatSample(read planet, mut w, 0usize, read path, at, ticks) else error(e) {
+        requireSuccess(err!(bool, Label)(move e));
+        trap;
+    }
+    return light;
+}
+
+fn buildBands(
+    planet: read FlightPlanet,
+    w: mut World,
+    path: read PanelPath,
+    bands: mut Table!(LightBand),
+    offset: usize
+) -> usize {
+    var at: i32 = 0i32;
+    var rise: StellarHeat = make StellarHeat {
+        rise: 0f32,
+        residual: 0f32
+    };
+    var index: usize = 0usize;
+    var h: i32 = 32i32 * tickRate;
+    while at < islandSpan {
+        if h > islandSpan - at {
+            h = islandSpan - at;
+        }
+        var light: StarInput = trialSun(read planet, mut w, read path, at, h);
+        if light.refine && h > 4i32 * tickRate {
+            h = h / 2i32;
+            continue;
+        }
+        var prior: StellarHeat = rise;
+        rise = stellarStep(rise, light.target, h);
+        putValue!(LightBand)(
+            mut bands,
+            offset + index,
+            make LightBand {
+                start: at,
+                end: at + h,
+                initial: prior,
+                target: light.target,
+                finalK: rise.rise
+            }
+        );
+        at = at + h;
+        index = index + 1usize;
+        h = 32i32 * tickRate;
+    }
+    return index;
+}
+
+fn litSpan(
+    r: mut ThermalRig,
+    bands: read Table!(LightBand),
+    index: usize,
+    at: i32,
+    h: i32,
+    rise: f32
+) -> i32 {
+    var ignored: bool = islandRates(mut r, true);
+    var rate: f32 = 0f32;
+    var margin: f32 = 1e30f32;
+    var i: usize = 0usize;
+    while i < r.count {
+        var n: read Sink = read r.rows[i];
+        margin = min(margin, n.limit - n.t);
+        rate = max(rate, n.power / n.capacity);
+        i = i + 1usize;
+    }
+    while h > 1i32 {
+        var peak: f32 = rise;
+        i = index;
+        while atRead!(LightBand)(read bands, i).end < at + h {
+            peak = max(peak, atRead!(LightBand)(read bands, i).finalK);
+            i = i + 1usize;
+        }
+        peak = max(peak, bandRise(atRead!(LightBand)(read bands, i), at + h));
+        if peak + rate * h as f32 / tickRate as f32 < margin {
+            break;
+        }
+        h = h / 2i32;
+    }
+    return h;
+}
+
+fn litCoast(r: mut ThermalRig, bands: read Table!(LightBand), index: usize, ticks: i32) -> unit {
+    var at: i32 = 0i32;
+    var age: i32 = 0i32;
+    var rise: f32 = 0f32;
+    while at < ticks && r.edge == 0i32 {
+        var h: i32 = rigStride(read r, ticks - at, age);
+        h = litSpan(mut r, read bands, index, at, h, rise);
+        h = advanceRig(mut r, h, mut age);
+        at = at + h;
+        while atRead!(LightBand)(read bands, index).end < at {
+            index = index + 1usize;
+        }
+        rise = bandRise(atRead!(LightBand)(read bands, index), at);
+        commitRig(mut r, at);
+        var i: usize = 0usize;
+        while i < r.count {
+            if r.rows[i].t + rise >= r.rows[i].limit {
+                r.edge = at;
+            }
+            i = i + 1usize;
+        }
+    }
+}
+
+fn lightReplay(
+    game: mut Game,
+    path: read PanelPath,
+    seed: read ThermalRig,
+    bands: read Table!(LightBand),
+    readings: mut Table!(f32)
+) -> unit {
+    var ref: ThermalRig = seed;
+    var at: i32 = 0i32;
+    var shadow: i32 = 0i32;
+    var rise: StellarHeat = make StellarHeat {
+        rise: 0f32,
+        residual: 0f32
+    };
+    var i: usize = 0usize;
+    var worst: f32 = 0f32;
+    var peak: f32 = 0f32;
+    while at < islandSpan {
+        var light: StarInput = trialSun(read game.planet, mut game.w, read path, at, 1i32);
+        if light.dark {
+            shadow = shadow + 1i32;
+        }
+        rise = stellarStep(rise, light.target, 1i32);
+        replayTicks(mut ref, at, 1i32);
+        at = at + 1i32;
+        var high: f32 = rise.rise + ref.rows[ref.watch].t;
+        putValue!(f32)(mut readings, at as usize, high);
+        peak = max(peak, high);
+        var b: read LightBand = atRead!(LightBand)(read bands, i);
+        worst = max(worst, ab(bandRise(read b, at) - rise.rise));
+        if b.end == at {
+            i = i + 1usize;
+        }
+    }
+    report("Full shadow s", shadow as f32 / tickRate as f32, 2i32);
+    report("Max stellar error K", worst, 5i32);
+    report("Peak combined K", peak + ambientK, 3i32);
+    expect(
+        shadow > 0i32 && worst < 0.25f32 && peak + ambientK >= 595f32 && peak + ambientK < 596f32,
+        "Resolve the shadow and bracket the combined peak"
+    );
+}
+fn sweepLight(
+    seed: read ThermalRig,
+    bands: read Table!(LightBand),
+    readings: read Table!(f32)
+) -> unit {
+    var at: i32 = 1i32;
+    var limit: i32 = 500i32;
+    var worst: f32 = 0f32;
+    var worstLimit: f32 = 0f32;
+    while limit <= 596i32 {
+        var r: ThermalRig = seed;
+        var level: f32 = limit as f32 - ambientK;
+        r.rows[r.watch].limit = level;
+        while at <= islandSpan && tableValue!(f32)(read readings, at as usize) < level {
+            at = at + 1i32;
+        }
+        litCoast(mut r, read bands, 0usize, islandSpan);
+        expect((r.edge > 0i32) == (at <= islandSpan), "Match the eclipse crossing outcome");
+        if limit == 555i32 {
+            report("Reference tick at 555 K", at as f32, 0i32);
+            report("Edge error ticks", (r.edge - at) as f32, 0i32);
+        }
+        if r.edge > 0i32 {
+            var diff: f32 = ab((r.edge - at) as f32);
+            if diff > worst {
+                worst = diff;
+                worstLimit = limit as f32;
+            }
+            var shorter: ThermalRig = seed;
+            shorter.rows[shorter.watch].limit = level;
+            litCoast(mut shorter, read bands, 0usize, r.edge);
+            expect(
+                shorter.edge == r.edge,
+                "Keep the crossing tick after shortening the coast"
+            );
+        }
+        limit = limit + 1i32;
+    }
+    report("Largest crossing error ticks", worst, 0i32);
+    report("At limit K", worstLimit, 0i32);
+    expect(worst <= tickRate as f32, "Match the first crossing within one second");
+}
+
+fn lightTrial(jobs: read Executor) -> unit {
+    trialName("Generators and eclipses at Flint");
+    var game: Game = starRig(
+        read jobs,
+        2f32 * pi,
+        flintWorldIndex,
+        450e3f32,
+        450e3f32,
+        450e3f32
+    );
+    let value(span) = prepareBatch(read jobs, mut game.w, islandSpan) else error(e) {
+        requireSuccess(err!(bool, Label)(move e));
+        trap;
+    }
+    requireSuccess(prepareLight(read jobs, mut game, islandSpan));
+    var path: PanelPath = panelPath(read game.planet, read game.w, 0usize);
+    expect(span.ticks > 0i32 && path.coast, "Use the parking orbit");
+    var bands: Table!(LightBand) = sizedTable!(LightBand)(bandSlots() * orbiters);
+    var start: u64 = clockUs();
+    var count: usize = buildBands(
+        read game.planet,
+        mut game.w,
+        read path,
+        mut bands,
+        0usize
+    );
+    report("Sample orbit us", (clockUs() - start) as f32, 0i32);
+    report("Light bands", count as f32, 0i32);
+    var seed: ThermalRig = blankRig();
+    probeRig(mut seed, 4usize, 400f32, 0f32, false);
+    seed.implicit = true;
+    var nominal: ThermalRig = seed;
+    seed.rows[seed.watch].limit = 555f32 - ambientK;
+    var readings: Table!(f32) = sizedTable!(f32)(islandSpan as usize + 1usize);
+    lightReplay(mut game, read path, read seed, read bands, mut readings);
+    sweepLight(read seed, read bands, read readings);
+    eclipseFleet(read jobs, mut game, mut bands);
+    trialName("Combined crossings at Flint");
+    profileForecast(read jobs, read seed, read bands);
+    trialName("Full request at Flint");
+    profileForecast(read jobs, read nominal, read bands);
+}
+
+fn eclipseFleet(jobs: read Executor, game: mut Game, bands: mut Table!(LightBand)) -> unit {
+    var i: usize = 1usize;
+    while i < orbiters {
+        addOrbiter(read jobs, mut game, i);
+        var radius: f64 = 450000f64 + 1000f64 * i as f64;
+        var state: State = parkingState(
+            read game.planet.ephemeris,
+            liveEpoch(read game.w),
+            flintWorldIndex,
+            radius,
+            radius
+        );
+        placeParking(mut game.w, 0usize, state);
+        requireSuccess(updateSky(mut game.w));
+        let value(window) = prepareBatch(read jobs, mut game.w, islandSpan) else error(e) {
+            requireSuccess(err!(bool, Label)(move e));
+            trap;
+        }
+        var path: PanelPath = panelPath(read game.planet, read game.w, 0usize);
+        expect(
+            window.ticks > 0i32 && path.coast && path.host == flintWorldIndex,
+            "Park every probe at Flint"
+        );
+        var count: usize = buildBands(
+            read game.planet,
+            mut game.w,
+            read path,
+            mut bands,
+            i * bandSlots()
+        );
+        expect(count <= bandSlots(), "Fit the eclipse samples");
+        i = i + 1usize;
+    }
+    expect(
+        flightCount(read game.mission.others) + 1usize == orbiters,
+        "Keep each probe in the fleet"
+    );
+    var samples: Table!(u64) = sizedTable!(u64)(40usize);
+    i = 0usize;
+    while i < 42usize {
+        var start: u64 = clockUs();
+        let value(limit) = prepareSystems(read jobs, mut game, islandSpan) else error(e) {
+            requireSuccess(err!(bool, Label)(move e));
+            trap;
+        }
+        var cost: u64 = clockUs() - start;
+        expect(limit == islandSpan, "Run the full production forecast at Flint");
+        if i >= 2usize {
+            islandSample(mut samples, i - 2usize, cost);
+        }
+        i = i + 1usize;
+    }
+    report("Systems median us", tableValue!(u64)(read samples, 19usize) as f32, 0i32);
+    report("Systems P95 us", tableValue!(u64)(read samples, 37usize) as f32, 0i32);
+}

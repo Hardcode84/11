@@ -38,13 +38,14 @@ positive rate and the smallest margin to screen the full interval.
 Reduce the step near a limit, even if the temperature rises slowly.
 Without this refinement the crossing at 385.5 K was 1,239 ticks early.
 
-## Results
+## Constant load baseline
 
-The Linux test used a Threadripper PRO 7995WX and eight workers. Discard
+The initial test used Linux with a Threadripper PRO 7995WX and eight workers. Discard
 the first two requests. Use the next 40 for the median and P95.
 Each timed thermal run starts with the same set of initial conditions.
 The initial hull temperature varies by up to 9.9 K across the fleet.
-The times include task dispatch. The thermal model is ready before timing
+The times include task dispatch. This baseline used only the stage test
+for a change in saturation. The thermal model is ready before timing
 starts.
 
 | Work for 100 vehicles | Median (µs) | P95 (µs) |
@@ -105,13 +106,108 @@ A 100 kW limit reduced that peak to 296.82 K. With 12 tanks and no
 transfer limit, the peak was 291.35 K. All three cores returned to 290 K
 before the end of the request.
 
+## Brief changes in heat flow
+
+The [entry test](../experiments/islands/pulse.crs) starts a flight at
+25 km with a downward speed of 2,800 m/s. Apply the power from the stock
+shield to a single skin for five seconds at 60 Hz. The input reached
+9.451 MW before any loss of coating. The skin temperature increased by
+257.79 K. Remove the input and calculate 240 s of cooling. Throughout
+the test, a 1,000 W/K mount connects the core to a receiver. It has
+a heat capacity of 50 kJ/K and no other heat source or loss. Its change
+in stored energy gives the net heat transfer.
+
+The peak transfer without a limit was 44,087 W. Set the limit to
+`peak × (1 − i² × 10⁻⁶)` for each integer from 1 to 128. Also test a
+limit 0.01% above the peak. With the stage test alone, 56 runs missed a
+period of saturation. The longest of these periods was 4.75 s. The
+largest error in stored energy was 772 J.
+
+Use the range of temperature rates, including zero, to bound the change
+in temperature difference across each mount. For short steps, also use
+the initial relative rate and a bound on its rate of change. Multiply
+the rate range by the sum of the two ratios of total conductance to heat
+capacity to get this second bound. Use the smaller of the two estimates
+of the change in temperature difference.
+
+If the mount can reach the limit, estimate the excess energy from the
+conductance, the possible excursion past the limit and the step duration.
+Halve the step until this energy can change the smaller reservoir by at
+most 0.00005 K or the step is one tick. For rapid changes, limit the step
+to 1/16 of the explicit stride. Use the explicit solver for short steps.
+The energy check applies to one step. The replay measures the accumulated
+error.
+
+The revised solver sampled all 128 periods of saturation while the
+reference mount was also at its limit. The shortest period lasted five
+ticks. The control above the peak stayed below its limit. At the end of
+each accepted step, the largest errors were 418.1 J in the receiver and
+0.008362 K across all temperatures. The test rejects errors of 500 J
+or 0.01 K. This test measures heat transfer. A short change in mount
+saturation alone need not stop time warp.
+
+## Planetary shadows
+
+The [eclipse test](../experiments/islands/light.crs) uses the flight
+orbit, shadow and stellar heating functions. Give all reservoirs the
+same stellar temperature rise. This rise cancels in the temperature
+difference across each mount. Calculate passive losses relative to
+the common temperature. A change in sunlight then affects the warning
+time without a change in the internal heat flow.
+
+Sample sunlight in intervals of 32 s. Reduce the interval to 4 s when
+the shadow test requests more samples. Within one interval the stellar
+temperature moves toward a constant target. Use the highest endpoint
+temperature across the proposed step, including both ends of a partial
+interval. Add the upper bound on the internal temperature rise. Halve
+the step if a reservoir can reach its limit.
+
+At a radius of 450 km around Flint, the probe spent 3,871.75 s in full
+shadow. The solver used 704 light intervals for the full request. The
+largest error in stellar temperature at any tick was 0.05847 K.
+With four generators and 400 W mounts, the 60 Hz replay reached a peak
+of 595.295 K. The 555 K warning occurred at tick 532,754. The forecast
+used 71 network steps and gave the warning four ticks early.
+
+Test each integer limit from 500 K through 596 K. The forecast detected
+all 96 crossings and rejected the limit above the peak. The largest
+time error was 20 ticks at 580 K. Each shortened request gave the same
+crossing tick as its full forecast. This test keeps the original light
+intervals. A new midpoint sample for a shorter last interval can change
+the target. Retain the interval and evaluate its temperature at the
+requested tick.
+
+## Cost with the revised solver
+
+Use the same machine, fleet size, worker count and timing method as
+the baseline. For the eclipse test, use 100 circular orbits with radii
+from 450 to 549 km. Time the game function `prepareSystems` separately.
+It includes power and stellar heat and uses the flight parts. Each
+thermal trial uses the light intervals for its own orbit. Prepare
+these intervals before timing the extra thermal work.
+
+| Work for 100 vehicles | Median (µs) | P95 (µs) |
+| --- | ---: | ---: |
+| Flight scheduler alone, baseline orbits | 244 | 270 |
+| Same scheduler with four 400 W mounts per vehicle | 620 | 646 |
+| Thermal calculation alone, four different mount limits | 642 | 696 |
+| Thermal calculation alone, hot shield, limit at 99.9% of peak | 310 | 338 |
+| Flight power and stellar heat forecast at Flint | 9,584 | 9,810 |
+| Internal heat and 555 K warning search at Flint | 327 | 347 |
+| Internal heat at Flint, full request, 76 steps on the first orbit | 357 | 436 |
+
 ## Decision
 
-The tree solver met the time and accuracy targets for these coasts.
-Keep the finite conductance and optional power limit for the next trial.
-The tests use constant inputs and fixed connections. They exclude
-electrical generation, changes in sunlight, regional skin gradients and
-docking loops. A closed loop requires a graph solve or an explicit rule
-for thermal isolation. The stage samples can miss a cap change that
-reverses between samples. Test brief reversals and changing external
-loads against the flight replay before use in the game.
+Keep finite conductance and an optional power limit for each connection.
+Merge cores in perfect thermal contact. Keep a separate passive loss
+for each part. The extra thermal work met the 1 ms P95 target in these
+tests. At Flint, the cost of the flight sunlight calculation is much
+higher. Use its samples once per forecast. A second full scan of the
+same orbits would put the combined median above the 16.67 ms frame
+budget.
+
+The experiment uses fixed trees, a single skin per part and constant
+generator heat. It excludes electrical output, ablation and changes to
+the connection graph. Before use in flight, check energy conservation
+when a hot vehicle splits or docks. A closed loop of finite connections
+requires a graph solver or a rule that isolates a mount.
