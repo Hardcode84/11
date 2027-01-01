@@ -7,14 +7,14 @@ installation, warnings and corrective action. The game uses heat from
 airflow, propulsion and direct sunlight near the star.
 The maneuver forecast stops at atmospheric entry.
 See the [flight audit and design proposal](thermal-design.md) for the
-return tests and the proposed coating trial.
+return tests and the coating trial.
 
 ## Heat input
 
 The [pressure calculation](../src/aero/pressure.crs) uses the visible
 area of each part in the airflow. The nearest surface receives the heat.
 A shield protects only the area behind it. Each part has one core and
-one to four [surface regions](parts.md#surface-heating). The part file
+one or more [surface regions](parts.md#surface-heating). The part file
 sets the region names, cut planes and heat capacity shares. The game
 uses single precision for heat calculations.
 
@@ -62,6 +62,25 @@ coast, use the middle of each interval. Limit the interval to 32 s.
 Reduce it to 4 s or less near a possible eclipse boundary. For a
 temperature crossing, halve the interval until it covers one tick.
 
+## Ablation
+
+Each [stock shield](../parts/stock/shields.crs) extends 12% beyond the
+stack radius. The reusable plate has a limit of 1,800 K. The coated
+plate has a limit of 1,250 K. Its back has 10% of the skin capacity.
+Each of four strips on the front has 22.5% and a quarter of the coating.
+
+For each strip, use aerodynamic heat to increase the temperature to
+950 K. Use the remaining input to remove coating at 3 MJ/kg. If the
+strip runs out, apply the excess energy to that strip on the same tick.
+A hot strip cannot use coating from another strip. Only aerodynamic
+input consumes coating. The plate can continue to protect the vehicle
+until a region or the core reaches the failure limit.
+
+The mass calculation distributes the remaining coating over the shell.
+The dimensions stay constant. The pressure calculation uses the same
+geometry until the plate separates. The surface darkens in proportion
+to total mass lost from the coating.
+
 ## Cooling and failure
 
 The [part model](../src/sim/heat.crs) stores the temperature rise
@@ -70,8 +89,9 @@ is 752 J/K per kilogram of dry mass.
 For the skin, use 48 J/K per kilogram. Use the larger of the dry mass
 and 330 kg per square meter of the larger of the end and side areas.
 For the side area, use diameter times length. Multiply this area by
-0.78 for a tapered pod. For a shield, replace the area term in the mass
-calculation with 1,900 times the square of the radius in meters.
+0.78 for a tapered pod. An explicit skin capacity in the part file
+replaces this calculation. Coating mass is separate from dry mass.
+It contributes to the mass, center of mass and inertia of the vehicle.
 
 The [surface model](../src/sim/skin.crs) uses the heat capacity of each
 region as its weight in the mean skin temperature. The mean exchanges
@@ -109,7 +129,8 @@ The collision checks stay active.
 
 Loss of the command module ends control. The vehicle continues to move.
 The mission file stores all regional and core temperatures, the warning state and
-the failure state of each part. For each body it
+the failure state of each part. It stores the mass left in each coated
+region, even after the part cools. For each body it
 also stores the common stellar rise and the rounding remainder. On
 load, subtract the common rise from the part temperatures to start
 a new cooling interval. A detached section starts with the same
@@ -131,6 +152,25 @@ The table gives the results with eight workers.
 | 2.95 | 20 | No | The log recorded a warning. The pod failed at 34.400 s. |
 | 2.95 | 20 | Yes | The shield reached 1,266.2 K. The pod stayed at 290 K and landed at tick 15,835. |
 | 2.95 | 51 | Yes | The shield reached 822.0 K and 882.7 K on two successive passes. It cooled to 290 K between passes. |
+
+The two shielded flights above used a reusable plate. The following
+tests stop at shield failure or when the speed falls below 400 m/s.
+The periapsis is the initial altitude before drag.
+
+| Module | Speed (km/s) | Periapsis (km) | Initial coating (kg) | Remaining (kg) | Peak (K) | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Pod | 2.95 | 20 | 20 | 0 | 1,179.4 | Intact |
+| Pod | 3.60 | 20 | 60 | 1.67 | 949.9 | Intact |
+| Pod | 4.20 | 0 | 60 | 0 | 1,250 | Failed |
+| Pod | 4.20 | 0 | 140 | 64.62 | 1,046.6 | Intact |
+| Probe | 4.20 | 0 | 35 | 19.29 | 1,250 | Failed |
+| Cabin | 4.20 | 0 | 135 | 3.10 | 949.8 | Intact |
+| Bridge | 4.20 | 0 | 240 | 54.74 | 949.8 | Intact |
+
+The probe lost a strip while other strips still had coating. The
+2.95 km/s coated pod test also saved the vehicle with less than 0.1 kg
+left. After a reload, the next 120 ticks gave the same final mass and
+one depletion event. The temperature difference was below 0.01 K.
 
 The fast exposed pod failed on the same tick after a reload at 30 s
 and a switch to 2× physical warp. During the fast shielded return,

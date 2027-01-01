@@ -167,31 +167,48 @@ fn saveGear(io: mut Archive, p: mut Part) -> unit {
         saveF64(mut io, mut p.axle.traction);
     }
 }
-fn saveHeat(io: mut Archive, p: mut Part) -> unit {
-    saveF32(mut io, mut p.heat.skin.a);
-    if p.skin.cuts.count >= 1u32 {
-        saveF32(mut io, mut p.heat.skin.b);
+fn saveRegionHeat(io: mut Archive, p: mut Part, regions: mut Table!(SkinCell)) -> unit {
+    var i: usize = p.skin.first;
+    var kg: f32 = 0f32;
+    while i < p.skin.first + p.skin.count {
+        var cell: mut SkinCell = atMut!(SkinCell)(mut regions, i);
+        saveF32(mut io, mut cell.temperature);
+        if cell.temperature < 0f32 {
+            rejectSave(mut io, caption("INVALID SURFACE TEMPERATURE"));
+            return;
+        }
+        if cell.surface.coating.kg > 0f32 {
+            saveF32(mut io, mut cell.remaining);
+            if cell.remaining < 0f32 || cell.remaining > cell.surface.coating.kg {
+                rejectSave(mut io, caption("INVALID COATING MASS"));
+                return;
+            }
+            kg = kg + cell.remaining;
+        }
+        i = i + 1usize;
     }
-    if p.skin.cuts.count >= 2u32 {
-        saveF32(mut io, mut p.heat.skin.c);
+    if io.loading {
+        p.heat.remaining = kg;
+        summarizeSkin(mut p, read regions);
     }
-    if p.skin.cuts.count >= 3u32 {
-        saveF32(mut io, mut p.heat.skin.d);
+}
+fn saveHeat(io: mut Archive, p: mut Part, regions: mut Table!(SkinCell)) -> unit {
+    if p.skin.count == 0usize {
+        saveF32(mut io, mut p.heat.skin);
+    } else {
+        saveRegionHeat(mut io, mut p, mut regions);
     }
     saveF32(mut io, mut p.heat.core);
     saveFlag(mut io, mut p.heat.ruined);
     saveFlag(mut io, mut p.heat.warned);
     var high: f32 = peakExcess(read p);
-    if min(
-        min(p.heat.skin.a, p.heat.skin.b),
-        min(p.heat.skin.c, p.heat.skin.d)
-    ) < 0f32 || p.heat.core < 0f32 || high > thermalMargin(read p) || (
+    if p.heat.skin < 0f32 || p.heat.core < 0f32 || high > thermalMargin(read p) || (
         high == thermalMargin(read p) && !p.heat.ruined
     ) {
         rejectSave(mut io, caption("INVALID PART TEMPERATURE"));
     }
 }
-fn savePartFlags(io: mut Archive, p: mut Part) -> unit {
+fn savePartFlags(io: mut Archive, p: mut Part, regions: mut Table!(SkinCell)) -> unit {
     var flags: u8 = 0u8;
     if p.lit {
         flags = flags | 1u8;
@@ -201,12 +218,12 @@ fn savePartFlags(io: mut Archive, p: mut Part) -> unit {
     } else if p.damage == mountDamage {
         flags = flags | 8u8;
     }
-    if peakExcess(read p) > 0f32 || p.heat.ruined {
+    if peakExcess(read p) > 0f32 || p.heat.ruined || p.heat.remaining != p.skin.kg {
         flags = flags | 4u8;
     }
     saveU8(mut io, mut flags);
     if (flags & 4u8) != 0u8 {
-        saveHeat(mut io, mut p);
+        saveHeat(mut io, mut p, mut regions);
     }
     if flags > 15u8 || (flags & 10u8) == 10u8 || (p.heat.ruined && (flags & 2u8) == 0u8) {
         rejectSave(mut io, caption("INVALID PART FLAGS"));
@@ -224,7 +241,7 @@ fn validRecovery(p: read Part) -> bool {
     }
     return p.chute == chutePacked || (p.activate != 0u32 && p.chute <= chuteSpent);
 }
-fn savePart(io: mut Archive, p: mut Part) -> unit {
+fn savePart(io: mut Archive, p: mut Part, regions: mut Table!(SkinCell)) -> unit {
     saveI32(mut io, mut p.body);
     saveI32(mut io, mut p.launchKind);
     if p.launchKind < 0i32 || (
@@ -233,7 +250,7 @@ fn savePart(io: mut Archive, p: mut Part) -> unit {
         rejectSave(mut io, caption("INVALID LAUNCH PART TYPE"));
         return;
     }
-    savePartFlags(mut io, mut p);
+    savePartFlags(mut io, mut p, mut regions);
     if parachute(p.features) && !validRecovery(read p) {
         rejectSave(mut io, caption("INVALID PARACHUTE STATE"));
         return;
@@ -352,7 +369,7 @@ fn saveVehicles(io: mut Archive, w: mut World) -> unit {
     }
     var i: usize = 0usize;
     while i < w.n as usize && !io.failed {
-        savePart(mut io, atMut!(Part)(mut w.parts, i));
+        savePart(mut io, atMut!(Part)(mut w.parts, i), mut w.regions);
         saveContacts(mut io, editManifold(mut w.contacts, i));
         i = i + 1usize;
     }

@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-extern fn loadDefinitions(file: *PartFile, source: *u8, n: usize, name: *ScriptName) -> bool = "loadDefinitions";
+extern fn loadDefinitions(
+    file: *PartFile,
+    links: **SkinLink,
+    source: *u8,
+    n: usize,
+    name: *ScriptName
+) -> bool = "loadDefinitions";
 extern fn catalogMemory(count: usize, size: usize) -> *u8 = "calloc";
 record PartLoad {
     name: ScriptName;
     output: PartFile;
+    links: *SkinLink;
     dir: *u8;
     result: Result!(bool, Failure);
 }
@@ -38,7 +45,13 @@ fn readParts(slot: *PartLoad) -> Result!(bool, Failure) {
     let value(source) = loadBytes(read path) else error(e) {
         return err!(bool, Failure)(move e);
     }
-    if !loadDefinitions(&slot -> output, source.ptr, source.size, &slot -> name) {
+    if !loadDefinitions(
+        &slot -> output,
+        &slot -> links,
+        source.ptr,
+        source.size,
+        &slot -> name
+    ) {
         return err!(bool, Failure)(
             partFailure("Cannot release part script", &slot -> name.bytes[0usize])
         );
@@ -250,8 +263,29 @@ fn addProfiles(book: mut Catalog) -> unit {
         i = i + 1i32;
     }
 }
+fn flattenSkin(book: mut Catalog, file: *PartLoad, spec: *Blueprint, start: usize) -> usize {
+    var id: usize = spec -> skin.first;
+    var end: usize = start + spec -> skin.count;
+    var i: usize = end - 1usize;
+    book.regions[i] = spec -> rest;
+    while id > 0usize {
+        var link: *SkinLink = &file -> links[id - 1usize];
+        i = i - 1usize;
+        book.regions[i] = link -> region;
+        id = link -> previous;
+    }
+    spec -> skin.first = start;
+    var kg: f32 = 0f32;
+    while i < end {
+        kg = kg + book.regions[i].surface.coating.kg;
+        i = i + 1usize;
+    }
+    spec -> skin.kg = kg;
+    return end;
+}
 fn mergeParts(slots: *PartLoad, count: usize) -> Result!(Catalog, Failure) {
     var n: usize = 0usize;
+    var zoneCount: usize = 0usize;
     var i: usize = 0usize;
     while i < count {
         if !slots[i].result.ok {
@@ -260,6 +294,7 @@ fn mergeParts(slots: *PartLoad, count: usize) -> Result!(Catalog, Failure) {
         n = n + slots[i].output.count;
         var k: usize = 0usize;
         while k < slots[i].output.count {
+            zoneCount = zoneCount + slots[i].output.entries[k].spec.skin.count;
             if slots[i].output.entries[k].spec.mesh == adapterMesh {
                 n = n + 1usize;
             }
@@ -277,12 +312,23 @@ fn mergeParts(slots: *PartLoad, count: usize) -> Result!(Catalog, Failure) {
     var book: Catalog = make Catalog {
         library: emptyAirLibrary(),
         entries: storage as *PartSpec,
+        regions: catalogMemory(zoneCount + 1usize, sizeof(SkinRegion)) as *SkinRegion,
         count: stockSlots
     };
+    if book.regions == null(*SkinRegion) {
+        return err!(Catalog, Failure)(failure("Part region allocation failed", 0i32));
+    }
+    var start: usize = 0usize;
     i = 0usize;
     while i < count {
         var j: usize = 0usize;
         while j < slots[i].output.count {
+            start = flattenSkin(
+                mut book,
+                &slots[i],
+                &slots[i].output.entries[j].spec,
+                start
+            );
             let value(added) = addDefinition(mut book, &slots[i].output.entries[j]) else error(e) {
                 return err!(Catalog, Failure)(move e);
             }
@@ -318,6 +364,19 @@ fn verifyStock(book: Catalog) -> Result!(Catalog, Failure) {
     }
     return ok!(Catalog, Failure)(move book);
 }
+resource PartLoads {
+    storage: Bytes;
+    count: usize;
+}
+opaque drop dropPartLoads;
+fn dropPartLoads(batch: mut PartLoads) -> unit {
+    var slots: *PartLoad = batch.storage.ptr as *PartLoad;
+    var i: usize = 0usize;
+    while i < batch.count {
+        releaseCatalogMemory(slots[i].links as *u8);
+        i = i + 1usize;
+    }
+}
 fn readPartDirectory(jobs: read Executor, folder: Label) -> Result!(Catalog, Failure) {
     let value(dir) = assetPath(folder) else error(e) {
         return err!(Catalog, Failure)(move e);
@@ -340,7 +399,11 @@ fn readPartDirectory(jobs: read Executor, folder: Label) -> Result!(Catalog, Fai
         }
         i = i + 1i32;
     }
-    var status: usize = runBatch(read jobs, n, storage.ptr, partTask);
+    var batch: PartLoads = make PartLoads {
+        storage: move storage,
+        count: n
+    };
+    var status: usize = runBatch(read jobs, n, batch.storage.ptr, partTask);
     if status != TASK_OK {
         return err!(Catalog, Failure)(failure("Part loading task failed", status as i32));
     }

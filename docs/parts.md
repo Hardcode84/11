@@ -116,7 +116,9 @@ For a given length, the cylindrical [stock tanks](../parts/stock/tanks.crs) and 
 By default, the entire surface has one temperature. To divide the surface,
 call `skinRegion` after you set the dimensions and before you register the
 part. Each call takes a name, a percentage of the total skin heat capacity,
-three plane coefficients and an offset. You can make up to three cuts.
+three plane coefficients and an offset. There is no fixed cut count.
+Each extra region needs storage on the part and in the pressure tiles.
+Use only the cuts that the part needs.
 Use `skinRest` after the last cut to name the remaining region.
 Its default name is `SKIN`.
 
@@ -139,26 +141,42 @@ cut divides the remaining surface along the X axis. The right side has
 
 Use a distinct part label of one to six characters for each region.
 The name `CORE` is reserved for the interior. Use a finite, nonzero
-normal for each plane. Give each region at least 0.01% of the total
-capacity. Include the remaining region in this check. Put the cuts
+normal for each plane. Give each cut a positive percentage. The sum
+must be less than 100%. The last region gets the balance. Put the cuts
 where they intersect the surface. A region with no exposed surface
 can receive heat only through exchange or stellar heating.
 
 ## Heat shields
 
 Use a cylinder with the barrel or striped mesh. Set both feature bits.
-This example has the dimensions and mass of the stock shield.
+Set `skin.limitK` to the failure temperature in kelvin. The default is
+1,100 K. Set `skin.capacityJK` to the total skin heat capacity in J/K.
+Leave it at zero to use the dimensions and dry mass of the part.
+
+This example has an uncoated back and a coated face. The initial mass
+is 175 kg. The dry plate stays in place after the coating wears away.
 
 ```crs
 var plate: Blueprint = uninit;
-cylinder(&plate, 220f32, 0.25f64, 1.12f64);
+cylinder(&plate, 115f32, 0.25f64, 1.12f64);
 plate.features = openStack | heatShield;
-registerPart("custom.shield", "RETURN SHIELD", &plate);
+plate.skin.limitK = 1250f32;
+plate.skin.capacityJK = 90000f32;
+skinRegion(&plate, "BACK", 10f32, 0f32, -1f32, 0f32, 0.10f32);
+coating(&plate, 60f32, 950f32, 3000000f32);
+skinRest(&plate, "FACE");
+registerPart("custom.shield", "RETURN PLATE", &plate);
 ```
 
-The shield has a higher heat capacity per unit of area and a temperature
-limit of 1,800 K. Its projected shape determines which parts it protects.
-See [heat during flight](player-guide.md#heat-during-flight).
+Call `coating` before each coated `skinRegion` or the final `skinRest`.
+Supply the mass in kg, the start temperature in K and the energy per
+kilogram in J/kg. Use positive values. The start temperature must be
+above 290 K and below the part limit. Each cut clears the coating
+setting for the next region. For a uniform coating, omit the cuts.
+
+The [stock shields](../parts/stock/shields.crs) use four coated strips.
+Each strip has its own supply. The outline of the shield determines
+which parts it protects. See [heat during flight](player-guide.md#heat-during-flight).
 
 ## Electrical equipment
 

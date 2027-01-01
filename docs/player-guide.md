@@ -526,9 +526,30 @@ The wake points downstream. The plasma fades when aerodynamic heating
 decreases. A hot surface can still glow red after the wake disappears.
 Use the temperature bar to check the margin to the part limit.
 
-- For a fast return, install a **HEAT SHIELD** below the 2 m crew pod.
-  Put the separator below the shield and the parachute above the pod.
-  Keep the shield on the pod when you release the propulsion stage.
+### Select a heat shield
+
+Fit a **HEAT SHIELD** below the command module. Use **AUTO** to match
+the 1, 2, 3 or 4 m stack diameter. You can also set the diameter manually.
+Put the separator below the shield and the parachute above the module.
+Keep the shield attached when you release the propulsion stage.
+
+Select **COATING** in the assembly bay. The table gives the masses for
+a 2 m stack. Double the diameter to get four times the mass.
+
+| Setting | Initial mass | Coating | Use |
+| --- | ---: | ---: | --- |
+| REUSE | 220 kg | None | Repeated shallow passes |
+| LIGHT | 135 kg | 20 kg | Low mass for a single return |
+| STD | 175 kg | 60 kg | More margin on a fast return |
+| HEAVY | 255 kg | 140 kg | Fast, steep entries |
+
+Open **F5 SHIP**. **COAT #** identifies the coated part that receives
+the most heat from the air. Read the remaining mass in kg and the loss
+rate in kg/s. Watch the temperature too. One strip can run out while
+the others still have coating. The plate darkens as it loses mass.
+**F3 LOG** shows **COATING SPENT** when the last strip runs out.
+Cooling between passes cannot replace the coating.
+
 - Retract the legs. Hold retrograde so the shield faces the airflow.
   Parts outside its outline can still overheat. For a shallower approach,
   allow time for another orbit. The vehicle cools between passes.
@@ -552,6 +573,8 @@ on the active vehicle returns the clock to 1×. Check the flight log before you 
 warp.
 
 Ordinary parts fail at 1,100 K. The reusable shield fails at 1,800 K.
+The coated plate fails at 1,250 K. Its coating starts to wear at 950 K
+when the air heats the surface.
 An overheated part can break away with the parts attached to it.
 If the command module fails, you lose control.
 
@@ -1172,7 +1195,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS25`. The game rejects earlier missions. Version 25 stores the temperature of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS26`. The game rejects earlier missions. Version 26 stores the temperature and remaining coating of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

@@ -1,13 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
 fn returnVehicle(jobs: read Executor, shield: bool, v: f64, peri: f64) -> Game {
+    return protectedReturn(read jobs, scriptName("stock.pod"), shield, 0u32, v, peri);
+}
+fn protectedReturn(
+    jobs: read Executor,
+    moduleId: ScriptName,
+    shield: bool,
+    grade: u32,
+    v: f64,
+    peri: f64
+) -> Game {
     var game: Game = newGame(read jobs);
     dispatch(read jobs, mut game, press(actNew));
+    var cabin: i32 = findPart(read game.catalog, read moduleId);
+    expect(cabin >= 0i32, "Select a command module");
+    quickAdd(mut game, cabin);
     if shield {
         var key: ScriptName = scriptName("stock.shield");
         var index: i32 = findPart(read game.catalog, read key);
         expect(index >= 0i32, "Load the stock heat shield");
-        quickAdd(mut game, index);
+        var choice: i32 = findSize(read game.catalog, index, 1usize, false, grade, 0i32);
+        expect(choice >= 0i32, "Select the coating");
+        var matched: i32 = quickSize(read game, choice);
+        quickAdd(mut game, matched);
     }
     quickAdd(mut game, chute);
     expect(game.launch.ok, "Assemble the return vehicle");
@@ -98,9 +114,10 @@ fn lossTime(w: read World) -> f64 {
 fn exposedReturn(jobs: read Executor) -> unit {
     var game: Game = returnVehicle(read jobs, false, 2950f64, 20000f64);
     requireSuccess(simulate(read jobs, mut game, 1800i32));
+    var zones: Table!(SkinCell) = copyTable!(SkinCell)(read game.w.regions);
     var heat: PartHeat = atRead!(Part)(read game.w.parts, 0usize).heat;
     expect(
-        heat.skin.a > heat.skin.b && heat.skin.a > heat.skin.c && heat.skin.a > heat.core && !game.w.crashed,
+        heat.hottest == 0usize && heat.skin > heat.mean && heat.skin > heat.core && !game.w.crashed,
         "Save the hot pod before failure"
     );
     var files: SaveFixture = saveFixture("/hot.bin");
@@ -112,9 +129,20 @@ fn exposedReturn(jobs: read Executor) -> unit {
     requireSuccess(loadMission(read jobs, mut game, read path));
     var restored: PartHeat = atRead!(Part)(read game.w.parts, 0usize).heat;
     expect(
-        restored.skin.a == heat.skin.a && restored.skin.b == heat.skin.b && restored.skin.c == heat.skin.c && restored.core == heat.core,
+        restored.skin == heat.skin && restored.core == heat.core,
         "Restore the hot base, wall, nose and core"
     );
+    var z: usize = 0usize;
+    while z < 3usize {
+        expect(
+            atRead!(SkinCell)(read zones, z).temperature == atRead!(SkinCell)(
+                read game.w.regions,
+                z
+            ).temperature,
+            "Restore each regional temperature"
+        );
+        z = z + 1usize;
+    }
     dispatch(read jobs, mut game, press(actPause));
     dispatch(read jobs, mut game, press(actFaster));
     var cloud: Exhaust = emptyExhaust();
@@ -179,7 +207,111 @@ fn graze(jobs: read Executor) -> unit {
     expect(passes == 2i32 && game.w.nb == 1i32, "Survive two shallow passes");
     report("End s", game.w.elapsed as f32, 2i32);
 }
+fn repeatDepletion(jobs: read Executor, game: mut Game) -> unit {
+    var files: SaveFixture = saveFixture("/depletion.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    var expected: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    expect(
+        expected.heat.remaining == 0f32 && eventCount(read game.w.history, logCoating, 1i32) == 1i32,
+        "Exhaust the last strip before the replay ends"
+    );
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    var after: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    expect(
+        after.mass == expected.mass && ab(after.heat.skin - expected.heat.skin) < 0.01f32 && eventCount(
+            read game.w.history,
+            logCoating,
+            1i32
+        ) == 1i32,
+        "Reproduce depletion, mass and heating after a hot reload"
+    );
+}
+fn coatedEntry(
+    jobs: read Executor,
+    moduleId: ScriptName,
+    grade: u32,
+    v: f64,
+    peri: f64,
+    survives: bool
+) -> f32 {
+    var game: Game = protectedReturn(read jobs, moduleId, true, grade, v, peri);
+    var cloud: Exhaust = emptyExhaust();
+    var i: i32 = 0i32;
+    var hot: f32 = 0f32;
+    var replayed: bool = false;
+    while i < 10500i32 {
+        if grade == 1000u32 && !replayed && atRead!(Part)(read game.w.parts, 1usize).heat.remaining < 0.1f32 {
+            repeatDepletion(read jobs, mut game);
+            replayed = true;
+            i = i + 120i32;
+        }
+        requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 1i32));
+        hot = max(hot, peakExcess(atRead!(Part)(read game.w.parts, 1usize)));
+        if game.w.nb > 1i32 || game.w.crashed || mag(
+            atRead!(Body)(read game.w.bodies, 0usize).vel
+        ) < 400f64 {
+            break;
+        }
+        i = i + 1i32;
+    }
+    var plate: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    report("Entry m/s", v as f32, 0i32);
+    report("Shield radius m", plate.width as f32, 2i32);
+    report("Initial coating kg", plate.skin.kg, 1i32);
+    report("Coating left kg", plate.heat.remaining, 3i32);
+    report("Peak K", hot + ambientK, 1i32);
+    expect(i < 10500i32 && !game.w.crashed, "Complete the heating interval");
+    expect(plate.heat.remaining < plate.skin.kg, "Consume coating on entry");
+    if survives {
+        expect(
+            !plate.heat.ruined && game.w.nb == 1i32,
+            "Keep the shield attached through deceleration"
+        );
+    } else {
+        expect(
+            plate.heat.ruined && game.w.nb > 1i32,
+            "Lose the shield on a steep return"
+        );
+    }
+    if grade == 1000u32 {
+        expect(replayed, "Replay the final consumption interval");
+    }
+    return plate.heat.remaining;
+}
 fn tests(jobs: read Executor) -> i32 {
+    var podId: ScriptName = scriptName("stock.pod");
+    expect(
+        coatedEntry(read jobs, podId, 1000u32, 2950f64, 20000f64, true) == 0f32,
+        "Spend all the light coating"
+    );
+    expect(
+        coatedEntry(read jobs, podId, 2000u32, 3600f64, 20000f64, true) > 0f32,
+        "Keep a standard reserve"
+    );
+    expect(
+        coatedEntry(read jobs, podId, 2000u32, 4200f64, 0f64, false) == 0f32,
+        "Spend all the standard coating on a steep return"
+    );
+    expect(
+        coatedEntry(read jobs, podId, 3000u32, 4200f64, 0f64, true) > 0f32,
+        "Keep the pod with a heavy shield"
+    );
+    expect(
+        coatedEntry(read jobs, scriptName("stock.probe"), 3000u32, 4200f64, 0f64, false) > 0f32,
+        "Allow one strip to fail with coating left on the others"
+    );
+    expect(
+        coatedEntry(read jobs, scriptName("stock.cabin"), 2000u32, 4200f64, 0f64, true) > 0f32,
+        "Keep a reserve on the cabin"
+    );
+    expect(
+        coatedEntry(read jobs, scriptName("stock.bridge"), 2000u32, 4200f64, 0f64, true) > 0f32,
+        "Keep a reserve on the bridge"
+    );
     exposedReturn(read jobs);
     recoverPod(read jobs, false, 2080f64);
     recoverPod(read jobs, true, 2950f64);

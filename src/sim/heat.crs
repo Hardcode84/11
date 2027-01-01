@@ -2,6 +2,7 @@
 
 const logHeatWarning: u32 = 47u32;
 const logOverheat: u32 = 48u32;
+const logCoating: u32 = 49u32;
 const exchangeSeconds: f32 = 34f32;
 const ambientK: f32 = 290f32;
 const heatAlert: f32 = 0.75f32;
@@ -13,47 +14,50 @@ record StellarHeat {
     residual: f32;
 }
 record PartTemperatures {
-    skin: SkinValues;
+    blend: f32;
+    skin: f32;
+    mean: f32;
     core: f32;
 }
 // Temperatures are rises above ambient in kelvin. Watts is the current aerodynamic input.
 record PartHeat {
     initial: PartTemperatures;
-    skin: SkinValues;
+    skin: f32;
+    mean: f32;
     core: f32;
-    watts: SkinValues;
+    watts: f32;
+    hottest: usize;
+    remaining: f32;
+    ablated: f32;
     warned: bool;
     ruined: bool;
 }
 fn peakExcess(p: read Part) -> f32 {
-    return max(peakSkin(p.heat.skin), p.heat.core);
+    return max(p.heat.skin, p.heat.core);
 }
 fn thermalMargin(p: read Part) -> f32 {
-    if (p.features & heatShield) != 0i32 {
-        return 1800f32 - ambientK;
-    }
-    return 1100f32 - ambientK;
+    return p.skin.limitK - ambientK;
 }
 fn skinCapacity(p: read Part) -> f32 {
+    if p.skin.capacityJK > 0f32 {
+        return p.skin.capacityJK;
+    }
     var r: f32 = p.width as f32;
     var side: f32 = 4f32 * r * p.half as f32;
     if p.mesh == capsuleMesh {
         side = 0.78f32 * side;
     }
     var face: f32 = 330f32 * max(pi * r * r, side);
-    if (p.features & heatShield) != 0i32 {
-        face = 1900f32 * r * r;
-    }
     return 48f32 * max(p.dryMass, face);
 }
 // Apply the input once per accepted interval.
-fn addHeat(p: mut Part, seconds: f32) -> bool {
+fn addHeat(p: mut Part, regions: mut Table!(SkinCell), seconds: f32) -> bool {
     if p.heat.ruined {
         return false;
     }
-    var exposed: bool = skinSum(p.heat.watts) > 0f32;
+    var exposed: bool = p.heat.watts > 0f32;
     if exposed {
-        heatSurface(mut p, seconds);
+        heatSurface(mut p, mut regions, seconds);
     }
     var throttle: f32 = p.power;
     if p.mesh == rcsMesh {
@@ -78,25 +82,41 @@ fn coolingOver(dt: f32) -> Cooling {
     };
 }
 fn localHeat(p: read Part, rise: f32) -> PartTemperatures {
+    var mean: f32 = p.heat.mean;
+    if p.skin.count == 0usize {
+        mean = p.heat.skin;
+    }
     return make PartTemperatures {
-        skin: subtractFloor(p.heat.skin, rise),
-        core: max(0f32, p.heat.core - rise)
+        skin: max(0f32, p.heat.skin - rise),
+        mean: max(0f32, mean - rise),
+        core: max(0f32, p.heat.core - rise),
+        blend: 1f32
     };
 }
 fn afterCooling(p: read Part, source: PartTemperatures, cooling: Cooling, rise: f32) -> PartTemperatures {
-    if peakSkin(source.skin) == 0f32 && source.core == 0f32 {
+    if source.skin == 0f32 && source.core == 0f32 {
         return make PartTemperatures {
-            skin: uniformSkin(read p.skin, rise),
-            core: rise
+            skin: rise,
+            mean: rise,
+            core: rise,
+            blend: 0f32
         };
     }
     var capacity: f32 = skinCapacity(read p);
     var share: f32 = capacity / (capacity + 752f32 * p.dryMass);
-    var mean: f32 = skinMean(read p.skin, source.skin);
-    var transfer: f32 = (mean - source.core) * cooling.exchange;
-    var cooled: f32 = (mean - transfer * (1f32 - share)) * cooling.loss;
+    var transfer: f32 = (source.mean - source.core) * cooling.exchange;
+    var cooled: f32 = (source.mean - transfer * (1f32 - share)) * cooling.loss;
+    var blend: f32 = 0f32;
+    if p.skin.count != 0usize {
+        blend = cooling.loss * exp32(
+            -cooling.seconds * (1f32 / lateralSeconds + (1f32 - share) / exchangeSeconds)
+        );
+    }
+    var mean: f32 = cooled + rise;
     return make PartTemperatures {
-        skin: cooledSkin(read p.skin, source.skin, mean, cooled, share, cooling, rise),
+        skin: mean + (source.skin - source.mean) * blend,
+        mean: mean,
+        blend: blend,
         core: (source.core + transfer * share) * cooling.loss + rise
     };
 }
@@ -108,9 +128,11 @@ fn passiveSource(p: read Part, b: read Body) -> PartTemperatures {
 }
 fn setTemperature(p: mut Part, pair: PartTemperatures) -> unit {
     p.heat.skin = pair.skin;
+    p.heat.mean = pair.mean;
     p.heat.core = pair.core;
     if peakExcess(read p) < 1e-20f32 {
-        p.heat.skin = emptySkin();
+        p.heat.skin = 0f32;
+        p.heat.mean = 0f32;
         p.heat.core = 0f32;
     }
     if peakExcess(read p) < 0.65f32 * thermalMargin(read p) {
@@ -134,15 +156,13 @@ fn coolBody(w: mut World, id: usize, dt: f32, ticks: u64) -> unit {
         var i: usize = nextMember(read w.members, mut rows);
         var p: mut Part = atMut!(Part)(mut w.parts, i);
         if p.heat.ruined {
-            var wreck: PartTemperatures = afterCooling(
-                read p,
-                localHeat(read p, 0f32),
-                batchLoss,
-                0f32
-            );
+            var prior: PartTemperatures = localHeat(read p, 0f32);
+            var wreck: PartTemperatures = afterCooling(read p, prior, batchLoss, 0f32);
+            coolRegions(read p, mut w.regions, prior, wreck, true, 0f32, 0f32);
             setTemperature(mut p, wreck);
         } else if b.lightPlan.rise > 0f32 || peakExcess(read p) > 0f32 {
-            if age == 0u64 || b.coolingTicks == 0u64 {
+            var reset: bool = age == 0u64 || b.coolingTicks == 0u64;
+            if reset {
                 p.heat.initial = localHeat(read p, b.sunlight.rise);
             }
             var valueK: PartTemperatures = afterCooling(
@@ -151,6 +171,17 @@ fn coolBody(w: mut World, id: usize, dt: f32, ticks: u64) -> unit {
                 decay,
                 b.lightPlan.rise
             );
+            if p.skin.count > 0usize {
+                coolRegions(
+                    read p,
+                    mut w.regions,
+                    p.heat.initial,
+                    valueK,
+                    reset,
+                    b.sunlight.rise,
+                    b.lightPlan.rise
+                );
+            }
             setTemperature(mut p, valueK);
         }
     }
@@ -178,7 +209,7 @@ fn heatDamage(p: mut Part, history: mut FlightLog, time: f64, index: usize) -> b
     }
     timedEvent(mut history, time, logOverheat, index as i32);
     p.heat.ruined = true;
-    p.heat.skin = limitSkin(p.heat.skin, limit);
+    p.heat.skin = min(p.heat.skin, limit);
     p.heat.core = min(limit, p.heat.core);
     p.damage = partDamage;
     p.lit = false;
@@ -202,6 +233,7 @@ fn resolveHeat(w: mut World) -> bool {
             w.heatAlarm = true;
         }
         if failed {
+            clampRegions(mut p, mut w.regions);
             lost = true;
             recordBreak(mut w.breaks, w.ticks, i);
             if p.parent >= 0i32 {

@@ -2,7 +2,7 @@
 
 # Thermal protection and heat management
 
-This is a proposal. See [heat during flight](flight-heat.md) for the current model.
+See [heat during flight](flight-heat.md) for the current model and the shield trials. This document also describes proposed tests and controls.
 
 ## Flight audit
 
@@ -28,8 +28,9 @@ the exposed part, position, normal and local velocity. The
 [reduction](../src/aero/pressure.crs) distributes the input between
 the [regions in the part definition](parts.md#surface-heating).
 The stock command modules have separate base, wall and nose regions.
-All ordinary parts have the same 1,100 K limit. The only stock shield
-has a diameter of 2.24 m, a mass of 220 kg and a limit of 1,800 K.
+The default limit is 1,100 K. Stock shields fit four stack diameters.
+The reusable plates have a limit of 1,800 K. The coated plates have
+a limit of 1,250 K.
 Each part cools independently in air and in vacuum.
 
 ## First flight trial
@@ -44,12 +45,12 @@ Compare three configurations on the same initial path.
 | Reusable plate | Repeated shallow passes | Permanent dry mass and a limit on peak temperature |
 | Coated plate | Fast direct return | Extra launch mass and a finite coating |
 
-Start with the reusable plate. Add one coated variant for the trial.
-Use the same outline. In the assembly bay show total mass and coating
-mass. Keep the choice discrete. If the trial passes, use the standard
-1, 2, 3 and 4 m stack sizes. Scale the overhang and coating mass with
-diameter and face area respectively. Test the probe, pod, cabin and
-bridge. A side tank outside the outline must remain exposed.
+All four [shield options](player-guide.md#select-a-heat-shield) use the
+same outline for a given stack diameter. The assembly bay shows total
+mass and coating mass. The overhang scales with diameter. Coating
+mass scales with face area. The [size tests](../tests/game/ablation.crs)
+use the probe, pod, cabin and bridge. A side tank outside the outline
+must remain exposed.
 
 ### Heat input and storage
 

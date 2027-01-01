@@ -10,6 +10,52 @@ record RasterFlight {
     pending: Table!(usize);
     looseSide: usize;
 }
+fn assignWind(
+    raster: mut AirScratch,
+    slot: usize,
+    p: read Part,
+    cells: *SkinCell,
+    field: read ForceField,
+    coefficient: f32,
+    roll: Rotation32
+) -> unit {
+    var wind: PartWind = rolledWind(read p, read field, coefficient, roll);
+    wind.first = raster.zones;
+    raster.winds.base[slot] = wind;
+    if wind.count == 0usize {
+        return;
+    }
+    var axes0: Axes = identity();
+    var base: Axes = orient(read axes0, deltaRotation(p.flex.turn, 1f64));
+    var frame: Axes = mountedFrame(read base, read p);
+    profileFrame(mut frame, read p);
+    roll.s = -roll.s;
+    var i: usize = 0usize;
+    while i + 1usize < wind.count {
+        raster.planes.base[wind.first + i] = windPlane(
+            cells[p.skin.first + i].surface.plane,
+            read frame,
+            roll
+        );
+        i = i + 1usize;
+    }
+    raster.zones = raster.zones + wind.count;
+}
+fn collectHeat(
+    raster: read AirScratch,
+    slot: usize,
+    p: read Part,
+    cells: *SkinCell,
+    rho: f32
+) -> unit {
+    var gain: f32 = 0.0007f32 * sqrt(rho / max(1f32, p.width as f32));
+    var first: usize = raster.winds.base[slot].first;
+    var i: usize = 0usize;
+    while i < p.skin.count {
+        cells[p.skin.first + i].watts = gain * raster.heat.base[first + i];
+        i = i + 1usize;
+    }
+}
 fn windPass(
     jobs: read Executor,
     w: mut World,
@@ -30,10 +76,20 @@ fn windPass(
         ) {
             return err!(bool, Label)(move e);
         }
+        let value(planeSpace) = growTable!(SkinPlane)(
+            mut flight.raster.planes,
+            w.regions.capacity
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        flight.raster.zones = 0usize;
         while cursor.begin < cursor.end {
             var index: usize = nextMember(read w.members, mut cursor);
-            flight.raster.winds.base[index] = rolledWind(
+            assignWind(
+                mut flight.raster,
+                index,
                 read w.parts.base[index],
+                w.regions.base,
                 read field,
                 coefficient,
                 view.roll
@@ -57,6 +113,15 @@ fn windPass(
         var load: PressureLoad = pressureZero();
         if airspeed > 0f32 {
             load = flight.raster.loads.base[i];
+            if w.parts.base[i].skin.count > 0usize {
+                collectHeat(
+                    read flight.raster,
+                    i,
+                    read w.parts.base[i],
+                    w.regions.base,
+                    field.rho
+                );
+            }
         }
         windLoads(
             mut w.parts.base[i],
