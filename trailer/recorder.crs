@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: Apache-2.0
+
+extern fn xOpen(displayName: *u8) -> *u8 = "XOpenDisplay";
+extern fn xClose(connection: *u8) -> i32 = "XCloseDisplay";
+extern fn xRoot(connection: *u8) -> u64 = "XDefaultRootWindow";
+extern fn xImage(
+    connection: *u8,
+    root: u64,
+    x: i32,
+    y: i32,
+    width: u32,
+    rows: u32,
+    planes: u64,
+    kind: i32
+) -> *ImageHeader = "XGetImage";
+extern fn xRelease(image: *ImageHeader) -> i32 = "XDestroyImage";
+extern fn sizeTake(win: *u8, w: i32, h: i32) -> bool = "SDL_SetWindowSize";
+extern fn placeTake(win: *u8, x: i32, y: i32) -> bool = "SDL_SetWindowPosition";
+extern fn openSink(path: *u8, mode: *u8) -> *u8 = "fopen";
+extern fn writeSink(src: *u8, bytes: usize, count: usize, file: *u8) -> usize = "fwrite";
+extern fn closeSink(file: *u8) -> i32 = "fclose";
+extern fn parseCount(s: *u8) -> i32 = "atoi";
+
+// Render at twice the delivered size. The encoder averages the extra samples.
+const takeWidth: usize = 3840usize;
+const takeHeight: usize = 2160usize;
+const takeStride: usize = 15360usize;
+const markPixels: usize = 8usize;
+const soundBlock: usize = 200usize;
+record ImageHeader {
+    width: i32;
+    heightPx: i32;
+    offset: i32;
+    kind: i32;
+    pixels: *u8;
+    order: i32;
+    bitmapUnit: i32;
+    bitmapOrder: i32;
+    pad: i32;
+    depth: i32;
+    stride: i32;
+    bits: i32;
+}
+opaque;
+resource ScreenReader {
+    connection: *u8;
+}
+opaque drop closeReader;
+fn closeReader(reader: mut ScreenReader) -> unit {
+    xClose(reader.connection);
+}
+resource TakeFile {
+    file: *u8;
+}
+opaque drop closeTrack;
+fn closeTrack(out: mut TakeFile) -> unit {
+    if closeSink(out.file) != 0i32 {
+        puts("Cannot flush a recording");
+        trap;
+    }
+}
+// Fields drop in reverse order. Release the device after its clients.
+record CameraRig {
+    gfx: Graphics;
+    frames: Presentation;
+    reader: ScreenReader;
+}
+record Studio {
+    rig: CameraRig;
+    picture: TakeFile;
+    track: TakeFile;
+    lists: DrawLists;
+    mix: SoundMixer;
+    sound: SoundScene;
+    stride: i32;
+    index: i32;
+    green: bool;
+    script: TitleCue;
+}
+fn recordingFailed(e: read Failure) -> unit {
+    diagnose(read e);
+    trap;
+}
+fn must(result: Result!(bool, Failure)) -> unit {
+    if !result.ok {
+        recordingFailed(read result.data.error);
+    }
+}
+fn openTrack(path: *u8) -> TakeFile {
+    var file: *u8 = openSink(path, "wb");
+    if file == null(*u8) {
+        puts("Cannot open a recording");
+        trap;
+    }
+    return make TakeFile {
+        file: file
+    };
+}
+fn keepBytes(out: read TakeFile, src: *u8, bytes: usize) -> unit {
+    if writeSink(src, bytes, 1usize, out.file) != 1usize {
+        puts("Cannot write a recording");
+        trap;
+    }
+}
+fn openStage() -> Result!(DisplaySurface, Failure) {
+    let value(screen) = openDisplay(false) else error(e) {
+        return err!(DisplaySurface, Failure)(move e);
+    }
+    if !sizeTake(screen.window.ptr, takeWidth as i32, takeHeight as i32) || !placeTake(
+        screen.window.ptr,
+        0i32,
+        0i32
+    ) || !SDL_SyncWindow(screen.window.ptr) {
+        return err!(DisplaySurface, Failure)(sdlFailure("Size the recording window"));
+    }
+    return ok!(DisplaySurface, Failure)(move screen);
+}
+fn openRig(jobs: read Executor) -> Result!(CameraRig, Failure) {
+    let value(screen) = openStage() else error(e) {
+        return err!(CameraRig, Failure)(move e);
+    }
+    let value(book) = loadCatalog(read jobs) else error(e) {
+        return err!(CameraRig, Failure)(move e);
+    }
+    let value(gpus) = configureGpus(
+        read screen.instance,
+        read screen.surface,
+        caption("")
+    ) else error(e) {
+        return err!(CameraRig, Failure)(move e);
+    }
+    let value(gfx) = openGraphics(read jobs, move screen, read book, read gpus) else error(e) {
+        return err!(CameraRig, Failure)(move e);
+    }
+    let value(size) = measure(
+        read gfx.screen.window,
+        read gfx.dev,
+        read gfx.screen.surface
+    ) else error(e) {
+        return err!(CameraRig, Failure)(move e);
+    }
+    if size.extent.width as usize != takeWidth || size.extent.height as usize != takeHeight {
+        return err!(CameraRig, Failure)(failure("Expected a 2160p window", 0i32));
+    }
+    let value(frames) = configure(read jobs, read gfx, read size) else error(e) {
+        return err!(CameraRig, Failure)(move e);
+    }
+    var client: *u8 = xOpen(null(*u8));
+    if client == null(*u8) {
+        return err!(CameraRig, Failure)(failure("Open the recording display", 0i32));
+    }
+    return ok!(CameraRig, Failure)(
+        make CameraRig {
+            reader: make ScreenReader {
+                connection: client
+            },
+            frames: move frames,
+            gfx: move gfx
+        }
+    );
+}
+fn markReady(image: *ImageHeader, row: usize, green: bool) -> bool {
+    var px: *u8 = &image -> pixels[row * takeStride + 4usize];
+    if green {
+        return px[1usize] > 220u8 && px[2usize] < 32u8;
+    }
+    return px[2usize] > 220u8 && px[1usize] < 32u8;
+}
+// Replace a sync mark with the pixels beside it.
+fn patchMark(image: *ImageHeader, row: usize) -> unit {
+    var y: usize = 0usize;
+    while y < markPixels {
+        var rowStart: *u8 = &image -> pixels[(row + y) * takeStride];
+        copy(rowStart, &rowStart[markPixels * 4usize], markPixels * 4usize);
+        y = y + 1usize;
+    }
+}
+// The mark at the last row arrives last if the server splits the image.
+fn readFrame(s: mut Studio) -> Result!(bool, Failure) {
+    var last: usize = takeHeight - markPixels;
+    var until: u64 = clockUs() + 20000000u64;
+    while clockUs() < until {
+        var image: *ImageHeader = xImage(
+            s.rig.reader.connection,
+            xRoot(s.rig.reader.connection),
+            0i32,
+            0i32,
+            takeWidth as u32,
+            takeHeight as u32,
+            ~0u64,
+            2i32
+        );
+        if image == null(*ImageHeader) {
+            return err!(bool, Failure)(failure("Read the recording display", s.index));
+        }
+        if image -> stride != takeStride as i32 || image -> bits != 32i32 || image -> order != 0i32 {
+            xRelease(image);
+            return err!(bool, Failure)(failure("Expected little endian XRGB8888", s.index));
+        }
+        if !markReady(image, 0usize, s.green) || !markReady(
+            image,
+            takeHeight - 2usize,
+            s.green
+        ) {
+            xRelease(image);
+            SDL_Delay(1u32);
+            continue;
+        }
+        patchMark(image, 0usize);
+        patchMark(image, last);
+        keepBytes(read s.picture, image -> pixels, takeStride * takeHeight);
+        xRelease(image);
+        return ok!(bool, Failure)(true);
+    }
+    return err!(bool, Failure)(failure("The display missed a frame", s.index));
+}
+// Drop the two interface layers at the end of a flight frame.
+fn hideInterface(lists: mut DrawLists) -> unit {
+    var cut: usize = lists.count - 2usize;
+    lists.plan.vertices = lists.storage.layers[cut].storage.offset;
+    lists.storage.layers[cut].n = lists.storage.layers[cut].skyCount;
+    lists.storage.layers[cut + 1usize].n = 0usize;
+    lists.storage.layers[cut + 1usize].storage.offset = lists.plan.vertices;
+}
+fn mixFrame(s: mut Studio, keep: bool) -> unit {
+    var block: usize = 0usize;
+    while block < sampleRate as usize / tickRate as usize / soundBlock {
+        mixSound(mut s.mix, read s.sound.frame, soundBlock);
+        if keep {
+            keepBytes(
+                read s.track,
+                &s.mix.samples[0usize] as *u8,
+                soundBlock * 2usize * sizeof(f32)
+            );
+        }
+        block = block + 1usize;
+    }
+}
+fn exposeFrame(jobs: read Executor, s: mut Studio) -> Result!(bool, Failure) {
+    let value(ready) = uploadFirst(
+        read jobs,
+        read s.rig.gfx.dev,
+        mut s.rig.frames.slots.first.canvas,
+        read s.lists
+    ) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    let value(shown) = present(
+        read jobs,
+        read s.rig.gfx,
+        read s.rig.frames,
+        read s.lists
+    ) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    if !shown.shown || shown.resize {
+        return err!(bool, Failure)(failure("Lost the recording surface", s.index));
+    }
+    let value(retired) = retireGPU(read s.rig.gfx, read s.rig.frames.slots.first) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    return readFrame(mut s);
+}
+// Type a caption from its first letter. Keep the full line centered.
+fn typeLine(g: mut Canvas, s: Label, y: f32, size: f32, c: u32, shown: i32) -> unit {
+    var buf: [u8; 64] = uninit;
+    var n: usize = strSize(s.text);
+    expect(n < 64usize, "Fit the caption");
+    var x: f32 = logicalWidth * 0.5f32 - (n as f32 * 3f32 - 0.5f32) * size;
+    if shown < n as i32 {
+        n = shown as usize;
+    }
+    copy(&buf[0usize], s.text, n);
+    buf[n] = 0u8;
+    var typed: Label = caption(&buf[0usize]);
+    drawText(mut g, x, y, size, c, read typed);
+}
+fn capture(
+    jobs: read Executor,
+    s: mut Studio,
+    set: mut Stage,
+    shot: read FlightCamera,
+    clean: bool
+) -> Result!(bool, Failure) {
+    updateSound(mut s.sound, mut set.game, read shot, read set.view);
+    mixFrame(mut s, true);
+    s.index = s.index + 1i32;
+    if (s.index - 1i32) % s.stride != 0i32 {
+        return ok!(bool, Failure)(false);
+    }
+    var area: Viewport = set.host.area;
+    if visibleScene(set.game.screen) == inFlight && clean {
+        set.host.area = shot.sight.area;
+    }
+    let value(drawn) = displayShot(
+        read jobs,
+        mut s.lists,
+        read set.game,
+        read set.view,
+        read set.host,
+        read set.exhaust,
+        read shot
+    ) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    set.host.area = area;
+    if clean {
+        hideInterface(mut s.lists);
+    }
+    s.green = !s.green;
+    var g: mut Canvas = mut s.lists.storage.layers[s.lists.count - 1usize];
+    var before: usize = g.n;
+    titleCanvas(mut g);
+    drawCue(mut g, s.script, s.index - 1i32);
+    syncMarks(mut g, s.green);
+    s.lists.plan.vertices = s.lists.plan.vertices + (g.n - before);
+    if g.storage.failed {
+        return err!(bool, Failure)(failure("Allocate title vertices", s.index));
+    }
+    drop g;
+    return exposeFrame(read jobs, mut s);
+}
+fn runApplication(jobs: read Executor, argc: i32, argv: **u8) -> i32 {
+    if argc != 5i32 || parseCount(argv[4usize]) < 1i32 {
+        puts("Usage: recorder [--workers N] SHOT VIDEO AUDIO STEP");
+        return 1i32;
+    }
+    let value(rig) = openRig(read jobs) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    var s: Studio = make Studio {
+        rig: move rig,
+        picture: openTrack(argv[2usize]),
+        track: openTrack(argv[3usize]),
+        lists: newDrawLists(),
+        mix: emptyMixer(),
+        sound: initialSound(),
+        stride: parseCount(argv[4usize]),
+        index: 0i32,
+        green: false,
+        script: titleCue(caption(""), 0i32, 0i32)
+    };
+    if !directShot(read jobs, mut s, caption(argv[1usize])) {
+        puts("Unknown shot");
+        return 1i32;
+    }
+    must(waitIdle(read s.rig.gfx.dev));
+    return 0i32;
+}

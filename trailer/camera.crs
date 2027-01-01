@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// A larger zoom narrows the field of view and keeps the perspective.
+fn lensArea(zoom: f32) -> Viewport {
+    var halfH: f32 = logicalHeight * 0.5f32 / zoom;
+    var halfW: f32 = halfH * 16f32 / 9f32;
+    return make Viewport {
+        scale: takeHeight as f32 * 0.5f32 / halfH,
+        extraX: halfW - logicalWidth * 0.5f32,
+        extraY: halfH - logicalHeight * 0.5f32,
+        invHalfWidth: 1f32 / halfW,
+        invHalfHeight: 1f32 / halfH
+    };
+}
+fn turnFrame(game: read Game) -> Axes {
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var member: SolarMember = worldMember(referenceId(read b));
+    if b.localFrame == 0usize && member.spinRate > 0f64 {
+        return surfaceAxes(member, liveEpoch(read game.w), 0f64);
+    }
+    return identity();
+}
+// Camera positions use the rotating frame of the nearest body.
+fn subjectPos(game: read Game) -> Vec {
+    var frame: Axes = turnFrame(read game);
+    return toLocal(
+        read frame,
+        surfaceMotionState(atRead!(Body)(read game.w.bodies, 0usize)).pos
+    );
+}
+// Axes: x is east, y is up and z is south.
+fn besides(pos: Vec, offset: Vec) -> Vec {
+    var basis: Axes = horizontalFrame(pos);
+    return add(pos, global(read basis, offset));
+}
+fn sphere(yaw: f64, pitch: f64, distance: f64) -> Vec {
+    var a: Rotation = rotation(yaw);
+    var b: Rotation = rotation(pitch);
+    return vec(distance * a.s * b.c, distance * b.s, distance * a.c * b.c);
+}
+fn aimed(game: read Game, eye: Vec, mark: Vec, zoom: f32, roll: f64) -> FlightCamera {
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var member: SolarMember = worldMember(referenceId(read b));
+    var frame: Axes = turnFrame(read game);
+    var up: Vec = normal(mark);
+    var back: Vec = sub(eye, mark);
+    var distance: f64 = mag(back);
+    back = normal(back);
+    var right: Vec = normal(wedge(up, back));
+    var over: Vec = wedge(back, right);
+    var tilt: Rotation = rotation(roll);
+    var view: Axes = axes(
+        add(mul(right, tilt.c), mul(over, tilt.s)),
+        sub(mul(over, tilt.c), mul(right, tilt.s)),
+        back
+    );
+    var land: read Atlas = planetData(read game.planet.atlas);
+    var clearance: f64 = eyeClearance(read land, member, eye);
+    expect(clearance > 0.3f64, "Keep the camera above the terrain");
+    var area: Viewport = lensArea(zoom);
+    var m: Camera = camera(640f32, 392f32, focal / distance as f32, 0f32, 0f32, 0f32);
+    m.view = view;
+    m.nearFraction = flightCut(area, read m, clearance, distance);
+    var heightM: f64 = mag(mark) - member.body.radius;
+    if hasGround(member.geo) {
+        heightM = aboveTerrain(read land, member, mark);
+    }
+    heightM = greater64(1f64, heightM);
+    var lens: Camera = m;
+    lens.view = compose(read frame, read view);
+    return make FlightCamera {
+        fromPort: false,
+        lens: lens,
+        sight: make Sight {
+            world: member,
+            lens: focal as f64,
+            shift: -8f64,
+            cut: m.nearFraction as f64 * distance,
+            eye: eye,
+            view: view,
+            anchor: mul(mark, 1f64 / cubeMax(mark)),
+            altitude: heightM,
+            scale: flightDetailScale(member, up, heightM, distance),
+            area: area
+        },
+        focus: add(b.pos, global(read frame, sub(mark, subjectPos(read game))))
+    };
+}
+// Orbit the subject. Lift moves the aim point up the local vertical.
+fn circling(game: read Game, yaw: f64, pitch: f64, distance: f64, lift: f64, zoom: f32) -> FlightCamera {
+    var mark: Vec = besides(subjectPos(read game), vec(0f64, lift, 0f64));
+    return aimed(
+        read game,
+        besides(mark, sphere(yaw, pitch, distance)),
+        mark,
+        zoom,
+        0f64
+    );
+}

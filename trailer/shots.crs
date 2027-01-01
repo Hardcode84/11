@@ -1,0 +1,917 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record Stage {
+    game: Game;
+    view: ViewState;
+    host: InputState;
+    exhaust: Exhaust;
+}
+fn newStage(jobs: read Executor) -> Stage {
+    return stageOf(newGame(read jobs));
+}
+fn stageOf(game: Game) -> Stage {
+    var host: InputState = newInput();
+    host.area = lensArea(1f32);
+    var stage: Stage = make Stage {
+        game: move game,
+        view: startViews(),
+        host: host,
+        exhaust: emptyExhaust()
+    };
+    stage.view.volume = 100i32;
+    return move stage;
+}
+fn tapKey(jobs: read Executor, set: mut Stage, k: i32) -> unit {
+    handleKey(read jobs, mut set.game, mut set.view, read set.host, k);
+}
+fn commandShip(jobs: read Executor, set: mut Stage, action: u32) -> unit {
+    dispatch(read jobs, mut set.game, press(action));
+}
+fn fly(jobs: read Executor, set: mut Stage, ticks: i32) -> unit {
+    requireSuccess(simulateFlight(read jobs, mut set.game, mut set.exhaust, ticks));
+}
+fn loadShip(jobs: read Executor, set: mut Stage, name: ShipName) -> unit {
+    expect(
+        selectStockDesign(read jobs, mut set.game, mut set.view, read set.host, name),
+        "Load the vehicle"
+    );
+}
+fn rollFrame(
+    jobs: read Executor,
+    s: mut Studio,
+    set: mut Stage,
+    shot: read FlightCamera,
+    clean: bool
+) -> unit {
+    must(capture(read jobs, mut s, mut set, read shot, clean));
+}
+fn onSite(jobs: read Executor, set: mut Stage, world: usize) -> unit {
+    set.game.mission.current.site = world;
+    commandShip(read jobs, mut set, actGoToPad);
+    expect(set.game.screen.kind == inFlight, "Move the vehicle to the pad");
+}
+fn partAt(game: read Game, name: ScriptName) -> i32 {
+    var index: i32 = findPart(read game.catalog, read name);
+    expect(index >= 0i32, "Find the part");
+    return index;
+}
+// Put a vehicle on a pass above a body. Keep the nose on the given axis.
+fn placeAt(set: mut Stage, world: usize, pos: Vec, vel: Vec, nose: Vec) -> unit {
+    arriveAt(mut set.game.w, world, pos, vel);
+    var back: Vec = normal(wedge(nose, normal(pos)));
+    atMut!(Body)(mut set.game.w.bodies, 0usize).pose = axes(wedge(nose, back), nose, back);
+}
+fn podStage(jobs: read Executor) -> Stage {
+    var set: Stage = newStage(read jobs);
+    commandShip(read jobs, mut set, actNew);
+    return move set;
+}
+fn fitPart(set: mut Stage, name: ScriptName) -> unit {
+    var index: i32 = partAt(read set.game, name);
+    quickAdd(mut set.game, index);
+}
+fn launchBare(jobs: read Executor, set: mut Stage) -> unit {
+    setScripts(read jobs, mut set.game, blankScripts());
+    commandShip(read jobs, mut set, actGoToPad);
+    set.game.w.phase = flying;
+}
+fn worldIndexOf(name: SolarText) -> usize {
+    var i: usize = 0usize;
+    while i < stockBodyCount {
+        if sameLabel(chartLabel(worldMember(i).name), chartLabel(name)) {
+            return i;
+        }
+        i = i + 1usize;
+    }
+    expect(false, "Find the body");
+    return 0usize;
+}
+fn sameLabel(a: Label, b: Label) -> bool {
+    var i: usize = 0usize;
+    while character(read a, i) == character(read b, i) {
+        if character(read a, i) == 0u8 {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn rollView(jobs: read Executor, s: mut Studio, set: mut Stage) -> unit {
+    if set.game.screen.kind == inSource {
+        fitSource(mut set.game.picker.source, set.host.area);
+    }
+    moveCameras(mut set.view, read set.game, mut set.host);
+    if set.game.screen.kind == inOrbit {
+        updateRoute(read set.game, mut set.view, ~0u64);
+    }
+    var shot: FlightCamera = frameCamera(read set.game, read set.view, set.host.area);
+    rollFrame(read jobs, mut s, mut set, read shot, false);
+}
+// Directions use the rotating frame of a body.
+fn sunward(game: read Game, world: usize) -> Vec {
+    return bearing(read game, world, 0usize);
+}
+fn bearing(game: read Game, world: usize, target: usize) -> Vec {
+    var at: Epoch = liveEpoch(read game.w);
+    var delta: Vec = sub(
+        skyMotion(read game.planet.ephemeris, skyTarget(target, 0u32), at.ticks).pos,
+        skyMotion(read game.planet.ephemeris, skyTarget(world, 0u32), at.ticks).pos
+    );
+    var frame: Axes = surfaceAxes(worldMember(world), at, 0f64);
+    return normal(toLocal(read frame, delta));
+}
+fn bodyNamed(name: SolarText) -> usize {
+    return worldIndexOf(name);
+}
+fn easing(i: i32, from: i32, until: i32) -> f64 {
+    return smooth64((i - from) as f64 / (until - from) as f64);
+}
+// Keep a free vehicle steady without a flight script.
+fn holdStill(set: mut Stage) -> unit {
+    set.game.w.sasEnabled = false;
+    atMut!(Body)(mut set.game.w.bodies, 0usize).spin = zero();
+}
+fn orbitAbove(set: mut Stage, world: usize, d: Vec, height: f64, heading: Vec) -> unit {
+    var radius: f64 = worldMember(world).body.radius;
+    var across: Vec = normal(sub(heading, mul(d, inner(heading, d))));
+    placeAt(mut set, world, mul(d, radius + height), zero(), across);
+    holdStill(mut set);
+}
+// Pull back from the nose until the planet fills the lower frame.
+fn shootDawn(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("EVERY ORBIT HAS A HIGH POINT."), 150i32, 348i32);
+    s.script.fade = 75i32;
+    var set: Stage = newStage(read jobs);
+    loadShip(read jobs, mut set, shipName("Surveyor"));
+    launchBare(read jobs, mut set);
+    var world: usize = defaultSite();
+    var sun: Vec = sunward(read set.game, world);
+    var side: Vec = normal(wedge(vec(0f64, 0f64, 1f64), sun));
+    var i: i32 = 0i32;
+    while i < 360i32 {
+        var turn: Rotation = rotation(0.75f64 - 0.10f64 * i as f64 / 360f64);
+        var d: Vec = add(mul(sun, turn.c), mul(side, turn.s));
+        orbitAbove(mut set, world, d, 110000f64, vec(0f64, 0f64, 1f64));
+        fly(read jobs, mut set, 1i32);
+        var shot: FlightCamera = circling(
+            read set.game,
+            0.5f64 + 1.1f64 * easing(i, -120i32, 420i32),
+            0.10f64 + 0.25f64 * easing(i, 0i32, 360i32),
+            13f64 + 23f64 * easing(i, 0i32, 360i32),
+            1f64 - 4f64 * easing(i, 0i32, 360i32),
+            1f32
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+}
+fn dropRocket(set: mut Stage, offset: Vec, vel: Vec, lean: f64) -> unit {
+    set.game.w.phase = flying;
+    var turn: Rotation = rotation(lean);
+    var b: mut Body = atMut!(Body)(mut set.game.w.bodies, 0usize);
+    b.pos = add(b.pos, offset);
+    b.vel = vel;
+    b.pose = axes(
+        vec(turn.c, -turn.s, 0f64),
+        vec(turn.s, turn.c, 0f64),
+        vec(0f64, 0f64, 1f64)
+    );
+    b.grounded = false;
+    b.track.mode = localMotion;
+}
+fn shootCrash(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("AND A LOW POINT."), 75i32, 174i32);
+    var set: Stage = newStage(read jobs);
+    commandShip(read jobs, mut set, actGoToPad);
+    var pad: Vec = subjectPos(read set.game);
+    dropRocket(
+        mut set,
+        vec(26f64, 44f64, 2f64),
+        vec(-26f64, -66f64, 0f64),
+        -2.7f64
+    );
+    var i: i32 = 0i32;
+    while i < 180i32 {
+        fly(read jobs, mut set, 1i32);
+        var jolt: f64 = easing(i, 36i32, 39i32) * exp64(-(i - 38i32) as f64 / 14f64);
+        var shake: Rotation = rotation(i as f64 * 2.3f64);
+        var shot: FlightCamera = aimed(
+            read set.game,
+            besides(pad, vec(4f64, 0.5f64, 32f64)),
+            besides(
+                pad,
+                vec(1f64 + 0.5f64 * jolt * shake.c, 1f64 + 0.5f64 * jolt * shake.s, 0f64)
+            ),
+            1f32,
+            0.01f64 * jolt * shake.c
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+    expect(set.game.w.crashed, "Destroy the rocket on the pad");
+}
+fn shootTitle(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption(""), 30i32, 180i32);
+    s.script.large = true;
+    var set: Stage = podStage(read jobs);
+    launchBare(read jobs, mut set);
+    var i: i32 = 0i32;
+    while i < 180i32 {
+        orbitAbove(
+            mut set,
+            defaultSite(),
+            vec(0f64, 1f64, 0f64),
+            3000000f64,
+            vec(1f64, 0f64, 0f64)
+        );
+        var pos: Vec = subjectPos(read set.game);
+        // Look at empty sky. Keep the vehicle behind the camera.
+        var shot: FlightCamera = aimed(
+            read set.game,
+            add(pos, vec(0f64, 200f64, 0f64)),
+            add(pos, vec(300f64, 320f64, i as f64 * 0.1f64)),
+            1f32,
+            0f64
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+}
+// Load a stock vehicle. Remove its last rows with the editor command.
+fn partialShip(jobs: read Executor, set: mut Stage, name: ShipName, rows: i32) -> unit {
+    loadShip(read jobs, mut set, name);
+    while set.game.plan.n > rows {
+        commandShip(read jobs, mut set, actRemoveLast);
+    }
+    set.game.notice = caption("");
+}
+fn bayBeat(jobs: read Executor, set: mut Stage, beat: i32) -> unit {
+    set.view.clicks = set.view.clicks + 1u64;
+    if beat < 10i32 {
+        partialShip(read jobs, mut set, shipName("Rocket"), beat + 1i32);
+    } else if beat == 10i32 {
+        partialShip(read jobs, mut set, shipName("Station"), 99i32);
+    } else if beat == 11i32 {
+        partialShip(read jobs, mut set, shipName("Loom"), 99i32);
+    } else if beat == 12i32 {
+        partialShip(read jobs, mut set, shipName("Venture"), 99i32);
+    }
+}
+fn shootBay(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("BUILD IT."), 40i32, 400i32);
+    s.script.solid = true;
+    var set: Stage = newStage(read jobs);
+    var i: i32 = 0i32;
+    while i < 480i32 {
+        if i % 30i32 == 0i32 {
+            bayBeat(read jobs, mut set, i / 30i32);
+        }
+        set.view.yaw = 0.3f32 + i as f32 * 0.009f32;
+        set.view.pitch = 0.18f32 + 0.1f32 * sin(i as f32 * 0.008f32);
+        set.view.bayZoom = lerp32(1.05f32, 1.2f32, easing(i, 0i32, 480i32) as f32);
+        rollView(read jobs, mut s, mut set);
+        i = i + 1i32;
+    }
+}
+fn shootPad(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("LIGHT IT."), 70i32, 230i32);
+    var set: Stage = newStage(read jobs);
+    loadShip(read jobs, mut set, shipName("Rocket"));
+    commandShip(read jobs, mut set, actGoToPad);
+    var pad: Vec = subjectPos(read set.game);
+    tapKey(read jobs, mut set, keySpace);
+    var i: i32 = 0i32;
+    while i < 360i32 {
+        fly(read jobs, mut set, 1i32);
+        var pos: Vec = subjectPos(read set.game);
+        var shot: FlightCamera = aimed(
+            read set.game,
+            besides(pad, vec(9f64, -5.2f64, 13f64)),
+            add(
+                besides(pad, vec(0f64, 1f64, 0f64)),
+                mul(sub(pos, pad), easing(i, 20i32, 150i32))
+            ),
+            0.9f32,
+            0f64
+        );
+        if i >= 180i32 {
+            shot = circling(
+                read set.game,
+                0.7f64 + (i - 180i32) as f64 * 0.003f64,
+                -0.10f64,
+                31f64,
+                -1f64,
+                1f32
+            );
+        }
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+}
+fn shootStage(jobs: read Executor, s: mut Studio) -> unit {
+    var set: Stage = newStage(read jobs);
+    loadShip(read jobs, mut set, shipName("Rocket"));
+    commandShip(read jobs, mut set, actGoToPad);
+    tapKey(read jobs, mut set, keySpace);
+    var guard: i32 = 0i32;
+    while guard < 12000i32 && set.game.w.nb == 1i32 {
+        fly(read jobs, mut set, 1i32);
+        guard = guard + 1i32;
+    }
+    expect(guard < 12000i32, "Release the boosters");
+    report("Booster release", guard as f32, 0i32);
+    drop set;
+    set = newStage(read jobs);
+    loadShip(read jobs, mut set, shipName("Rocket"));
+    commandShip(read jobs, mut set, actGoToPad);
+    tapKey(read jobs, mut set, keySpace);
+    fly(read jobs, mut set, guard - 60i32);
+    var i: i32 = 0i32;
+    while i < 240i32 {
+        fly(read jobs, mut set, 1i32);
+        var shot: FlightCamera = circling(
+            read set.game,
+            0.9f64 + i as f64 * 0.0005f64,
+            0.5f64,
+            24f64 + 10f64 * easing(i, 40i32, 240i32),
+            -2f64,
+            1f32
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+}
+fn scriptLine(row: i32) -> Label {
+    if row == 0i32 {
+        return caption("fn flare(height: f32) -> f32 {\n");
+    }
+    if row == 1i32 {
+        return caption("    // Do not hit the ground.\n");
+    }
+    if row == 2i32 {
+        return caption("    if height < 40f32 {\n");
+    }
+    if row == 3i32 {
+        return caption("        return 1f32;\n");
+    }
+    if row == 4i32 {
+        return caption("    }\n");
+    }
+    if row == 5i32 {
+        return caption("    return 0.3f32;\n");
+    }
+    return caption("}\n");
+}
+fn shootCode(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("OR WRITE THE PILOT."), 60i32, 232i32);
+    s.script.solid = true;
+    var set: Stage = newStage(read jobs);
+    tapKey(read jobs, mut set, keyG);
+    tapKey(read jobs, mut set, keyE);
+    expect(set.game.screen.kind == inSource, "Open the script editor");
+    fitSource(mut set.game.picker.source, set.host.area);
+    typeSource(mut set.game.picker.source, caption("8GO"));
+    sourceKey(mut set.game.picker.source, keyEnter as usize);
+    var row: i32 = 0i32;
+    var typedCount: usize = 0usize;
+    var i: i32 = 0i32;
+    while i < 240i32 {
+        var typed: Label = scriptLine(row);
+        if row < 7i32 && i > 6i32 {
+            var key: u8 = character(read typed, typedCount);
+            if key == 10u8 {
+                sourceKey(mut set.game.picker.source, keyEnter as usize);
+                row = row + 1i32;
+                typedCount = 0usize;
+            } else {
+                sourceKey(mut set.game.picker.source, key as usize);
+                typedCount = typedCount + 1usize;
+            }
+        }
+        rollView(read jobs, mut s, mut set);
+        i = i + 1i32;
+    }
+}
+fn shootMap(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("17 WORLDS TO LAND ON."), 190i32, 350i32);
+    s.script.solid = true;
+    var set: Stage = newStage(read jobs);
+    tapKey(read jobs, mut set, keyEnter);
+    tapKey(read jobs, mut set, keySpace);
+    fly(read jobs, mut set, 18000i32);
+    tapKey(read jobs, mut set, keyM);
+    moveCameras(mut set.view, read set.game, mut set.host);
+    updateRoute(read set.game, mut set.view, ~0u64);
+    var planned: Result!(bool, Label) = smokeManeuver(
+        read jobs,
+        mut set.game,
+        mut set.view,
+        mut set.host
+    );
+    expect(planned.ok, "Plot the burn");
+    set.host.mx = -1000f32;
+    var base: f32 = 0f32;
+    var i: i32 = 0i32;
+    while i < 360i32 {
+        if i < 120i32 && i % 3i32 == 0i32 {
+            must(nudgeBurn(mut set));
+        }
+        if i == 120i32 {
+            base = editCamera(read set.game, read set.view).scale;
+        }
+        set.view.mapYaw = set.view.mapYaw + 0.002f32;
+        if i >= 120i32 {
+            set.view.mapScale = base * exp64(-11.4f64 * easing(i, 120i32, 330i32)) as f32;
+        }
+        rollView(read jobs, mut s, mut set);
+        i = i + 1i32;
+    }
+}
+fn nudgeBurn(set: mut Stage) -> Result!(bool, Failure) {
+    let value(moved) = adjustNode(
+        mut set.game.w,
+        0usize,
+        0usize,
+        initialNodeSteps(),
+        1i32
+    ) else error(e) {
+        return err!(bool, Failure)(failure("Adjust the maneuver", 0i32));
+    }
+    return ok!(bool, Failure)(true);
+}
+fn shootRings(jobs: read Executor, s: mut Studio) -> unit {
+    var set: Stage = newStage(read jobs);
+    loadShip(read jobs, mut set, shipName("Surveyor"));
+    launchBare(read jobs, mut set);
+    var world: usize = bodyNamed(solarText("ANVIL"));
+    var d: Vec = normal(vec(0.3f64, 0.2f64, 1f64));
+    orbitAbove(
+        mut set,
+        world,
+        d,
+        worldMember(world).body.radius * 0.5f64,
+        vec(1f64, 0f64, 0f64)
+    );
+    var i: i32 = 0i32;
+    while i < 240i32 {
+        fly(read jobs, mut set, 1i32);
+        var shot: FlightCamera = circling(
+            read set.game,
+            0.7f64 + i as f64 * 0.0022f64,
+            -0.45f64,
+            46f64 - i as f64 * 0.06f64,
+            0f64,
+            1f32
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+}
+fn shootRover(jobs: read Executor, s: mut Studio) -> unit {
+    var set: Stage = newStage(read jobs);
+    expect(
+        selectStockRover(read jobs, mut set.game, mut set.view, read set.host),
+        "Select the rover"
+    );
+    onSite(read jobs, mut set, bodyNamed(solarText("FLINT")));
+    tapKey(read jobs, mut set, keySpace);
+    fly(read jobs, mut set, 180i32);
+    var i: i32 = 0i32;
+    while i < 1080i32 {
+        var turn: f32 = 0f32;
+        if i > 960i32 {
+            turn = -0.5f32;
+        }
+        manualControl(
+            mut set.game.w,
+            vec32(-1f32, 0f32, turn),
+            0f32,
+            false,
+            16667u64
+        );
+        fly(read jobs, mut set, 1i32);
+        if i >= 900i32 {
+            var shot: FlightCamera = circling(
+                read set.game,
+                2.5f64 - (i - 900i32) as f64 * 0.004f64,
+                0.07f64,
+                8.5f64,
+                0.6f64,
+                0.9f32
+            );
+            rollFrame(read jobs, mut s, mut set, read shot, true);
+        }
+        i = i + 1i32;
+    }
+}
+// Build a lander with four legs on the tank above the engine.
+fn landerStage(jobs: read Executor, engine: ScriptName) -> Stage {
+    var set: Stage = podStage(read jobs);
+    quickAdd(mut set.game, tank);
+    fitPart(mut set, engine);
+    selectRow(mut set.game, 1i32);
+    set.game.ed.count = 4i32;
+    fitPart(mut set, scriptName("stock.leg"));
+    expect(set.game.launch.ok, "Build the lander");
+    launchBare(read jobs, mut set);
+    return move set;
+}
+// Search a small patch for the lowest slope.
+fn flattest(game: read Game, world: usize, d: Vec) -> Vec {
+    var land: read Atlas = planetData(read game.planet.atlas);
+    var basis: Axes = horizontalFrame(d);
+    var best: Vec = d;
+    var level: f64 = -1f64;
+    var i: i32 = 0i32;
+    while i < 1600i32 {
+        var at: Vec = normal(
+            add(
+                d,
+                add(
+                    mul(basis.x, (i % 40i32 - 20i32) as f64 * 0.0005f64),
+                    mul(basis.z, (i / 40i32 - 20i32) as f64 * 0.0005f64)
+                )
+            )
+        );
+        var hit: GroundHit = surfaceHit(read land, worldMember(world), at);
+        if inner(hit.up, at) > level {
+            level = inner(hit.up, at);
+            best = at;
+        }
+        i = i + 1i32;
+    }
+    return best;
+}
+fn groundGap(game: read Game, world: usize) -> f64 {
+    var land: read Atlas = planetData(read game.planet.atlas);
+    return aboveTerrain(read land, worldMember(world), subjectPos(read game));
+}
+fn hoverHeight(set: mut Stage, world: usize, d: Vec, gap: f64, vel: Vec) -> Vec {
+    var land: read Atlas = planetData(read set.game.planet.atlas);
+    var hit: GroundHit = surfaceHit(read land, worldMember(world), d);
+    drop land;
+    var at: Vec = mul(d, mag(hit.point) + gap);
+    arriveAt(mut set.game.w, world, at, zero());
+    var basis: Axes = horizontalFrame(at);
+    atMut!(Body)(mut set.game.w.bodies, 0usize).vel = global(read basis, vel);
+    return hit.point;
+}
+fn shootLanding(jobs: read Executor, s: mut Studio) -> unit {
+    var set: Stage = landerStage(read jobs, scriptName("stock.vector"));
+    var world: usize = bodyNamed(solarText("ANVIL"));
+    // Anvil spins once in 600 seconds. Only its poles hold a lander still.
+    var giant: Vec = bearing(read set.game, world, worldMember(world).primary);
+    var d: Vec = vec(0f64, 0f64, 1f64);
+    if giant.z < 0f64 {
+        d.z = -1f64;
+    }
+    d = flattest(read set.game, world, d);
+    var spot: Vec = hoverHeight(mut set, world, d, 30f64, vec(0f64, -5f64, 0f64));
+    set.game.w.sasEnabled = true;
+    captureAttitude(mut set.game.w);
+    commandShip(read jobs, mut set, actStage);
+    commandShip(read jobs, mut set, actLegs);
+    var away: Vec = normal(sub(giant, mul(d, inner(giant, d))));
+    var across: Vec = wedge(d, away);
+    var i: i32 = 0i32;
+    var down: bool = false;
+    while i < 360i32 {
+        // Cut the engine at contact.
+        down = down || groundGap(read set.game, world) < 3.9f64;
+        if down {
+            set.game.w.throttle = 0f32;
+        } else {
+            descend(mut set, world);
+        }
+        fly(read jobs, mut set, 1i32);
+        if i >= 120i32 {
+            var eye: Vec = add(
+                spot,
+                add(
+                    mul(away, -21f64),
+                    add(
+                        mul(across, 5f64 - (i - 120i32) as f64 * 0.012f64),
+                        mul(d, 3f64)
+                    )
+                )
+            );
+            var shot: FlightCamera = aimed(
+                read set.game,
+                eye,
+                add(spot, mul(d, 6.5f64)),
+                1f32,
+                0f64
+            );
+            rollFrame(read jobs, mut s, mut set, read shot, true);
+        }
+        i = i + 1i32;
+    }
+    var b: Body = tableValue!(Body)(read set.game.w.bodies, 0usize);
+    expect(
+        !set.game.w.crashed && mag(b.vel) < 0.2f64 && inner(b.pose.y, d) > 0.98f64,
+        "Land upright below the rings"
+    );
+}
+fn descend(set: mut Stage, world: usize) -> unit {
+    var gap: f64 = groundGap(read set.game, world) - 3.9f64;
+    var b: Body = tableValue!(Body)(read set.game.w.bodies, 0usize);
+    var falling: f64 = -inner(b.vel, normal(b.pos));
+    var wanted: f64 = 0.4f64 + sqrt64(2.4f64 * greater64(gap, 0f64));
+    set.game.w.throttle = saturate((0.35f64 + 0.5f64 * (falling - wanted)) as f32);
+}
+// Undo the last meters of an approach.
+fn backAway(craft: mut StoredFlight, face: Vec) -> unit {
+    var b: mut Body = atMut!(Body)(mut craft.w.bodies, 0usize);
+    var away: Vec = normal(sub(b.pos, face));
+    b.pos = add(b.pos, mul(away, 1.7f64));
+    b.vel = sub(b.vel, mul(away, 0.6f64));
+}
+fn shootDock(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("MAKE FRIENDS. GENTLY."), 30i32, 224i32);
+    var set: Stage = newStage(read jobs);
+    buildStation(read jobs, mut set.game, mut set.view);
+    // Latch one vehicle before the shot. The other one still has to arrive.
+    commandShip(read jobs, mut set, actDock);
+    fly(read jobs, mut set, 1i32);
+    expect(portStatus(read set.game.w) == portLocked, "Latch the first vehicle");
+    set.game.w.ports.source = 4i32;
+    commandShip(read jobs, mut set, actTarget);
+    var slot: usize = set.game.w.tracking.slot;
+    var face: PortFace = faceAt(read set.game.w, 4i32);
+    backAway(editFlight(mut set.game.mission.others, slot), face.state.pos);
+    commandShip(read jobs, mut set, actDock);
+    var i: i32 = 0i32;
+    while i < 240i32 {
+        fly(read jobs, mut set, 1i32);
+        var shot: FlightCamera = circling(
+            read set.game,
+            0.55f64 + i as f64 * 0.0025f64,
+            0.3f64,
+            21f64,
+            0f64,
+            1f32
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+    expect(portStatus(read set.game.w) == portLocked, "Latch the docking ports");
+}
+fn shootNuclear(jobs: read Executor, s: mut Studio) -> unit {
+    var set: Stage = podStage(read jobs);
+    quickAdd(mut set.game, longTank);
+    fitPart(mut set, scriptName("stock.atom"));
+    set.game.ed.count = 2i32;
+    fitPart(mut set, scriptName("stock.heat-wing"));
+    launchBare(read jobs, mut set);
+    startTurnOrbit(read jobs, mut set.game, zero(), 0f32);
+    tapKey(read jobs, mut set, keyZero);
+    fly(read jobs, mut set, 240i32);
+    var i: i32 = 0i32;
+    while i < 180i32 {
+        if i == 90i32 {
+            commandShip(read jobs, mut set, actFull);
+        }
+        fly(read jobs, mut set, 1i32);
+        var shot: FlightCamera = circling(
+            read set.game,
+            1.9f64 + i as f64 * 0.004f64,
+            0.25f64,
+            25f64 - i as f64 * 0.012f64,
+            -1f64,
+            1f32
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+}
+fn shootEntry(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("COMING HOME IS OPTIONAL."), 180i32, 348i32);
+    var set: Stage = podStage(read jobs);
+    fitPart(mut set, scriptName("stock.shield"));
+    launchBare(read jobs, mut set);
+    var d: Vec = normal(vec(0.3f64, 1f64, 0.1f64));
+    var basis: Axes = horizontalFrame(d);
+    var travel: Vec = add(mul(basis.x, 2900f64), mul(d, -350f64));
+    placeAt(
+        mut set,
+        defaultSite(),
+        mul(d, worldRadius() + 32000f64),
+        travel,
+        mul(normal(travel), -1f64)
+    );
+    var i: i32 = 0i32;
+    while i < 360i32 {
+        // Hold the shield into the wind.
+        steadyNose(mut set);
+        fly(read jobs, mut set, 1i32);
+        var tremor: f64 = 0.05f64 * sin(i as f32 * 1.9f32) as f64;
+        var shot: FlightCamera = circling(
+            read set.game,
+            1.25f64 - i as f64 * 0.0052f64,
+            0.14f64,
+            7.5f64 + i as f64 * 0.006f64,
+            tremor,
+            1f32
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+}
+fn steadyNose(set: mut Stage) -> unit {
+    var b: mut Body = atMut!(Body)(mut set.game.w.bodies, 0usize);
+    var nose: Vec = mul(normal(b.vel), -1f64);
+    var side: Vec = normal(wedge(nose, normal(b.pos)));
+    b.pose = axes(wedge(nose, side), nose, side);
+    b.spin = zero();
+}
+fn shootChute(jobs: read Executor, s: mut Studio) -> unit {
+    var set: Stage = podStage(read jobs);
+    quickAdd(mut set.game, chute);
+    launchBare(read jobs, mut set);
+    hoverHeight(
+        mut set,
+        defaultSite(),
+        normal(vec(0.5f64, 0.8f64, 0.33f64)),
+        700f64,
+        vec(14f64, -60f64, 0f64)
+    );
+    var i: i32 = 0i32;
+    while i < 240i32 {
+        if i == 1i32 {
+            commandShip(read jobs, mut set, actStage);
+        }
+        fly(read jobs, mut set, 1i32);
+        var shot: FlightCamera = circling(
+            read set.game,
+            0.5f64 + i as f64 * 0.004f64,
+            0.14f64,
+            13f64 + 9f64 * easing(i, 0i32, 80i32),
+            5f64 * easing(i, 0i32, 60i32),
+            1f32
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+    expect(hasOpenChute(read set.game.w, 0i32), "Open the parachute");
+}
+fn failScene(jobs: read Executor, s: mut Studio, name: ShipName, world: usize, lean: f64) -> unit {
+    var set: Stage = newStage(read jobs);
+    loadShip(read jobs, mut set, name);
+    onSite(read jobs, mut set, world);
+    var pad: Vec = subjectPos(read set.game);
+    dropRocket(mut set, vec(15f64, 9f64, 4f64), vec(-17f64, -44f64, 0f64), -lean);
+    var i: i32 = 0i32;
+    while i < 60i32 {
+        fly(read jobs, mut set, 1i32);
+        var shot: FlightCamera = aimed(
+            read set.game,
+            besides(pad, vec(9f64, 0f64, 30f64)),
+            besides(pad, vec(5f64, 1f64, 0f64)),
+            1f32,
+            0f64
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+}
+fn shootFails(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("FAIL. REBUILD. FLY AGAIN."), 30i32, 232i32);
+    failScene(
+        read jobs,
+        mut s,
+        shipName("Venture"),
+        bodyNamed(solarText("KILN")),
+        2.2f64
+    );
+    failScene(
+        read jobs,
+        mut s,
+        shipName("Rover"),
+        bodyNamed(solarText("LOOM")),
+        1.2f64
+    );
+    failScene(
+        read jobs,
+        mut s,
+        shipName("Station"),
+        bodyNamed(solarText("FLINT")),
+        1.9f64
+    );
+    failScene(
+        read jobs,
+        mut s,
+        shipName("Rocket"),
+        bodyNamed(solarText("REED")),
+        2.9f64
+    );
+}
+fn shootEnd(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption(""), 0i32, 360i32);
+    s.script.large = true;
+    s.script.closing = true;
+    var set: Stage = podStage(read jobs);
+    launchBare(read jobs, mut set);
+    var world: usize = bodyNamed(solarText("ANVIL"));
+    var d: Vec = normal(vec(0.3f64, 0.2f64, 1f64));
+    orbitAbove(
+        mut set,
+        world,
+        d,
+        worldMember(world).body.radius * 0.5f64,
+        vec(1f64, 0f64, 0f64)
+    );
+    var i: i32 = 0i32;
+    while i < 360i32 {
+        var pos: Vec = subjectPos(read set.game);
+        var shot: FlightCamera = aimed(
+            read set.game,
+            pos,
+            besides(pos, sphere(0.72f64 + i as f64 * 0.0002f64, 0.37f64, -4000f64)),
+            1f32,
+            0f64
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+}
+// Land with sideways speed. The lander then tips over.
+fn shootSting(jobs: read Executor, s: mut Studio) -> unit {
+    s.script = titleCue(caption("LANDED."), 75i32, 232i32);
+    s.script.closeAt = 240i32;
+    var set: Stage = landerStage(read jobs, scriptName("stock.apogee"));
+    var world: usize = bodyNamed(solarText("REED"));
+    var spot: Vec = hoverHeight(
+        mut set,
+        world,
+        normal(vec(0.5f64, 0.8f64, 0.33f64)),
+        7f64,
+        vec(5f64, -1.5f64, 0f64)
+    );
+    commandShip(read jobs, mut set, actLegs);
+    var i: i32 = 0i32;
+    while i < 240i32 {
+        fly(read jobs, mut set, 1i32);
+        var shot: FlightCamera = aimed(
+            read set.game,
+            besides(spot, vec(7f64, 2.5f64, 15f64)),
+            besides(spot, vec(5f64, 2f64, 0f64)),
+            1f32,
+            0f64
+        );
+        rollFrame(read jobs, mut s, mut set, read shot, true);
+        i = i + 1i32;
+    }
+    var b: Body = tableValue!(Body)(read set.game.w.bodies, 0usize);
+    expect(
+        !set.game.w.crashed && inner(b.pose.y, normal(b.pos)) < 0.3f64,
+        "Tip over without a crash"
+    );
+}
+fn directWorlds(jobs: read Executor, s: mut Studio, name: Label) -> bool {
+    if gpuArgument(name, "rover") {
+        shootRover(read jobs, mut s);
+    } else if gpuArgument(name, "landing") {
+        shootLanding(read jobs, mut s);
+    } else if gpuArgument(name, "dock") {
+        shootDock(read jobs, mut s);
+    } else if gpuArgument(name, "nuclear") {
+        shootNuclear(read jobs, mut s);
+    } else if gpuArgument(name, "entry") {
+        shootEntry(read jobs, mut s);
+    } else if gpuArgument(name, "chute") {
+        shootChute(read jobs, mut s);
+    } else if gpuArgument(name, "fails") {
+        shootFails(read jobs, mut s);
+    } else if gpuArgument(name, "end") {
+        shootEnd(read jobs, mut s);
+    } else if gpuArgument(name, "sting") {
+        shootSting(read jobs, mut s);
+    } else {
+        return false;
+    }
+    return true;
+}
+fn directShot(jobs: read Executor, s: mut Studio, name: Label) -> bool {
+    if gpuArgument(name, "dawn") {
+        shootDawn(read jobs, mut s);
+    } else if gpuArgument(name, "crash") {
+        shootCrash(read jobs, mut s);
+    } else if gpuArgument(name, "title") {
+        shootTitle(read jobs, mut s);
+    } else if gpuArgument(name, "bay") {
+        shootBay(read jobs, mut s);
+    } else if gpuArgument(name, "pad") {
+        shootPad(read jobs, mut s);
+    } else if gpuArgument(name, "stage") {
+        shootStage(read jobs, mut s);
+    } else if gpuArgument(name, "code") {
+        shootCode(read jobs, mut s);
+    } else if gpuArgument(name, "map") {
+        shootMap(read jobs, mut s);
+    } else if gpuArgument(name, "rings") {
+        shootRings(read jobs, mut s);
+    } else {
+        return directWorlds(read jobs, mut s, name);
+    }
+    return true;
+}
