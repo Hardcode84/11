@@ -16,11 +16,15 @@ The [body definition](../src/forecast/core/bodies.crs) supplies the radius, grav
 
 For a circular orbit at altitude h, use the distance `r = radius + h` from the centre. The orbital speed is `sqrt(mu / r)`. The period is the circumference `2πr` divided by this speed.
 
-The [live solver](../src/sim/solar.crs), flight scripts and solar chart use the same [Vesper catalogue](../src/solar/catalogue.crs). Start local flight at the top of the atmosphere or the maximum terrain height, whichever is higher. Use the actual terrain for contact. During a coast above the atmosphere, the flight clock and map use the [same orbit](flight-design.md#persistent-coasts-and-the-flight-clock). Each stage keeps its own position and velocity at the start of its coast. At atmospheric entry the solver divides the step at the crossing. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
+The [live solver](../src/sim/solar.crs), flight scripts and solar chart use the same [body catalogue](../planets). Start local flight at the top of the atmosphere or the maximum terrain height, whichever is higher. Use the actual terrain for contact. During a coast above the atmosphere, the flight clock and map use the [same orbit](flight-design.md#persistent-coasts-and-the-flight-clock). Each stage keeps its own position and velocity at the start of its coast. At atmospheric entry the solver divides the step at the crossing. Attitude hold applies torque and checks the loads at each step. A pure torque keeps the center on the same orbit.
 
 Use `f32` by default. For each use of `f64`, give a numerical error bound or a test that fails at lower precision. See [Simulation precision](precision.md).
 
 ## Source layout
+
+[build.crs](../build.crs) specifies the game sources, libraries, tools and release targets. [tests.crs](../tests.crs) specifies the test programs and fixtures. [benchmarks.crs](../benchmarks.crs) specifies the benchmarks and experiments. The Makefile builds the Crust seed compiler and runs the root script. GNU Make executes the rules that the script supplies.
+
+Use `make` to build the game. Use `make harness` to build `apsides-tests`. The two programs share the flight and graphics code. The game reads player input. The test program can run the flight checks or supply a sequence of actions to the graphics loop. The release archive contains only the game, its data, libraries, licenses and documentation.
 
 | Directory | Responsibility |
 | --- | --- |
@@ -38,8 +42,9 @@ Use `f32` by default. For each use of `f64`, give a numerical error bound or a t
 | `src/forecast/core/` | Calculate conic paths, radial crossings and close passes for the game and the command line client. |
 | `src/forecast/host/` | Manage forecast storage and worker tasks. |
 | `src/forecast/` | Calculate drift, transfers, encounters and interplanetary flight for the game and the command line client. |
-| `src/math/` | Supply scalar, vector and rotation functions. |
+| `src/math/` | Supply [shared math functions](#shared-math) and the [random number generator](../src/math/random.crs). |
 | `src/ui/` | Define controls and hit areas. Select parts in 3D and draw the views. |
+| `src/audio/` | Collect flight sounds and mix stereo samples. |
 | `src/render/` | Build meshes, prepare transforms, draw text, update exhaust particles and manage graphics resources. |
 | `src/storage/` | Encode, validate, save and load vehicle designs and missions. |
 | `src/native/` | Supply the trusted platform, data and graphics adapters. |
@@ -51,12 +56,25 @@ For a new control, define its command in `src/game/actions.crs`. Map the key in 
 
 The assembly bay and the physics model use the same part catalog. Vehicle files identify each part by its ID.
 
-Run `make check-layers` to check the source dependencies. The compiler checks four sets of source files in order.
+Run `make check-layers` to check the source dependencies. The compiler checks these sets of source files in order.
 
-1. Check the [standalone forecast](forecast.md) library.
-2. Check the simulation without the window system, graphics or user interface.
-3. Check the game and the simulation with the same exclusions.
-4. Check the graphics and storage code without the views, key bindings or application loop.
+1. Check the math files with only the platform rotation functions.
+2. Check the [standalone forecast](forecast.md) library.
+3. Check the simulation without the window system, graphics or user interface.
+4. Check the game and the simulation with the same exclusions.
+5. Check the graphics and storage code without the views, key bindings or application loop.
+
+### Shared math
+
+Keep vehicle data and flight rules in the simulation layer.
+
+- Use [interpolation](../src/math/interpolation.crs) for scalar values. Linear interpolation permits extrapolation. Smoothstep limits its input to the range from 0 to 1.
+- Use [angles](../src/math/angles.crs) for unit conversions and phase limits. For a hinge, use `wrapTurn32` on the difference of two angles in the range from −π to π. For a solar cycle, use `positivePhase`.
+- Use [geometry](../src/math/geometry.crs) for distances. The XY functions ignore depth. The encounter solver uses `chordMinimum` to measure the distance from the origin to a segment in three dimensions.
+- The [matrix functions](../src/math/matrix.crs) store the three columns in `Axes`. Use `inverseSymmetric` for a nonsingular inertia tensor. Use `inverseTranspose` when you need the transpose of the inverse.
+- Use [rigid body functions](../src/sim/rigid_body.crs) for velocities and impulses. Supply a world position to `pointVelocity`. Supply an offset from the center of mass in body coordinates to `localPointVelocity`.
+
+The [shader math functions](../shaders/math.crs) use single precision. Limit the input to `smooth` to the range from 0 to 1 before you call it.
 
 ## Game screens
 
@@ -92,7 +110,7 @@ For individual ticks, the flight store reserves one motion plan per launch. The 
 
 The [collision tests](../tests/game/traffic.crs) drive a rover into a parked rover. They compare contact times and impulses for two vehicles in opposite orbits with and without time warp. They repeat the test with a third vehicle selected and check a close pass more than two hours after launch.
 
-The [mission file](../src/storage/mission.crs) stores the bay design, clocks, time multiplier, background flights and selected flight. Each launch has its own design and [physics state](../src/storage/physics.crs). On load, the game checks the part definitions and assembles each vehicle. It restores the body assignments, contact points, mass moments, elastic displacements, vibration rates and orbit epochs. Version `APSMIS13` uses the [stellar gravity regions](flight-design.md#stellar-l1-and-l2) from the [catalogue](../src/solar/catalogue.crs). Change the mission version if the body order, the orbits or the gravity law change. The file stores the launch site and the reference frame for the position and velocity of each body. The loader uses the mission clock and the initial state of each coast to restore its gravity region. The file also includes engine servo positions, control ownership, script messages, the callback schedule, port selections and pending connection events. The scheduler completes all synchronous script queries before a save. The loader rejects earlier mission files. Each design uses the [vehicle file format](vehicle-files.md). The loader replaces the live mission only after it reads the complete file and restores all controllers.
+The [mission file](../src/storage/mission.crs) stores the mission origin, bay design, clocks, time multiplier, background flights and selected flight. Each launch has its own design and [physics state](../src/storage/physics.crs). On load, the game checks the part definitions and assembles each vehicle. It restores the body assignments, contact points, mass moments, elastic displacements, vibration rates and orbit epochs. Format `APSMIS29` stores the engine heat factor, pump conductance and separate tension and compression limits for each part definition and the fraction of the force limit in use at each mount. Bit 1 of the part flags indicates direct damage. Bit 3 indicates damage to a mount only. The loader rejects a part with both bits set. Bit 2 of the part flags indicates a thermal record. It contains the temperature rise of each skin region in registration order, the core temperature rise, two rounding remainders and the failure and warning flags. Each coated region also stores its remaining mass. For each temperature warning or failure, the flight log stores the region and the heat source. The game checks the cut types, cut parameters, heat capacities, temperature limits and coating properties against the installed part definitions. A cold part needs a thermal record if it has thermal damage or has lost coating. Each body record includes two single-precision values for the stellar temperature rise and its rounding remainder. The file also stores the tank contents, engine mixture, battery charge, electrical ratings, power state, pending power event, array selection, deployment state and hinge angles. It uses the [stellar gravity regions](flight-design.md#stellar-l1-and-l2) from the [catalogue](../planets). The file stores body names for launch sites, local frames, targets and maneuvers. The loader rejects an unknown body name. Change the mission version if the gravity law or the orbits change. The file stores the launch site and the reference frame for the position and velocity of each body. The loader uses the mission clock and the initial state of each coast to restore its gravity region. The file also includes parachute opening progress, engine servo positions, control ownership, script messages, the callback schedule, port selections and pending connection events. The scheduler completes all synchronous script queries before a save. The loader rejects earlier mission files. Each design uses the [vehicle file format](vehicle-files.md). The loader replaces the live mission only after it reads the complete file and restores all controllers.
 
 Bit 8 of the flight phase field indicates a [flight log](../src/storage/logbook.crs).
 The log follows the last completed stage number. It contains a count and up
@@ -102,7 +120,9 @@ omits the log. A script message also contains a terminated ASCII string.
 
 Bit 9 indicates a [maneuver plan](../src/storage/maneuvers.crs). The plan follows the optional flight log and precedes the pilot controls. The plan stores the last assigned ID, the live node count and pending deletions. Each node stores its ID, revision, last reported revision, flight time and three velocity components. The times must increase. Keep the last ID even after deletion of the last node.
 
-Bit 17 indicates [burn measurements](../src/sim/burn_meter.crs). This section follows the plan. The first value is the number of the active node. Zero indicates no active node. Each node has a status of pending, tracked or dismissed. For each tracked node, save the reference body, position relative to that body, planned and delivered velocity vectors, total velocity change, ignition time and cutoff time.
+Bit 17 indicates [burn measurements](../src/sim/burn_meter.crs) or a manual burn warning. This section follows the plan. The first value is the number of the active node. Zero indicates no active node. Bits 0 and 1 of each node status word give the helper state. A pending helper starts automatically. A tracked node keeps its target and readings. Only the active node measures thrust. A dismissed node has no stored target. For each tracked node, save the reference body, position relative to that body, planned and delivered velocity vectors, total velocity change, ignition time and cutoff time.
+
+Bit 2 of the node status word indicates that the game showed the warning for this node time. Save this bit even if the helper is still pending. Clear it when the node time changes.
 
 Bit 10 indicates that the pilot armed RCS. Bit 11 indicates a [flight target](../src/game/targeting.crs). The target launch ID and the relative speed display flag follow the phase field. The loader rejects a missing target and a reference to the same launch. Rebuild the relative state from both vehicles after a change of focus or a load. Update the relative state after all vehicles finish the same batch. This gives each controller the same sample time for both vehicles.
 
@@ -125,6 +145,10 @@ The [flight test](../tests/game/burn.crs) launches with both scripts. After asce
 The [rendezvous estimate](../src/game/rendezvous.crs) starts both paths at the current mission time. Each launch has its own clock. Start each coast at its actual position and velocity. Check the ends of each interval and the sign of the dot product of relative position and relative velocity at intervals of at most 15 s. For a change from negative to positive, use bisection to find the minimum range. During a burn, estimate the time of minimum range along each step from the change in relative position. Use the earliest minimum across the plan. The map estimate can miss two changes of sign in one sample interval. The collision scheduler uses its own contact search.
 
 The [rendezvous test](../tests/game/rendezvous.crs) compares the map prediction with a circular orbit calculation and a flight with two Surveyors. Launch the second vehicle a few ticks after one orbital period. Execute the planned burn with the maneuver script. Compare the predicted relative position and velocity with the flight at the predicted time. Switch control, save and load the mission, then use RCS to approach within 10 m at less than 0.1 m/s.
+
+The [turn controller](../src/sim/turn.crs) converts attitude error to a requested angular velocity. It limits the rate for braking and gimbal travel. A second loop uses the difference between the requested and measured rates. Its gain is `18 / (1 + 18 × slew)`, where `slew` is the maximum gimbal travel time in seconds. The flight and the turn estimate use the same controller.
+
+For a pointing error of at most 0.05 rad and a speed of at most 0.003 rad/s, accumulate the rate error at a gain of 0.8 per second. Limit this correction to 0.06 rad/s. Stop accumulation at the torque limit. Clear the correction outside this range or when the steering reference changes. The mission stores a nonzero correction as three single-precision values. A separate flag keeps a selected velocity or target mode when SAS is off.
 
 Use [attitude feedback](../src/sim/guidance.crs) for manual SAS modes and for a script that commands a direction or an angular rate. With SAS off, a free rotation alone requires no actuator commands. It permits an analytical coast if the inertia, structural loads and traffic permit one. The RCS switch controls the availability of the jets. The [release tests](../tests/game/assist.crs) check the roll rate and propellant use with both positions of each switch.
 
@@ -151,7 +175,7 @@ each parachute.
 
 Save between simulation ticks after all controller tasks finish. The [controller records](../src/storage/flight.crs) include the source for each compiled program, its status and its callback registrations. The [runtime](../src/controller/runtime.crs) restores each live Crust instance with new host bindings and a new poll function. It skips global initialization. A trapped script has a diagnostic and no live instance. Retry starts a new instance from the saved source.
 
-Use the private SDL preference file for local saves only. The file contains script source and Crust instance data. The file checksum detects accidental damage. It cannot verify the origin of the file. The [file adapter](../src/native/checkpoint.crs) checks the owner, access mode and link count on the open file.
+Use the private SDL preference file for local saves only. The file contains script source and Crust instance data. The file checksum detects accidental damage. It cannot verify the origin of the file. The [Linux adapter](../src/native/linux/mission.crs) checks the owner, access mode and link count on the open file. The [Windows adapter](../src/native/windows/mission.crs) checks the owner, access control list and link count. Both adapters reject symbolic links.
 
 The [save tests](../tests/game/checkpoint.crs) compare a restored ascent with an uninterrupted ascent. They also check that the current flight can continue after a load fails in the last script snapshot.
 
@@ -181,7 +205,11 @@ The [station tests](../tests/game/station.crs) connect two Tandems to adjacent r
 
 ## Task execution
 
-The application starts one Crust task pool. The pool width is the number of logical CPUs, up to eight. This count includes the host. At width eight, seven worker threads can take tasks from the host queue. Use `--single-worker` as the first argument to run all tasks on the host.
+At startup, the application calls `available_parallelism()` to count the logical CPUs in the affinity mask. On Linux, Crust reads the mask of the calling thread. On Windows, Crust reads the process mask in the primary processor group. CPU time quotas can further limit the available CPU time.
+
+By default, the game uses up to 16 logical CPUs and the forecast tool uses up to two. Each program reads the CPU affinity at startup. If this query fails, startup stops with an error. A subsequent change to CPU affinity leaves the pool width unchanged.
+
+To specify the exact pool width, put `--workers N` before the other arguments. Use a positive decimal integer. The count includes the host. For example, `--workers 1` runs all tasks on the host. An explicit count takes precedence over the default limits and skips the affinity query. If the system cannot start the pool, the program reports an error. To set the count with Make, use a command such as `make test WORKERS=4`.
 
 The host reads files, processes SDL events and controls the order of simulation steps. When the host joins a group, it can run ready tasks from the pool. It uses the results after all tasks in the group finish. Keep the input and output buffers until all tasks in the group finish. This rule also applies if the pool rejects a task.
 
@@ -193,6 +221,14 @@ The host reads files, processes SDL events and controls the order of simulation 
 - Tasks move groups of particles and generate the exhaust for each nozzle. The game keeps the order of the surviving particles. It adds new particles in part order.
 - At startup, tasks build one indexed mesh for each part definition. They also build the turntable, launch site and open parachute. The GPU uses the same buffers after a window resize.
 - For each frame, tasks prepare the object transforms, sky, exhaust, orbit paths and interface. The host groups the transforms by mesh. The part list and the vehicle can use the same mesh in one draw.
+
+### Repeatable random samples
+
+Assign each effect a unique stream number in [random_streams.crs](../src/sim/random_streams.crs). Keep the numbers stable for flight replays.
+
+For each event, call `eventRng(tickId, source, stream)`. Use the tick of the event and a stable source number, such as the part index. Keep the generator local to the event. Changes to the particle count or task order must preserve the flight path.
+
+For a continuous sequence, call `seededRng(seed)` once. Each audio voice keeps its own generator between calls to the mixer. Use `uniform` for values in [0, 1), `signedUniform` for values in [−1, 1), `randomAngle` for radians and `unitSphere` for unit directions. All four functions take a mutable generator and use single precision.
 
 ## Rendering
 
@@ -216,11 +252,32 @@ The terrain shader uses metres for the near distance. The mesh shader and exhaus
 
 The host requests presentation and prepares the next frame. Two frame slots alternate. Each slot has a mapped buffer, command pool, command buffer, acquisition semaphore and fence. Before the upload tasks reuse a slot, the host waits for that slot's fence. It then signals a Crust external event. The tasks write to separate ranges in the buffer. Each swapchain image has its own depth buffer and presentation semaphore.
 
+## Sound
+
+The session owns one playback stream. SDL requests stereo samples at 48 kHz.
+The [audio adapter](../src/native/audio.crs) keeps the callback data at a fixed address until the stream closes.
+The callback reads only sound data. Keep game objects, file access and task waits out of the callback.
+
+The host collects the [sound levels](../src/audio/flight.crs) after each update.
+It groups engines by type and weights their pitch and direction by energy.
+The flight log collects one bit for each event type between updates.
+The host clears these bits after it reads them. Mission files exclude these bits.
+
+Three buffers hold the sound data. The host writes one buffer while the callback reads another.
+Each side uses an atomic exchange to take the third buffer.
+A counter for each short sound lets the callback detect events across skipped frames.
+Multiple events of one type produce one sound per update. A new flight or a mission load resets the counters.
+
+The [mixer](../src/audio/mixer.crs) generates eight continuous sounds and twelve short sounds.
+It processes a maximum of 256 stereo frames per block. The number of parts has no effect on the mixer cost.
+The host adjusts the levels for the camera, the atmosphere and the active screen.
+Time warp changes the rate of simulation updates. The playback clock stays at the device rate.
+
 ## Resource ownership
 
 The game, forecast tools, tests and benchmarks use the [Crust LLVM backend](../tools/llvm/package.crs). Clang compiles the LLVM IR at [level 3](../tools/llvm/options.crs) (`-O3`) with standard floating-point rules. GCC links the executables. The Crust seed and runtime libraries use the Crust build settings. Flight scripts use the Crust JIT.
 
-The Crust compiler checks ownership in the game sources and tests. The trusted game adapters are listed in `compile.crs`. The build compiles the JIT adapter separately with the Crust script API. The build uses `tools/vim.crs` to compile the CrVim library and its host adapter. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
+The Crust compiler checks ownership in the game sources and tests. The [source groups](../tools/build/sources.crs) specify the shared trusted adapters. Each target selects its adapters and passes them to [compile.crs](../compile.crs). The build compiles the JIT adapter separately with the Crust script API. The build uses `tools/vim.crs` to compile the CrVim library and its host adapter. Use `read` for shared access and `mut` for exclusive access. Use `move` to transfer a resource to a new owner. Use `Result!` to return a value or an error. Check the result before you use its contents.
 
 The game owns the script instances and the source files in memory. Each pad entry creates one instance for each assigned file. The session owns the game, input and camera state separately. The display functions have read access to these values. `Graphics` owns the window, the Vulkan device, the pipeline layout and the mesh buffers. `Presentation` owns the swapchain, its attachments, the terrain buffer, the graphics pipelines and both frame slots. Before you release a presentation, wait for the device to become idle. Crust releases fields in reverse order. Put each owner before the resources that depend on it.
 
@@ -232,38 +289,80 @@ Crust generates resource cleanup for the trusted adapters. The adapters must kee
 
 Run `make test-tasks` to check the Crust task library with the LLVM adapter and optimization level that the game uses. The `make test` command includes this check.
 
+On Windows, install `mingw-w64-ucrt-x86_64-libatomic` in the UCRT64 terminal before you run either test. The Crust task test links with `-latomic`.
+
+Run `make audit-scale` to measure launch mass, fuel use and transfer costs. See the [system scale audit](system-scale.md) for the vehicle configurations and assumptions.
+
+Run `make audit-entry` for the [atmospheric return checks](flight-heat.md). Compare exposed and protected entries, a reload at physical warp and two passes with cooling between them.
+
+Run `make audit-loom` for the [Loom round trip](player-guide.md#fly-to-loom-and-back). It checks the four burns, mission reload, change of focus, both landings and time acceleration.
+
+Run `make audit-mission` to check the stock ascent at each site, contact across reference frames, time warp and the cost of fleet updates. Compare the output with the [mission audit](mission-audit.md).
+
+Run `make audit-traffic WORKERS=8` to measure ship collision searches and full simulation ticks. See the [collision performance audit](collision-performance.md) for the test conditions.
+
 Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](task-scheduling.md) for the test conditions and results.
+
+Run `make experiment-power` to check [solar generation and battery events](solar-power.md) during time warp.
 
 See [pressure loads in flight](aerodynamic-flight.md) for the game model and [air loads after separation](aerodynamic-debris.md) for the contact tests. Run `make bench-aero` to compare [CPU methods for aerodynamic exposure](aerodynamic-experiment.md). See the [flight accuracy audit](aerodynamic-audit.md) for effects on fuel, mount failure and tick time.
 
-Run `make test` without a display. It runs the flight checks with the default pool and with the host alone. The [map replay](flight-design.md#active-vehicle-on-the-map) checks the preset ascent, a 90-day coast, one hour of attitude hold, a retrograde burn and the displayed point of entry. The [stage tests](../tests/game/stage_clock.crs) check two simultaneous orbits, the first entry into air and the effect of a burn on the other stage. The [encounter tests](../tests/game/encounters.crs) check the map marker, the transition to individual ticks and close passes that start and end within one tick. The [impact tests](../tests/game/collisions.crs) check momentum, energy loss, contact after release and mount failure on the ground. The [wreck tests](../tests/game/wreck.crs) check the energy and momentum of the fragments, a save during motion, a collision after a change of focus and time warp after the last fragment stops. The [landing tests](../tests/game/landing.crs) check support loads, sliding, tipping, failure of the engine mount, a strike on a stationary vehicle and a second liftoff. The [leg tests](../tests/game/legs.crs) check symmetry, extension, load distribution, rebound, failure of one leg, retraction and the deployed models.
+Run `make test` without a display. It runs the flight checks once with the default pool. The [map replay](flight-design.md#active-vehicle-on-the-map) checks the preset ascent, a 90-day coast, one hour of attitude hold, a retrograde burn and the displayed point of entry. The [stage tests](../tests/game/stage_clock.crs) check two simultaneous orbits, the first entry into air and the effect of a burn on the other stage. The [encounter tests](../tests/game/encounters.crs) check the map marker, the transition to individual ticks and close passes that start and end within one tick. The [impact tests](../tests/game/collisions.crs) check momentum, energy loss, contact after release and mount failure on the ground. The [wreck tests](../tests/game/wreck.crs) check the energy and momentum of the fragments, a save during motion, a collision after a change of focus and time warp after the last fragment stops. The [landing tests](../tests/game/landing.crs) check support loads, sliding, tipping, failure of the engine mount, a strike on a stationary vehicle and a second liftoff. The [leg tests](../tests/game/legs.crs) check symmetry, extension, load distribution, rebound, failure of one leg, retraction and the deployed models.
 
 The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
-Run `make smoke` with a display. To repeat the test with the host alone, run `./build/apsides --single-worker --smoke`. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight.
+Run `make test-audio` to check the mixer without an audio device.
+The test writes a six-second flight to `build/launch.wav` and reports the mean time per block with all voices active.
+Use `SDL_AUDIO_DRIVER=dummy make smoke` to check the SDL callback without speakers.
 
-Run `make bundle` to make `build/apsides-linux-x86_64.tar.gz`. Each build replaces the complete `build/apsides-linux-x86_64/` directory. Keep your own files outside this directory. Run `make test-bundle` to check that the next archive excludes deleted files and keeps all other entries.
+Run `make smoke` with a display. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. It drives the stock rover, saves the mission twice and loads the replacement file.
+
+Run `make bundle` to build the package for your system.
+
+| System | Archive |
+| --- | --- |
+| Linux | `build/apsides-linux-x86_64.tar.gz` |
+| Windows | `build/apsides-windows-x86_64.zip` |
+
+Each build replaces the complete package directory next to the archive. Keep your own files outside this directory. Run `make test-bundle` to check that the next archive excludes deleted files and keeps all other entries.
+
+The [build workflow](../.github/workflows/build.yaml) builds both packages on each push and pull request. Each job checks the code layers, command line and archive contents. It extracts the archive and runs `--list-gpus` with the game. It then copies `apsides-tests` into the extracted directory and runs the flight test with software Vulkan. Download the package from the artifacts of the successful job.
+
+### Publish a release
+
+After both jobs pass, a push to `master` updates the [nightly prerelease](https://github.com/Hardcode84/11/releases/tag/nightly). The workflow moves the `nightly` tag to the tested commit. Reserve this tag for the workflow. The repository must permit changes to the nightly tag and its release assets.
+
+To publish a version, push a new tag in the form `vMAJOR.MINOR.PATCH`, for example `v0.1.0`. Use a number for each field. The workflow creates a separate release with the two tested archives and release notes. Use a new version number for each release.
+
+Each release includes `SHA256SUMS`. To check both archives on Linux, put them and this file in the same directory. Run `sha256sum -c SHA256SUMS` in that directory.
+
+### Configure the planetary system
+
+The build reads one Crust file per body from [planets](../planets). Use a directory relative to the project root to select a different system.
+
+```sh
+make PLANETS=my-system
+make PLANETS=my-system run
+```
+
+1. Copy a file for a similar body. Give its functions unique names.
+2. Set `name` and `parent` in the first declaration. Use unique uppercase names. Give the central star an empty parent, a zero semimajor axis and a positive `fluxDistance`. A planet orbits the star. A moon orbits a planet.
+3. Set `semimajor` in metres with an `f64` literal. The build groups moons with their planet and sorts siblings by semimajor axis. Set `home` to `true` for one solid body.
+4. Configure the body in the first function. Pass its name and semimajor axis to the [common constructors](../src/solar/catalogue.crs). Give each planet a positive region radius. Use zero for a moon. Select the terrain, seed, atmosphere, rotation and material for this body.
+5. Put optional shader functions after the body function. Use the signatures in [Lyra](../planets/lyra.crs) for `sky` and `land` and [Veil](../planets/veil.crs) for `rings`. The prefix selects the shader stage. Use each prefix at most once per file. The sky vertex has six bits for custom programs. Up to 63 bodies can have custom functions. Other bodies can share the standard materials.
+
+Run `make test-planets` to check the catalogue generator. The game and the forecast use the same generated catalogue. The build checks the shader inputs against the manifest. If the body shaders change, the build requires the shader tools below and puts the new modules in `build/shaders`. The bundle uses these modules. Use `make shaders` to update the modules and manifest in the repository.
 
 ### Rebuild the shaders
 
-The repository contains five vertex shaders and four fragment shaders in Crust and SPIR-V. The terrain and the opaque meshes use the same fragment shader. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](../crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
+The repository contains five vertex shaders and five fragment shaders in Crust and SPIR-V. The terrain and the opaque meshes have separate fragment shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](../crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
 
 ```sh
 make shaders SHADER_LLVM="$LLVM_DIRECTORY" SPIRV_VAL="$(command -v spirv-val)"
 make smoke
 ```
 
-The shader build runs the Vulkan 1.2 validator on all nine modules.
-
-## Game trailer
-
-Run `make trailer` to record the game and write `build/Apsides.mp4`. The video has 1,395 frames at 30 frames per second. The frame size is 1920 × 1080 pixels. Allow 11 GB of free space for the recording.
-
-Install the game build tools, Bash, Xvfb, libX11, Mesa lavapipe, Cairo, DejaVu Sans, DejaVu Sans Mono and Liberation Sans. Use FFmpeg with Opus input, libx264 and AAC output. If Make cannot find the Vulkan driver, set `LAVAPIPE` to the path of its ICD JSON file.
-
-The recorder uses a separate display and a temporary data directory. [The shot script](../trailer/shots.crs) sets the camera and advances the game by a specified number of ticks. It checks the ascent, the orbit and the docking latch. The Vim scene uses the game editor. The recorder discards the edits when it closes the buffer.
-
-Run `make trailer-capture` to replace the frames in `build/trailer/frames`. Run `make trailer-edit` to use these frames again after you change the [titles](../trailer/titles.crs), the [search scene](../trailer/search.crs) or the sound mix. The search scene is a local animation. Its visit count is fictional. The editor uses the two included Opus files for the score and sound effects. Use the same fonts, graphics driver and encoder versions to compare renders.
+The shader build runs the Vulkan 1.2 validator on all ten modules.
 
 ## Commit checks
 
@@ -275,6 +374,6 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-Run `make check-spdx` to check the license headers. Put `SPDX-License-Identifier: Apache-2.0` in a comment on the first line. Use `//` in Crust, an HTML comment in Markdown and `#` in configuration files and manual pages. For each `.ship`, `.spv`, `.opus` or `.json` file, put the identifier in a separate file with the suffix `.license`. For example, use `designs/Rocket.ship.license` for `designs/Rocket.ship`. Stage both files together.
+Run `make check-spdx` to check the license headers. Put `SPDX-License-Identifier: Apache-2.0` in a comment on the first line. Use `//` in Crust, an HTML comment in Markdown and `#` in configuration files and manual pages. For each `.ship`, `.spv` or `.json` file, put the identifier in a separate file with the suffix `.license`. For example, use `designs/Rocket.ship.license` for `designs/Rocket.ship`. Stage both files together.
 
-The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs` and `swap.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.
+The hooks format Crust files and check that each function has a cyclomatic complexity of 15 or less. Keep SDL calls in `host.crs`, `platform.crs`, `files.crs`, `device.crs`, `swap.crs`, `sort.crs` and `audio.crs` in `src/native/`. If a hook changes a file, check the change and stage the file again.

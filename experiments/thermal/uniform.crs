@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const uniformHeat: u32 = 20u32;
+const shadedHeat: u32 = 21u32;
+const sampledHeat: u32 = 22u32;
+fn coarseSun(mode: u32) -> bool {
+    return mode == uniformHeat || mode == shadedHeat || mode == sampledHeat;
+}
+
+fn coarseLight(
+    planet: read FlightPlanet,
+    w: mut World,
+    track: read HeatTrack,
+    slots: read Table!(ShadowSlot),
+    o: read ShadowOrbit,
+    mid: i32,
+    mode: u32
+) -> Insolation {
+    if track.path.host == 0usize {
+        return treeLight(read planet, mut w, read track.path, mid, 1i32, 0usize);
+    }
+    var slot: read ShadowSlot = atRead!(ShadowSlot)(
+        read slots,
+        (mid / (tickRate * sunInterval as i32)) as usize
+    );
+    return intervalLight(
+        read planet,
+        mut w,
+        read track.path,
+        read slot,
+        read o,
+        mid,
+        1i32,
+        mode
+    );
+}
+fn uniformTree(
+    planet: read FlightPlanet,
+    w: mut World,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    request: ThermalWindow,
+    track: read HeatTrack,
+    slots: read Table!(ShadowSlot)
+) -> TreePeak {
+    var result: TreePeak = emptyTreePeak();
+    var stride: i32 = treeStride(read nodes, read ports, track.fluxLimit);
+    var at: i32 = 0i32;
+    var o: ShadowOrbit = shadowOrbit(read planet, read track.path);
+    if request.mode == uniformHeat {
+        expect(
+            track.path.host != 0usize,
+            "Use a planetary host for the constant flux comparison"
+        );
+        var block: i32 = tickRate * sunInterval as i32;
+        var k: i32 = request.commit / (2i32 * block);
+        var star: SkyArc = skyArc(
+            read planet,
+            k as usize * planet.members,
+            track.path.host,
+            0usize
+        );
+        var d: Vec32 = slotPosition(
+            read star,
+            (0.5f32 * request.commit as f32 - (k * block) as f32) / block as f32
+        );
+        var ratio: f32 = sq32(centralStar().fluxDistance / length32(d));
+        incidentPower(mut nodes, read ports, 0.5f32, pi / 4f32, ratio);
+        result.probes = 1i32;
+    }
+    while at < request.commit {
+        var h: i32 = stride;
+        if h > request.commit - at {
+            h = request.commit - at;
+        }
+        if request.mode != uniformHeat {
+            var count: i32 = 1i32;
+            if request.mode == sampledHeat && h > 1i32 {
+                count = 2i32;
+            }
+            var cap: f32 = 0f32;
+            var side: f32 = 0f32;
+            var j: i32 = 0i32;
+            while j < count {
+                var mid: i32 = at + (2i32 * j + 1i32) * h / (2i32 * count);
+                var light: Insolation = coarseLight(
+                    read planet,
+                    mut w,
+                    read track,
+                    read slots,
+                    read o,
+                    mid,
+                    request.mode
+                );
+                expect(light.ratio <= track.fluxLimit, "Bound every coarse sunlight sample");
+                if request.mode == sampledHeat {
+                    var t: f32 = (mid as f32 + 0.5f32) / tickRate as f32;
+                    var axialCos: f32 = treeSun(read track.frame, read light, t);
+                    cap = cap + light.ratio * axialCos;
+                    side = side + light.ratio * sqrt(max(0f32, 1f32 - axialCos * axialCos));
+                } else {
+                    cap = light.ratio * 0.5f32;
+                    side = light.ratio * (pi / 4f32);
+                }
+                j = j + 1i32;
+            }
+            incidentPower(mut nodes, read ports, cap, side, 1f32 / count as f32);
+            result.probes = result.probes + count;
+        }
+        treeStep(mut nodes, mut ports, mut result, request, at, h);
+        at = at + h;
+    }
+    return result;
+}
+fn timeUniform(
+    jobs: read Executor,
+    game: mut Game,
+    plain: mut CoastHeat,
+    shaded: mut CoastHeat,
+    sampled: mut CoastHeat
+) -> unit {
+    var count: usize = tableCapacity!(HeatTrack)(read plain.tracks);
+    heatPrint("Uniform unshaded");
+    timeDeferred(read jobs, mut game, mut plain, count, noEdge);
+    heatPrint("Uniform with shadows");
+    timeDeferred(read jobs, mut game, mut shaded, count, noEdge);
+    heatPrint("Sampled sunlight");
+    timeDeferred(read jobs, mut game, mut sampled, count, noEdge);
+}
+fn uniformErrors(
+    plain: read CoastHeat,
+    shaded: read CoastHeat,
+    sampled: read CoastHeat,
+    reference: read CoastHeat
+) -> unit {
+    heatPrint("Uniform unshaded errors");
+    compareHeatAnswers(read plain.output, read reference.output);
+    heatPrint("Uniform shaded errors");
+    compareHeatAnswers(read shaded.output, read reference.output);
+    heatPrint("Sampled errors");
+    compareHeatAnswers(read sampled.output, read reference.output);
+}
+fn resumeDetail(
+    jobs: read Executor,
+    game: mut Game,
+    plain: mut CoastHeat,
+    shaded: mut CoastHeat,
+    sampled: mut CoastHeat,
+    reference: mut CoastHeat
+) -> unit {
+    var ticks: i32 = 60i32 * tickRate;
+    var request: ThermalWindow = treeWindow(ticks, resolvedHeat, 355f32);
+    plain.request = request;
+    shaded.request = request;
+    sampled.request = request;
+    reference.request = request;
+    trialScreen(read jobs, mut game, mut plain);
+    trialScreen(read jobs, mut game, mut shaded);
+    trialScreen(read jobs, mut game, mut sampled);
+    trialScreen(read jobs, mut game, mut reference);
+    finishCoast(read jobs, mut game, mut plain, ticks);
+    finishCoast(read jobs, mut game, mut shaded, ticks);
+    finishCoast(read jobs, mut game, mut sampled, ticks);
+    finishCoast(read jobs, mut game, mut reference, ticks);
+    heatPrint("Detailed after 60 s");
+    uniformErrors(read plain, read shaded, read sampled, read reference);
+}

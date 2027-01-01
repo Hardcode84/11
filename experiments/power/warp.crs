@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn fillProbes(probes: mut ProbeSet, method: u32, tops: usize, spacing: f64) -> unit {
+    var maxFrame: f64 = rates(maxWarpIndex as usize) as f64 / tickRate as f64;
+    var i: usize = 0usize;
+    while i < 100usize {
+        var p: Probe = orbitProbe(
+            defaultSite(),
+            loomWorldIndex,
+            680000f64 + 4000f64 * i as f64,
+            0.07f64 * i as f64
+        );
+        p.tracking = i % 2usize == 0usize;
+        p.spin = 0.1f64 + i as f64 * 0.035f64;
+        if method == combinedLight {
+            if i < tops {
+                p.tracking = false;
+                p.inertiaRatio = 0.22f64;
+                p.spin = 2.5f64 - i as f64 * 0.24f64;
+                p.axis = normal(vec(0.1f64, 1f64, 0.45f64));
+                p.face = normal(vec(1f64, 0.4f64, 0.3f64));
+            } else if i >= 10usize && i < 20usize {
+                p = orbitProbe(
+                    loomWorldIndex,
+                    defaultSite(),
+                    250000f64 + spacing * (i - 10usize) as f64,
+                    0.6f64 * i as f64
+                );
+            }
+            p.epoch = 1997340f64 - 2f64 * maxFrame;
+        }
+        probes.items[i] = p;
+        i = i + 1usize;
+    }
+}
+fn recordPowerTime(times: mut Table!(u64), j: usize, us: u64) -> unit {
+    while j > 0usize && tableValue!(u64)(read times, j - 1usize) > us {
+        var prior: u64 = tableValue!(u64)(read times, j - 1usize);
+        putValue!(u64)(mut times, j, prior);
+        j = j - 1usize;
+    }
+    putValue!(u64)(mut times, j, us);
+}
+fn reportPowerTimes(times: read Table!(u64), count: usize) -> unit {
+    report(
+        "Median us",
+        tableValue!(u64)(read times, count / 2usize - 1usize) as f32,
+        0i32
+    );
+    report(
+        "P95 us",
+        tableValue!(u64)(read times, count * 19usize / 20usize - 1usize) as f32,
+        0i32
+    );
+}
+fn fleetTiming(
+    jobs: read Executor,
+    pool: read LiveCache,
+    resolution: f64,
+    method: u32,
+    tops: usize,
+    warpIndex: usize
+) -> u64 {
+    var probes: ProbeSet = probeSet();
+    var runs: Table!(PowerRun) = sizedTable!(PowerRun)(100usize);
+    var frame: f64 = rates(warpIndex) as f64 / tickRate as f64;
+    var ratio: usize = (rates(maxWarpIndex as usize) / rates(warpIndex)) as usize;
+    var warmup: usize = 2usize * ratio;
+    var count: usize = 40usize * ratio;
+    var windows: Table!(SkyWindow) = sizedTable!(SkyWindow)(
+        2usize + (frame / powerWindow) as usize
+    );
+    fillProbes(mut probes, method, tops, 8000f64);
+    var i: usize = 0usize;
+    while i < 100usize {
+        putValue!(PowerRun)(mut runs, i, startPowerRun(10f64, 45f64));
+        i = i + 1usize;
+    }
+    var times: Table!(u64) = sizedTable!(u64)(count);
+    var at: f64 = 0f64;
+    i = 0usize;
+    while i < count + warmup {
+        var begin: u64 = clockUs();
+        runPowerFleet(
+            read jobs,
+            read pool,
+            read probes,
+            mut runs,
+            mut windows,
+            at,
+            at + frame,
+            resolution,
+            method
+        );
+        var us: u64 = clockUs() - begin;
+        if i >= warmup {
+            recordPowerTime(mut times, i - warmup, us);
+        }
+        at = at + frame;
+        i = i + 1usize;
+    }
+    var total: u64 = 0u64;
+    var events: u64 = 0u64;
+    i = 0usize;
+    while i < 100usize {
+        var r: read PowerRun = atRead!(PowerRun)(read runs, i);
+        if method == combinedLight && (i == 0usize || i == 10usize) {
+            var check: PowerRun = startPowerRun(10f64, 45f64);
+            forecastPower(
+                read pool,
+                read probes.items[i],
+                mut check,
+                0f64,
+                at,
+                resolution,
+                method
+            );
+            validateRun(read r.battery, read check.battery);
+            expect(
+                absolute(r.battery.energy - check.battery.energy) < 0.001f64 && absolute(
+                    r.battery.joules - check.battery.joules
+                ) < 0.001f64,
+                "Shared ephemeris changed battery"
+            );
+        }
+        expect(r.battery.energy > 0f64, "Fleet probe generated no energy");
+        total = total + r.samples;
+        events = events + r.battery.outages;
+        i = i + 1usize;
+    }
+    report("Warp", rates(warpIndex) as f32, 0i32);
+    report("Workers", workerCount(read jobs) as f32, 0i32);
+    report("Eclipse step ms", (resolution * 1000f64) as f32, 1i32);
+    report("Samples / frame", total as f32 / (count + warmup) as f32, 0i32);
+    report("Outages", events as f32, 0i32);
+    reportPowerTimes(read times, count);
+    return events;
+}
+fn checkLongPower(pool: read LiveCache) -> unit {
+    var p: Probe = spinningProbe(2f64);
+    var a: PowerRun = startPowerRun(4f64, 25f64);
+    var b: PowerRun = a;
+    var end: f64 = 90f64 * 86400f64;
+    var begin: u64 = clockUs();
+    forecastPower(read pool, read p, mut a, 0f64, end, 0.125f64, profileLight);
+    report("90 days us", (clockUs() - begin) as f32, 0i32);
+    var t: f64 = 0f64;
+    while t < end {
+        var next: f64 = lesser64(t + 16666.625f64, end);
+        forecastPower(read pool, read p, mut b, t, next, 0.125f64, profileLight);
+        t = next;
+    }
+    report("Whole outages", a.battery.outages as f32, 0i32);
+    report("Split outages", b.battery.outages as f32, 0i32);
+    report("Whole recoveries", a.battery.recoveries as f32, 0i32);
+    report("Split recoveries", b.battery.recoveries as f32, 0i32);
+    report(
+        "90-day generation difference J",
+        (a.battery.energy - b.battery.energy) as f32,
+        8i32
+    );
+    report(
+        "90-day battery difference J",
+        (a.battery.joules - b.battery.joules) as f32,
+        8i32
+    );
+    validateRun(read a.battery, read b.battery);
+    expect(
+        absolute(a.battery.joules - b.battery.joules) < 1e-5f64 && absolute(
+            a.battery.energy - b.battery.energy
+        ) < 1e-4f64,
+        "Partition changed stored or generated energy"
+    );
+}
+fn checkCycles() -> unit {
+    var wave: Flux = flux(0f64, 200f64, fullCircle, 0.4f64);
+    var a: Battery = charged(1f64, 50f64);
+    var start: u64 = clockUs();
+    integrateWave(mut a, read wave, 0f64, 1e7f64);
+    report("Ten million turns us", (clockUs() - start) as f32, 0i32);
+    expect(
+        absolute(a.energy - 2e9f64 / halfTurnRad) < 1e-4f64 && a.outages == 0u64,
+        "Spin integral"
+    );
+    var i: usize = 0usize;
+    while i < 4usize {
+        var b: Battery = charged(0.001f64 + 0.1f64 * i as f64, 57f64 + 4f64 * i as f64);
+        var c: Battery = b;
+        integrateWave(mut b, read wave, 0f64, 1000.27f64);
+        var t: f64 = 0f64;
+        while t < 1000.27f64 {
+            var h: f64 = lesser64(0.125f64, 1000.27f64 - t);
+            integrateWave(mut c, read wave, t, h);
+            t = t + h;
+        }
+        expect(
+            absolute(b.joules - c.joules) < 1e-6f64 && b.outages == c.outages && b.recoveries == c.recoveries && absolute(
+                b.firstOut - c.firstOut
+            ) < 0.00001f64 && absolute(b.firstUp - c.firstUp) < 0.00001f64,
+            "Compressed cycles changed battery events"
+        );
+        i = i + 1usize;
+    }
+}

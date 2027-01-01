@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const coastRequest: i32 = 96000i32;
+
+fn measureBatch(jobs: read Executor, game: mut Game, expected: i32) -> unit {
+    var count: usize = flightCount(read game.mission.others) + 1usize;
+    report("Flights", count as f32, 0i32);
+    report("Flight pairs", (count * (count - 1usize) / 2usize) as f32, 0i32);
+    var first: i32 = scheduledAdvance(read jobs, mut game, coastRequest);
+    report("Ticks in first batch", first as f32, 0i32);
+    expect(first == expected, "Use the expected batch length");
+    var samples: [u64; 11] = {
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    };
+    var i: usize = 0usize;
+    while i < countof(samples) {
+        var start: u64 = clockUs();
+        var span: i32 = scheduledAdvance(read jobs, mut game, coastRequest);
+        var elapsed: u64 = clockUs() - start;
+        expect(span == first, "Keep a constant batch size in steady flight");
+        var j: usize = i;
+        while j > 0usize && samples[j - 1usize] > elapsed {
+            samples[j] = samples[j - 1usize];
+            j = j - 1usize;
+        }
+        samples[j] = elapsed;
+        i = i + 1usize;
+    }
+    report("Median batch us", samples[5usize] as f32, 0i32);
+    report("Maximum batch us", samples[10usize] as f32, 0i32);
+}
+
+fn measureFleet(jobs: read Executor, count: usize, sharedOrbit: bool) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    var i: usize = 0usize;
+    while i < count {
+        addOrbiter(read jobs, mut game, i);
+        if sharedOrbit {
+            var a: Rotation = rotation(fullCircle * i as f64 / count as f64);
+            var v: f64 = sqrt64(mu() / 690000f64);
+            var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+            b.pos = vec(690000f64 * a.c, 690000f64 * a.s, 0f64);
+            b.vel = vec(-v * a.s, v * a.c, 0f64);
+        }
+        i = i + 1usize;
+    }
+    expect(flightCount(read game.mission.others) + 1usize == count, "Keep all launches");
+    measureBatch(read jobs, mut game, coastRequest);
+    if count == 200usize && !sharedOrbit {
+        dispatch(read jobs, mut game, press(actFull));
+        expect(
+            game.w.throttle == 1f32 && hasThrust(read game.w, 0i32),
+            "Power one vehicle"
+        );
+        report("Powered flights", 1f32, 0i32);
+        measureBatch(read jobs, mut game, 1i32);
+    }
+}
+
+fn measureOrbits(jobs: read Executor) -> unit {
+    var parked: Game = parkedRovers(read jobs, pipWorldIndex, pipWorldIndex);
+    report("Parked flights", 2f32, 0i32);
+    measureBatch(read jobs, mut parked, coastRequest);
+    var counts: [usize; 4] = {
+        25usize,
+        50usize,
+        100usize,
+        200usize
+    };
+    var i: usize = 0usize;
+    while i < countof(counts) {
+        report("Orbit spacing m", 1000f32, 0i32);
+        measureFleet(read jobs, counts[i], false);
+        report("Orbit spacing m", 0f32, 0i32);
+        measureFleet(read jobs, counts[i], true);
+        i = i + 1usize;
+    }
+}
+
+fn measureStation(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    var elapsed: i32 = 0i32;
+    while elapsed < tickRate && (
+        !passiveStation(read game.w) || !passiveStation(
+            read storedFlight(read game.mission.others, 0usize).w
+        )
+    ) {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        elapsed = elapsed + 1i32;
+    }
+    report("Dock settling ticks", elapsed as f32, 0i32);
+    addOrbiter(read jobs, mut game, 0usize);
+    expect(
+        !joined(read game.w) && joined(
+            read storedFlight(read game.mission.others, 0usize).w
+        ),
+        "Select the independent flight"
+    );
+    measureBatch(read jobs, mut game, coastRequest);
+    var left: i32 = 21600i32 * tickRate - game.mission.ticks as i32;
+    var batch: i32 = scheduledAdvance(read jobs, mut game, 960000i32);
+    report("Ticks to station power loss", batch as f32, 0i32);
+    expect(
+        batch == left && !game.w.blackout && storedFlight(read game.mission.others, 0usize).w.blackout && storedFlight(
+            read game.mission.others,
+            1usize
+        ).w.blackout,
+        "Stop for both docked vehicles at six hours"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 960000i32) == game.w.launchTick as i32 && game.w.blackout,
+        "Stop for the later launch at its own power limit"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 960000i32) == 960000i32,
+        "Resume long coasts after power loss"
+    );
+    expect(
+        joined(read storedFlight(read game.mission.others, 0usize).w),
+        "Keep the station connected"
+    );
+}
+
+fn measureManual(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    addOrbiter(read jobs, mut game, 0usize);
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 120f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 120f64, vec(12f64, 0f64, 0f64));
+    var leg: PlanLeg = firstPlanLeg(read game);
+    expect(leg.burn.status == BURN_READY && !game.w.pilot, "Set a feasible manual burn");
+    report("Manual ignition s", leg.burn.ignition as f32, 3i32);
+    selectFastWarp(read jobs, mut game);
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(
+        update(
+            read jobs,
+            mut game,
+            mut cloud,
+            idlePilot(),
+            16000u64,
+            clockUs() + 16000u64
+        )
+    );
+    expect(
+        game.screen.kind == inPause && near(
+            flightSeconds(read game.w),
+            leg.burn.ignition - burnCueLead,
+            1f64 / tickRate as f64
+        ),
+        "Stop at the manual burn cue"
+    );
+    report("Flight time after one frame s", flightSeconds(read game.w) as f32, 3i32);
+}

@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn thermalGain(ticks: i32) -> f32 {
+    var x: f32 = ticks as f32 / (240f32 * tickRate as f32);
+    if x < 0.01f32 {
+        return x * (1f32 - x * (0.5f32 - x / 6f32));
+    }
+    return 1f32 - exp32(-x);
+}
+fn stellarStep(old: StellarHeat, target: f32, ticks: i32) -> StellarHeat {
+    var increment: f32 = (target - old.rise) * thermalGain(ticks) - old.residual;
+    var rise: f32 = old.rise + increment;
+    if rise < 1e-20f32 || (target == 0f32 && ticks >= 240i32 * tickRate) {
+        rise = old.rise * exp32(-ticks as f32 / (240f32 * tickRate as f32));
+        if rise < 1e-20f32 {
+            rise = 0f32;
+        }
+        return make StellarHeat {
+            rise: rise,
+            residual: 0f32
+        };
+    }
+    return make StellarHeat {
+        rise: rise,
+        residual: (rise - old.rise) - increment
+    };
+}
+
+record HeatInterval {
+    start: i32;
+    end: i32;
+    initial: StellarHeat;
+    target: f32;
+    finalK: f32;
+}
+record HeatLight {
+    data: Table!(HeatInterval);
+    count: usize;
+    base: f32;
+}
+fn emptyHeatLight() -> HeatLight {
+    return make HeatLight {
+        data: emptyTable!(HeatInterval)(),
+        count: 0usize,
+        base: 0f32
+    };
+}
+fn saveHeatInterval(
+    light: mut HeatLight,
+    start: i32,
+    end: i32,
+    initial: StellarHeat,
+    target: f32,
+    finalK: f32
+) -> unit {
+    ensureTable!(HeatInterval)(mut light.data, light.count + 1usize);
+    putValue!(HeatInterval)(
+        mut light.data,
+        light.count,
+        make HeatInterval {
+            start: start,
+            end: end,
+            initial: initial,
+            target: target,
+            finalK: finalK
+        }
+    );
+    light.count = light.count + 1usize;
+}
+fn intervalRise(light: read HeatLight, index: usize, at: i32) -> f32 {
+    if light.count == 0usize {
+        if light.base == 0f32 {
+            return 0f32;
+        }
+        return light.base * exp32(-at as f32 / (240f32 * tickRate as f32));
+    }
+    var lightBand: read HeatInterval = atRead!(HeatInterval)(read light.data, index);
+    if at == lightBand.end {
+        return lightBand.finalK;
+    }
+    return stellarStep(lightBand.initial, lightBand.target, at - lightBand.start).rise;
+}
+fn maxRiseDuring(light: read HeatLight, index: usize, end: i32, rise: f32) -> f32 {
+    while index < light.count && atRead!(HeatInterval)(read light.data, index).end < end {
+        rise = max(rise, atRead!(HeatInterval)(read light.data, index).finalK);
+        index = index + 1usize;
+    }
+    return max(rise, intervalRise(read light, index, end));
+}
+fn regionPeak(n: read Sink, at: i32) -> f32 {
+    if n.offset == 0f32 {
+        return n.t;
+    }
+    return n.t + n.offset * exp32(-n.fade * at as f32 / tickRate as f32);
+}
+fn guardHeat(
+    r: mut HeatNetwork,
+    light: read HeatLight,
+    index: usize,
+    at: i32,
+    h: i32,
+    rise: f32
+) -> i32 {
+    var ignored: bool = islandRates(mut r, true);
+    var rate: f32 = 0f32;
+    var margin: f32 = 1e30f32;
+    var i: usize = 0usize;
+    while i < r.count {
+        var row: read Sink = atRead!(Sink)(read r.rows, i);
+        margin = min(margin, row.limit - regionPeak(read row, at));
+        rate = max(rate, row.power / row.capacity);
+        i = i + 1usize;
+    }
+    while h > 1i32 && maxRiseDuring(read light, index, at + h, rise) + rate * h as f32 / tickRate as f32 >= margin {
+        h = h / 2i32;
+    }
+    return h;
+}
+
+fn forecastHeat(r: mut HeatNetwork, light: read HeatLight, ticks: i32, stop: bool) -> i32 {
+    resetNetwork(mut r);
+    if !stop && ticks > 1i32 {
+        var i: usize = 0usize;
+        while i < r.count {
+            atMut!(Sink)(mut r.rows, i).limit = 1e30f32;
+            i = i + 1usize;
+        }
+    }
+    var at: i32 = 0i32;
+    var age: i32 = 0i32;
+    var index: usize = 0usize;
+    var rise: f32 = light.base;
+    while at < ticks {
+        var h: i32 = heatStride(read r, ticks - at, age);
+        if stop && h > 1i32 {
+            h = guardHeat(mut r, read light, index, at, h, rise);
+        }
+        h = advanceHeat(mut r, h, mut age);
+        at = at + h;
+        commitNetwork(mut r);
+        if stop && at < ticks {
+            while index < light.count && atRead!(HeatInterval)(read light.data, index).end < at {
+                index = index + 1usize;
+            }
+            rise = intervalRise(read light, index, at);
+            var i: usize = 0usize;
+            while i < r.count {
+                var row: read Sink = atRead!(Sink)(read r.rows, i);
+                var peak: f32 = regionPeak(read row, at) + rise;
+                if peak >= row.limit {
+                    return at;
+                }
+                if row.rearm > peak && atRead!(Sink)(read r.rows, row.parent).t + rise < row.rearm {
+                    return at;
+                }
+                i = i + 1usize;
+            }
+        }
+    }
+    return ticks;
+}
+
+fn solveBodyHeat(w: mut World, id: usize, ticks: i32, stop: bool) -> i32 {
+    var b: read Body = atRead!(Body)(read w.bodies, id);
+    var base: f32 = b.sunlight.rise;
+    var end: StellarHeat = b.lightPlan;
+    var rows: MemberRange = b.members;
+    drop b;
+    clearNetwork(mut w.heatNet);
+    appendHeat(
+        mut w.heatNet,
+        mut w.heatSlots,
+        read w.parts,
+        read w.members,
+        rows,
+        base
+    );
+    var span: i32 = forecastHeat(mut w.heatNet, read w.heatLight, ticks, stop);
+    if span == ticks {
+        stageNetwork(
+            read w.heatNet,
+            mut w.heatSlots,
+            read w.parts,
+            read w.members,
+            atMut!(Body)(mut w.bodies, id),
+            base,
+            end
+        );
+    }
+    return span;
+}

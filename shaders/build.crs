@@ -14,6 +14,14 @@ if run -> argc != 3i32 {
     return 2i32;
 };
 
+fn readShaderLibrary(ctx: *CrustContext, path: *u8, source: *CrustSource, identity: u64) -> bool {
+    if !cache_read(ctx, path, source) {
+        return false;
+    }
+    source -> identity = identity;
+    var parsed: *CrustUnit = null(*CrustUnit);
+    return crust_read(ctx, source, &parsed);
+}
 fn port(p: *ShaderInterface, name: *u8, slot: u32, width: u32, output: bool) -> unit {
     p[0usize] = make ShaderInterface {
         name: name,
@@ -25,7 +33,7 @@ fn port(p: *ShaderInterface, name: *u8, slot: u32, width: u32, output: bool) -> 
         output: output
     };
 }
-var io: [ShaderInterface; 14] = uninit;
+var io: [ShaderInterface; 19] = uninit;
 var config: ShaderConfig = make ShaderConfig {
     resources: null(*ShaderResource),
     resource_count: 0usize,
@@ -60,8 +68,8 @@ var files: [ShaderFile; _] = {
         output: "/mesh.spv"
     },
     make ShaderFile {
-        source: "solid.crs",
-        output: "/solid.spv"
+        source: "hull.crs",
+        output: "/hull.spv"
     },
     make ShaderFile {
         source: "sky.crs",
@@ -82,16 +90,29 @@ var files: [ShaderFile; _] = {
     make ShaderFile {
         source: "land.crs",
         output: "/land.spv"
+    },
+    make ShaderFile {
+        source: "solid.crs",
+        output: "/solid.spv"
     }
+};
+var surfaceBuffer: ShaderResource = make ShaderResource {
+    name: "zones",
+    kind: SHADER_BUFFER_F32,
+    layout: SHADER_UNBOUNDED,
+    set: 0u32,
+    binding: 0u32,
+    length: 0u32,
+    height: 0u32
 };
 var step: usize = 0usize;
 while step < countof(files) {
     var file: *u8 = files[step].source;
     var suffix: *u8 = files[step].output;
     var vertex: bool = step % 2usize == 0usize;
-    var land: bool = step == 8usize;
+    var land: bool = step >= 8usize;
     var count: usize = 0usize;
-    if land {
+    if vertex && land {
         config.stage = SHADER_VERTEX;
         var inputs: [*u8; 12] = {
             "high",
@@ -137,9 +158,27 @@ while step < countof(files) {
         port(&io[0usize], "target", 0u32, 4u32, true);
         count = 1usize;
     }
-    port(&io[count], "color", 0u32, 3u32, vertex);
+    var channels: u32 = 3u32;
+    if step / 2usize == 1usize || step / 2usize == 2usize || land {
+        channels = 4u32;
+    }
+    port(&io[count], "color", 0u32, channels, vertex);
     count = count + 1usize;
-    if step / 2usize != 1usize && !land {
+    if land {
+        port(&io[count], "local", 1u32, 3u32, vertex);
+        count = count + 1usize;
+        port(&io[count], "origin", 2u32, 4u32, vertex);
+        io[count].interpolation = SHADER_FLAT;
+        count = count + 1usize;
+        port(&io[count], "ray", 3u32, 4u32, vertex);
+        count = count + 1usize;
+        port(&io[count], "air", 4u32, 4u32, vertex);
+        io[count].interpolation = SHADER_FLAT;
+        count = count + 1usize;
+        port(&io[count], "camera", 5u32, 4u32, vertex);
+        io[count].interpolation = SHADER_FLAT;
+        count = count + 1usize;
+    } else {
         port(&io[count], "pixel", 1u32, 4u32, vertex);
         count = count + 1usize;
     }
@@ -148,28 +187,44 @@ while step < countof(files) {
         io[count].interpolation = SHADER_FLAT;
         count = count + 1usize;
     }
+    config.resource_count = 0usize;
+    if step == 3usize {
+        config.resources = &surfaceBuffer;
+        config.resource_count = 1usize;
+    }
+    if step == 2usize || step == 3usize {
+        port(&io[count], "finish", 2u32, 1u32, vertex);
+        io[count].interpolation = SHADER_FLAT;
+        count = count + 1usize;
+    }
     config.interface_count = count;
     var ctx: CrustContext = uninit;
     crust_context_init(&ctx, null(*CrustAllocator));
     var input: CrustSource = uninit;
     var ok: bool = cache_read(&ctx, host_path(run, file), &input);
+    var math: CrustSource = uninit;
     var coverage: CrustSource = uninit;
-    if ok && !vertex && step != 3usize {
-        ok = cache_read(&ctx, host_path(run, "coverage.crs"), &coverage);
-        if ok {
-            coverage.identity = 2u64;
-            var parsed: *CrustUnit = null(*CrustUnit);
-            ok = crust_read(&ctx, &coverage, &parsed);
+    var noise: CrustSource = uninit;
+    var strata: CrustSource = uninit;
+    var materials: CrustSource = uninit;
+    if ok && ((vertex && land) || (!vertex && step >= 3usize)) {
+        ok = readShaderLibrary(&ctx, host_path(run, "math.crs"), &math, 5u64);
+    }
+    if ok && !vertex {
+        ok = readShaderLibrary(&ctx, host_path(run, "coverage.crs"), &coverage, 2u64);
+        if ok && step >= 3usize {
+            ok = readShaderLibrary(&ctx, host_path(run, "noise.crs"), &noise, 3u64);
+        }
+        if ok && land {
+            ok = readShaderLibrary(&ctx, host_path(run, "strata.crs"), &strata, 4u64);
         }
     }
-    var noise: CrustSource = uninit;
-    if ok && !vertex && step >= 4usize {
-        ok = cache_read(&ctx, host_path(run, "noise.crs"), &noise);
-        if ok {
-            noise.identity = 3u64;
-            var parsedNoise: *CrustUnit = null(*CrustUnit);
-            ok = crust_read(&ctx, &noise, &parsedNoise);
+    if ok && (step == 5usize || step == 9usize) {
+        var path: *u8 = "../build/planet-sky.crs";
+        if land {
+            path = "../build/planet-land.crs";
         }
+        ok = readShaderLibrary(&ctx, host_path(run, path), &materials, 6u64);
     }
     ok = ok && shader_build(
         &ctx,

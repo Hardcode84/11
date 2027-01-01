@@ -1,26 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn disagree(a: EngineOrder, b: EngineOrder) -> bool {
-    if a.part != b.part || a.throttle != b.throttle {
+fn disagree(a: PartOrder, b: PartOrder) -> bool {
+    if a.part != b.part || a.kind != b.kind {
         return false;
     }
-    if a.throttle {
+    if a.kind == orderPanel {
+        return a.extend != b.extend;
+    }
+    if a.kind == orderThrottle {
         return a.power != b.power;
     }
     return mag(sub(a.gimbal, b.gimbal)) > 1e-12f64;
 }
-fn engineConflict(auto: read Autopilot, i: usize, j: usize) -> bool {
+fn partConflict(auto: read Autopilot, i: usize, j: usize) -> bool {
     var a: read Request = read auto.slots[i].pending;
     var b: read Request = read auto.slots[j].pending;
     var k: usize = 0usize;
     while k < a.orders {
-        var order: EngineOrder = engineOrder(read auto, i, k);
-        if order.throttle && b.throttle && order.power != b.power {
+        var order: PartOrder = partOrder(read auto, i, k);
+        if order.kind == orderThrottle && b.throttle && order.power != b.power {
             return true;
         }
         var m: usize = 0usize;
         while m < b.orders {
-            if disagree(order, engineOrder(read auto, j, m)) {
+            if disagree(order, partOrder(read auto, j, m)) {
                 return true;
             }
             m = m + 1usize;
@@ -32,6 +35,9 @@ fn engineConflict(auto: read Autopilot, i: usize, j: usize) -> bool {
 fn conflict(auto: read Autopilot, i: usize, j: usize) -> bool {
     var a: read Request = read auto.slots[i].pending;
     var b: read Request = read auto.slots[j].pending;
+    if a.legs * b.legs < 0i32 {
+        return true;
+    }
     if a.editCount != 0usize && b.editCount != 0usize {
         return true;
     }
@@ -46,7 +52,7 @@ fn conflict(auto: read Autopilot, i: usize, j: usize) -> bool {
     if a.throttle && b.throttle && a.power != b.power {
         return true;
     }
-    return engineConflict(read auto, i, j) || engineConflict(read auto, j, i);
+    return partConflict(read auto, i, j) || partConflict(read auto, j, i);
 }
 fn releaseOrdersFor(w: mut World, mask: u32, throttle: bool, steer: bool) -> unit {
     var i: usize = 0usize;
@@ -62,12 +68,12 @@ fn releaseOrdersFor(w: mut World, mask: u32, throttle: bool, steer: bool) -> uni
         i = i + 1usize;
     }
 }
-fn applyOrder(w: mut World, order: EngineOrder, owner: u32) -> unit {
+fn applyOrder(w: mut World, order: PartOrder, owner: u32) -> unit {
     var p: mut Part = atMut!(Part)(mut w.parts, order.part);
     if p.body != 0i32 {
         return;
     }
-    if order.throttle {
+    if order.kind == orderThrottle {
         if p.servo.throttle != order.power {
             p.servo.individual = 0u32;
         }
@@ -103,8 +109,13 @@ fn applyOrders(w: mut World, auto: mut Autopilot, r: read Request) -> unit {
             }
             var k: usize = 0usize;
             while k < slot.pending.orders {
-                applyOrder(mut w, engineOrder(read auto, i, k), bit);
-                auto.direct = true;
+                var order: PartOrder = partOrder(read auto, i, k);
+                if order.kind == orderPanel {
+                    setWing(mut w, order.part, order.extend);
+                } else {
+                    applyOrder(mut w, order, bit);
+                    auto.direct = true;
+                }
                 k = k + 1usize;
             }
         }
@@ -115,14 +126,33 @@ fn applyOrders(w: mut World, auto: mut Autopilot, r: read Request) -> unit {
     }
     revokeOwners(mut w, mut auto, revoked);
 }
-fn revokeOwners(w: mut World, auto: mut Autopilot, mask: u32) -> unit {
+fn releaseScriptControls(w: mut World, auto: mut Autopilot, mask: u32) -> unit {
     if auto.direct && mask != 0u32 {
         releaseOrdersFor(mut w, mask, true, true);
     }
-    if auto.powerOwners != 0u32 {
-        auto.powerOwners = auto.powerOwners & ~mask;
-        if auto.powerOwners == 0u32 {
-            w.throttle = 0f32;
+    auto.powerOwners = auto.powerOwners & ~mask;
+}
+fn revokeOwners(w: mut World, auto: mut Autopilot, mask: u32) -> unit {
+    var hadOwners: bool = auto.powerOwners != 0u32;
+    releaseScriptControls(mut w, mut auto, mask);
+    if hadOwners && auto.powerOwners == 0u32 {
+        w.throttle = 0f32;
+    }
+}
+fn applySprings(w: mut World, auto: read Autopilot) -> unit {
+    var i: usize = 0usize;
+    while i < auto.count {
+        var slot: read ScriptState = read auto.slots[i];
+        if slot.status == scriptOn {
+            var k: usize = 0usize;
+            while k < slot.pending.orders {
+                var order: PartOrder = partOrder(read auto, i, k);
+                if order.kind == orderPanel && order.extend {
+                    setWing(mut w, order.part, true);
+                }
+                k = k + 1usize;
+            }
         }
+        i = i + 1usize;
     }
 }

@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn tests(jobs: read Executor) -> i32 {
+    var data: SolarCatalogue = solarCatalogue();
+    let value(pool) = openEphemeris(read data, defaultSite()) else error(e) {
+        logController(read e);
+        return 1i32;
+    }
+    report("Workers", workerCount(read jobs) as f32, 0i32);
+    var i: usize = 0usize;
+    while i < stepCount && testStep(i) != panelStep {
+        i = i + 1usize;
+    }
+    expect(i < stepCount, "Include the selected step in the sweep");
+    var probes: ProbeSet = probeSet();
+    fillProbes(mut probes, combinedLight, 10usize, 8000f64);
+    var game: Game = powerMission(read jobs, read pool, mut probes);
+    var lyraCase: Probe = spinningProbe(2f64);
+    lyraCase.inertiaRatio = 0.22f64;
+    powerTitle("Lyra fast");
+    compareDirect(read pool, lyraCase, 2400f64, 4f64, 25f64);
+    var loomCase: Probe = orbitProbe(loomWorldIndex, defaultSite(), 250000f64, 2f64);
+    loomCase.epoch = 1997340f64;
+    loomCase.inertiaRatio = 0.22f64;
+    loomCase.tracking = false;
+    loomCase.spin = 2.5f64;
+    loomCase.axis = normal(vec(0.1f64, -1f64, 0.45f64));
+    loomCase.face = lyraCase.face;
+    powerTitle("Loom fast");
+    compareDirect(read pool, loomCase, 3200f64, 0.02f64, 45f64);
+    powerTitle("Flight spin");
+    compareDirect(read pool, probes.items[0usize], 3200f64, 10f64, 45f64);
+    compareFleet(read jobs, read pool, mut probes);
+    return 0i32;
+}
+const stepCount: usize = 11usize;
+fn testStep(i: usize) -> f32 {
+    var steps: [f32; 11] = {
+        0.16f32,
+        0.32f32,
+        0.5f32,
+        0.55f32,
+        0.6f32,
+        0.65f32,
+        0.8f32,
+        1f32,
+        1.3f32,
+        1.6f32,
+        2.0f32
+    };
+    return steps[i];
+}
+record PanelError {
+    ppm: f32;
+    maxTime: f32;
+    mismatches: usize;
+    late: usize;
+    transitions: usize;
+    battery: f32;
+}
+fn startError() -> PanelError {
+    return make PanelError {
+        ppm: 0f32,
+        maxTime: 0f32,
+        mismatches: 0usize,
+        late: 0usize,
+        transitions: 0usize,
+        battery: 0f32
+    };
+}
+fn panelError(
+    errorSum: mut PanelError,
+    ref: read Battery,
+    trial: read Battery,
+    baseline: read Table!(f64),
+    observed: read Table!(f64)
+) -> unit {
+    errorSum.ppm = max(errorSum.ppm, 1e6f32 * energyError(read trial, read ref) as f32);
+    errorSum.battery = max(errorSum.battery, ab((trial.joules - ref.joules) as f32));
+    if ref.outages != trial.outages || ref.recoveries != trial.recoveries {
+        errorSum.mismatches = errorSum.mismatches + 1usize;
+        return;
+    }
+    var i: usize = 0usize;
+    while i < (ref.outages + ref.recoveries) as usize {
+        var dt: f32 = ab(
+            (
+                tableValue!(f64)(read baseline, i) - tableValue!(f64)(read observed, i)
+            ) as f32
+        );
+        if dt * tickRate as f32 >= 1f32 {
+            errorSum.late = errorSum.late + 1usize;
+        }
+        errorSum.maxTime = max(errorSum.maxTime, dt);
+        errorSum.transitions = errorSum.transitions + 1usize;
+        i = i + 1usize;
+    }
+}
+fn reportError(step: f32, result: read PanelError) -> unit {
+    report("Radians", step, 3i32);
+    report("Max ppm", result.ppm, 3i32);
+    report("Final charge error J", result.battery, 4i32);
+    report("Mismatched vehicles", result.mismatches as f32, 0i32);
+    report("Matched events", result.transitions as f32, 0i32);
+    report("Outside tick", result.late as f32, 0i32);
+    report("Worst ms", result.maxTime * 1000f32, 4i32);
+    if step == panelStep {
+        expect(
+            result.transitions > 0usize && result.mismatches == 0usize,
+            "Selected step changed event counts"
+        );
+        expect(result.ppm < 1000f32, "Selected step exceeds the generation budget");
+        expect(result.late == 0usize, "Selected step exceeds the event timing budget");
+    }
+}
+fn compareDirect(pool: read LiveCache, p: Probe, end: f64, wh: f64, load: f64) -> unit {
+    var step: f64 = 0.00390625f64;
+    var ref: PowerRun = startPowerRun(wh, load);
+    directPower(read pool, read p, mut ref, 0f64, end, step);
+    var times: Table!(f64) = powerTimes(
+        read pool,
+        read p,
+        end,
+        step,
+        read ref.battery,
+        true
+    );
+    var i: usize = 0usize;
+    while i < stepCount {
+        p.phaseStep = testStep(i);
+        var trial: PowerRun = startPowerRun(wh, load);
+        forecastPower(read pool, read p, mut trial, 0f64, end, 0.125f64, combinedLight);
+        var observed: Table!(f64) = powerTimes(
+            read pool,
+            read p,
+            end,
+            step,
+            read trial.battery,
+            false
+        );
+        var delta: PanelError = startError();
+        panelError(
+            mut delta,
+            read ref.battery,
+            read trial.battery,
+            read times,
+            read observed
+        );
+        reportError(p.phaseStep, read delta);
+        i = i + 1usize;
+    }
+}

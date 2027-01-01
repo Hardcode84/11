@@ -24,16 +24,27 @@ fn captureBurn(cache: read LiveCache, w: mut World, index: usize, plan: read Bur
     let value(goal) = burnVector(fix.live.relative, item.delta) else error(e) {
         return ok!(bool, Label)(false);
     }
+    var position: Vec = plotOffset(read cache, read fix.live, fix.live.reference).pos;
+    trackBurn(
+        mut w.nodes,
+        index,
+        newMeter(fix.live.reference, position, goal, read plan)
+    );
+    return ok!(bool, Label)(true);
+}
+fn newMeter(reference: usize, position: Vec, goal: Vec, plan: read BurnPlan) -> BurnMeter {
     var meter: BurnMeter = blankMeter();
     meter.status = burnTracked;
-    meter.reference = fix.live.reference;
-    meter.position = plotOffset(read cache, read fix.live, meter.reference).pos;
+    meter.reference = reference;
+    meter.position = position;
     meter.goal = goal;
     meter.ignition = plan.ignition;
     meter.cutoff = plan.cutoff;
-    atMut!(PlanEntry)(mut w.nodes.items, index).meter = meter;
-    w.nodes.tracking = index + 1usize;
-    return ok!(bool, Label)(true);
+    return meter;
+}
+fn trackBurn(nodes: mut NodePlan, index: usize, meter: BurnMeter) -> unit {
+    atMut!(PlanEntry)(mut nodes.items, index).meter = meter;
+    nodes.tracking = index + 1usize;
 }
 fn cueTime(nodes: read NodePlan, plan: read BurnPlan) -> f64 {
     var whenReady: f64 = greater64(0f64, plan.ignition - burnCueLead);
@@ -54,7 +65,7 @@ fn prepareMeter(cache: read LiveCache, w: mut World, span: i32) -> Result!(bool,
         return ok!(bool, Label)(false);
     }
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
-    if b.localFrame != 0usize || mag(b.pos) <= atmosphereRadius() {
+    if b.localFrame != 0usize || mag(b.pos) <= physicsRadius(groundWorld(read b)) {
         return ok!(bool, Label)(false);
     }
     var budget: BurnBudget = make BurnBudget {
@@ -113,12 +124,66 @@ fn prepareMeters(game: mut Game, span: i32) -> Result!(bool, Label) {
     }
     return ok!(bool, Label)(true);
 }
-fn dismissBurn(nodes: mut NodePlan) -> unit {
-    var entry: mut PlanEntry = atMut!(PlanEntry)(mut nodes.items, nodes.tracking - 1usize);
-    entry.meter = blankMeter();
-    entry.meter.status = burnDismissed;
-    nodes.tracking = 0usize;
+fn helperMode(nodes: read NodePlan, index: usize) -> u32 {
+    if nodes.tracking == index + 1usize {
+        return burnTracked;
+    }
+    if atRead!(PlanEntry)(read nodes.items, index).meter.status == burnPending {
+        return burnPending;
+    }
+    return burnDismissed;
+}
+fn dismissBurn(nodes: mut NodePlan, index: usize) -> unit {
+    var entry: mut PlanEntry = atMut!(PlanEntry)(mut nodes.items, index);
+    if entry.meter.status == burnPending {
+        entry.meter.status = burnDismissed;
+    }
+    if nodes.tracking == index + 1usize {
+        nodes.tracking = 0usize;
+    }
     nodes.wake = 0u64;
+}
+fn enableHelper(game: mut Game, route: read FlightRoute, index: usize) -> Result!(bool, Label) {
+    var meter: BurnMeter = meterAt(read game.w.nodes, index);
+    if meter.status != burnTracked {
+        let value(target) = plannedMeter(read game, read route, index) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        meter = target;
+    }
+    trackBurn(mut game.w.nodes, index, meter);
+    game.w.nodes.wake = 0u64;
+    return ok!(bool, Label)(true);
+}
+fn plannedMeter(game: read Game, route: read FlightRoute, index: usize) -> Result!(
+    BurnMeter,
+    Label
+) {
+    if route.active {
+        var node: read RouteNode = atRead!(RouteNode)(read route.nodes, index);
+        if !node.visible {
+            if route.progress.complete {
+                return err!(BurnMeter, Label)(burnStatus(BURN_UNREACHABLE_NODE));
+            }
+            return err!(BurnMeter, Label)(caption("PREDICTING"));
+        }
+        if node.burn.status == BURN_NO_ORBIT_PLANE {
+            return err!(BurnMeter, Label)(burnStatus(node.burn.status));
+        }
+        return ok!(BurnMeter, Label)(
+            newMeter(node.reference, node.position, node.direction, read node.burn)
+        );
+    }
+    let value(leg) = legForNode(read game, index) else error(e) {
+        return err!(BurnMeter, Label)(move e);
+    }
+    var at: State = pathStateAt(read leg.path, leg.fraction);
+    let value(goal) = burnVector(at, nodeAt(read game.w.nodes, index).delta) else error(e) {
+        return err!(BurnMeter, Label)(burnStatus(e));
+    }
+    return ok!(BurnMeter, Label)(
+        newMeter(cacheOrigin(read game.w.solar), at.pos, goal, read leg.burn)
+    );
 }
 fn rescheduleBurn(nodes: mut NodePlan, index: usize) -> unit {
     nodes.wake = 0u64;

@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record HullNode {
+    center: Vec;
+    half: Vec;
+    count: usize;
+    part: usize;
+    dirty: bool;
+}
+fn clearHulls(w: read World) -> unit {
+    clear(
+        workViews(read w).hulls.base as *u8,
+        2usize * w.n as usize * sizeof(HullNode)
+    );
+}
+fn dirtyHull(w: read World, id: usize) -> unit {
+    var b: read Body = read w.bodies.base[id];
+    if b.members.begin < b.members.end {
+        workViews(read w).hulls.base[b.members.begin * 2usize].dirty = true;
+    }
+}
+fn absVector(v: Vec) -> Vec {
+    return vec(absolute(v.x), absolute(v.y), absolute(v.z));
+}
+fn leafHalf(p: read Part) -> Vec {
+    if roundBounds(read p) {
+        var r: f64 = hullExtent(read p);
+        return vec(r, r, r);
+    }
+    var up: Vec = absVector(partUp(read p));
+    return add(
+        mul(up, p.half),
+        mul(
+            vec(norm(up.y, up.z), norm(up.z, up.x), norm(up.x, up.y)),
+            p.width
+        )
+    );
+}
+fn fitHull(
+    w: read World,
+    nodes: *HullNode,
+    at: usize,
+    count: usize,
+    order: *SweepBound
+) -> unit {
+    var node: *HullNode = &nodes[at];
+    node -> count = count;
+    node -> dirty = false;
+    if count == 1usize {
+        if order != null(*SweepBound) {
+            node -> part = order -> path.part;
+        }
+        var p: read Part = read w.parts.base[node -> part];
+        node -> center = flexCenter(read p);
+        node -> half = leafHalf(read p);
+        return;
+    }
+    var mid: usize = count / 2usize;
+    var right: usize = at + 2usize * mid;
+    var upper: *SweepBound = null(*SweepBound);
+    if order != null(*SweepBound) {
+        sortHull(order, count);
+        upper = &order[mid];
+    }
+    fitHull(read w, nodes, at + 1usize, mid, order);
+    fitHull(read w, nodes, right, count - mid, upper);
+    var a: read HullNode = read nodes[at + 1usize];
+    var b: read HullNode = read nodes[right];
+    var x: Vec = sub(a.center, a.half);
+    var y: Vec = sub(b.center, b.half);
+    var low: Vec = vec(
+        lesser64(x.x, y.x),
+        lesser64(x.y, y.y),
+        lesser64(x.z, y.z)
+    );
+    x = add(a.center, a.half);
+    y = add(b.center, b.half);
+    var high: Vec = vec(
+        greater64(x.x, y.x),
+        greater64(x.y, y.y),
+        greater64(x.z, y.z)
+    );
+    node -> center = mul(add(low, high), 0.5f64);
+    node -> half = mul(sub(high, low), 0.5f64);
+}
+fn sortHull(order: *SweepBound, count: usize) -> unit {
+    var low: Vec = order -> position;
+    var high: Vec = low;
+    var i: usize = 1usize;
+    while i < count {
+        var c: Vec = order[i].position;
+        low = vec(
+            lesser64(low.x, c.x),
+            lesser64(low.y, c.y),
+            lesser64(low.z, c.z)
+        );
+        high = vec(
+            greater64(high.x, c.x),
+            greater64(high.y, c.y),
+            greater64(high.z, c.z)
+        );
+        i = i + 1usize;
+    }
+    var axis: Vec = spreadAxis(sub(high, low));
+    i = 0usize;
+    while i < count {
+        order[i].lower = inner(order[i].position, axis);
+        i = i + 1usize;
+    }
+    sortRows(order as *u8, count, sizeof(SweepBound), spatialOrder);
+}
+fn contactTree(w: read World, id: usize) -> *HullNode {
+    var work: WorkViews = workViews(read w);
+    var members: MemberRange = w.bodies.base[id].members;
+    var root: *HullNode = &work.hulls.base[2usize * members.begin];
+    var count: usize = members.end - members.begin;
+    if root -> count == 0usize {
+        var order: *SweepBound = work.shapes.base;
+        var i: usize = 0usize;
+        while i < count {
+            var part: usize = w.members.base[members.begin + i];
+            order[i].position = flexCenter(read w.parts.base[part]);
+            order[i].path.part = part;
+            i = i + 1usize;
+        }
+        fitHull(read w, root, 0usize, count, order);
+    } else if root -> dirty {
+        fitHull(read w, root, 0usize, count, null(*SweepBound));
+    }
+    return root;
+}
+record HullPair {
+    rotation: Axes;
+    extent: Axes;
+    delta: Vec;
+    padding: Vec;
+    second: *TickPlan;
+    mixed: bool;
+}
+opaque;
+fn hullMargin(w: read World, plan: read TickPlan, id: usize, end: f64, mixed: bool) -> f64 {
+    var body: read Body = read w.bodies.base[id];
+    var path: ShapeMotion = hullMotion(
+        read body,
+        read plan.spans.base[id],
+        id,
+        0usize,
+        body.hullRadius
+    );
+    if mixed {
+        missionSweep(read w, mut path, end);
+    }
+    return end * path.turn * path.reach + 0.5f64 * sq(end) * path.curvature;
+}
+fn sweepPose(w: read World, b: read Body, offset: f64) -> Axes {
+    if b.localFrame == 0usize {
+        return b.pose;
+    }
+    var basis: Axes = surfaceAxes(groundWorld(read b), liveEpoch(read w), offset);
+    return compose(read basis, read b.pose);
+}
+fn hullPair(
+    w: read World,
+    plan: read TickPlan,
+    i: usize,
+    other: read World,
+    second: read TickPlan,
+    j: usize,
+    end: f64
+) -> HullPair {
+    var x: read Body = read w.bodies.base[i];
+    var y: read Body = read other.bodies.base[j];
+    var pair: HullPair = uninit;
+    pair.second = &second;
+    pair.mixed = x.localFrame != y.localFrame;
+    var firstPose: Axes = x.pose;
+    var secondPose: Axes = y.pose;
+    var a: BodySweep = bodySweep(read x, read plan.spans.base[i], end);
+    var b: BodySweep = bodySweep(read y, read second.spans.base[j], end);
+    if pair.mixed {
+        a = missionBound(read w, read x, read plan.spans.base[i], a, end);
+        b = missionBound(read other, read y, read second.spans.base[j], b, end);
+        firstPose = sweepPose(read w, read x, plan.spans.base[i].offset);
+        secondPose = sweepPose(read other, read y, second.spans.base[j].offset);
+    }
+    var half: Vec = mul(sub(b.rate, a.rate), 0.5f64 * end);
+    pair.rotation = relative(read firstPose, read secondPose);
+    pair.extent = axes(
+        absVector(pair.rotation.x),
+        absVector(pair.rotation.y),
+        absVector(pair.rotation.z)
+    );
+    pair.delta = add(
+        sub(x.center, global(read pair.rotation, y.center)),
+        toLocal(read firstPose, add(sub(b.origin, a.origin), half))
+    );
+    var r: f64 = contactSkin + hullMargin(read w, read plan, i, end, pair.mixed) + hullMargin(
+        read other,
+        read second,
+        j,
+        end,
+        pair.mixed
+    );
+    pair.padding = add(absVector(toLocal(read firstPose, half)), vec(r, r, r));
+    return pair;
+}
+fn disjointHulls(pair: read HullPair, x: read HullNode, y: read HullNode) -> bool {
+    var d: Vec = absVector(
+        sub(add(pair.delta, global(read pair.rotation, y.center)), x.center)
+    );
+    var extent: Vec = add(
+        add(x.half, pair.padding),
+        global(read pair.extent, y.half)
+    );
+    return d.x > extent.x || d.y > extent.y || d.z > extent.z;
+}
+fn visitHulls(
+    jobs: read Executor,
+    batch: mut ContactBatch,
+    plan: read TickPlan,
+    pair: read HullPair,
+    x: *HullNode,
+    y: *HullNode,
+    best: mut Strike
+) -> bool {
+    if disjointHulls(read pair, read x[0usize], read y[0usize]) {
+        return true;
+    }
+    if x -> count > 1usize && x -> count >= y -> count {
+        return visitHulls(
+            read jobs,
+            mut batch,
+            read plan,
+            read pair,
+            &x[1usize],
+            y,
+            mut best
+        ) && visitHulls(
+            read jobs,
+            mut batch,
+            read plan,
+            read pair,
+            &x[2usize * (x -> count / 2usize)],
+            y,
+            mut best
+        );
+    }
+    if y -> count > 1usize {
+        return visitHulls(
+            read jobs,
+            mut batch,
+            read plan,
+            read pair,
+            x,
+            &y[1usize],
+            mut best
+        ) && visitHulls(
+            read jobs,
+            mut batch,
+            read plan,
+            read pair,
+            x,
+            &y[2usize * (y -> count / 2usize)],
+            mut best
+        );
+    }
+    var a: ShapeMotion = shapeMotion(read batch.world[0usize], read plan, x -> part);
+    var b: ShapeMotion = shapeMotion(
+        read batch.other[0usize],
+        read pair.second[0usize],
+        y -> part
+    );
+    if pair.mixed {
+        missionSweep(read batch.world[0usize], mut a, batch.end);
+        missionSweep(read batch.other[0usize], mut b, batch.end);
+    }
+    queueContact(mut batch, read plan, a, b);
+    return batch.lanes < 64usize || flushContacts(read jobs, mut batch, mut best);
+}
+fn startCrossing(
+    w: read World,
+    plan: read TickPlan,
+    other: read World,
+    second: read TickPlan,
+    end: f64,
+    inlineWork: bool
+) -> ContactBatch {
+    var batch: ContactBatch = uninit;
+    batch.world = &w;
+    batch.other = &other;
+    batch.end = end;
+    batch.start = greater64(plan.cursor, second.cursor);
+    batch.lanes = 0usize;
+    batch.same = &w == &other;
+    batch.inlineWork = inlineWork;
+    batch.peer = second.lane;
+    return batch;
+}
+fn searchBodies(
+    jobs: read Executor,
+    batch: mut ContactBatch,
+    plan: read TickPlan,
+    i: usize,
+    second: read TickPlan,
+    j: usize,
+    best: mut Strike
+) -> bool {
+    var pair: HullPair = hullPair(
+        read batch.world[0usize],
+        read plan,
+        i,
+        read batch.other[0usize],
+        read second,
+        j,
+        batch.end
+    );
+    var a: *HullNode = contactTree(read batch.world[0usize], i);
+    var b: *HullNode = contactTree(read batch.other[0usize], j);
+    return visitHulls(read jobs, mut batch, read plan, read pair, a, b, mut best);
+}

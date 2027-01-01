@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record StrikeList {
+    events: Table!(TrafficHit);
+    count: usize;
+}
+fn appendStrike(list: mut StrikeList, a: usize, b: usize, hit: Strike) -> unit {
+    if hit.hit {
+        ensureTable!(TrafficHit)(mut list.events, list.count + 1usize);
+        list.events.base[list.count] = make TrafficHit {
+            a: a,
+            b: b,
+            hit: hit
+        };
+        list.count = list.count + 1usize;
+    }
+}
+fn beforeBatch(x: read TrafficHit, y: read TrafficHit) -> bool {
+    if x.hit.time != y.hit.time {
+        return x.hit.time < y.hit.time;
+    }
+    if (x.a == x.b) != (y.a == y.b) {
+        return x.a == x.b;
+    }
+    if x.a != y.a {
+        return x.a < y.a;
+    }
+    if x.b != y.b {
+        return x.b < y.b;
+    }
+    return earlierContact(x.hit, y.hit);
+}
+fn batchOrder(x: *u8, y: *u8) -> i32 {
+    var a: read TrafficHit = read(x as *TrafficHit)[0usize];
+    var b: read TrafficHit = read(y as *TrafficHit)[0usize];
+    if beforeBatch(read a, read b) {
+        return -1i32;
+    }
+    if beforeBatch(read b, read a) {
+        return 1i32;
+    }
+    return 0i32;
+}
+fn trialScope(lane: read TrafficLane, frame: usize) -> bool {
+    var w: *World = lane.w;
+    if lane.step.first != 0i32 || joined(read w[0usize]) || w -> phase != flying {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < w -> nb as usize {
+        var span: read VesselStep = read lane.step.plan.spans.base[i];
+        var b: read Body = read w -> bodies.base[i];
+        if b.localFrame != frame || b.grounded || span.active || span.coupled || span.entry || span.seconds != lane.step.plan.duration || span.motionScale != 1f64 || hasThrust(
+            read w[0usize],
+            i as i32
+        ) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+fn queueTrial(jobs: read Executor, lanes: *TrafficLane, n: usize) -> Result!(bool, Label) {
+    var i: usize = 0usize;
+    while i < n {
+        var lane: *TrafficLane = &lanes[i];
+        if !trialScope(
+            read lane[0usize],
+            lanes[0usize].w -> bodies.base[0usize].localFrame
+        ) {
+            return err!(bool, Label)(
+                caption("CONTACT TRIAL REQUIRES FREE UNPOWERED FLIGHT IN ONE FRAME")
+            );
+        }
+        if lane -> w -> nb > 1i32 {
+            let value(count) = queueDebris(
+                read jobs,
+                mut lane -> w[0usize],
+                mut lane -> step.plan
+            ) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+            lane -> step.available = count;
+        }
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}
+fn scanRow(
+    jobs: read Executor,
+    lanes: *TrafficLane,
+    i: usize,
+    x: usize,
+    j: usize,
+    y: usize,
+    list: mut StrikeList
+) -> unit {
+    var a: *TrafficLane = &lanes[i];
+    var b: *TrafficLane = &lanes[j];
+    var dt: f64 = a -> step.plan.duration;
+    var batch: ContactBatch = startCrossing(
+        read a -> w[0usize],
+        read a -> step.plan,
+        read b -> w[0usize],
+        read b -> step.plan,
+        dt,
+        true
+    );
+    var best: Strike = clearInterval(dt);
+    if !searchBodies(
+        read jobs,
+        mut batch,
+        read a -> step.plan,
+        x,
+        read b -> step.plan,
+        y,
+        mut best
+    ) || !flushContacts(read jobs, mut batch, mut best) {
+        trap;
+    }
+    appendStrike(mut list, i, j, best);
+}
+fn movedPart(lane: read TrafficLane, p: usize) -> bool {
+    var bodyId: usize = lane.w -> parts.base[p].body as usize;
+    return lane.step.plan.spans.base[bodyId].offset > 0f64;
+}
+fn localRows(jobs: read Executor, lanes: *TrafficLane, i: usize, list: mut StrikeList) -> unit {
+    var lane: *TrafficLane = &lanes[i];
+    var w: *World = lane -> w;
+    var k: usize = 0usize;
+    while k < lane -> step.available {
+        var hit: Strike = w -> scratch.contacts.hits.base[k];
+        if !movedPart(read lane[0usize], hit.first) && !movedPart(
+            read lane[0usize],
+            hit.second
+        ) {
+            appendStrike(mut list, i, i, hit);
+        }
+        k = k + 1usize;
+    }
+    var x: usize = 0usize;
+    while x < w -> nb as usize {
+        if lane -> step.plan.spans.base[x].offset > 0f64 {
+            var y: usize = 0usize;
+            while y < w -> nb as usize {
+                if (y > x || lane -> step.plan.spans.base[y].offset == 0f64) && admitCrossing(
+                    read lanes[i],
+                    read lanes[i],
+                    x,
+                    y,
+                    lane -> step.plan.duration
+                ) {
+                    scanRow(read jobs, lanes, i, x, i, y, mut list);
+                }
+                y = y + 1usize;
+            }
+        }
+        x = x + 1usize;
+    }
+}
+fn collectRows(
+    jobs: read Executor,
+    lanes: *TrafficLane,
+    n: usize,
+    g: mut TrafficGraph,
+    list: mut StrikeList
+) -> Result!(bool, Label) {
+    g.end = lanes[0usize].step.plan.duration;
+    g.count = 0usize;
+    list.count = 0usize;
+    prepareSweeps(lanes, n, g.end);
+    let value(added) = connectCrossings(lanes, n, mut g) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var i: usize = 0usize;
+    while i < n {
+        localRows(read jobs, lanes, i, mut list);
+        i = i + 1usize;
+    }
+    var k: usize = 0usize;
+    while k < g.count {
+        var row: Crossing = g.edges.base[k];
+        scanRow(
+            read jobs,
+            lanes,
+            row.left,
+            row.first,
+            row.right,
+            row.second,
+            mut list
+        );
+        k = k + 1usize;
+    }
+    if list.count > 1usize {
+        sortRows(list.events.base as *u8, list.count, sizeof(TrafficHit), batchOrder);
+    }
+    return ok!(bool, Label)(true);
+}
+fn advanceToHit(lane: mut TrafficLane, part: usize, t: f64) -> unit {
+    var id: usize = lane.w -> parts.base[part].body as usize;
+    var span: mut VesselStep = mut lane.step.plan.spans.base[id];
+    var b: mut Body = mut lane.w -> bodies.base[id];
+    var dt: f64 = t - span.offset;
+    var f: Vec = global(read b.pose, b.force);
+    var m: Vec = global(read b.pose, b.torque);
+    advanceLimited(mut b, dt, 1f64);
+    b.force = toLocal(read b.pose, f);
+    b.torque = toLocal(read b.pose, m);
+    span.offset = t;
+    span.left = lane.step.plan.duration - t;
+    span.seconds = span.left;
+    if id == 0usize {
+        lane.w -> elapsed = lane.step.plan.start + t;
+    }
+}
+fn fastRow(lanes: *TrafficLane, event: TrafficHit) -> bool {
+    var a: *TrafficLane = &lanes[event.a];
+    var b: *TrafficLane = &lanes[event.b];
+    var p: read Part = read a -> w -> parts.base[event.hit.first];
+    var q: read Part = read b -> w -> parts.base[event.hit.second];
+    var x: read VesselStep = read a -> step.plan.spans.base[p.body as usize];
+    var y: read VesselStep = read b -> step.plan.spans.base[q.body as usize];
+    if event.hit.time >= a -> step.plan.duration || x.motion != localMotion || y.motion != localMotion || event.hit.time <= greater64(
+        x.offset,
+        y.offset
+    ) {
+        return false;
+    }
+    var delta: Vec = sub(
+        a -> w -> bodies.base[p.body as usize].vel,
+        b -> w -> bodies.base[q.body as usize].vel
+    );
+    return mag(delta) * lesser64(x.left, y.left) > lesser64(
+        partThickness(read p),
+        partThickness(read q)
+    );
+}
+fn rowSpan(lane: *TrafficLane, part: usize) -> *VesselStep {
+    return &lane -> step.plan.spans.base[lane -> w -> parts.base[part].body as usize];
+}
+fn splitImpact(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    event: TrafficHit
+) -> unit {
+    var a: *TrafficLane = &lanes[event.a];
+    var b: *TrafficLane = &lanes[event.b];
+    var hit: Strike = event.hit;
+    if event.a == event.b {
+        resumeAtStrike(
+            read a -> w[0usize],
+            mut a -> step.plan,
+            hit.first,
+            hit.second,
+            hit.time
+        );
+        resumeAtStrike(
+            read b -> w[0usize],
+            mut b -> step.plan,
+            hit.second,
+            hit.first,
+            hit.time
+        );
+    } else {
+        resumeAtStrike(
+            read a -> w[0usize],
+            mut a -> step.plan,
+            hit.first,
+            hit.first,
+            hit.time
+        );
+        resumeAtStrike(
+            read b -> w[0usize],
+            mut b -> step.plan,
+            hit.second,
+            hit.second,
+            hit.time
+        );
+    }
+    advanceToHit(mut a[0usize], hit.first, hit.time);
+    advanceToHit(mut b[0usize], hit.second, hit.time);
+    resolveTraffic(read land, mut maps, lanes, event);
+}
+fn splitRound(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    list: read StrikeList
+) -> bool {
+    var anyHit: bool = false;
+    var k: usize = 0usize;
+    while k < list.count {
+        var event: TrafficHit = list.events.base[k];
+        rowSpan(&lanes[event.a], event.hit.first) -> seen = false;
+        rowSpan(&lanes[event.b], event.hit.second) -> seen = false;
+        k = k + 1usize;
+    }
+    k = 0usize;
+    while k < list.count {
+        var event: TrafficHit = list.events.base[k];
+        var x: *VesselStep = rowSpan(&lanes[event.a], event.hit.first);
+        var y: *VesselStep = rowSpan(&lanes[event.b], event.hit.second);
+        var root: usize = islandRoot(lanes, event.a);
+        if !x -> seen && !y -> seen && lanes[root].island.first == ~0usize && fastRow(
+            lanes,
+            event
+        ) {
+            lanes[root].island.first = k;
+            splitImpact(read land, mut maps, lanes, event);
+            anyHit = true;
+        }
+        x -> seen = true;
+        y -> seen = true;
+        k = k + 1usize;
+    }
+    return anyHit;
+}
+
+fn integrateFleet(
+    jobs: read Executor,
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    n: usize,
+    graph: mut TrafficGraph,
+    cost: mut MotionCost
+) -> Result!(bool, Label) {
+    var started: u64 = startCost(read cost);
+    let value(queued) = queueTrial(read jobs, lanes, n) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var list: StrikeList = make StrikeList {
+        events: emptyTable!(TrafficHit)(),
+        count: 0usize
+    };
+    var round: usize = 0usize;
+    while true {
+        let value(collected) = collectRows(read jobs, lanes, n, mut graph, mut list) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        if round == impactRounds || !splitRound(read land, mut maps, lanes, read list) {
+            break;
+        }
+        round = round + 1usize;
+    }
+    finishLoadsCost(mut cost, started);
+    return finishBatch(read jobs, read land, mut maps, lanes, n, read list);
+}

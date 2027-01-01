@@ -19,7 +19,7 @@ Keep the program in `controllers/` or a subdirectory, for example `controllers/c
 
 ## Manage scripts in flight
 
-On the pad, in flight or on the map, press **F7** or click **Scripts**. The simulation pauses for all vehicles. Changes apply immediately to the selected vehicle. The design in the bay and the other vehicles keep their script lists.
+On the pad, in flight or on the map, press **Alt+F7** or click **Manage Scripts** in **F7 CMD**. The simulation pauses for all vehicles. Changes apply immediately to the selected vehicle. The design in the bay and the other vehicles keep their script lists.
 
 | Action | Procedure |
 | --- | --- |
@@ -74,7 +74,7 @@ In the bay, the game reloads an assigned file when you leave the editor after a 
 4. Press **Enter** to go to the pad. Press **Space** for the first stage.
 5. Press **M** to see the orbit. At engine cutoff, check that **PE M** exceeds the new target.
 
-The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. Each launch has its own instances. They keep their variables, callback schedule and status when you change vehicles or visit the bay. During flight, enabled scripts also run on the other vehicles. Each script controls only its own vehicle. **R** on the pause screen starts a new instance of each loaded revision. Press **F7** during flight to load edits. Manual mode skips initialization.
+The game reads each file when you apply the list, return to the bay or go to the pad. It reuses the compiled module when the name and file contents are the same. Each launch has its own instances. They keep their variables, callback schedule and status when you change vehicles or visit the bay. During flight, enabled scripts also run on the other vehicles. Each script controls only its own vehicle. **R** on the pause screen starts a new instance of each loaded revision. Press **Alt+F7** during flight to load edits. Manual mode skips initialization.
 
 Use only local scripts that you trust. The JIT limits access to host data. It cannot guarantee progress or limit the time to compile a program.
 
@@ -107,7 +107,9 @@ Use `fn() -> unit` for clock handlers. Use `fn(*FlightEvent) -> unit` for event 
 | Registration | When the game calls the handler |
 | --- | --- |
 | `eachNthTick(n, handler)` | Steps `n`, `2n`, `3n` and so on. Use a `u32` period. |
-| `onEvent(FUEL_EMPTY, handler)` | Once for each attached fuel source that runs dry. |
+| `onEvent(POWER_LOST, handler)` | On the first step after the battery becomes empty under load. |
+| `onEvent(POWER_RESTORED, handler)` | On the first step after charge returns. |
+| `onEvent(FUEL_EMPTY, handler)` | Once per step for each attached source that runs out of a propellant. |
 | `onEvent(SCRIPT_RESUMED, handler)` | On the first step after you enable the script again. |
 | `onEvent(NODE_ADDED, handler)` | On the first step after insertion. |
 | `onEvent(NODE_CHANGED, handler)` | After a change to the time or velocity. Multiple edits to a node in one step give one event. |
@@ -147,7 +149,7 @@ Capture stops flight control on both vehicles. An active script with a connectio
 
 ## Timing and pilot control
 
-Step 1 starts after the first stage command. Each step takes 1/60 s of simulation time. The step number advances during a low-thrust pad hold. Mission time starts at liftoff. Pause stops the simulation. Time acceleration preserves every scheduled call.
+Step 1 starts after the first stage command. Each step takes 1/60 s of simulation time. The step number advances while the engines run against the clamps or at low thrust on the pad. The common mission clock runs from pad entry. The vehicle timer `flight.elapsed` starts at liftoff. Pause stops the simulation. Time acceleration preserves every scheduled call.
 
 A handler for step K reads the state at the end of step K − 1. Its controls apply to step K. During a coast, the clock can advance directly to this state. A pending fuel event requires a check at the start of the next step. A steering target requires a control calculation at each step. A script that only observes events can stay on during a long coast.
 
@@ -155,9 +157,11 @@ On the pad, in flight or on the map, click a script row or press its number key 
 
 After release, select each vehicle and use the number keys to enable its scripts.
 
-Press **G** during flight to switch all active scripts off. If all scripts are off, **G** switches on all available scripts. Steering, throttle changes, SAS selection and manual staging in flight switch off all active scripts and clear the steering target.
+Press **G** during flight to switch all active scripts off. If all scripts are off, **G** switches on all available scripts. Manual steering, throttle changes and manual staging in flight switch off all active scripts and clear the steering target.
 
-The game records each empty fuel source during the physics step. A tank can become empty while a second tank still supplies the same engine. Two motors that run out of fuel together cause two events. Released parts cannot cause new events.
+In flight, you can select an [SAS mode](player-guide.md#select-a-direction-for-sas) while a script runs. A script steering command has priority until the script releases steering or stops. If SAS is on, **HOLD** uses the attitude at release. The other modes use the current reference vector. If SAS is off, the vehicle can continue to rotate freely. A script that only controls staging or throttle leaves SAS active.
+
+The game records depletion of fuel, oxidizer, solid propellant or monopropellant during the physics step. If both liquids run out in the same tank in one step, you receive one event. If they run out in different steps, you receive two events. A tank can become empty while a second tank still supplies the same engine. Two solid motors that run out of fuel together cause two events. If several liquid engines share one tank, depletion of one liquid in that tank causes one event. Released parts cannot cause new events.
 
 At the start of the next step, each active script receives the same vehicle measurements. Scripts with scheduled work run in parallel. Each has a private instance, global variables, input records, subscriptions and poll allowance. A script has access only to its own data and the supplied interface.
 
@@ -165,18 +169,27 @@ Each active script receives the resume event first. Target and port selection ev
 
 ## Inputs
 
+Use `bodyId(name)` to get a stable `usize` key from the exact uppercase name in the [catalogue](../planets). This function calculates a key for any string. A key alone does not confirm that the body is present. Zero indicates no body. A chart row or an array index can change when you add a body.
+
 Use the `flight` record in all handlers. Use the event pointer only during its callback. Copy the field values to keep them. Part and row indices start at zero. The display adds one to the row index. Stage numbers start at one.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `flight.missionTick` | `u64` | Number of completed steps on the common system clock. All launches use this clock. |
 | `flight.step` | `u64` | Current vehicle step. Zero at pad entry. A reload keeps the current step. |
-| `flight.elapsed`, `flight.duration` | `f64` | Mission time and step duration in seconds. |
+| `flight.elapsed`, `flight.duration` | `f64` | Time since liftoff and step duration in seconds. |
 | `flight.altitude`, `flight.radius` | `f32` | Height above the reference sphere of the current body and distance from its centre in metres. |
+| `flight.radar` | `f32` | Height of the mass centre above terrain in metres. The minimum value in range is zero. A value of −1 indicates no solid surface or a position out of range. The upper limit is the higher of 10 km and the top of the atmosphere, measured from the reference sphere. |
+| `flight.grounded` | `bool` | The vehicle is at rest on the ground. |
+| `flight.legsDown` | `bool` | The serviceable landing legs are fully extended. False if no leg can operate. |
+| `flight.originBody` | `usize` | ID of the body at the mission origin. This ID stays the same when the reference body changes. |
+| `flight.referenceBody` | `usize` | ID of the current reference body. For example, compare it with `bodyId("LYRA")`. |
+| `flight.orbitFloor` | `f32` | Upper limit of terrain or air in metres above the reference radius. Keep periapsis above this altitude. |
+| `flight.orbitCeiling` | `f32` | Limit of the inner gravity region in metres above the reference radius. Keep apoapsis below this altitude. |
 | `flight.lateral` | `f32` | Speed across the selected course in m/s. The positive direction is the cross product of `up` and `courseDirection`. |
 | `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
 | `flight.targetId` | `u64` | Launch ID of the selected vehicle. Zero for all other targets. |
-| `flight.targetBody` | `usize` | Body number in catalogue order, starting at 1 for the star. For a stellar L1 or L2 target, use the planet number. For a lunar point, use the moon number. Zero for a vehicle or no target. |
+| `flight.targetBody` | `usize` | ID of the target body. Use `bodyId("LOOM")` for Loom. Use the planet ID for a stellar point and the moon ID for a lunar point. Zero for a vehicle or no target. |
 | `flight.targetPoint` | `u32` | Lagrange point number from 1 to 5. Zero for all other targets. |
 | `flight.relativePosition` | `Vec` | Target position minus own position in metres. |
 | `flight.relativeVelocity` | `Vec` | Target velocity minus own velocity in m/s. |
@@ -185,13 +198,13 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.monopropellant` | `f64` | Remaining monopropellant in all attached tanks in kg. |
 | `flight.mass`, `flight.thrust`, `flight.exhaust` | `f64` | Mass in kg, available liquid thrust in N and effective exhaust speed in m/s. |
 | `flight.time` | `f64` | Seconds since the first stage command. This is the node clock. |
-| `flight.position`, `flight.velocity` | `Vec` | Mission position and velocity relative to Lyra in nonrotating axes. Use SI units. |
-| `flight.gravity` | `Vec` | Gravitational acceleration in m/s². Local flight uses the acceleration relative to the surface body. Solar flight uses the acceleration relative to Lyra. |
+| `flight.position`, `flight.velocity` | `Vec` | Mission position and velocity relative to the centre of the first launch body in nonrotating axes. All vehicles in the fleet use this origin. Use SI units. |
+| `flight.gravity` | `Vec` | Gravitational acceleration in m/s². Local flight uses the acceleration in the surface frame. On Anvil this includes centrifugal and Coriolis acceleration. Solar flight uses the acceleration relative to the mission origin. |
 | `flight.forward`, `flight.right`, `flight.dorsal` | `Vec` | Pod axes +Y, +X and +Z in the planet frame. |
 | `flight.up`, `flight.courseDirection` | `Vec` | Local vertical and horizontal course unit vectors. |
 | `flight.angularVelocity`, `flight.inertia` | `Vec` | Body rates in rad/s and the diagonal moments of inertia in kg m². |
 | `flight.periapsis`, `flight.apoapsis` | `f32` | Apsis heights in metres. An open trajectory has an apoapsis of −1. |
-| `flight.engine`, `flight.hasFuel` | `i32`, `bool` | Index of the active liquid engine on the center stack, or the first active side engine if the center engine is off. The index is −1 if no liquid engine is active. The flag is true if any active liquid engine has fuel. Before the first command, the game uses the engines in the first group. |
+| `flight.engine`, `flight.hasFuel` | `i32`, `bool` | Index of the active liquid engine on the center stack, or the first active side engine if the center engine is off. The index is −1 if no liquid engine is active. The flag is true if any active liquid engine has all required propellants. Before the first command, the game uses the engines in the first group. |
 | `flight.stage`, `flight.next` | `u32` | Last stage activated and next stage with attached parts. Zero means no stage. |
 | `flight.actions` | `u32` | Bit mask for the next stage. Test the bits `actionIgnite`, `actionRelease` and `actionDeploy`. |
 | `flight.canStage` | `bool` | The next stage exists and meets the parachute deployment limits. |
@@ -201,13 +214,36 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 
 If both `flight.targetId` and `flight.targetBody` are zero, there is no target. All three readings are zero without a target. Both vectors use the same inertial axes as `flight.position`. The vehicle and target use the same mission time. Use `mag(&flight.relativePosition)` for range and `mag(&flight.relativeVelocity)` for relative speed. The relative velocity ring on the attitude indicator points along your velocity minus the target velocity. This is the negative of `flight.relativeVelocity`. The **V** key changes the display and the holds. Script values keep the same axes and sign.
 
+Read `flight.powered` before you issue commands. Power events follow
+fuel events and precede node events. During an outage, scripts can
+read data, log messages and deploy arrays. The vehicle rejects other
+control commands and node edits. Commands expire at the end of the step.
+
+The fields `batteryWh`, `capacityWh`, `loadW`, `generatorW` and `solarW` use `f32`. Use `generatorW + solarW - loadW` for the net power in W.
+On `flight`, they give the charge, capacity, demand and mean generation
+for the last interval. On `PartInfo`, they give the charge, capacity,
+demand and rated panel output of one part.
+
+For an intact folding solar array or radiator wing on the controlled
+vehicle, `deployable` is true. Stock radiator wings have zero `solarW`. Read `deployRequested` for the target position and `extension`
+for the actual position. The latter is an `f32` from 0 (folded) to
+1 (fully open). The pilot can change the target between callbacks.
+
 Use `readPart(i, &info)` to copy the current data for one part into a `PartInfo` variable. Use this call in place of `flight.parts[i]` in older scripts. The index must be less than `flight.partCount as usize`. An invalid index causes a script fault. The copy stays in the memory of the script. Call the function again to get new data.
 
-Use `readPart(e -> part as usize, &info)` to identify a source. The `kind` field gives the catalog index at launch. A saved flight keeps this value when you load it. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. The `engine` field identifies the consumer, or −1 for parts without an engine. The `fuel` field gives the remaining mass in kg as an `f64`.
+Use `readPart(e -> part as usize, &info)` to identify a source. The `kind` field gives the catalog index at launch. A saved flight keeps this value when you load it. The stock indices have names such as `tank`, `longTank` and `solid`. Custom indices can change when you install more parts. Use the `features` field to check a capability. For example, `(p.features & storesFuel) != 0i32` identifies a liquid fuel tank. See the [part guide](parts.md). The `row` field identifies the assembly row. Each copy has a separate part index. For an engine, the `engine` field gives its own index. For a shared tank, it identifies one connected engine. When oxidizer runs out, the tank can report a different engine that uses only fuel. The value is −1 for parts without an engine. Read the remaining mass of each propellant with these fields.
+
+| PartInfo field | Type | Value |
+|---|---|---|
+| `fuel` | `f64` | Fuel, solid propellant or monopropellant in kg. |
+| `oxidizer` | `f64` | Oxidizer in kg. Add this to `fuel` to get the total propellant mass. |
+| `tankFuelPercent` | `u32` | Fuel capacity as a percentage of the total liquid capacity at launch. |
+| `engineFuelPercent` | `u32` | Fuel as a percentage of liquid engine mass flow. A value of 100 means fuel only. |
+| `supplied` | `bool` | True for an engine with all required propellants. Check `lit` separately. |
 
 The `activation` field gives the ignition stage for a fuel source or engine. For a parachute it gives the deployment stage. The `release` field gives the separation stage. Zero means no assignment. The release number gives the first assigned stage that disconnects this part from the pod. It includes all decouplers on the path to the pod. Use `sideCoupler` to identify a stock side decoupler. The `lit` flag records engine ignition. The `attached` flag identifies parts of the controlled vehicle.
 
-Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. For automatic staging, ignore events from `storesMono` tanks. Check the remaining liquid and solid fuel in the release group.
+Before you advance a stage, compare `e -> stage` with `flight.stage`. If they differ, an earlier handler has already changed the stage. For automatic staging, ignore events from `storesMono` tanks. Check the source contents and the `supplied` flag on its engine. An engine can stop with unused fuel or oxidizer in the release group.
 
 For an engine, read `PartInfo.gimbalLimit` in radians as `f64`. Read `thrust` in N, `exhaust` in m/s, `slewRate` in rad/s and the last power fraction `power` as `f32`. The remaining `fuel` in kg and the vehicle totals `flight.mass`, `flight.thrust` and `flight.exhaust` use `f64`. The `x` and `z` components of `gimbal` and `gimbalTarget` give actual and requested angles as fractions of the limit. The `position` and `axis` fields give the offset from the mass center and the thrust direction in body axes.
 
@@ -215,9 +251,41 @@ For an engine, read `PartInfo.gimbalLimit` in radians as `f64`. Read `thrust` in
 
 Each query returns its result to the calling function. You can use local variables and loops. The simulation clock and the input measurements stay the same throughout the call. The game completes the current handler before it starts the next handler of this script. Other scripts can run during the call.
 
-Each script has an allowance of 32 predictions during initialization and 32 more per simulation step. All callbacks in a step share the allowance. Each orbit forecast, turn estimate or prediction for a current or future node uses one prediction. A past node returns its stored data immediately. An absent node gives a false result immediately. Use `nodeId` to check node identity without a prediction. A request over the limit causes a **QUERY LIMIT** trap.
+Each script has an allowance of 32 predictions during initialization and 32 more per simulation step. All callbacks in a step share the allowance. Each landing reading, orbit forecast, turn estimate or prediction for a current or future node uses one prediction. A past node returns its stored data immediately. An absent node gives a false result immediately. Use `nodeId` to check node identity without a prediction. A request over the limit causes a **QUERY LIMIT** trap.
 
 Commands still apply after the conflict check. Events report changes to the vehicle or its plan. A query does not require an event subscription.
+
+## Landing instruments
+
+Use the same prediction as the [flight display](player-guide.md#use-the-landing-instruments). You can leave the display closed. Each call uses one prediction.
+
+```crust
+var watch: u64 = 0u64;
+fn watchLanding() -> unit {
+    var a: LandingInfo = uninit;
+    readLanding(&a);
+    if a.status == LAND_READY && a.ignition < 3f32 {
+        logMessage("BRAKE SOON");
+        cancel(watch);
+    }
+}
+watch = eachNthTick(6u32, watchLanding);
+```
+
+Check `status` before you use the readings. The range is the same as for `flight.radar`. The two vectors use axes fixed to the rotating body. All other measurements use `f32`.
+
+| Field | Meaning |
+| --- | --- |
+| `velocity`, `vertical`, `east`, `north` | Surface velocity and signed components in m/s. Up is positive. |
+| `clearance`, `slope` | Estimated radial clearance in m and slope under the mass centre in degrees. The estimate uses the local plane for the hull and samples the terrain below each extended foot. |
+| `impactTime`, `impact`, `impactSlope` | Coast time in s, ground position from the body centre in m and slope in degrees. Use the vector and angle only if the time is nonnegative. |
+| `inAir` | True below the atmosphere limit. The prediction excludes aerodynamic forces. |
+| `requiredThrust`, `throttle` | Vertical force in N and fraction of available thrust to stop over the estimated height. A fraction above one indicates excess demand. |
+| `stoppingDistance`, `ignition` | Full thrust stopping distance in m and time to ignition in s. Use the countdown only for `LAND_READY`. |
+
+`LAND_UNAVAILABLE` indicates a wreck or no radar return. `LAND_IDLE` gives surface readings only. During descent, a negative time, distance or throttle indicates no estimate. The coast search samples up to 40 intervals over at most 120 s. It keeps the current clearance offset. It can miss narrow ridges. It excludes structures, other vehicles, thrust and drag.
+
+`LAND_READY` assumes upright thrust, constant mass and constant effective vertical acceleration. The estimate uses the smaller of current clearance and the vertical fall to predicted impact. It limits the burn to the first engine fuel cutoff. It excludes turn time and lateral braking. `LAND_LATE` indicates insufficient height. `LAND_LOW_THRUST` indicates insufficient acceleration. `LAND_LOW_FUEL` indicates insufficient burn time. `LAND_NO_DRIVE` indicates no active engine, individual throttle control or active boosters. `LAND_NO_PASS` indicates no impact estimate or outward effective acceleration.
 
 ## Orbit forecasts
 
@@ -251,7 +319,7 @@ Read these fields from the `OrbitForecast` result.
 | `targetValid` | The selected target has a valid path to the sample time. |
 | `targetPosition`, `targetVelocity` | Target state at the sample time. |
 
-Check each flag before you use the corresponding state. The vectors use the same origin and axes as `flight.position`. Units are metres and m/s. Select a time from the current flight time through the next 365 days. The forecast stops the vehicle path at atmospheric entry or surface contact. A missing target gives a false `targetValid`.
+Check each flag before you use the corresponding state. The vectors use the same origin and axes as `flight.position`. Units are metres and m/s. Select a time from the current flight time through the next 730 days. The forecast stops the vehicle path at atmospheric entry or surface contact. A missing target gives a false `targetValid`.
 
 For a body or a Lagrange point, the forecast calculates the position and velocity directly at the requested time. You can get a valid target state even if the vehicle path ends earlier. In a system with several moons, the forecast follows the [nominal point](player-guide.md#target-a-lagrange-point).
 
@@ -269,11 +337,14 @@ Call `nodeCount()` to get the number of nodes, including past nodes. Use `nodeId
 
 Declare `var n: NodeInfo = uninit;` and call `readNode(id, &n)`. Check the Boolean result before you use the output. A false result indicates an absent ID. Read `id`, `index`, `revision`, `epoch`, `remaining` and `deltaV`. The two times are in seconds. The velocity components are prograde, normal and radial out in m/s. If `reachable` is true, the prediction also supplies `position`, `velocity` and `inertialDeltaV` in the mission frame. The first two values give the state at the node time if the vehicle coasts through this node. The forecast includes all earlier burns. The game uses velocity and position relative to the reference body at the node to calculate the three burn axes. Use `inertialDeltaV` for steering across a change of reference body.
 
-Check `burnStatus` separately. A vehicle can reach the node and have insufficient fuel for the burn. Use `ignition`, `cutoff` and `fuel` only for `BURN_READY`. The two times are absolute flight times in seconds. Subtract `flight.time` from `ignition` to get the time to ignition. Subtract `ignition` from `cutoff` to get the duration. The fuel quantity is in kg.
+For a ready burn, `requiresSolar` is true if the battery needs a contribution from the panels. The forecast checks the current load from now through cutoff. It includes the coasts between burns. The forecast makes no assumption about the light during that time. A vehicle in eclipse can recover before ignition. Read the node again after recovery. Check `flight.powered` before you issue commands.
+
+Check `burnStatus` separately. A vehicle can reach the node and have insufficient fuel for the burn. Use `ignition`, `cutoff` and `fuel` only for `BURN_READY`. The two times are absolute flight times in seconds. Subtract `flight.time` from `ignition` to get the time to ignition. Subtract `ignition` from `cutoff` to get the duration. The `fuel` field for a burn gives the total mass of fuel and oxidizer in kg.
 
 | Status | Meaning |
 | --- | --- |
-| `BURN_READY` | The current liquid stage can supply the velocity change. A zero change requires no thrust. |
+| `BURN_READY` | The current liquid stage can supply the velocity change. Check `requiresSolar` for the power condition. A zero change requires no thrust. |
+| `BURN_NO_POWER` | The current circuit cannot supply power through the burn. The forecast stops at this node. |
 | `BURN_UNREACHABLE_NODE` | The node is in the past, beyond the coast path or after a blocked maneuver. |
 | `BURN_NO_ACTIVE_ENGINE`, `BURN_INSUFFICIENT_FUEL` | No active liquid engine or insufficient fuel in the connected tanks. |
 | `BURN_INDIVIDUAL_THROTTLES`, `BURN_BOOSTERS_FIRING` | The common throttle cannot control all the engines. |
@@ -304,6 +375,9 @@ The estimate includes acceleration and braking. It uses the current mass distrib
 | Call | Effect |
 | --- | --- |
 | `stage()` | Activate the next group from the assembly bay. Use this command in an event or periodic handler. An absent or unsafe group causes a script error. |
+| `setPanel(i, extended)` | Supply a `usize` part index with `deployable` set. Use `true` to deploy or `false` to retract. An invalid target causes a script fault. |
+| `setPanels(extended)` | Send the same request to each attached, intact solar array or radiator wing that can fold. Send only one request per panel per step. |
+| `setLegs(extended)` | Use `true` to extend the legs and `false` to retract them. Full travel takes 1.5 s. Repeated requests in the same direction keep the legs in motion until they reach the end. Opposite requests from two scripts cause a conflict. Check the flight log for a blocked move or absent legs. |
 | `pointAt(&direction)` | Turn toward a fixed vector in the planet frame and brake to a stop. |
 | `trackDirection(&direction)` | Follow a moving direction. Update the vector as it changes, as in the ascent script. |
 | `setAngularRate(&rate)` | Request body rates in rad/s. |
@@ -326,15 +400,17 @@ A `Vec` has three `f64` fields, `x`, `y` and `z`. Use `pointingError(&direction)
 
 ## Simultaneous commands
 
-The game collects the commands from all scripts before it changes the vehicle. It compares steering requests, translation vectors, main throttle and each engine command. Equal values are compatible. A main throttle request conflicts with a different power request for any engine. Scripts can control different engines independently. A cutoff requests zero throttle. All requests for the next stage refer to the same group. The game activates that group once.
+The game collects the commands from all scripts before it changes the vehicle. It compares steering requests, translation vectors, main throttle, landing gear, each folding panel and each engine command. Equal values are compatible. A main throttle request conflicts with a different power request for any engine. Scripts can control different engines independently. A cutoff requests zero throttle. All requests for the next stage refer to the same group. The game activates that group once.
 
 If two scripts request different values for the same control, both show **Conflict**. The game discards all commands from each script in the conflict. For example, if one script requests separation and 40 percent throttle and another requests 80 percent throttle, the game rejects the separation and both throttle commands. A third script can still steer. Press the number key of one of the stopped scripts to start its callbacks again.
 
-The game applies the accepted stage command first. It then applies steering and throttle. A stage change clears the old steering target. When you switch a script off, the game releases its direct commands. If the last script that supplied main throttle stops because of a switch, conflict or trap, the game cuts that throttle. Use `disengage()` to leave the main throttle set.
+The game applies the accepted stage command first. It then applies steering and throttle. A stage change clears the old steering target.
+
+When you switch a script off or it calls `disengage()`, the main throttle stays at its current setting. The game releases that script's individual engine throttle and gimbal commands. If a conflict or trap stops the last script that controlled the main throttle, the game sets the main throttle to zero.
 
 ## Errors
 
-Move the pointer over a failed script to see its diagnostic. The console gives the full message. A load or compilation error prevents that script from starting. Press **F7** to load a corrected file.
+Move the pointer over a failed script to see its diagnostic. The console gives the full message. A load or compilation error prevents that script from starting. Press **Alt+F7** to load a corrected file.
 
 A trap, an invalid command or an exhausted poll allowance gives the script the status **Trapped**. The game discards all its commands for this step before it checks for conflicts. This includes commands from earlier handlers in the step. The game destroys the instance. Use **Reload** to create a new instance. Other scripts and the simulation continue at the selected speed. Retry starts a new flight.
 

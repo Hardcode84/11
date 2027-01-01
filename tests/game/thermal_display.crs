@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn heatRecord(history: read FlightLog, kind: u32, part: i32) -> LogEntry {
+    var i: u64 = oldestEntry(read history);
+    while i < history.total {
+        var e: LogEntry = history.entries[(i % logCapacity) as usize];
+        if e.kind == kind && e.subject == part {
+            return e;
+        }
+        i = i + 1u64;
+    }
+    trap;
+}
+fn checkSectorRoll(jobs: read Executor) -> unit {
+    var i: i32 = 0i32;
+    while i < 6i32 {
+        var game: Game = coatedRig(read jobs, scriptName("stock.pod"));
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+        b.pose = orient(
+            read b.pose,
+            deltaRotation(vec(0f64, 1f64, 0f64), i as f64 * fullCircle / 6f64)
+        );
+        b.vel = vec(800f64, -2800f64, 0f64);
+        b.spin = vec(0f64, 0.3f64, 0f64);
+        drop b;
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        var p: Part = tableValue!(Part)(read game.w.parts, 1usize);
+        var watts: f32 = 0f32;
+        var k: usize = 0usize;
+        while k < p.skin.count {
+            var cell: SkinCell = tableValue!(SkinCell)(
+                read game.w.regions,
+                p.skin.first + k
+            );
+            expect(cell.watts > 0f32, "Expose the rim and all face regions on a tilted return");
+            watts = watts + cell.watts;
+            k = k + 1usize;
+        }
+        expect(
+            ab(watts - p.heat.watts) < 0.0001f32 * watts,
+            "Conserve incident heat during roll"
+        );
+        i = i + 1i32;
+    }
+}
+fn checkHeatButtons(
+    jobs: read Executor,
+    game: mut Game,
+    view: mut ViewState,
+    h: mut InputState,
+    r: Rect
+) -> unit {
+    var lists: DrawLists = newDrawLists();
+    var i: u32 = 1u32;
+    while i <= 3u32 {
+        var mode: u32 = i;
+        if i == 3u32 {
+            mode = viewCoating;
+        }
+        var hit: Rect = thermalButton(r, mode).bounds;
+        h.mx = hit.x + 4f32;
+        h.my = hit.y + 5f32;
+        handleClick(read jobs, mut game, mut view, read h);
+        renderPad(read jobs, mut lists, read game, read view, read h);
+        expect(
+            view.panes.heatView == i % 3u32 && view.panes.dragging == paneCount,
+            "Select heat and coating, then restore paint"
+        );
+        var finishCode: f32 = layerPlacement(read lists, 1usize, 1usize).transform.lens[2usize];
+        expect(finishCode <= surfaceBase, "Use the local surface finish");
+        var start: usize = (surfaceBase - finishCode) as usize;
+        var header: SurfaceSample = layerSurface(read lists, 1usize, start);
+        var hot: SurfaceSample = layerSurface(read lists, 1usize, start + 5usize);
+        var other: SurfaceSample = layerSurface(read lists, 1usize, start + 4usize);
+        expect(
+            header.shape == 8f32 && header.offset == view.panes.heatView as f32 && hot.loss == 1f32 && hot.level > 0.75f32 && other.loss == 0f32,
+            "Send local temperature and damage to the mesh shader"
+        );
+        i = i + 1u32;
+    }
+    h.mx = r.x + 40f32;
+    h.my = r.y + 180f32;
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    expect(
+        layerPlacement(read lists, 1usize, 1usize).transform.lens[2usize] == 0xff4ddbu32 as f32,
+        "Highlight the exact hot part on hover"
+    );
+}
+fn checkThermalDisplay(jobs: read Executor) -> unit {
+    var game: Game = coatedRig(read jobs, scriptName("stock.pod"));
+    checkPartialFace(read game.w, atRead!(Part)(read game.w.parts, 1usize));
+    var p: mut Part = atMut!(Part)(mut game.w.parts, 1usize);
+    var local: mut SkinCell = atMut!(SkinCell)(mut game.w.regions, p.skin.first + 4usize);
+    local.temperature = 950f32 - ambientK;
+    local.watts = local.remaining * local.surface.coating.joulesKg + 140f32 * local.surface.share * skinCapacity(
+        read p
+    );
+    p.heat.watts = local.watts;
+    drop local;
+    drop p;
+    drain(mut game.w, 0i32, 1f64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var plate: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    expect(
+        weakestCoating(read game.w, read plate) == 4usize && plate.heat.remaining > 50f32,
+        "Find a bare sector while the other sectors still have coating"
+    );
+    var e: LogEntry = heatRecord(read game.w.history, logHeatWarning, 1i32);
+    expect(e.source == heatAir && e.region == 5usize, "Identify the hot sector and source");
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var r: Rect = paneRect(read view.panes, read game, h.area, fuelPane);
+    checkHeatButtons(read jobs, mut game, mut view, mut h, r);
+    var files: SaveFixture = saveFixture("/hot-sector.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    var after: LogEntry = heatRecord(read game.w.history, logHeatWarning, 1i32);
+    expect(
+        after.source == e.source && after.region == e.region,
+        "Keep the original region and cause on reload"
+    );
+}

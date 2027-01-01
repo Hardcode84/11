@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkWork(projected: read Table!(HeatTrack), solved: read Table!(HeatTrack)) -> unit {
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatTrack)(read projected) {
+        var a: TreePeak = atRead!(HeatTrack)(read projected, i).event;
+        var b: TreePeak = atRead!(HeatTrack)(read solved, i).event;
+        expect(
+            a.probes == b.probes && a.steps == b.steps && b.steps > 0i32,
+            "Use the same shadow and rotation intervals"
+        );
+        i = i + 1usize;
+    }
+}
+fn moonFleet(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    dispatch(read jobs, mut game, press(actManual));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    game.mission.ticks = 1997340u64 * tickRate as u64;
+    var i: usize = 0usize;
+    while i < 100usize {
+        addOrbiter(read jobs, mut game, i);
+        var origin: State = skyMotion(
+            read game.planet.ephemeris,
+            skyTarget(loomWorldIndex, 0u32),
+            liveEpoch(read game.w).ticks
+        );
+        var r: f32 = 250000f32 + i as f32 * 2000f32;
+        var phase: f32 = 2f32 + i as f32 * (2f32 * pi / 100f32);
+        var pos: Vec32 = vec32(cos(phase), sin(phase), 0f32);
+        var vel: Vec32 = vec32(-pos.y, pos.x, 0f32);
+        var seed: State = motionState(
+            add(origin.pos, mul(widen(pos), r as f64)),
+            add(
+                origin.vel,
+                mul(
+                    widen(vel),
+                    sqrt64(worldMember(loomWorldIndex).body.mu / r as f64)
+                )
+            )
+        );
+        placeParking(mut game.w, 0usize, seed);
+        atMut!(Body)(mut game.w.bodies, 0usize).spin = widen(
+            vec32(0.01f32 + 0.0003f32 * i as f32, 0.03f32, 0.02f32)
+        );
+        requireSuccess(updateSky(mut game.w));
+        i = i + 1usize;
+    }
+    expect(
+        flightCount(read game.mission.others) == 99usize && scheduledAdvance(
+            read jobs,
+            mut game,
+            1i32
+        ) == 1i32,
+        "Coast 100 independent vehicles around the moon"
+    );
+    return move game;
+}
+fn moonHeatTrials(jobs: read Executor) -> unit {
+    var game: Game = moonFleet(read jobs);
+    var ticks: i32 = 3200i32 * tickRate;
+    var debt: CoastHeat = orbitHeatTrial(read game, ticks, slotCost);
+    var count: usize = tableCapacity!(HeatTrack)(read debt.tracks);
+    heatPrint("Moon light");
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    heatPrint("Moon projection");
+    debt.request.mode = projectionCost;
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    var projected: Table!(HeatTrack) = copyTable!(HeatTrack)(read debt.tracks);
+    heatPrint("Moon temperatures");
+    debt.request.mode = slotHeat;
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    checkWork(read projected, read debt.tracks);
+    swapLight(mut game.planet, mut debt);
+    var slots: Table!(ShadowSlot) = shadowSlots(read game.planet, read debt, false);
+    reportSlots(read slots);
+    swapLight(mut game.planet, mut debt);
+    var reference: CoastHeat = orbitHeatTrial(read game, ticks, resolvedHeat);
+    trialScreen(read jobs, mut game, mut reference);
+    finishCoast(read jobs, mut game, mut reference, ticks);
+    compareOrbitHeat(read debt, read debt, read reference);
+
+    debt.request.mode = bandHeat;
+    heatPrint("Moon bands");
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    compareOrbitHeat(read debt, read debt, read reference);
+    swapLight(mut game.planet, mut debt);
+    var bands: Table!(ShadowSlot) = shadowSlots(read game.planet, read debt, false);
+    reportBands(read bands, read debt.tracks);
+    checkPairSamples(read game.planet, read bands, read debt.tracks);
+    swapLight(mut game.planet, mut debt);
+    debt.request.mode = pairCost;
+    heatPrint("Moon union cost");
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    debt.request.mode = pairHeat;
+    heatPrint("Moon union");
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    compareOrbitHeat(read debt, read debt, read reference);
+    debt.request.mode = windowHeat;
+    heatPrint("Moon windows");
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    compareOrbitHeat(read debt, read debt, read reference);
+    timeAligned(read jobs, mut game, mut debt);
+    compareOrbitHeat(read debt, read debt, read reference);
+    moonMaximum(read jobs, mut game);
+}
+fn moonMaximum(jobs: read Executor, game: mut Game) -> unit {
+    heatPrint("Moon maximum");
+    var ticks: i32 = 1000000i32;
+    var debt: CoastHeat = orbitHeatTrial(read game, ticks, slotHeat);
+    var count: usize = tableCapacity!(HeatTrack)(read debt.tracks);
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    var reference: CoastHeat = orbitHeatTrial(read game, ticks, resolvedHeat);
+    trialScreen(read jobs, mut game, mut reference);
+    finishCoast(read jobs, mut game, mut reference, ticks);
+    compareOrbitHeat(read debt, read debt, read reference);
+    heatPrint("Moon maximum light");
+    debt.request.mode = pairCost;
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    timeAligned(read jobs, mut game, mut debt);
+    swapLight(mut game.planet, mut debt);
+    var slots: Table!(ShadowSlot) = shadowSlots(read game.planet, read debt, false);
+    reportSlots(read slots);
+    reportBands(read slots, read debt.tracks);
+    swapLight(mut game.planet, mut debt);
+    compareOrbitHeat(read debt, read debt, read reference);
+    var plain: CoastHeat = orbitHeatTrial(read game, ticks, uniformHeat);
+    var shaded: CoastHeat = orbitHeatTrial(read game, ticks, shadedHeat);
+    var sampled: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    timeUniform(read jobs, mut game, mut plain, mut shaded, mut sampled);
+    uniformErrors(read plain, read shaded, read sampled, read reference);
+}
+fn reportBands(slots: read Table!(ShadowSlot), tracks: read Table!(HeatTrack)) -> unit {
+    var darkCount: usize = 0usize;
+    var other: usize = 0usize;
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatTrack)(read tracks) {
+        var apo: f32 = conicLimits(read atRead!(HeatTrack)(read tracks, i).path.arc).high as f32;
+        var j: usize = 0usize;
+        while j < tableCapacity!(ShadowSlot)(read slots) {
+            var rangeMask: ShadowBand = atRead!(ShadowSlot)(read slots, j).mask;
+            if apo < rangeMask.darkBelow {
+                darkCount = darkCount + 1usize;
+            } else if rangeMask.count > 0usize && apo >= rangeMask.clearBelow {
+                other = other + 1usize;
+            }
+            j = j + 1usize;
+        }
+        i = i + 1usize;
+    }
+    report("Fully dark intervals", darkCount as f32, 0i32);
+    report("Possible second shadows", other as f32, 0i32);
+}
+fn checkPairSamples(
+    planet: read FlightPlanet,
+    slots: read Table!(ShadowSlot),
+    tracks: read Table!(HeatTrack)
+) -> unit {
+    var count: usize = 0usize;
+    var worst: f32 = 0f32;
+    var j: usize = 0usize;
+    while j < tableCapacity!(HeatTrack)(read tracks) {
+        var track: read HeatTrack = atRead!(HeatTrack)(read tracks, j);
+        var o: ShadowOrbit = shadowOrbit(read planet, read track.path);
+        var at: i32 = 0i32;
+        var block: i32 = sunInterval as i32 * tickRate;
+        while at < block * tableCapacity!(ShadowSlot)(read slots) as i32 {
+            var slot: read ShadowSlot = atRead!(ShadowSlot)(read slots, (at / block) as usize);
+            var t: f64 = (at as f64 + 0.5f64) / tickRate as f64;
+            var host: State = lightPosition(read planet, track.path.host, t);
+            var orbitStateHere: State = stateAtTerms(
+                read track.path.arc,
+                coastRoot(read track.path.arc, 0u64, t).terms
+            );
+            var observer: State = motionState(
+                add(host.pos, orbitStateHere.pos),
+                add(host.vel, orbitStateHere.vel)
+            );
+            var full: f32 = sq32(
+                centralStar().fluxDistance / length32(
+                    narrow(
+                        sub(lightPosition(read planet, 0usize, t).pos, observer.pos)
+                    )
+                )
+            );
+            var a: f32 = panelExposure(read planet, observer, t, 0f64, track.path.host).ratio / full;
+            var b: f32 = panelExposure(read planet, observer, t, 0f64, defaultSite()).ratio / full;
+            if a > 0.01f32 && a < 0.99f32 && b > 0.01f32 && b < 0.99f32 {
+                expect(
+                    slot.mask.count == 1usize && slot.mask.radius > 0f32 && o.apo >= slot.mask.clearBelow && o.apo >= slot.mask.darkBelow,
+                    "Keep both partial shadows"
+                );
+                var reference: f32 = panelExposure(read planet, observer, t, 0f64, 0usize).ratio;
+                var trial: f32 = localShadowLight(read slot, read o, at, 1i32, true).ratio;
+                count = count + 1usize;
+                worst = max(worst, ab(trial - reference) / full);
+            }
+            at = at + tickRate;
+        }
+        j = j + 1usize;
+    }
+    report("Double partial samples", count as f32, 0i32);
+    report("Largest visibility error", worst, 6i32);
+    expect(
+        count > 0usize && worst < 0.001f32,
+        "Resolve simultaneous partial coverage within 0.1 percentage point"
+    );
+}

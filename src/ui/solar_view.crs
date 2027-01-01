@@ -2,6 +2,7 @@
 
 record SolarView {
     data: SolarCatalogue;
+    order: Table!(usize);
     work: ChartWork;
     plot: SolarPlot;
     request: SolarRequest;
@@ -14,9 +15,48 @@ record SolarView {
     impulse: f64;
     errorText: Label;
 }
+fn chartPrimary(data: read SolarCatalogue, i: usize) -> usize {
+    var parent: usize = orbitalParent(read data, i);
+    if parent == noBody || parent == 0usize {
+        return i;
+    }
+    return parent;
+}
+fn chartBefore(data: read SolarCatalogue, a: usize, b: usize) -> bool {
+    var left: usize = chartPrimary(read data, a);
+    var right: usize = chartPrimary(read data, b);
+    if left == right {
+        if a == left || b == right {
+            return a == left && b != right;
+        }
+        return solarMember(read data, a).semimajor < solarMember(read data, b).semimajor;
+    }
+    var x: f64 = solarMember(read data, left).semimajor;
+    var y: f64 = solarMember(read data, right).semimajor;
+    return x < y || (x == y && left < right);
+}
+fn chartOrder(data: read SolarCatalogue) -> Table!(usize) {
+    var order: Table!(usize) = sizedTable!(usize)(catalogueSize(read data));
+    var i: usize = 0usize;
+    while i < catalogueSize(read data) {
+        var row: usize = i;
+        while row > 0usize {
+            var prev: usize = tableValue!(usize)(read order, row - 1usize);
+            if !chartBefore(read data, i, prev) {
+                break;
+            }
+            putValue!(usize)(mut order, row, prev);
+            row = row - 1usize;
+        }
+        putValue!(usize)(mut order, row, i);
+        i = i + 1usize;
+    }
+    return move order;
+}
 fn initialChart(data: SolarCatalogue) -> SolarView {
     var count: usize = catalogueSize(read data);
     return make SolarView {
+        order: chartOrder(read data),
         data: move data,
         work: idleChart(),
         plot: emptyPlot(count),
@@ -24,7 +64,7 @@ fn initialChart(data: SolarCatalogue) -> SolarView {
             start: instant(0u64),
             duration: 0u64,
             ship: motionState(zero(), zero()),
-            origin: homeBody,
+            origin: 0usize,
             flying: false,
             rotating: 0usize,
             focus: 0usize
@@ -56,7 +96,8 @@ fn openChart(game: mut Game, view: mut ViewState) -> unit {
         return;
     }
     game.screen = make Screen {
-        kind: inSolar
+        kind: inSolar,
+        chartScene: game.screen.kind
     };
     view.tool.handle = 0usize;
     var state: State = orbitalMotion(read game.w, 0usize);
@@ -65,11 +106,12 @@ fn openChart(game: mut Game, view: mut ViewState) -> unit {
         start: instant(game.mission.ticks * unitsPerTick()),
         duration: 0u64,
         ship: state,
-        origin: homeBody,
-        flying: game.w.phase == flying && mag(state.pos) > atmosphereRadius(),
+        origin: cacheOrigin(read game.w.solar),
+        flying: game.w.phase == flying && mag(state.pos) > missionDomain(read game.w).limit,
         rotating: 0usize,
         focus: 0usize
     };
+    v.plot.origin = cacheOrigin(read game.w.solar);
     v.base = v.request.start;
     v.selected = 0usize;
     v.zoom = 1f32;
@@ -151,12 +193,27 @@ fn chartSize(v: read SolarView, m: read Camera, i: usize) -> f32 {
     }
     return max(r, solarMember(read v.data, i).body.radius as f32 * m.scale);
 }
-fn chartPage(selected: usize) -> usize {
-    return selected - selected % 15usize;
+const chartRows: usize = 20usize;
+fn chartMember(v: read SolarView, row: usize) -> usize {
+    return tableValue!(usize)(read v.order, row);
+}
+fn chartSelection(v: read SolarView) -> usize {
+    var row: usize = 0usize;
+    while chartMember(read v, row) != v.selected {
+        row = row + 1usize;
+    }
+    return row;
+}
+fn chartPage(v: read SolarView) -> usize {
+    if catalogueSize(read v.data) <= chartRows {
+        return 0usize;
+    }
+    var selected: usize = chartSelection(read v);
+    return selected - selected % chartRows;
 }
 fn chartRow(area: Viewport, i: usize) -> Rect {
-    return boundsAt(24f32 - area.extraX, 142f32 + 35f32 * i as f32, 160f32, 34f32);
+    return boundsAt(24f32 - area.extraX, 142f32 + 26f32 * i as f32, 160f32, 25f32);
 }
-fn chartButton(area: Viewport) -> Rect {
-    return placed(topRight(area), actNone, 837f32, 70f32, 104f32, 28f32).bounds;
+fn chartButton(r: Rect) -> Rect {
+    return boundsAt(r.x + r.w - 126f32, r.y + 4f32, 120f32, 25f32);
 }

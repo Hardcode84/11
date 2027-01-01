@@ -7,16 +7,10 @@ record JointMomentum {
 fn bodyMoment(b: read Body) -> Vec {
     return global(read b.pose, global(read b.inertia, b.spin));
 }
-fn rotatedTensor(pose: read Axes, tensor: read Axes) -> Axes {
-    var basis: Axes = identity();
-    var transposed: Axes = relative(read pose, read basis);
-    var localI: Axes = compose(read tensor, read transposed);
-    return compose(read pose, read localI);
-}
 fn rigidMember(b: mut Body, barycenter: State, offset: Vec, omega: Vec) -> unit {
     b.pos = add(barycenter.pos, offset);
-    b.vel = add(barycenter.vel, wedge(omega, offset));
-    b.spin = local(read b.pose, omega);
+    b.vel = velocityAtOffset(barycenter.vel, omega, offset);
+    b.spin = toLocal(read b.pose, omega);
     b.track.mode = localMotion;
 }
 record DockPose {
@@ -57,11 +51,6 @@ fn emptyAssembly() -> AssemblyMass {
         enabled: false
     };
 }
-fn addTensor(total: mut Axes, t: Axes) -> unit {
-    total.x = add(total.x, t.x);
-    total.y = add(total.y, t.y);
-    total.z = add(total.z, t.z);
-}
 fn addMember(total: mut AssemblyMass, w: read World, prior: read DockPose) -> unit {
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     var f: f64 = b.mass / (total.mass + b.mass);
@@ -96,19 +85,22 @@ record RigidMotion {
     group: DockGroup;
 }
 fn assemblyMotion(total: read AssemblyMass, id: u64, previous: Vec, dt: f64) -> RigidMotion {
-    var inv: Axes = inverse(read total.tensor);
+    var inv: Axes = inverseSymmetric(read total.tensor);
     var next: Vec = global(read inv, total.moment.angular);
     var turn: Quaternion = deltaRotation(mul(add(previous, next), 0.5f64), dt);
     var base: Axes = identity();
     var r: Axes = orient(read base, turn);
     var omega: Vec = global(
         read r,
-        global(read inv, local(read r, total.moment.angular))
+        global(read inv, toLocal(read r, total.moment.angular))
     );
     return make RigidMotion {
         rotation: turn,
         omega: omega,
         group: make DockGroup {
+            anchor: instant(forever),
+            initial: total.moment.barycenter,
+            omega: omega,
             id: id,
             mass: total.mass,
             blocks: total.blocks,
@@ -130,7 +122,7 @@ fn projectMember(
         global(read prior.pose, b.center)
     );
     var turn: Quaternion = motion.rotation;
-    turn.v = local(read prior.pose, turn.v);
+    turn.v = toLocal(read prior.pose, turn.v);
     b.pose = orient(read prior.pose, turn);
     rigidMember(
         mut b,

@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkMissionOrigin(jobs: read Executor, escape: bool) -> unit {
+    var game: Game = turnVehicle(read jobs, 1i32, false);
+    setScripts(read jobs, mut game, blankScripts());
+    var siteIndex: usize = loomWorldIndex;
+    var moon: SolarMember = worldMember(siteIndex);
+    game.mission.current.site = siteIndex;
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    game.w.sasEnabled = false;
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    var radius: f64 = 240000f64;
+    b.pos = vec(0f64, radius, 0f64);
+    b.vel = vec(sqrt64(moon.body.mu / radius), 0f64, 0f64);
+    if escape {
+        b.vel.x = 900f64;
+    }
+    drop b;
+    var predicted: State = orbitalMotion(read game.w, 0usize);
+    expect(
+        forecastCoast(
+            read game.planet.ephemeris,
+            mut predicted,
+            3000f64,
+            liveEpoch(read game.w)
+        ),
+        "Forecast from a moon before a checkpoint"
+    );
+    reachSolarTick(read jobs, mut game, 300u64, 300i32);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    var restored: Game = newGame(read jobs);
+    requireSuccess(loadMission(read jobs, mut restored, read path));
+    dispatch(read jobs, mut restored, press(actPause));
+    var view: ViewState = startViews();
+    openChart(mut restored, mut view);
+    expect(
+        view.solar.request.origin == siteIndex && view.solar.request.flying && view.solar.plot.origin == siteIndex && mag(
+            bodyOnMap(read view.solar.plot, siteIndex)
+        ) == 0f64 && near(
+            mag(bodyOnMap(read view.solar.plot, defaultSite())),
+            moon.semimajor,
+            0.001f64
+        ),
+        "Restore the chart with the first launch body at the mission origin"
+    );
+    dispatch(read jobs, mut restored, press(actCancel));
+    reachSolarTick(read jobs, mut restored, 3000u64 * tickRate as u64, 60000i32);
+    var after: read Body = atRead!(Body)(read restored.w.bodies, 0usize);
+    expect(
+        missionDomain(read restored.w).limit == physicsRadius(moon) && after.track.origin == siteIndex && after.track.solar == escape && mag(
+            skyMotion(
+                read restored.planet.ephemeris,
+                skyTarget(siteIndex, 0u32),
+                liveEpoch(read restored.w).ticks
+            ).pos
+        ) < 1e-6f64,
+        "Keep the origin when the active gravity region changes"
+    );
+    if escape {
+        var nav: Flight = controllerSample(
+            read restored.planet,
+            read restored.w,
+            restored.w.ticks
+        );
+        expect(
+            nav.originBody == worldKey(siteIndex) && nav.referenceBody == worldKey(
+                defaultSite()
+            ),
+            "Use Lyra for navigation after leaving Loom while keeping Loom as the mission origin"
+        );
+    } else {
+        var limits: RadialLimits = conicLimits(read after.track.arc);
+        expect(
+            near(limits.low, radius, 0.001f64) && near(limits.high, radius, 0.001f64),
+            "Use the gravity of the moon for both orbit bounds"
+        );
+    }
+    expect(
+        mag(sub(after.pos, predicted.pos)) < 0.001f64 && mag(
+            sub(after.vel, predicted.vel)
+        ) < 1e-5f64,
+        "Match the script forecast across a reload and warp from a moon"
+    );
+}
+fn checkRotatingOrigin(jobs: read Executor) -> unit {
+    var game: Game = turnVehicle(read jobs, 1i32, false);
+    setScripts(read jobs, mut game, blankScripts());
+    var siteIndex: usize = anvilWorldIndex;
+    var moon: SolarMember = worldMember(siteIndex);
+    game.mission.current.site = siteIndex;
+    enterPad(read jobs, mut game);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    var inertial: State = orbitalMotion(read game.w, 0usize);
+    expect(
+        near(mag(inertial.vel), mag(inertial.pos) * moon.spinRate, 1e-5f64),
+        "Keep the rotation of the first launch body on reload"
+    );
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    game.w.sasEnabled = false;
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    b.localFrame = 0usize;
+    b.pos = vec(physicsRadius(moon) + 10f64, 0f64, 0f64);
+    b.vel = vec(-100f64, 0f64, 0f64);
+    drop b;
+    reachSolarTick(read jobs, mut game, 8u64, 8i32);
+    var entered: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    expect(
+        entered.localFrame == siteIndex + 1usize && entered.vel.y < -1000f64 && absolute(
+            orbitalMotion(read game.w, 0usize).vel.y
+        ) < 0.1f64,
+        "Change from coast to a rotating surface without an inertial impulse"
+    );
+}

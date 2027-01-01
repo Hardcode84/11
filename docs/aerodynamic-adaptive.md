@@ -11,7 +11,6 @@ The [flight model](aerodynamic-flight.md) uses uniform strips.
 ## Test and decision rule
 
 Run `make bench-aero`. Find "Single booster" and "Damage tests".
-For one worker, run `./build/aero-bench --single-worker --test`.
 The [test](../experiments/aero/refinement.crs) uses the same
 [pressure law](aerodynamic-experiment.md#test-conditions) for each grid.
 Use parallel cylinders and one velocity. Apply pressure to the first

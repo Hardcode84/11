@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record ContactDelta {
+    changed: bool;
+    velocity: Vec;
+    spin: Vec;
+    weighted: Vec;
+    rotation: Vec;
+}
+record ConstraintEnd {
+    delta: *ContactDelta;
+    body: *Body;
+    lever: Vec;
+    direction: Vec;
+}
+opaque;
+record PredictedContact {
+    first: ConstraintEnd;
+    second: ConstraintEnd;
+    impact: StrikeImpulse;
+    time: f64;
+    limit: f64;
+}
+opaque;
+fn predictedBody(lane: read TrafficLane, p: usize, t: f64) -> Body {
+    var path: ShapeMotion = shapeMotion(read lane.w[0usize], read lane.step.plan, p);
+    return trialBody(read lane.w[0usize], path, t);
+}
+fn constraintEnd(
+    lane: read TrafficLane,
+    storage: *ContactDelta,
+    p: usize,
+    arm: Vec,
+    axis: Vec,
+    direction: Vec
+) -> ConstraintEnd {
+    var id: usize = lane.w -> parts.base[p].body as usize;
+    return make ConstraintEnd {
+        delta: &storage[lane.base + id],
+        body: &lane.w -> bodies.base[id],
+        lever: wedge(arm, axis),
+        direction: direction
+    };
+}
+fn predictRow(lanes: *TrafficLane, event: TrafficHit, storage: *ContactDelta) -> PredictedContact {
+    var hit: Strike = event.hit;
+    var a: Body = predictedBody(read lanes[event.a], hit.first, hit.time);
+    var b: Body = predictedBody(read lanes[event.b], hit.second, hit.time);
+    var at: Vec = add(a.pos, hit.offsetFromFirst);
+    var vn: f64 = approachSpeed(read a, read b, at, hit.axis);
+    var bias: f64 = greater64(rebound * vn, 0.15f64 * hit.depth * tickRate as f64);
+    var pair: SupportPair = contactPair(
+        read a,
+        read b,
+        hit.first,
+        hit.second,
+        at,
+        hit.axis,
+        bias
+    );
+    return make PredictedContact {
+        first: constraintEnd(
+            read lanes[event.a],
+            storage,
+            hit.first,
+            pair.armA,
+            pair.axisA,
+            mul(hit.axis, -1f64)
+        ),
+        second: constraintEnd(
+            read lanes[event.b],
+            storage,
+            hit.second,
+            pair.armB,
+            pair.axisB,
+            hit.axis
+        ),
+        time: hit.time,
+        limit: lanes[event.a].step.plan.duration,
+        impact: make StrikeImpulse {
+            pair: pair,
+            speed: vn
+        }
+    };
+}
+fn projectedDelta(side: read ConstraintEnd) -> f64 {
+    return inner(side.direction, side.delta -> velocity) + inner(
+        side.lever,
+        side.delta -> spin
+    );
+}
+fn changeImpulse(side: read ConstraintEnd, j: f64, t: f64) -> unit {
+    var dv: Vec = mul(side.direction, j / side.body -> mass);
+    var dw: Vec = global(read side.body -> inv, mul(side.lever, j));
+    var d: *ContactDelta = side.delta;
+    d -> velocity = add(d -> velocity, dv);
+    d -> spin = add(d -> spin, dw);
+    if t != 0f64 {
+        d -> weighted = add(d -> weighted, mul(dv, t));
+        d -> rotation = add(d -> rotation, mul(dw, t));
+    }
+}
+fn relaxRow(row: mut PredictedContact) -> unit {
+    var closing: f64 = row.impact.speed - projectedDelta(read row.first) - projectedDelta(
+        read row.second
+    );
+    var pair: mut SupportPair = mut row.impact.pair;
+    var j: f64 = greater64(-pair.push, (closing + pair.bias) * pair.mass);
+    pair.push = pair.push + j;
+    changeImpulse(read row.first, j, 0f64);
+    changeImpulse(read row.second, j, 0f64);
+}
+fn shiftedBody(lane: read TrafficLane, p: usize, t: f64, d: read ContactDelta) -> Body {
+    var b: Body = predictedBody(read lane, p, t);
+    b.pos = add(b.pos, sub(mul(d.velocity, t), d.weighted));
+    b.vel = add(b.vel, d.velocity);
+    b.pose = orient(
+        read b.pose,
+        deltaRotation(sub(mul(d.spin, t), d.rotation), 1f64)
+    );
+    b.spin = add(b.spin, d.spin);
+    return b;
+}
+fn acceptClosing(row: mut PredictedContact, closing: f64) -> bool {
+    row.impact.speed = closing;
+    var pair: mut SupportPair = mut row.impact.pair;
+    pair.push = lesser64(pair.push, (1f64 + rebound) * closing * pair.mass);
+    return pair.push > 0f64;
+}
+fn contactStillValid(lanes: *TrafficLane, event: TrafficHit, row: mut PredictedContact) -> bool {
+    if !row.first.delta -> changed && !row.second.delta -> changed {
+        var vn: f64 = row.impact.speed;
+        return acceptClosing(mut row, vn);
+    }
+    var retry: bool = true;
+    while true {
+        var hit: Strike = event.hit;
+        hit.time = row.time;
+        var a: Body = shiftedBody(
+            read lanes[event.a],
+            hit.first,
+            hit.time,
+            read row.first.delta[0usize]
+        );
+        var b: Body = shiftedBody(
+            read lanes[event.b],
+            hit.second,
+            hit.time,
+            read row.second.delta[0usize]
+        );
+        var x: ContactHull = contactHull(
+            read lanes[event.a].w -> parts.base[hit.first],
+            read a,
+            a.pos
+        );
+        var y: ContactHull = contactHull(
+            read lanes[event.b].w -> parts.base[hit.second],
+            read b,
+            a.pos
+        );
+
+        var at: Vec = add(a.pos, hit.offsetFromFirst);
+        var closing: f64 = approachSpeed(read a, read b, at, hit.axis);
+        if closing <= 0f64 {
+            return false;
+        }
+        var gap: f64 = hullGap(read x, read y, contactSkin).meters;
+        if gap > contactSkin {
+            var next: f64 = hit.time + gap / closing;
+            if !retry || next > row.limit {
+                return false;
+            }
+            row.time = next;
+            retry = false;
+            continue;
+        }
+        return acceptClosing(mut row, closing);
+    }
+}
+fn solveRows(
+    lanes: *TrafficLane,
+    list: read StrikeList,
+    rows: *PredictedContact,
+    deltas: mut Table!(ContactDelta)
+) -> unit {
+    var i: usize = list.count;
+    while i > 0usize {
+        i = i - 1usize;
+        var event: TrafficHit = list.events.base[i];
+        var root: usize = islandRoot(lanes, event.a);
+        var next: usize = lanes[root].island.first;
+        rows[i] = predictRow(lanes, event, deltas.base);
+        if next != ~0usize {
+            rows[i].limit = list.events.base[next].hit.time;
+        }
+        lanes[root].island.first = i;
+    }
+    var pass: usize = 0usize;
+    while pass < contactPasses {
+        i = 0usize;
+        while i < list.count {
+            relaxRow(mut rows[i]);
+            i = i + 1usize;
+        }
+        pass = pass + 1usize;
+    }
+    clear(deltas.base as *u8, deltas.capacity * sizeof(ContactDelta));
+    i = 0usize;
+    while i < list.count {
+        var row: mut PredictedContact = mut rows[i];
+        var event: TrafficHit = list.events.base[i];
+        if row.impact.pair.push > 0f64 && contactStillValid(lanes, event, mut row) {
+            row.first.delta -> changed = true;
+            row.second.delta -> changed = true;
+            changeImpulse(read row.first, row.impact.pair.push, row.time);
+            changeImpulse(read row.second, row.impact.pair.push, row.time);
+        } else {
+            row.impact.pair.push = 0f64;
+        }
+        i = i + 1usize;
+    }
+}
+fn commitEnd(
+    lane: mut TrafficLane,
+    index: usize,
+    arm: Vec,
+    localAxis: Vec,
+    direction: Vec,
+    impact: read StrikeImpulse
+) -> unit {
+    var w: *World = lane.w;
+    var id: usize = w -> parts.base[index].body as usize;
+    var before: Vec = w -> bodies.base[id].vel;
+    var push: Vec = mul(localAxis, impact.pair.push);
+    var patch: SurfacePatch = workViews(read w[0usize]).first;
+    patch.count = 0usize;
+    var energy: f64 = 0.25f64 * impact.pair.push * greater64(
+        0f64,
+        impact.speed - impact.pair.bias
+    );
+    if strikePart(mut w[0usize], index, arm, push, read patch, energy) {
+        lane.step.broken = true;
+    }
+    w -> bodies.base[id].vel = add(
+        before,
+        mul(direction, impact.pair.push / w -> bodies.base[id].mass)
+    );
+}
+fn commitRow(lanes: *TrafficLane, event: TrafficHit, row: read PredictedContact) -> unit {
+    var a: *TrafficLane = &lanes[event.a];
+    var b: *TrafficLane = &lanes[event.b];
+    var hit: Strike = event.hit;
+    var pair: read SupportPair = read row.impact.pair;
+    if pair.push <= 0f64 {
+        return;
+    }
+    commitEnd(
+        mut a[0usize],
+        hit.first,
+        pair.armA,
+        pair.axisA,
+        row.first.direction,
+        read row.impact
+    );
+    commitEnd(
+        mut b[0usize],
+        hit.second,
+        pair.armB,
+        pair.axisB,
+        row.second.direction,
+        read row.impact
+    );
+    if event.a == event.b {
+        recordImpact(
+            mut a -> w[0usize],
+            hit.first,
+            hit.second,
+            0u64,
+            a -> step.plan.start + row.time,
+            read row.impact
+        );
+    } else {
+        recordImpact(
+            mut a -> w[0usize],
+            hit.first,
+            hit.second,
+            b -> id,
+            a -> step.plan.start + row.time,
+            read row.impact
+        );
+        recordImpact(
+            mut b -> w[0usize],
+            hit.second,
+            hit.first,
+            a -> id,
+            b -> step.plan.start + row.time,
+            read row.impact
+        );
+    }
+}
+fn correctMotion(lane: mut TrafficLane, storage: *ContactDelta) -> unit {
+    var t: f64 = lane.step.plan.duration;
+    var i: usize = 0usize;
+    while i < lane.w -> nb as usize {
+        var d: read ContactDelta = read storage[lane.base + i];
+        var b: mut Body = mut lane.w -> bodies.base[i];
+        b.pos = add(b.pos, sub(mul(d.velocity, t), d.weighted));
+        var angle: Vec = sub(mul(d.spin, t), d.rotation);
+        if lengthSquared(angle) > 0f64 {
+            var momentum: Vec = global(read b.pose, global(read b.inertia, b.spin));
+            b.pose = orient(read b.pose, deltaRotation(angle, 1f64));
+            b.spin = global(read b.inv, toLocal(read b.pose, momentum));
+        }
+        i = i + 1usize;
+    }
+    if remainingSteps(mut lane.step.plan, read lane.w[0usize]) {
+        trap;
+    }
+    if lane.step.broken {
+        splitFailed(mut lane.w[0usize], mut lane.step.plan);
+    }
+}
+fn finishBatch(
+    jobs: read Executor,
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    n: usize,
+    list: read StrikeList
+) -> Result!(bool, Label) {
+    var total: usize = 0usize;
+    var i: usize = 0usize;
+    while i < n {
+        lanes[i].base = total;
+        total = total + lanes[i].w -> nb as usize;
+        i = i + 1usize;
+    }
+    var deltas: Table!(ContactDelta) = sizedTable!(ContactDelta)(total);
+    var rows: Table!(PredictedContact) = sizedTable!(PredictedContact)(list.count);
+    solveRows(lanes, read list, rows.base, mut deltas);
+    i = 0usize;
+    while i < n {
+        let value(broken) = moveInterval(
+            read land,
+            mut maps,
+            read jobs,
+            mut lanes[i].w[0usize],
+            0i32,
+            mut lanes[i].step.plan
+        ) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        lanes[i].step.broken = broken || lanes[i].step.broken;
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < list.count {
+        commitRow(lanes, list.events.base[i], read rows.base[i]);
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < n {
+        correctMotion(mut lanes[i], deltas.base);
+        i = i + 1usize;
+    }
+    return ok!(bool, Label)(true);
+}

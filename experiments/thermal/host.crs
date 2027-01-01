@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Read a completed pressure pass for a single rigid vehicle in air.
+fn thermalLoad(w: read World, index: usize) -> PressureLoad {
+    var raster: *RasterFlight = w.scratch.model.base as *RasterFlight;
+    return tableValue!(PressureLoad)(read raster -> raster.loads, index);
+}
+fn inwardReference() -> u32 {
+    var valueText: *u8 = SDL_getenv("APSIDES_THERMAL_DIRECT");
+    if valueText == null(*u8) {
+        return resolvedHeat;
+    }
+    expect(
+        compareNames(valueText, "1") == 0i32,
+        "Set APSIDES_THERMAL_DIRECT to 1 for the 60 Hz inward reference"
+    );
+    return tickHeat;
+}
+fn heatPrint(s: *u8) -> unit {
+    puts(s);
+}
+
+record ThermalBatch {
+    lanes: *ThermalLane;
+    duration: f32;
+    limit: f32;
+}
+opaque;
+fn predictLane(raw: *u8, index: usize) -> unit {
+    var work: read ThermalBatch = read(raw as *ThermalBatch)[0usize];
+    var lane: mut ThermalLane = mut work.lanes[index];
+    lane.plan = predictHeat(lane.arc, lane.current, work.duration, work.limit, 96f32);
+}
+fn predictFleet(
+    jobs: read Executor,
+    lanes: mut Table!(ThermalLane),
+    ticks: i32,
+    limit: f32
+) -> unit {
+    var batch: ThermalBatch = make ThermalBatch {
+        lanes: lanes.base,
+        duration: ticks as f32 / tickRate as f32,
+        limit: limit
+    };
+    expect(
+        runBatch(
+            read jobs,
+            tableCapacity!(ThermalLane)(read lanes),
+            &batch as *u8,
+            predictLane
+        ) == TASK_OK,
+        "Complete the thermal forecast tasks"
+    );
+}
+fn completedPressurePasses(w: read World) -> usize {
+    if w.scratch.model.base == null(*u8) {
+        return 0usize;
+    }
+    var raster: *RasterFlight = w.scratch.model.base as *RasterFlight;
+    return projectionCount(read raster[0usize]);
+}
+
+record TreeBatch {
+    planet: *FlightPlanet;
+    active: *World;
+    stored: *StoredFlight;
+    lanes: *TreePeak;
+    request: ThermalWindow;
+}
+opaque;
+fn treeTask(raw: *u8, i: usize) -> unit {
+    var work: read TreeBatch = read(raw as *TreeBatch)[0usize];
+    if i == 0usize {
+        work.lanes[i] = treeLane(
+            read work.planet[0usize],
+            mut work.active[0usize],
+            false,
+            work.request
+        );
+    } else {
+        work.lanes[i] = treeLane(
+            read work.planet[0usize],
+            mut work.stored[i - 1usize].w,
+            false,
+            work.request
+        );
+    }
+}
+fn planTrees(
+    jobs: read Executor,
+    game: mut Game,
+    lanes: mut Table!(TreePeak),
+    request: ThermalWindow
+) -> unit {
+    requireSuccess(prepareLight(read jobs, mut game, request.ticks));
+    var batch: TreeBatch = make TreeBatch {
+        planet: &game.planet,
+        active: &game.w,
+        stored: game.mission.others.items,
+        lanes: lanes.base,
+        request: request
+    };
+    expect(
+        runBatch(
+            read jobs,
+            tableCapacity!(TreePeak)(read lanes),
+            &batch as *u8,
+            treeTask
+        ) == TASK_OK,
+        "Complete the thermal tree forecasts"
+    );
+}
+
+fn swapLight(planet: mut FlightPlanet, debt: mut CoastHeat) -> unit {
+    var a: *Table!(SunKey) = &planet.light;
+    var b: *Table!(SunKey) = &debt.light;
+    var old: Table!(SunKey) = move a[0usize];
+    a[0usize] = move b[0usize];
+    b[0usize] = move old;
+}
+record DeferredBatch {
+    planet: *FlightPlanet;
+    active: *World;
+    stored: *StoredFlight;
+    tracks: *HeatTrack;
+    slots: *Table!(ShadowSlot);
+    seeds: *Table!(HeatSeed);
+    output: *HeatReading;
+    request: ThermalWindow;
+    start: usize;
+    stage: u32;
+}
+opaque;
+fn recoverTrack(work: read DeferredBatch, w: mut World, track: mut HeatTrack) -> unit {
+    var request: ThermalWindow = work.request;
+    if work.stage != readResults {
+        if track.bound < request.limit {
+            return;
+        }
+        request.mode = eventHeat;
+        if work.stage == keepResults {
+            request.mode = stopHeat;
+        }
+    } else {
+        if track.retainedTick == request.commit {
+            return;
+        }
+        track.retainedTick = -1i32;
+        if track.bound >= request.limit {
+            request.mode = resolvedHeat;
+        }
+    }
+    var nodes: Table!(HeatNode) = seededTree(
+        read w,
+        read work.seeds[0usize],
+        track.offset
+    );
+    var ports: Table!(ThermalPort) = treePorts(read w, read nodes);
+    var event: TreePeak = solveTrack(
+        read work,
+        mut w,
+        read track,
+        mut nodes,
+        mut ports,
+        request
+    );
+    publishTrack(read work, mut track, read nodes, read ports, request, event);
+}
+fn solveTrack(
+    work: read DeferredBatch,
+    w: mut World,
+    track: read HeatTrack,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    request: ThermalWindow
+) -> TreePeak {
+    if coarseSun(request.mode) {
+        return uniformTree(
+            read work.planet[0usize],
+            mut w,
+            mut nodes,
+            mut ports,
+            request,
+            read track,
+            read work.slots[0usize]
+        );
+    }
+    if sharedLight(request.mode) {
+        return shadowTree(
+            read work.planet[0usize],
+            mut w,
+            mut nodes,
+            mut ports,
+            request,
+            read track,
+            read work.slots[0usize]
+        );
+    }
+    return treeFrom(
+        read work.planet[0usize],
+        mut w,
+        mut nodes,
+        mut ports,
+        request,
+        track.path,
+        track.frame,
+        track.fluxLimit
+    );
+}
+fn publishTrack(
+    work: read DeferredBatch,
+    track: mut HeatTrack,
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    request: ThermalWindow,
+    event: TreePeak
+) -> unit {
+    if track.bound < request.limit {
+        expect(event.first < 0i32, "Keep screened vehicles below the limit");
+        track.event = event;
+    }
+    if projectionOnly(request.mode) {
+        var skin: usize = 1usize;
+        while skin < nodes.capacity {
+            expect(
+                nodes.base[skin].energy >= 0f32 && event.steps > 0i32,
+                "Measure energy on every skin"
+            );
+            skin = skin + 2usize;
+        }
+        return;
+    }
+    if lightOnly(request.mode) {
+        expect(event.probes > 0i32 && event.steps == 0i32, "Measure just the light samples");
+        return;
+    }
+    if work.stage != readResults {
+        track.event = event;
+        if work.stage == searchOnly || (work.stage == keepCompleted && event.first >= 0i32) {
+            return;
+        }
+        track.retainedTick = request.ticks;
+        if event.first >= 0i32 {
+            track.retainedTick = event.first;
+        }
+    }
+    var j: usize = 0usize;
+    while j < nodes.capacity {
+        expect(
+            ports.base[j].peak <= track.bound,
+            "Keep every recovered node inside the thermal bound"
+        );
+        work.output[track.offset + j] = make HeatReading {
+            temperature: nodes.base[j].temperature,
+            remainder: nodes.base[j].remainder,
+            peak: ports.base[j].peak
+        };
+        j = j + 1usize;
+    }
+}
+fn deferredTask(raw: *u8, j: usize) -> unit {
+    var work: read DeferredBatch = read(raw as *DeferredBatch)[0usize];
+    var i: usize = work.start + j;
+    if i == 0usize {
+        recoverTrack(read work, mut work.active[0usize], mut work.tracks[i]);
+    } else {
+        recoverTrack(read work, mut work.stored[i - 1usize].w, mut work.tracks[i]);
+    }
+}
+fn runDeferred(
+    jobs: read Executor,
+    game: mut Game,
+    debt: mut CoastHeat,
+    start: usize,
+    count: usize,
+    stage: u32
+) -> unit {
+    expect(start + count <= debt.tracks.capacity, "Request a range of coasting vehicles");
+    swapLight(mut game.planet, mut debt);
+    var slots: Table!(ShadowSlot) = shadowSlots(
+        read game.planet,
+        read debt,
+        stage != readResults
+    );
+    var work: DeferredBatch = make DeferredBatch {
+        slots: &slots,
+        planet: &game.planet,
+        active: &game.w,
+        stored: game.mission.others.items,
+        tracks: debt.tracks.base,
+        seeds: &debt.seeds,
+        output: debt.output.base,
+        request: debt.request,
+        start: start,
+        stage: stage
+    };
+    expect(
+        runBatch(read jobs, count, &work as *u8, deferredTask) == TASK_OK,
+        "Complete the deferred thermal tasks"
+    );
+    swapLight(mut game.planet, mut debt);
+}
+
+fn storedHeatBytes(debt: read CoastHeat) -> usize {
+    return debt.light.capacity * sizeof(SunKey) + debt.tracks.capacity * sizeof(HeatTrack) + debt.seeds.capacity * sizeof(
+        HeatSeed
+    ) + debt.output.capacity * sizeof(HeatReading);
+}
+
+fn checkSpinHeat() -> unit {
+    var cut: SkinCut = make SkinCut {
+        kind: skinFlat,
+        x: 0f32,
+        y: 1f32,
+        z: 0f32,
+        offset: 0f32
+    };
+    var wind: PartWind = make PartWind {
+        radialCuts: false,
+        axis: zero32(),
+        first: 0usize,
+        count: 2usize,
+        center: vec32(2f32, 1f32, 0f32),
+        velocity: vec32(100f32, 0f32, 0f32),
+        rotation: vec32(0f32, 0f32, 10f32),
+        coefficient: pressureScale
+    };
+    var q: [f32; 2] = {
+        0f32,
+        0f32
+    };
+    var zones: WorkBuffer!(f32) = make WorkBuffer!(f32) {
+        base: &q[0usize],
+        capacity: 2usize
+    };
+    var planes: WorkBuffer!(SkinCut) = make WorkBuffer!(SkinCut) {
+        base: &cut,
+        capacity: 1usize
+    };
+    var load: PressureLoad = pressureZero();
+    var push: Vec32 = vec32(-1f32, 0f32, 0f32);
+    var a: Vec32 = spanPressure(
+        mut load,
+        mut zones,
+        read planes,
+        read wind,
+        vec32(2f32, 2f32, 0f32),
+        zero32(),
+        1usize,
+        push,
+        1f32
+    );
+    var b: Vec32 = spanPressure(
+        mut load,
+        mut zones,
+        read planes,
+        read wind,
+        vec32(2f32, 0f32, 0f32),
+        zero32(),
+        1usize,
+        push,
+        1f32
+    );
+    expect(
+        q[1usize] == 729000f32 && q[0usize] == 1331000f32 && a.x > b.x,
+        "Use 90 and 110 m/s on opposite sides of the spin axis"
+    );
+}

@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record PlotFrame {
+    mode: u32;
+    origin: Vec;
+    member: usize;
+    basis: Axes;
+}
+fn targetLocation(game: read Game) -> Vec {
+    var track: Tracking = game.w.tracking;
+    if track.id != 0u64 {
+        return followedFlight(read game, track.id);
+    }
+    return skyMotion(
+        read game.planet.ephemeris,
+        track.sky,
+        liveEpoch(read game.w).ticks
+    ).pos;
+}
+fn plotFrame(game: read Game, view: read ViewState) -> PlotFrame {
+    var frame: PlotFrame = make PlotFrame {
+        mode: mapInertial,
+        origin: zero(),
+        member: game.w.tracking.sky.member,
+        basis: identity()
+    };
+    if view.mapFrame == mapInertial || !samePassTarget(read view.route.aim, read game) || view.route.aim.until.ticks == 0u64 {
+        return frame;
+    }
+    frame.mode = view.mapFrame;
+    frame.origin = targetLocation(read game);
+    if frame.mode == mapRotating {
+        frame.basis = mapSpin(
+            read game.planet.ephemeris,
+            frame.member,
+            liveEpoch(read game.w).ticks
+        ).basis;
+    }
+    return frame;
+}
+fn frameOffset(cache: read LiveCache, frame: read PlotFrame, at: Epoch, y: State) -> State {
+    if frame.mode != mapRotating {
+        return y;
+    }
+    return orientOffset(read frame, pairOffset(read cache, frame.member, at, y));
+}
+fn orientOffset(frame: read PlotFrame, y: State) -> State {
+    return motionState(
+        global(read frame.basis, y.pos),
+        global(read frame.basis, y.vel)
+    );
+}
+fn sampleOnMap(frame: read PlotFrame, track: read PassTrack, i: usize, p: RoutePoint) -> RoutePoint {
+    var sample: read PassSample = atRead!(PassSample)(read track.offsets, i);
+    if frame.mode == mapRotating {
+        return framedPoint(p, orientOffset(read frame, sample.rotating));
+    }
+    return framedPoint(p, sample.offset);
+}
+fn framedPoint(p: RoutePoint, y: State) -> RoutePoint {
+    p.reference = noBody;
+    p.period = 0f32;
+    p.pos = y.pos;
+    p.velocity = narrow(y.vel);
+    return p;
+}
+fn framedCurve(
+    game: read Game,
+    route: read FlightRoute,
+    m: read Camera,
+    frame: read PlotFrame,
+    pen: mut TrackPen,
+    i: usize
+) -> MapCurve {
+    var p: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+    if frame.mode == mapInertial {
+        return trackCurve(read game, read m, mut pen, read p);
+    }
+    var q: RoutePoint = sampleOnMap(read frame, read route.aim, i, p);
+    return trackCurve(read game, read m, mut pen, read q);
+}
+fn framedStart(game: read Game, m: read Camera, frame: read PlotFrame) -> TrackPen {
+    var pen: TrackPen = trackStart(read game, read m);
+    if frame.mode != mapInertial {
+        pen.reference = noBody;
+        pen.origin = frame.origin;
+        var y: State = relativeState(
+            game.w.tracking.delta,
+            motionState(zero(), zero())
+        );
+        pen.velocity = mapVelocity(
+            read m,
+            frameOffset(read game.planet.ephemeris, read frame, instant(pen.ticks), y).vel
+        );
+    }
+    return pen;
+}
+fn nodeOnMap(game: read Game, frame: read PlotFrame, node: read RouteNode) -> Vec {
+    if frame.mode == mapInertial {
+        return add(routeOrigin(read game, node.reference), node.position);
+    }
+    var at: Epoch = burnEpoch(read game.w, node.item.epoch);
+    return add(
+        frame.origin,
+        frameOffset(read game.planet.ephemeris, read frame, at, node.offset).pos
+    );
+}
+fn withinFrame(
+    w: read World,
+    frame: read PlotFrame,
+    track: read PassTrack,
+    node: read RouteNode
+) -> bool {
+    return node.visible && (
+        frame.mode == mapInertial || burnEpoch(read w, node.item.epoch).ticks <= track.until.ticks
+    );
+}
+fn passOrigin(r: Rect) -> Anchor {
+    return paneOrigin(r, 16f32, 199f32);
+}
+fn frameButton(r: Rect) -> Button {
+    return widget(actNone, r.x + 10f32, r.y + 223f32, 190f32, 31f32);
+}
+fn frameControl(game: read Game, h: read InputState) -> bool {
+    return game.screen.kind == inOrbit && routeInfo(read game.w, read h) && hasTarget(
+        read game.w
+    ) && canPlotRoute(read game);
+}
+fn drawFrameControl(
+    g: mut Canvas,
+    game: read Game,
+    view: read ViewState,
+    h: read InputState,
+    r: Rect
+) -> unit {
+    if !frameControl(read game, read h) {
+        return;
+    }
+    g.origin = centered();
+    var title: Label = caption("FRAME  ORBIT");
+    if view.mapFrame == mapRelative {
+        title = caption("FRAME  TARGET");
+    }
+    if view.mapFrame == mapRotating {
+        title = caption("FRAME  PAIR");
+    }
+    var btn: Button = frameButton(r);
+    paintButton(mut g, read h, btn, targetTint, title);
+    if game.w.tracking.sky.point != 0u32 {
+        var plot: SolarPlot = movingMarkers(read game);
+        var p: PointMarker = pointAt(read plot, game.w.tracking.sky);
+        g.origin = passOrigin(r);
+        if p.kind == nominalPoint {
+            text(mut g, 30f32, 312f32, 1.35f32, amber, caption("NOMINAL"));
+        } else if p.warnUnstable {
+            text(mut g, 30f32, 312f32, 1.35f32, amber, caption("UNSTABLE"));
+        }
+    }
+    g.origin = centered();
+}

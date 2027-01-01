@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 record Registration {
+    links: *SkinLink;
+    used: usize;
+    capacity: usize;
     file: *PartFile;
     problem: *u8;
 }
@@ -34,9 +37,9 @@ fn validPartChar(c: u8, id: bool, pos: usize) -> bool {
     return (c >= 65u8 && c <= 90u8) || (pos > 0usize && c == 32u8);
 }
 fn featuresValid(f: i32) -> bool {
-    if f == (dockingPort | sideMount) || f == dockingPort || f == storesMono || f == (
-        sideMount | reactionJet
-    ) || f == (sideMount | landingGear) || f == noseMount || f == solidDrive || f == commandModule || f == recovery || f == (
+    if (f & ~sideMount) == dockingPort || f == storesMono || f == (sideMount | reactionJet) || f == (
+        sideMount | landingGear
+    ) || f == noseMount || f == solidDrive || f == commandModule || (f & ~sideMount) == recovery || f == (
         sideMount | stabilizer
     ) || f == (sideMount | separates) {
         return true;
@@ -47,9 +50,9 @@ fn positiveLimit(x: f32) -> bool {
     return x > 0f32 && x - x == 0f32;
 }
 fn validMount(m: *MountLimits) -> bool {
-    return positiveLimit(m -> axial) && positiveLimit(m -> shear) && positiveLimit(m -> bending) && positiveLimit(
-        m -> torsion
-    );
+    return positiveLimit(m -> tension) && positiveLimit(m -> compression) && positiveLimit(
+        m -> shear
+    ) && positiveLimit(m -> bending) && positiveLimit(m -> torsion);
 }
 fn emptyLeg(leg: *LegSpec) -> bool {
     return leg -> dropM == 0f32 && leg -> reachM == 0f32 && leg -> strokeM == 0f32 && leg -> spring == 0f32 && leg -> damping == 0f32 && leg -> capacityN == 0f32;
@@ -77,15 +80,189 @@ fn validBeam(b: *Beam, limit: *MountLimits) -> bool {
     if b -> bending == 0f32 {
         return b -> axial == 0f32 && b -> shear == 0f32 && b -> torsion == 0f32 && b -> damping == 0f64;
     }
-    return validSpring(b -> axial, limit -> axial) && validSpring(b -> shear, limit -> shear) && validSpring(
-        b -> bending,
-        limit -> bending
-    ) && validSpring(b -> torsion, limit -> torsion) && b -> damping > 0f64 && b -> damping <= 1f64;
+    return validSpring(b -> axial, limit -> tension) && validSpring(
+        b -> axial,
+        limit -> compression
+    ) && validSpring(b -> shear, limit -> shear) && validSpring(b -> bending, limit -> bending) && validSpring(
+        b -> torsion,
+        limit -> torsion
+    ) && b -> damping > 0f64 && b -> damping <= 1f64;
 }
 fn validSpring(k: f32, limit: f32) -> bool {
     return k >= 1f32 && k <= 1e15f32 && limit as f64 * 10f64 <= k as f64;
 }
+fn validElectrical(p: *Blueprint) -> bool {
+    var e: Electrical = p -> electric;
+    if!(
+        e.generatorW >= 0f32 && e.generatorW <= 1e7f32 && e.storageWh >= 0f32 && e.storageWh <= 1e7f32 && e.loadW >= 0f32 && e.loadW <= 1e7f32 && e.solarW >= 0f32 && e.solarW <= 1e7f32
+    ) {
+        return false;
+    }
+    if p -> mesh == wingMesh {
+        return validWing(p);
+    }
+    return e.deployTicks == 0u32 && e.spanM == 0f32 && (p -> mesh == panelMesh) == (
+        e.solarW > 0f32 || (p -> mesh == panelMesh && p -> thermal.radiatorWK > 0f32)
+    );
+}
+fn validWing(p: *Blueprint) -> bool {
+    var e: Electrical = p -> electric;
+    return (e.solarW > 0f32 || p -> thermal.radiatorWK > 0f32) && e.deployTicks >= 1u32 && e.deployTicks <= 3600u32 && e.spanM >= 0.6f32 && e.spanM <= 60f32 && e.spanM <= 6f32 * p -> heightM as f32;
+}
+fn validPartLabel(name: *u8, capacity: usize) -> bool {
+    var i: usize = 0usize;
+    while i < capacity {
+        var c: u8 = name[i];
+        if c == 0u8 {
+            return i > 0usize && name[i - 1usize] != 32u8;
+        }
+        if !validPartChar(c, false, i) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn sameSkinName(a: *u8, b: *u8) -> bool {
+    var i: usize = 0usize;
+    while a[i] == b[i] {
+        if a[i] == 0u8 {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+extern fn resizeRegions(p: *u8, n: usize) -> *u8 = "realloc";
+fn registerSurface(user: *u8, view: *u8, args: *u64, n: usize, out: *u64) -> bool {
+    var state: *Registration = user as *Registration;
+    var file: *Registration = state;
+    if file -> used == file -> capacity {
+        var next: usize = 2usize * file -> used + 8usize;
+        var ptr: *u8 = resizeRegions(file -> links as *u8, next * sizeof(SkinLink));
+        if ptr == null(*u8) {
+            state -> problem = "SKIN ALLOCATION FAILED";
+            return false;
+        }
+        file -> capacity = next;
+        file -> links = ptr as *SkinLink;
+    }
+    var link: *SkinLink = &file -> links[file -> used];
+    if args[0usize] > file -> used as u64 || args[1usize] == 0u64 || !crust_script_view_read(
+        view,
+        args[1usize] as usize,
+        &link -> region as *u8,
+        sizeof(SkinRegion)
+    ) {
+        state -> problem = "INVALID SKIN REGION";
+        return false;
+    }
+    link -> previous = args[0usize] as usize;
+    file -> used = file -> used + 1usize;
+    *out = file -> used as u64;
+    return true;
+}
+fn validRegion(region: *SkinRegion, limit: f32) -> bool {
+    var name: *u8 = &region -> name.text[0usize];
+    if !validPartLabel(name, 7usize) || sameSkinName(name, "CORE") {
+        return false;
+    }
+    var c: Coating = region -> surface.coating;
+    if c.kg == 0f32 {
+        return c.onset == 0f32 && c.joulesKg == 0f32;
+    }
+    return positiveLimit(c.kg) && c.onset > 290f32 && c.onset < limit && positiveLimit(
+        c.joulesKg
+    ) && positiveLimit(c.kg * c.joulesKg);
+}
+fn uniqueRegion(file: *Registration, id: usize, name: *u8) -> bool {
+    while id > 0usize {
+        var link: *SkinLink = &file -> links[id - 1usize];
+        if sameSkinName(name, &link -> region.name.text[0usize]) {
+            return false;
+        }
+        id = link -> previous;
+    }
+    return true;
+}
+fn validCut(c: *SkinCut) -> bool {
+    var a: SkinCut = *c;
+    var n: f32 = a.x * a.x + a.y * a.y + a.z * a.z;
+    if a.kind == skinFlat {
+        return positiveLimit(n) && a.offset - a.offset == 0f32;
+    }
+    if a.kind == skinCircle {
+        return n == 0f32 && a.offset > 0f32 && positiveLimit(a.offset * a.offset);
+    }
+    return a.kind == skinWedge && a.y == 0f32 && n > 0.99999f32 && n < 1.00001f32 && a.offset >= 0f32 && a.offset < 1f32;
+}
+fn validSkin(file: *Registration, p: *Blueprint) -> bool {
+    var layout: *SkinLayout = &p -> skin;
+    var id: usize = layout -> first;
+    if id > file -> used || !positiveLimit(layout -> limitK - 290f32) ||!(
+        layout -> capacityJK == 0f32 || positiveLimit(layout -> capacityJK)
+    ) {
+        return false;
+    }
+    if !validRegion(&p -> rest, layout -> limitK) || !uniqueRegion(
+        file,
+        id,
+        &p -> rest.name.text[0usize]
+    ) {
+        return false;
+    }
+    layout -> count = 1usize;
+    layout -> kg = p -> rest.surface.coating.kg;
+    var remaining: f32 = 1f32;
+    var errorShare: f32 = 0f32;
+    while id > 0usize {
+        var link: *SkinLink = &file -> links[id - 1usize];
+        var r: *SkinRegion = &link -> region;
+        id = link -> previous;
+        if !validRegion(r, layout -> limitK) || !uniqueRegion(
+            file,
+            id,
+            &r -> name.text[0usize]
+        ) {
+            return false;
+        }
+        var a: SkinCut = r -> surface.cut;
+        if !validCut(&a) || !positiveLimit(r -> surface.share) {
+            return false;
+        }
+        var share: f32 = r -> surface.share + errorShare;
+        var next: f32 = remaining - share;
+        errorShare = (next - remaining) + share;
+        remaining = next;
+        layout -> count = layout -> count + 1usize;
+        layout -> kg = layout -> kg + r -> surface.coating.kg;
+    }
+    p -> rest.surface.share = remaining;
+    return remaining > 0f32 && layout -> kg - layout -> kg == 0f32;
+}
+fn validEngineSound(sound: *EngineSound) -> bool {
+    return sound -> pitch >= 0.25f32 && sound -> pitch <= 4f32 && sound -> gain >= 0f32 && sound -> gain <= 2f32;
+}
+fn validThermalMount(t: *ThermalSpec) -> bool {
+    var mount: f32 = t -> mountWK;
+    if mount == -1f32 || mount == 0f32 {
+        return t -> limitW == 0f32 && t -> pumpWK == 0f32;
+    }
+    return mount > 0f32 && mount <= 1e6f32 && t -> limitW >= 0f32 && t -> limitW <= 1e9f32 && t -> pumpWK >= 0f32 && t -> pumpWK <= 1e7f32;
+}
+fn validThermal(t: *ThermalSpec) -> bool {
+    return validThermalMount(t) && t -> sourceW >= 0f32 && t -> sourceW <= 1e8f32 && t -> radiatorWK >= 0f32 && t -> radiatorWK <= 1e6f32 && t -> passive >= 0f32 && t -> passive <= 1f32;
+}
 fn checkBlueprint(p: *Blueprint) -> *u8 {
+    if !validThermal(&p -> thermal) {
+        return "INVALID THERMAL RATING";
+    }
+    if !validElectrical(p) {
+        return "INVALID ELECTRICAL RATING";
+    }
+    if !validEngineSound(&p -> sound) {
+        return "INVALID ENGINE SOUND";
+    }
     if !validBeam(&p -> beam, &p -> strength) {
         return "INVALID MOUNT ELASTICITY";
     }
@@ -99,8 +276,50 @@ fn checkBlueprint(p: *Blueprint) -> *u8 {
     }
     return checkModel(p);
 }
+fn validAdapter(p: *Blueprint) -> bool {
+    var top: f32 = p -> ends.top;
+    var bottom: f32 = p -> ends.bottom;
+    return (
+        p -> features == openStack || p -> features == storesFuel || p -> features == storesMono
+    ) && top != bottom && top >= 0.05f32 && bottom >= 0.05f32 && top as f64 <= p -> radiusM && bottom as f64 <= p -> radiusM && (
+        top as f64 == p -> radiusM || bottom as f64 == p -> radiusM
+    );
+}
+fn validModel(p: *Blueprint) -> bool {
+    if p -> fixedBase > 1u32 || (p -> fixedBase == 1u32 && p -> features != noseMount) {
+        return false;
+    }
+    if p -> mesh == adapterMesh {
+        return validAdapter(p);
+    }
+    if p -> ends.top != 0f32 || p -> ends.bottom != 0f32 {
+        return false;
+    }
+    return validCylinderModel(p);
+}
+fn validCylinderModel(p: *Blueprint) -> bool {
+    if p -> features == openStack || p -> features == (openStack | heatShield) {
+        return p -> mesh == barrelMesh || p -> mesh == stripedMesh;
+    }
+    if p -> mesh == panelMesh || p -> mesh == wingMesh || p -> mesh == bladeMesh {
+        return p -> features == sideMount;
+    }
+    if p -> mesh == clampMesh {
+        return p -> features == launchClamp();
+    }
+    if p -> mesh == frameMesh {
+        return p -> features == separates || p -> features == (sideMount | separates);
+    }
+    if p -> mesh == reactorMesh {
+        return p -> features == liquidDrive;
+    }
+    if p -> mesh == motorMesh {
+        return p -> features == (solidDrive | openStack);
+    }
+    return featuresValid(p -> features) && p -> mesh >= barrelMesh && p -> mesh <= portMesh;
+}
 fn checkModel(p: *Blueprint) -> *u8 {
-    if !featuresValid(p -> features) || p -> mesh < barrelMesh || p -> mesh > portMesh || p -> paint > 0xffffffu32 {
+    if !validModel(p) || p -> paint > 0xffffffu32 {
         return "INVALID FEATURES OR MODEL";
     }
     if (p -> features == noseMount) != (p -> mesh == coneMesh || p -> mesh == flushMesh) {
@@ -129,16 +348,23 @@ fn checkPropulsion(p: *Blueprint) -> *u8 {
     } else if kg != 0f32 {
         return "FUEL WITHOUT STORAGE";
     }
+    if (p -> features & liquidDrive) != 0i32 {
+        if p -> engine.fuelPercent == 0u32 || p -> engine.fuelPercent > 100u32 {
+            return "INVALID FUEL PERCENT";
+        }
+    } else if p -> engine.fuelPercent != 0u32 {
+        return "MIXTURE WITHOUT LIQUID ENGINE";
+    }
     return checkEngine(p);
 }
 fn checkEngine(p: *Blueprint) -> *u8 {
     var e: EngineSpec = p -> engine;
     if (p -> features & (liquidDrive | solidDrive | reactionJet)) == 0i32 {
-        if e.thrust != 0f32 || e.exhaust != 0f32 || e.gimbal != 0f64 || e.slewRate != 0f32 {
+        if e.thrust != 0f32 || e.exhaust != 0f32 || e.heatFactor != 0f32 || e.gimbal != 0f64 || e.slewRate != 0f32 {
             return "ENGINE DATA WITHOUT ENGINE";
         }
     } else if!(
-        e.thrust > 0f32 && e.thrust <= 1e10f32 && e.exhaust >= 1f32 && e.exhaust <= 1e7f32
+        e.thrust > 0f32 && e.thrust <= 1e10f32 && e.exhaust >= 1f32 && e.exhaust <= 1e7f32 && e.heatFactor >= 0f32 && e.heatFactor <= 1f32
     ) {
         return "INVALID ENGINE";
     }
@@ -164,8 +390,8 @@ fn checkGimbal(p: *Blueprint) -> *u8 {
 fn registerDefinition(user: *u8, view: *u8, args: *u64, n: usize, out: *u64) -> bool {
     var state: *Registration = user as *Registration;
     var file: *PartFile = state -> file;
-    if file -> count == 64usize {
-        state -> problem = "64 PARTS PER FILE";
+    if file -> count == 128usize {
+        state -> problem = "128 PARTS PER FILE";
         return false;
     }
     var slot: *PartSpec = &file -> entries[file -> count];
@@ -186,6 +412,10 @@ fn registerDefinition(user: *u8, view: *u8, args: *u64, n: usize, out: *u64) -> 
         state -> problem = "INVALID BLUEPRINT";
         return false;
     }
+    if !validSkin(state, &slot -> spec) {
+        state -> problem = "INVALID THERMAL REGIONS";
+        return false;
+    }
     state -> problem = checkBlueprint(&slot -> spec);
     if state -> problem != null(*u8) {
         return false;
@@ -193,22 +423,35 @@ fn registerDefinition(user: *u8, view: *u8, args: *u64, n: usize, out: *u64) -> 
     file -> count = file -> count + 1usize;
     return true;
 }
-fn runDefinitions(rt: *ScriptModule, file: *PartFile) -> *u8 {
-    var state: Registration = make Registration {
-        file: file,
-        problem: null(*u8)
-    };
-    var binding: CrustScriptBinding = make CrustScriptBinding {
-        name: "registerPart",
-        call: registerDefinition,
-        user: &state as *u8
+fn runDefinitions(rt: *ScriptModule, file: *PartFile, state: *Registration) -> *u8 {
+    var bindings: [CrustScriptBinding; 4] = {
+        make CrustScriptBinding {
+            name: "appendSurface",
+            call: registerSurface,
+            user: state as *u8
+        },
+        make CrustScriptBinding {
+            name: "registerPart",
+            call: registerDefinition,
+            user: state as *u8
+        },
+        make CrustScriptBinding {
+            name: "registerVariant",
+            call: registerSize,
+            user: state as *u8
+        },
+        make CrustScriptBinding {
+            name: "sqrt",
+            call: scriptRoot,
+            user: null(*u8)
+        }
     };
     rt -> instance = crust_script_create(
         rt -> program,
         crust_script_data_start(rt -> program),
         64usize,
-        &binding,
-        1usize,
+        &bindings[0usize],
+        countof(bindings),
         &rt -> error
     );
     if rt -> instance == null(*u8) {
@@ -217,14 +460,14 @@ fn runDefinitions(rt: *ScriptModule, file: *PartFile) -> *u8 {
     if !crust_script_has_initializer(rt -> program) {
         return diagnostic(rt, "INIT", 0usize, false, "NO PART INITIALIZER");
     }
-    rt -> budget = 8192u32;
+    rt -> budget = 16384u32;
     if !crust_script_set_poll(rt -> instance, poll, rt as *u8) {
         trap;
     }
     var result: CrustScriptResult = uninit;
     var status: u32 = crust_script_initialize(rt -> instance, &result);
     if status != CRUST_SCRIPT_DONE {
-        rt -> problem = state.problem;
+        rt -> problem = state -> problem;
         return outcome(rt, status, &result, "INIT");
     }
     if file -> count == 0usize {
@@ -232,11 +475,25 @@ fn runDefinitions(rt: *ScriptModule, file: *PartFile) -> *u8 {
     }
     return null(*u8);
 }
-fn loadDefinitions(file: *PartFile, source: *u8, n: usize, name: *ScriptName) -> bool {
+fn loadDefinitions(
+    file: *PartFile,
+    links: **SkinLink,
+    source: *u8,
+    n: usize,
+    name: *ScriptName
+) -> bool {
     var rt: ScriptModule = uninit;
     var problem: *u8 = compileModule(&rt, source, n, name, partsInterface);
     if problem == null(*u8) {
-        problem = runDefinitions(&rt, file);
+        var state: Registration = make Registration {
+            links: null(*SkinLink),
+            used: 0usize,
+            capacity: 0usize,
+            file: file,
+            problem: null(*u8)
+        };
+        problem = runDefinitions(&rt, file, &state);
+        *links = state.links;
     }
     if problem != null(*u8) {
         file -> count = 0usize;

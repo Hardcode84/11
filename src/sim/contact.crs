@@ -18,6 +18,7 @@ fn launchPlane(pos: Vec, b: read Body) -> SurfacePlane {
     };
 }
 record Contact {
+    terrain: bool;
     gap: f32;
     part: i32;
     arm: Vec;
@@ -37,6 +38,7 @@ fn floorContact(land: read Atlas, cache: mut FloorCache, w: read World, id: i32)
         return planeGround(read w, id, surface);
     }
     var best: Contact = make Contact {
+        terrain: false,
         part: -1i32,
         gap: 1e10f32,
         axis: zero(),
@@ -52,39 +54,56 @@ fn floorContact(land: read Atlas, cache: mut FloorCache, w: read World, id: i32)
             scanGround(read land, mut cache, read b, mut trace);
             if trace.closest.gap < best.gap {
                 best = trace.closest;
+                best.terrain = true;
             }
         }
     }
     return best;
 }
 fn rimSide(up: Vec, axis: Vec) -> Vec {
-    var side: Vec = sub(axis, mul(up, inner(up, axis)));
-    if inner(side, side) > 1e-20f64 {
+    var side: Vec = projectOnPlane(axis, up);
+    if lengthSquared(side) > 1e-20f64 {
         return normal(side);
     }
     return zero();
 }
+fn floorPoint(p: read Part, b: read Body, axis: Vec) -> Vec {
+    if p.extension > 0u32 {
+        return wingContact(read p, read b, axis);
+    }
+    return lowestPoint(read p, b.center, axis);
+}
 fn lowestPoint(p: read Part, cg: Vec, axis: Vec) -> Vec {
     var up: Vec = partUp(read p);
-    var rim: Vec = mul(rimSide(up, axis), p.width);
+    var side: Vec = rimSide(up, axis);
     var middle: Vec = sub(flexCenter(read p), cg);
-    var cap: Vec = mul(up, p.half);
-    var base: Vec = sub(sub(middle, cap), rim);
+    var cap: Vec = capVector(read p, up);
+    if p.mesh == bladeMesh {
+        var baseFrame: Axes = identity();
+        var frame: Axes = orient(read baseFrame, deltaRotation(p.flex.turn, 1f64));
+        var blade: RoundShape = mountedShape(read p, middle, read frame, p.width);
+        return lowRimPoint(read blade, axis);
+    }
+    var base: Vec = sub(sub(middle, cap), mul(side, bottomRadius(read p)));
     if p.features == noseMount {
         var tip: Vec = add(sub(middle, cap), flexAxis(read p, coneAxis(read p)));
         if inner(axis, tip) < inner(axis, base) {
             return tip;
         }
-    } else if inner(up, axis) <= 0f64 {
-        return sub(add(middle, cap), rim);
+    } else {
+        var top: Vec = sub(add(middle, cap), mul(side, topRadius(read p)));
+        if inner(axis, top) <= inner(axis, base) {
+            return top;
+        }
     }
     return base;
 }
 fn planeGround(w: read World, id: i32, surface: SurfacePlane) -> Contact {
     var b: read Body = atRead!(Body)(read w.bodies, id as usize);
-    var axis: Vec = local(read b.pose, surface.up);
+    var axis: Vec = toLocal(read b.pose, surface.up);
     var low: f64 = 10000f64;
     var hit: Contact = make Contact {
+        terrain: false,
         gap: 0f32,
         part: -1i32,
         arm: zero(),
@@ -94,7 +113,7 @@ fn planeGround(w: read World, id: i32, surface: SurfacePlane) -> Contact {
     while remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
         var p: read Part = atRead!(Part)(read w.parts, i);
-        var arm: Vec = lowestPoint(read p, b.center, axis);
+        var arm: Vec = floorPoint(read p, read b, axis);
         var depth: f64 = inner(axis, arm);
         if depth < low {
             low = depth;
@@ -106,7 +125,7 @@ fn planeGround(w: read World, id: i32, surface: SurfacePlane) -> Contact {
     return hit;
 }
 fn contactSpeed(b: read Body, hit: read Contact) -> f64 {
-    return inner(local(read b.pose, b.vel), hit.axis) + inner(
+    return inner(toLocal(read b.pose, b.vel), hit.axis) + inner(
         b.spin,
         wedge(hit.arm, hit.axis)
     );
@@ -114,21 +133,28 @@ fn contactSpeed(b: read Body, hit: read Contact) -> f64 {
 const hardStrike: f64 = 11f64;
 const fractureEnergyFraction: f64 = 0.04f64;
 fn groundLoss(b: read Body, v: read Twist) -> f64 {
-    var before: f64 = inner(b.vel, b.vel) + inner(
+    var before: f64 = lengthSquared(b.vel) + inner(
         b.spin,
         global(read b.inertia, b.spin)
     ) / b.mass;
-    var after: f64 = inner(v.linear, v.linear) + inner(
+    var after: f64 = lengthSquared(v.linear) + inner(
         v.angular,
         global(read b.inertia, v.angular)
     ) / b.mass;
     return 0.5f64 * b.mass * greater64(0f64, before - after);
 }
+fn markWreckage(w: mut World, id: usize) -> unit {
+    var remaining: MemberRange = atRead!(Body)(read w.bodies, id).members;
+    while remaining.begin < remaining.end {
+        var index: usize = nextMember(read w.members, mut remaining);
+        atMut!(Part)(mut w.parts, index).damage = partDamage;
+    }
+}
 fn loseControl(w: mut World) -> unit {
     w.crashed = true;
     w.event = evCrashed;
     w.pilot = false;
-    w.hold = 0i32;
+    switchSasOff(mut w);
     w.invertSas = false;
     w.command = zero();
     w.stick = zero32();
@@ -150,12 +176,15 @@ fn touchdown(
     collectFeet(read land, mut cache, read w, id, mut patch, true);
     var b: read Body = atRead!(Body)(read w.bodies, id as usize);
     var v: Twist = solvePatch(read b, mut patch);
-    var dv: Vec = sub(v.linear, local(read b.pose, b.vel));
+    var dv: Vec = sub(v.linear, toLocal(read b.pose, b.vel));
     var dw: Vec = sub(v.angular, b.spin);
-    if inner(dv, dv) + inner(dw, dw) == 0f64 {
+    if lengthSquared(dv) + lengthSquared(dw) == 0f64 {
         return false;
     }
     var hard: bool = contactSpeed(read b, read hit) <= -hardStrike;
+    if hard {
+        markWreckage(mut w, id as usize);
+    }
     if id == 0i32 && !w.crashed {
         w.impact = hit.part;
         if hard {
@@ -174,11 +203,24 @@ fn touchdown(
     if broken && hard {
         body.fractureRate = sqrt64(fractureEnergyFraction * (2f64 * lost / body.mass)) / body.hullRadius;
     }
+    if hard && hit.terrain {
+        crushDebris(mut body, mut v);
+    }
     body.vel = global(read body.pose, v.linear);
     body.spin = v.angular;
     body.quiet = 0f64;
     body.support = 0f64;
     return broken;
+}
+const wreckSpeedLimit: f64 = 8f64;
+fn crushDebris(b: mut Body, v: mut Twist) -> unit {
+    var rimSpeed: f64 = mag(v.linear) + b.hullRadius * (mag(v.angular) + b.fractureRate);
+    if rimSpeed > wreckSpeedLimit {
+        var scale: f64 = wreckSpeedLimit / rimSpeed;
+        v.linear = mul(v.linear, scale);
+        v.angular = mul(v.angular, scale);
+        b.fractureRate = b.fractureRate * scale;
+    }
 }
 fn wakeBody(b: mut Body) -> unit {
     b.quiet = 0f64;
@@ -254,7 +296,7 @@ fn sleepBody(w: mut World, id: i32, part: i32, time: f64) -> unit {
     body.vel = zero();
     body.spin = zero();
     collapseChutes(mut w, id);
-    if id == 0i32 && !w.crashed {
+    if id == 0i32 && w.phase == flying && !w.crashed {
         w.event = evLanded;
         w.impact = part;
         appendEvent(mut w.history, time, evLanded, part);
@@ -305,7 +347,10 @@ fn contactTime(land: read Atlas, cache: mut FloorCache, w: mut World, id: i32, t
     }
     return t;
 }
-fn liftOff(w: mut World) -> bool {
+fn checkLiftoff(w: mut World) -> unit {
+    if w.crashed || atRead!(Body)(read w.bodies, 0usize).anchors > 0usize {
+        return;
+    }
     var thrust: f64 = 0f64;
     var i: i32 = 0i32;
     while i < w.n {
@@ -317,7 +362,7 @@ fn liftOff(w: mut World) -> bool {
         i = i + 1i32;
     }
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
-    if thrust <= b.mass * groundWorld(read b).body.mu / inner(b.pos, b.pos) {
+    if thrust <= -b.mass * inner(normal(b.pos), remoteGravity(read b)) {
         var previous: u32 = w.event;
         w.event = evLowThrust;
         if w.next == 0u32 && availableThrust(read w) == 0f32 && !boostersBurning(read w) {
@@ -326,11 +371,10 @@ fn liftOff(w: mut World) -> bool {
         if w.event != previous {
             appendEvent(mut w.history, w.elapsed, w.event, -1i32);
         }
-        return false;
+        return;
     }
     w.phase = flying;
     announce(mut w, evLiftoff);
-    return true;
 }
 fn terrainTime(land: read Atlas, cache: mut FloorCache, w: read World, id: i32, t: f64) -> f64 {
     var b: read Body = atRead!(Body)(read w.bodies, id as usize);

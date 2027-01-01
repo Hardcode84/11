@@ -47,7 +47,7 @@ adds that moment when it sums the forces on the body.
 ## Time per pressure pass
 
 Use a Threadripper PRO 7995WX, CPUs 16–23, and Crust `7784a16`.
-Use the normal pool for eight workers and `--single-worker` for one.
+Use `make bench-aero WORKERS=8` for eight workers.
 For two and four workers, the trial builds set the pool width in
 [the entry point](../src/native/entry.crs). Keep the same bands.
 Use one warm-up and 51 timed passes. Include projection, bin assignment,

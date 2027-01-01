@@ -3,8 +3,7 @@
 # Flight test of the pressure mesh
 
 Run `make bench-aero`. Read the results from "Wind trials" through
-"Wind trials complete". For a check with one worker, run
-`./build/aero-bench --single-worker --test`.
+"Wind trials complete".
 
 The [replay](../experiments/aero/replay.crs) uses the mission scheduler,
 the flight controller, the structural solver and the contact solver.
@@ -37,9 +36,10 @@ The upper and lower areas are 0.724614 m² and 1.540789 m².
 ## Calculate the loads
 
 1. Prepare gravity, thrust and control loads for each active body.
-   Use the force field for the current interval. Skip the air calculation
-   in a vacuum. Repeat the calculation when the solver requests new
-   loads after a separation or a contact.
+   Calculate the air load once at the start of the physics tick.
+   Skip this calculation in a vacuum. Apply the impulse before the
+   first contact search. After a separation or a contact, use the new
+   motion for the next search. Calculate the next air load on the next tick.
 2. Use the velocity of the center of mass in body coordinates for the
    projection direction. Project each body separately. Use the world
    part index for each surface of an assembly. Exclude the open canopy
@@ -69,7 +69,7 @@ The upper and lower areas are 0.724614 m² and 1.540789 m².
    Limit the force so that it cannot add energy at the part center.
    Use the speed at the rim for angular damping. Apply the fin side
    force along the deflected fin normal. Apply the canopy force once
-   at its mount. Use the standard canopy area as a function of speed.
+   at its mount. Calculate the effective area as given below.
 6. Sum the moment of each span about the body center of mass. Transfer
    the sum to the nominal part center. Add the offset moment of the
    local damping, fin and canopy forces. The structural solver then
@@ -79,7 +79,55 @@ The projection gives one visibility direction per body. A rotation
 can change the local force without exposing a hidden surface.
 The test excludes wake recovery and shielding between separate bodies.
 
-## Flight results
+## Parachute load
+
+Use the [velocity at the mount](../src/aero/wind.crs) in the frame of the
+vehicle. Include the velocity of the vehicle through the air, the rotation
+about the center of mass and the vibration of the mount. Let v be this
+velocity in m/s and V its magnitude. For each open parachute, use the
+time t in seconds since deployment.
+
+    u = min(t / 3, 1)
+    spread = u² (3 − 2u)
+    effective area = 1200 m² × spread² / (1 + (V / 14)²)
+    force = −0.5 × air density × V × effective area × v
+
+At the same speed, the load after 1.5 s is one quarter of the load
+after 3 s. At 14 m/s, the effective area after 3 s is 600 m². The
+speed term limits the load during a fast descent. The moment arm
+extends from the center of mass to the displaced mount.
+
+The [canopy model](../src/render/canopy.crs) shows the change in
+effective area. Its dimensions are for display. The lines extend
+over 0.9 s. The canopy tilts with the flow during descent. Side
+mounts spread the canopies apart. These angles have no effect on
+the force. The flight solver excludes the fabric and lines from
+the pressure raster. It uses no separate mass for the canopy.
+
+## Flight results with one force calculation per tick
+
+Run the [wind trials](../experiments/aero/replay.crs) with eight workers.
+The reference model uses the analytic drag calculation. The game uses
+the mesh at 304². Both rockets reached orbit with all mounts intact.
+
+| Measurement | Reference | Mesh |
+| --- | ---: | ---: |
+| Height at 60 s, m | 20,226.75 | 20,056.55 |
+| Booster separation, tick | 3,523 | 3,523 |
+| Lower stage separation, tick | 5,736 | 6,034 |
+| Cutoff, tick | 14,049 | 14,175 |
+| Fuel at cutoff, kg | 1,781.146 | 1,772.447 |
+| Periapsis, m | 80,006.68 | 80,002.85 |
+| Apoapsis, m | 93,551.14 | 92,679.30 |
+| Peak mount load, kN | 206.20 | 202.08 |
+
+At a transverse speed of 900 m/s, the rocket split into four bodies
+with the reference model and six with the mesh. The 304² and 1,024²
+runs each used one pressure projection in the breakup tick.
+Both recorded the failure of part 14. See the [debris tests](aerodynamic-debris.md)
+for pressure checks after separation.
+
+## Earlier calibration results
 
 Use the [calibration limits](aerodynamic-calibration.md) and the
 standard ascent controller. Advance 18,000 ticks at 60 Hz. Both
@@ -111,7 +159,7 @@ with the reference model and 99.252% with the mesh. In the recovery test,
 the tank speed changed from 6.068 to 6.064 m/s before contact.
 Both bodies landed intact. All three canopies collapsed.
 
-## Damage
+## Damage in the earlier calibration
 
 Use a mixed vehicle with a side tank, a cone, a radial port and four
 fins. Apply rotation and flex. Test 37 directions and five speeds

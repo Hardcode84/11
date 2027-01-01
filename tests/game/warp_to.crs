@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn rightClickAt(game: mut Game, view: read ViewState, p: Vec) -> unit {
+    var h: InputState = newInput();
+    h.mx = p.x as f32;
+    h.my = p.y as f32;
+    mouseButton(mut h, 0x401u32, 3u32);
+    var event: InputEvent = pointerEvent(mouseButton(mut h, 0x402u32, 3u32));
+    expect(event.kind == rightEvent, "Report a right click on release");
+    warpClick(mut game, read view, read h);
+}
+fn checkEntrySpeed(jobs: read Executor) -> unit {
+    var game: Game = transferVehicle(
+        read jobs,
+        vec(0f64, 700000f64, 0f64),
+        vec(2000f64, 0f64, 0f64)
+    );
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    h.area = fitViewport(1280f32, 800f32);
+    var m: Camera = editCamera(read game, read view);
+    var path: ConicPath = predictedPath(read game.w);
+    var p: Vec = mapPoint(read m, pathPoint(read path, 0.42f64));
+    h.mx = p.x as f32;
+    h.my = p.y as f32;
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        hoverText(read lists, caption("T-00:02:52 2018 M/S")),
+        "Show the speed on the descending coast"
+    );
+    expect(
+        mapLabel(read lists, game.w.nb as usize, caption("AIR 2094 M/S")),
+        "Show the higher speed at first contact with air"
+    );
+    var end: Vec = mapPoint(read m, pathPoint(read path, 1f64));
+    rightClickAt(mut game, read view, add(end, vec(-65f64, 0f64, 0f64)));
+    expect(
+        near(
+            game.goal.destination as f64 / tickRate as f64,
+            pathSeconds(read path, 1f64),
+            0.017f64
+        ),
+        "Warp from the entry speed label to the left of the navigation pane"
+    );
+}
+fn checkWarpPoint(jobs: read Executor) -> unit {
+    checkEntrySpeed(read jobs);
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(0f64, 700000f64, 0f64),
+        vec(1.05f64 * sqrt64(mu() / 700000f64), 0f64, 0f64)
+    );
+    game.screen = playScreen(inOrbit);
+    var h: InputState = newInput();
+    var view: ViewState = startViews();
+    var cloud: Exhaust = emptyExhaust();
+    var m: Camera = editCamera(read game, read view);
+    var leg: PlanLeg = firstPlanLeg(read game);
+    var p: Vec = mapPoint(read m, pathPoint(read leg.path, 0.25f64));
+    h.mx = p.x as f32;
+    h.my = p.y as f32;
+    mouseButton(mut h, 0x401u32, 3u32);
+    h.my = h.my + 15f32;
+    dragRight(mut h, 0f32, 15f32);
+    h.my = p.y as f32;
+    expect(
+        mouseButton(mut h, 0x402u32, 3u32) == idleEvent && h.lift == 15f32,
+        "A camera drag back to the press point cannot start warp"
+    );
+    rightClickAt(mut game, read view, p);
+    var epoch: f64 = pathSeconds(read leg.path, 0.25f64);
+    expect(
+        game.w.nodes.count == 0usize && game.warp > 0i32 && near(
+            game.goal.destination as f64 / tickRate as f64,
+            epoch,
+            0.017f64
+        ),
+        "Warp to the pointed coast time without creating a node"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keySlash);
+    expect(
+        game.goal.destination == 0u64 && game.warp == 0i32,
+        "Slash cancels the destination"
+    );
+    var span: f64 = pathSeconds(read leg.path, 1f64);
+    var ap: Vec = mapPoint(read m, pathPoint(read leg.path, 0.5f64));
+    rightClickAt(mut game, read view, add(ap, vec(17f64, 0f64, 0f64)));
+    var end: u64 = game.goal.destination;
+    expect(
+        end == (span * 0.5f64 * tickRate as f64) as u64,
+        "Snap the AP label to the half period"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 9000001u64));
+    expect(
+        game.screen.kind == inFlight && game.mission.ticks == end && game.goal.destination == 0u64 && game.warp == 0i32 && game.actual == 1f32 && !game.limited && game.tickFraction == 0u64,
+        "Clamp a long frame at apoapsis and resume normal flight"
+    );
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16667u64));
+    expect(game.mission.ticks == end + 1u64, "Discard excess warp time after arrival");
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    rightClickAt(mut game, read view, mapPoint(read m, vec(0f64, 700000f64, 0f64)));
+    expect(
+        game.goal.destination == (span * tickRate as f64) as u64,
+        "Snap the next periapsis from mid-orbit"
+    );
+}
+fn checkBurnWarp(jobs: read Executor) -> unit {
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(0f64, 700000f64, 0f64),
+        vec(sqrt64(mu() / 700000f64), 0f64, 0f64)
+    );
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    h.area = fitViewport(1920f32, 1080f32);
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 300f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 300f64, vec(50f64, 0f64, 0f64));
+    handleKey(read jobs, mut game, mut view, read h, keyPageDown);
+    var button: Button = warpBurnButton(nodeBounds(read game, read view, h.area));
+    var less: Button = pickerArrow(
+        leadPicker(nodeBounds(read game, read view, h.area)),
+        false
+    );
+    nodeButtonClick(read jobs, mut game, mut view, h.area, button);
+    var leg: PlanLeg = firstPlanLeg(read game);
+    expect(
+        leg.burn.ignition < 300f64 && near(
+            game.goal.destination as f64 / tickRate as f64,
+            leg.burn.ignition - burnCueLead,
+            1e-8f64
+        ),
+        "Aim at ignition with the default manual warning lead"
+    );
+    reviseNode(mut game.w.nodes, 0usize, 350f64, vec(50f64, 0f64, 0f64));
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 50000u64));
+    expect(
+        game.mission.ticks == 0u64 && game.warp == 0i32,
+        "Cancel when the selected burn changes"
+    );
+    nodeButtonClick(read jobs, mut game, mut view, h.area, less);
+    nodeButtonClick(read jobs, mut game, mut view, h.area, button);
+    leg = firstPlanLeg(read game);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 7000000u64));
+    expect(
+        game.screen.kind == inOrbit && game.warp == 0i32 && near(
+            flightSeconds(read game.w),
+            leg.burn.ignition - 30f64,
+            1e-8f64
+        ),
+        "Use the selected lead instead of the default warning for this burn"
+    );
+}
+fn checkScriptWarpEdit(jobs: read Executor) -> unit {
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(0f64, 700000f64, 0f64),
+        vec(sqrt64(mu() / 700000f64), 0f64, 0f64)
+    );
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var cloud: Exhaust = emptyExhaust();
+    var source: Label = caption(
+        "fn edit()->unit{removeNode(nodeId(0usize));}wakeAfter(2u64,edit);"
+    );
+    loadRevision(read jobs, mut game, scriptName("edit.crs"), testSource(read source));
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 300f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 300f64, vec(50f64, 0f64, 0f64));
+    handleKey(read jobs, mut game, mut view, read h, keyPageDown);
+    var button: Button = warpBurnButton(nodeBounds(read game, read view, h.area));
+    nodeButtonClick(read jobs, mut game, mut view, h.area, button);
+    expect(game.goal.destination > 0u64, "Start warp with a script active");
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 7000000u64));
+    expect(
+        game.w.nodes.count == 0usize && game.mission.ticks == 2u64 && game.warp == 0i32 && !game.limited,
+        "Stop in the same frame when a controller deletes the destination"
+    );
+}
+fn checkWarpAlarm(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    addOrbiter(read jobs, mut game, 0usize);
+    var first: u64 = game.mission.current.id;
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 120f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 120f64, vec(12f64, 0f64, 0f64));
+    var leg: PlanLeg = firstPlanLeg(read game);
+    addOrbiter(read jobs, mut game, 1usize);
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 300f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 300f64, vec(12f64, 0f64, 0f64));
+    handleKey(read jobs, mut game, mut view, read h, keyPageDown);
+    var button: Button = warpBurnButton(nodeBounds(read game, read view, h.area));
+    nodeButtonClick(read jobs, mut game, mut view, h.area, button);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inOrbit, true));
+    expect(game.goal.destination > 0u64, "Keep the live destination on save");
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 7000000u64));
+    if game.screen.kind == inPause {
+        expect(
+            game.screen.alarm.flight == first && game.goal.destination == 0u64 && near(
+                flightSeconds(read game.w),
+                leg.burn.ignition - burnCueLead,
+                0.017f64
+            ),
+            "An earlier alarm on another flight wins even with the same node ID"
+        );
+    } else {
+        expect(false, "Pause before the other flight burns");
+    }
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        game.warp == 0i32 && game.goal.destination == 0u64,
+        "Reload at normal speed without an unbounded warp"
+    );
+}
+
+fn checkSystemWarp(jobs: read Executor) -> unit {
+    var game: Game = reedDeparture(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    view.mapScale = 3.5e-8f32;
+    selectSkyTarget(mut game, skyTarget(reedWorldIndex, 0u32));
+    finishRoute(read game, mut view, mut h);
+    var pass: RoutePass = plannedPassOnRoute(read view.route, liveEpoch(read game.w));
+    var m: Camera = editCamera(read game, read view);
+    var hit: Intercept = passIntercept(read game, read view, read pass);
+    var p: Vec = mapPoint(read m, hit.position);
+    rightClickAt(mut game, read view, add(p, vec(18f64, 14f64, 0f64)));
+    expect(
+        game.goal.destination == pass.time.ticks / unitsPerTick(),
+        "Warp to the marked closest approach"
+    );
+    var i: usize = 0usize;
+    while i < view.route.count {
+        var fix: RoutePoint = tableValue!(RoutePoint)(read view.route.points, i);
+        if fix.crossing && fix.gap && fix.time.ticks == pass.entry.ticks {
+            var spot: Vec = mapPoint(
+                read m,
+                add(routeOrigin(read game, fix.reference), fix.pos)
+            );
+            rightClickAt(mut game, read view, spot);
+            break;
+        }
+        i = i + 1usize;
+    }
+    expect(
+        i < view.route.count && game.goal.destination == pass.entry.ticks / unitsPerTick() && game.warp == maxWarpIndex,
+        "Replace the destination with the exact sphere crossing"
+    );
+    var cloud: Exhaust = emptyExhaust();
+    var end: u64 = game.goal.destination;
+    var frames: usize = 0usize;
+    while game.goal.destination != 0u64 && frames < 128usize {
+        requireSuccess(
+            replayFrame(read jobs, mut game, mut cloud, idlePilot(), 100000u64)
+        );
+        frames = frames + 1usize;
+    }
+    expect(
+        game.mission.ticks == end && game.warp == 0i32 && !game.limited,
+        "Stop at the selected Reed entry after a multi-week flight"
+    );
+}

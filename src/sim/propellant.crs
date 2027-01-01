@@ -18,7 +18,7 @@ fn enginePerformance(w: read World) -> EnginePerformance {
             i
         ) >= 0i32 {
             total = total + p.engine.thrust as f64;
-            flow = flow + p.engine.thrust as f64 / p.engine.exhaust as f64;
+            flow = flow + engineFlow(p.engine);
         }
         i = i + 1i32;
     }
@@ -31,22 +31,53 @@ fn enginePerformance(w: read World) -> EnginePerformance {
         exhaust: exhaust
     };
 }
-fn fuelSource(w: read World, engine: i32) -> i32 {
+record Feed {
+    fuel: i32;
+    oxidizer: i32;
+}
+fn noFeed() -> Feed {
+    return make Feed {
+        fuel: -1i32,
+        oxidizer: -1i32
+    };
+}
+fn preferStore(kg: f64, source: i32, side: bool, selectedSide: bool) -> bool {
+    return kg > 0f64 && (source < 0i32 || (side && !selectedSide));
+}
+fn engineFeed(w: read World, engine: i32) -> Feed {
+    var feed: Feed = noFeed();
+    var drive: read Part = atRead!(Part)(read w.parts, engine as usize);
+    var needOx: bool = drive.engine.fuelPercent < 100u32;
+    var group: i32 = drive.consumer;
     var i: i32 = w.n;
-    var candidate: i32 = -1i32;
+    var sideFuel: bool = false;
+    var sideOx: bool = false;
     while i > 0i32 {
         i = i - 1i32;
         var p: read Part = atRead!(Part)(read w.parts, i as usize);
-        if p.consumer == engine && p.body == 0i32 && p.fuel > 0f64 {
-            if offAxis(read p) {
-                return i;
-            }
-            if candidate < 0i32 {
-                candidate = i;
-            }
+        if p.consumer != group || p.body != 0i32 {
+            continue;
+        }
+        var side: bool = offAxis(read p);
+        if preferStore(p.fuel, feed.fuel, side, sideFuel) {
+            feed.fuel = i;
+            sideFuel = side;
+        }
+        if needOx && preferStore(oxidizerKg(read p), feed.oxidizer, side, sideOx) {
+            feed.oxidizer = i;
+            sideOx = side;
+        }
+        if sideFuel && (!needOx || sideOx) {
+            break;
         }
     }
-    return candidate;
+    if needOx && feed.oxidizer < 0i32 {
+        return noFeed();
+    }
+    return feed;
+}
+fn fuelSource(w: read World, engine: i32) -> i32 {
+    return engineFeed(read w, engine).fuel;
 }
 fn fuelLeft(w: read World) -> f32 {
     var sum: f32 = 0f32;
@@ -54,60 +85,139 @@ fn fuelLeft(w: read World) -> f32 {
     while i < w.n {
         var p: read Part = atRead!(Part)(read w.parts, i as usize);
         if p.body == 0i32 && p.features != storesMono {
-            sum = sum + p.fuel as f32;
+            sum = sum + p.propellantKg as f32;
         }
         i = i + 1i32;
     }
     return sum;
 }
-fn consume(w: mut World, source: i32, engine: i32, power: f32, t: f64) -> f64 {
+fn consume(w: mut World, feed: Feed, engine: i32, power: f32, t: f64) -> unit {
+    var p: read Part = atRead!(Part)(read w.parts, engine as usize);
+    var spec: EngineSpec = p.engine;
+    var group: i32 = p.consumer;
+    var flow: f64 = power as f64 * engineFlow(spec);
+    var solidMotor: bool = isBooster(p.features);
+    var time: f64 = 0f64;
+    if solidMotor {
+        time = p.fuel / flow;
+    } else {
+        time = feedCutoff(
+            feedBudget(read w, group, feedFlight),
+            spec.fuelPercent == 100u32
+        );
+    }
+    drop p;
+    if time < t {
+        power = power * (time / t) as f32;
+        flow = flow * (time / t);
+    }
     atMut!(Part)(mut w.parts, engine as usize).power = power;
-    var spec: EngineSpec = atRead!(Part)(read w.parts, engine as usize).engine;
-    var flow: f64 = power as f64 * (spec.thrust as f64 / spec.exhaust as f64);
-    var row: i32 = atRead!(Part)(read w.parts, source as usize).row;
-    var first: i32 = source;
-    while first > 0i32 && atRead!(Part)(read w.parts, (first - 1i32) as usize).row == row {
-        first = first - 1i32;
+    if solidMotor {
+        atMut!(Part)(mut w.parts, engine as usize).burn = flow;
+        return;
     }
-    var count: i32 = 0i32;
-    var i: i32 = first;
-    while i <= source {
-        if supplies(read w, i, engine) {
-            count = count + 1i32;
-        }
-        i = i + 1i32;
+    if feed.oxidizer >= 0i32 {
+        var fuelRate: f64 = fuelShare(flow, spec.fuelPercent);
+        drawStores(mut w, feed.oxidizer, group, flow - fuelRate, true, t);
+        flow = fuelRate;
     }
-    i = first;
-    while i <= source {
-        if supplies(read w, i, engine) {
-            var p: mut Part = atMut!(Part)(mut w.parts, i as usize);
-            p.burn = flow / count as f64;
-            var limit: f64 = p.fuel / p.burn;
-            if limit < t {
-                t = limit;
-            }
-        }
-        i = i + 1i32;
-    }
-    return t;
+    drawStores(mut w, feed.fuel, group, flow, false, t);
 }
-fn supplies(w: read World, index: i32, engine: i32) -> bool {
-    var p: read Part = atRead!(Part)(read w.parts, index as usize);
-    return p.consumer == engine && p.body == atRead!(Part)(read w.parts, engine as usize).body && p.fuel > 0f64;
+fn storeRate(p: read Part, ox: bool, t: f64) -> f64 {
+    if ox {
+        return greater64(0f64, oxidizerKg(read p) / t - p.oxBurn);
+    }
+    return greater64(0f64, p.fuel / t - p.burn);
+}
+fn drawRow(
+    w: mut World,
+    first: i32,
+    end: i32,
+    group: i32,
+    flow: f64,
+    ox: bool,
+    t: f64
+) -> f64 {
+    while flow > 0f64 {
+        var count: usize = 0usize;
+        var rate: f64 = flow;
+        var i: i32 = first;
+        while i < end {
+            var p: read Part = atRead!(Part)(read w.parts, i as usize);
+            if p.consumer == group && p.body == 0i32 {
+                var left: f64 = storeRate(read p, ox, t);
+                if left > 0f64 {
+                    count = count + 1usize;
+                    rate = lesser64(rate, left);
+                }
+            }
+            i = i + 1i32;
+        }
+        if count == 0usize {
+            break;
+        }
+        var share: f64 = flow / count as f64;
+        rate = lesser64(rate, share);
+        i = first;
+        while i < end {
+            var p: mut Part = atMut!(Part)(mut w.parts, i as usize);
+            if p.consumer == group && p.body == 0i32 && storeRate(read p, ox, t) > 0f64 {
+                if ox {
+                    p.oxBurn = p.oxBurn + rate;
+                } else {
+                    p.burn = p.burn + rate;
+                }
+            }
+            i = i + 1i32;
+        }
+        if rate == share {
+            return 0f64;
+        }
+        flow = flow - rate * count as f64;
+    }
+    return flow;
+}
+fn drawStores(w: mut World, source: i32, group: i32, flow: f64, ox: bool, t: f64) -> unit {
+    var side: bool = offAxis(atRead!(Part)(read w.parts, source as usize));
+    var end: i32 = source + 1i32;
+    while flow > 0f64 {
+        if end == 0i32 {
+            if !side {
+                return;
+            }
+            side = false;
+            end = w.n;
+        }
+        var first: i32 = end - 1i32;
+        var row: i32 = atRead!(Part)(read w.parts, first as usize).row;
+        while first > 0i32 && atRead!(Part)(read w.parts, (first - 1i32) as usize).row == row {
+            first = first - 1i32;
+        }
+        if offAxis(atRead!(Part)(read w.parts, first as usize)) == side {
+            flow = drawRow(mut w, first, end, group, flow, ox, t);
+        }
+        end = first;
+    }
 }
 fn burnSource(w: read World, index: i32) -> i32 {
+    return burnFeed(read w, index).fuel;
+}
+fn burnFeed(w: read World, index: i32) -> Feed {
     var p: read Part = atRead!(Part)(read w.parts, index as usize);
     if !p.lit {
-        return -1i32;
+        return noFeed();
     }
     if isBooster(p.features) {
         if p.fuel > 0f64 {
-            return index;
+            return make Feed {
+                fuel: index,
+                oxidizer: -1i32
+            };
         }
     } else if p.body == 0i32 && drivePower(read p, w.throttle) > 0f32 {
-        return fuelSource(read w, index);
+        return engineFeed(read w, index);
     }
-    return -1i32;
+    return noFeed();
 }
 fn hasThrust(w: read World, id: i32) -> bool {
     return (id == 0i32 && rcsDemand(read w)) || enginesFiring(read w, id);
@@ -122,54 +232,57 @@ fn enginesFiring(w: read World, id: i32) -> bool {
     }
     return false;
 }
-fn interval(w: mut World, plan: mut TickPlan) -> unit {
-    var wheelStick: Vec32 = zero32();
+fn planFuel(w: mut World, dt: f64) -> unit {
     var flow: f64 = 0f64;
-    if driving(read w) {
-        wheelStick = w.stick;
-    }
     var i: i32 = 0i32;
     while i < w.n {
         var p: mut Part = atMut!(Part)(mut w.parts, i as usize);
-        if bufferValue!(VesselStep)(read plan.spans, p.body as usize).left > 0f64 && bufferValue!(
-            VesselStep
-        )(read plan.spans, p.body as usize).prepared == 0f64 {
-            if p.mesh == wheelMesh {
-                var owner: usize = p.body as usize;
-                prepareAxle(
-                    mut p,
-                    atRead!(Body)(read w.bodies, owner),
-                    wheelStick,
-                    w.parking || w.braking
-                );
-            }
-            if p.mesh == rcsMesh {
-                flow = flow + jetFlow(mut p, read w.rcs);
-            }
-            p.burn = 0f64;
-            p.power = 0f32;
+        p.burn = 0f64;
+        p.oxBurn = 0f64;
+        p.power = 0f32;
+        p.heat.watts = 0f32;
+        p.heat.ablated = 0f32;
+        if p.mesh == rcsMesh {
+            flow = flow + jetFlow(mut p, read w.rcs);
         }
         i = i + 1i32;
     }
     if flow > 0f64 {
-        feedJets(mut w, bufferMut!(VesselStep)(mut plan.spans, 0usize), flow);
+        feedJets(mut w, dt, flow);
     }
     i = 0i32;
     while i < w.n {
-        var source: i32 = burnSource(read w, i);
-        var span: mut VesselStep = bufferMut!(VesselStep)(
-            mut plan.spans,
+        var source: Feed = burnFeed(read w, i);
+        if source.fuel >= 0i32 && !atRead!(Body)(
+            read w.bodies,
             atRead!(Part)(read w.parts, i as usize).body as usize
-        );
-        if source >= 0i32 && span.left > 0f64 && span.prepared == 0f64 {
+        ).grounded {
             var power: f32 = drivePower(
                 atRead!(Part)(read w.parts, i as usize),
                 w.throttle
             );
-            span.seconds = consume(mut w, source, i, power, span.seconds);
+            consume(mut w, source, i, power, dt);
         }
         i = i + 1i32;
     }
+}
+fn finishFuel(w: mut World, t: f64) -> unit {
+    var id: i32 = 0i32;
+    while id < w.nb {
+        drain(mut w, id, t);
+        id = id + 1i32;
+    }
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        if atRead!(Part)(read w.parts, i).power > 0f32 && burnSource(read w, i as i32) < 0i32 {
+            atMut!(Part)(mut w.parts, i).power = 0f32;
+        }
+        if w.rcs.propellant == 0f64 && atRead!(Part)(read w.parts, i).mesh == rcsMesh {
+            atMut!(Part)(mut w.parts, i).jets = closedJets();
+        }
+        i = i + 1usize;
+    }
+    logPartEvents(mut w);
 }
 fn drain(w: mut World, id: i32, t: f64) -> unit {
     var changed: bool = false;
@@ -178,26 +291,32 @@ fn drain(w: mut World, id: i32, t: f64) -> unit {
     while remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
         var p: mut Part = atMut!(Part)(mut w.parts, i);
-        if p.mesh == wheelMesh {
-            rollWheel(mut p, t);
-        }
-        if p.burn != 0f64 {
-            var prior: f64 = p.fuel;
-            p.fuel = prior - t * p.burn;
-            if p.fuel < 1e-9f64 {
-                p.fuel = 0f64;
-                p.ranDry = true;
-                if id == 0i32 && w.pilot {
-                    putValue!(i32)(mut w.emptied, w.emptyCount, i as i32);
-                    w.emptyCount = w.emptyCount + 1usize;
-                }
+        var priorKg: f32 = p.heat.remaining;
+        addHeat(mut p, mut w.regions, t as f32);
+        if p.heat.remaining != priorKg {
+            p.heat.ablated = priorKg - p.heat.remaining;
+            if p.heat.remaining == 0f32 {
+                timedEvent(mut w.history, w.elapsed, logCoating, i as i32);
             }
-            massDelta(
+            coatingDelta(
                 atMut!(Body)(mut w.bodies, id as usize),
                 read p,
-                p.fuel - prior
+                p.heat.remaining as f64 - priorKg as f64
             );
-            p.mass = p.dryMass as f64 + p.fuel;
+            updateMass(mut p);
+            changed = true;
+        }
+        if p.burn != 0f64 || p.oxBurn != 0f64 {
+            var prior: f64 = p.propellantKg;
+            if drainStores(mut p, t) {
+                p.ranDry = true;
+            }
+            fuelDelta(
+                atMut!(Body)(mut w.bodies, id as usize),
+                read p,
+                p.propellantKg - prior
+            );
+            updateMass(mut p);
 
             changed = true;
         }
@@ -219,16 +338,47 @@ fn drain(w: mut World, id: i32, t: f64) -> unit {
         measureHull(mut w, id);
     }
 }
+fn drainStores(p: mut Part, t: f64) -> bool {
+    var rate: f64 = p.burn + p.oxBurn;
+    var kg: f64 = greater64(0f64, p.propellantKg - t * rate);
+    if p.burn > 0f64 && p.oxBurn > 0f64 {
+        var excess: f64 = p.fuel - fuelShare(p.propellantKg, p.fuelPercent);
+        var change: f64 = p.burn - fuelShare(rate, p.fuelPercent);
+        p.fuel = lesser64(
+            kg,
+            greater64(0f64, fuelShare(kg, p.fuelPercent) + (excess - t * change))
+        );
+    } else if p.burn > 0f64 {
+        var ox: f64 = lesser64(oxidizerKg(read p), tankCapacity(read p).oxidizer);
+        p.fuel = greater64(0f64, p.fuel - t * p.burn);
+        kg = p.fuel + ox;
+    } else {
+        kg = greater64(kg, p.fuel);
+    }
+    p.propellantKg = kg;
+    var dry: bool = false;
+    if p.burn > 0f64 && p.fuel < 1e-9f64 {
+        p.propellantKg = p.propellantKg - p.fuel;
+        p.fuel = 0f64;
+        dry = true;
+    }
+    if p.oxBurn > 0f64 && oxidizerKg(read p) < 1e-9f64 {
+        p.propellantKg = p.fuel;
+        dry = true;
+    }
+    return dry;
+}
 fn stageFuel(w: read World) -> f32 {
     var fuel: f32 = 0f32;
     var i: usize = 0usize;
     while i < w.n as usize {
         var p: read Part = atRead!(Part)(read w.parts, i);
-        if p.body == 0i32 && p.consumer >= 0i32 && activeEngine(
-            read w,
-            atRead!(Part)(read w.parts, p.consumer as usize)
-        ) {
-            fuel = fuel + p.fuel as f32;
+        if p.body == 0i32 && activeEngine(read w, read p) {
+            if liquid(p.features) {
+                fuel = fuel + engineFuel(read w, i as i32) as f32;
+            } else if isBooster(p.features) {
+                fuel = fuel + p.fuel as f32;
+            }
         }
         i = i + 1usize;
     }

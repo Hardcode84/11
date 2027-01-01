@@ -10,29 +10,23 @@ fn handleClick(
         chartClick(mut game, mut view.solar, read h);
         return;
     }
-    if game.screen.kind == inOrbit && contains(read h, chartButton(h.area)) {
-        openChart(mut game, mut view);
-        return;
-    }
     view.tool.handle = 0usize;
-    if editNodePanel(mut game, mut view, read h, 0i32) || burnClick(mut game, mut view, read h) {
+    view.panes.dragging = paneCount;
+    if clickPane(read jobs, mut game, mut view, read h) || burnClick(mut game, mut view, read h) {
         return;
     }
     var cmd: Command = pointerCommand(read game, read view, read h);
     if view.route.active && canEditNodes(read game, read view, cmd) && !h.alt {
         var m: Camera = editCamera(read game, read view);
         var cursorPos: Vec = vec(h.mx as f64, h.my as f64, 0f64);
-        var handle: NodePick = transitHandle(
-            read view.route,
-            read view.tool,
-            read m,
-            read game,
-            cursorPos
-        );
+        var handle: NodePick = transitHandle(read view, read m, read game, cursorPos);
         if handle.handle != 0usize {
             acceptPick(mut game, mut view, cursorPos, handle);
             return;
         }
+    }
+    if encounterClick(mut game, mut view, read h) {
+        return;
     }
     if mapTargetClick(mut game, read view, read h, cmd) || focusClick(
         read game,
@@ -49,6 +43,32 @@ fn handleClick(
     }
     handleCommand(read jobs, mut game, mut view, cmd);
 }
+fn chartShortcut(game: mut Game, view: mut ViewState, h: read InputState, key: i32) -> bool {
+    if (game.screen.kind == inSolar || game.screen.kind == inOrbit) && key == keyF9 {
+        view.solar.nominal = !view.solar.nominal;
+        return true;
+    }
+    if game.screen.kind == inSolar {
+        chartKey(mut game, mut view.solar, read h, key);
+        return true;
+    }
+    if game.screen.kind == inOrbit && key == keyHome {
+        resetMap(mut view);
+        return true;
+    }
+    if activeFlight(game.screen) && key == keyF8 {
+        openChart(mut game, mut view);
+        return true;
+    }
+    return false;
+}
+fn cameraShortcut(game: mut Game, view: mut ViewState, cmd: Command) -> unit {
+    if activeFlight(game.screen) && cmd.kind == cmdAction && cmd.action == actPortCamera && portAvailable(
+        read game
+    ) && !usingPort(read game, read view) {
+        showPane(mut game, mut view, dockPane);
+    }
+}
 fn handleKey(
     jobs: read Executor,
     game: mut Game,
@@ -56,32 +76,31 @@ fn handleKey(
     h: read InputState,
     key: i32
 ) -> unit {
-    if (game.screen.kind == inSolar || game.screen.kind == inOrbit) && key == keyF9 {
-        view.solar.nominal = !view.solar.nominal;
+    if paneKey(mut game, mut view, read h, key) {
         return;
     }
-    if game.screen.kind == inSolar {
-        chartKey(mut game, mut view.solar, read h, key);
+    if activeFlight(game.screen) && key == keyF12 {
+        freezeDiagnostics(mut game);
         return;
     }
-    if game.screen.kind == inOrbit && key == keyHome {
-        resetMap(mut view);
-        return;
-    }
-    if game.screen.kind == inOrbit && key == keyF8 {
-        openChart(mut game, mut view);
+    if chartShortcut(mut game, mut view, read h, key) {
         return;
     }
     if view.route.active && mapControls(read game, read view) && changeRouteSpan(mut view, key) {
         return;
     }
-    if mapControls(read game, read view) && nodeKey(mut game.w.nodes, mut view.tool, key) {
+    if activeFlight(game.screen) && !joined(read game.w) && (
+        mapControls(read game, read view) || paneOpen(read view.panes, nodePane)
+    ) && nodeKey(mut game.w.nodes, mut view.tool, key) {
+        showPane(mut game, mut view, nodePane);
         return;
     }
     var cmd: Command = keyboard(read game, read view, read h, key);
+    cameraShortcut(mut game, mut view, cmd);
     handleCommand(read jobs, mut game, mut view, cmd);
 }
 fn handleCommand(jobs: read Executor, game: mut Game, view: mut ViewState, cmd: Command) -> unit {
+    menuFeedback(mut view, game.screen, cmd);
     if shipScreen(game.screen.kind) {
         shipCommand(read jobs, mut game, mut view, cmd);
         return;
@@ -106,18 +125,27 @@ fn handleCommand(jobs: read Executor, game: mut Game, view: mut ViewState, cmd: 
             menuStep(mut view, read game, action);
             return;
         }
-        if game.screen.kind == inAssembly {
-            if action == actSave || action == actLoad {
-                openDesigns(mut game, mut view.ships, action == actSave);
-                return;
-            }
-            if action == actNew {
-                view.pan = 0f32;
-                view.bayZoom = 1f32;
-            }
+        if game.screen.kind == inAssembly && bayViewCommand(mut game, mut view, action) {
+            return;
         }
     }
     dispatchView(read jobs, mut game, mut view, cmd);
+}
+fn bayViewCommand(game: mut Game, view: mut ViewState, action: u32) -> bool {
+    if action == actPanels {
+        view.previewWings = game.w.hasWings && !view.previewWings;
+        return true;
+    }
+    if action == actSave || action == actLoad {
+        openDesigns(mut game, mut view.ships, action == actSave);
+        return true;
+    }
+    if action == actNew {
+        view.pan = 0f32;
+        view.bayZoom = 1f32;
+        view.previewWings = false;
+    }
+    return false;
 }
 fn dispatchView(jobs: read Executor, game: mut Game, view: mut ViewState, cmd: Command) -> unit {
     if cmd.kind == cmdAction && activeFlight(game.screen) && flightViewCommand(
@@ -148,7 +176,7 @@ fn dispatchView(jobs: read Executor, game: mut Game, view: mut ViewState, cmd: C
     if game.screen.kind == inFlight && (
         id != game.mission.current.id || (cmd.kind == cmdAction && cmd.action == actRetry)
     ) {
-        padView(mut view);
+        padView(mut view, read game);
     }
 }
 fn menuStep(view: mut ViewState, game: read Game, action: u32) -> unit {
@@ -173,6 +201,7 @@ fn menuStep(view: mut ViewState, game: read Game, action: u32) -> unit {
 }
 fn enterView(view: mut ViewState, page: i32) -> unit {
     view.tool.handle = 0usize;
+    view.panes.dragging = paneCount;
     view.menuCursor = 0i32;
     if page == inOptions {
         view.graphics = initialOptions();
@@ -183,18 +212,27 @@ fn screenMotion(game: mut Game, view: mut ViewState, h: mut InputState) -> unit 
     if game.screen.kind == inSolar {
         return;
     }
-    dragNode(mut game, mut view, read h);
     h.details = held(keyTab);
-    if h.wheel != 0i32 && editNodePanel(mut game, mut view, read h, h.wheel) {
-        h.wheel = 0i32;
+    if view.panes.dragging != paneCount && activeFlight(game.screen) {
+        dragPane(mut view.panes, read game, read h);
+        clearMotion(mut h);
+        return;
     }
-    if activeFlight(game.screen) && view.logView.open && h.wheel != 0i32 && contains(
-        read h,
-        logBounds(h.area, read game.w.history)
-    ) {
-        scrollLog(mut view.logView, read game.w.history, h.wheel);
-        h.wheel = 0i32;
+    if overPane(read game, read view, read h) {
+        if h.wheel != 0i32 {
+            var id: usize = paneAt(read view.panes, read game, read h);
+            if id == logPane {
+                scrollLog(mut view.logView, read game.w.history, h.wheel);
+            }
+            if id == nodePane {
+                var pane: Rect = nodeBounds(read game, read view, h.area);
+                editNodePanel(mut game, mut view, read h, pane, h.wheel);
+            }
+        }
+        clearMotion(mut h);
+        return;
     }
+    dragNode(mut game, mut view, read h);
     if shipScreen(game.screen.kind) {
         if h.wheel != 0i32 {
             scrollShips(mut view.ships, read game.catalog, game.screen.kind, h.wheel);
@@ -211,6 +249,36 @@ fn screenMotion(game: mut Game, view: mut ViewState, h: mut InputState) -> unit 
         panelMotion(mut game, mut h);
     }
 }
+fn screenInput(
+    jobs: read Executor,
+    h: mut InputState,
+    view: mut ViewState,
+    game: mut Game,
+    event: InputEvent
+) -> bool {
+    if event.kind == fullscreenEvent {
+        view.fullscreen = !view.fullscreen;
+        return true;
+    }
+    if game.screen.kind == inSource {
+        if event.kind == quitEvent && sourceCanClose(mut game.picker.source) {
+            return false;
+        }
+        sourceInput(mut game.picker.source, mut h, event);
+        if sourceQuit(read game.picker.source) {
+            finishSource(read jobs, mut game);
+        }
+        return true;
+    }
+    screenMotion(mut game, mut view, mut h);
+    if event.kind == quitEvent {
+        return false;
+    }
+    if event.kind != idleEvent {
+        gameInput(read jobs, read h, mut view, mut game, event);
+    }
+    return game.screen.kind != exiting;
+}
 fn pump(
     jobs: read Executor,
     win: read Window,
@@ -221,36 +289,17 @@ fn pump(
     while true {
         var page: i32 = game.screen.kind;
         var event: InputEvent = poll(mut h, mut game.picker.source);
-        if page == inSource {
-            if event.kind == quitEvent && sourceCanClose(mut game.picker.source) {
-                return ok!(bool, Failure)(false);
-            }
-            sourceInput(mut game.picker.source, mut h, event);
-            if sourceQuit(read game.picker.source) {
-                finishSource(read jobs, mut game);
-            }
-        } else {
-            screenMotion(mut game, mut view, mut h);
-            if event.kind == quitEvent {
-                return ok!(bool, Failure)(false);
-            }
-            if event.kind != idleEvent {
-                let value(running) = gameInput(
-                    read jobs,
-                    read win,
-                    read h,
-                    mut view,
-                    mut game,
-                    event
-                ) else error(e) {
-                    return err!(bool, Failure)(move e);
-                }
-                if !running {
-                    return ok!(bool, Failure)(false);
-                }
-            }
+        var fullscreen: bool = view.fullscreen;
+        if !screenInput(read jobs, mut h, mut view, mut game, event) {
+            return ok!(bool, Failure)(false);
         }
-        if page != game.screen.kind && wantsText(page) != wantsText(game.screen.kind) {
+        if view.fullscreen != fullscreen {
+            applyFullscreen(read win, mut view);
+        }
+        if page != game.screen.kind {
+            view.panes.dragging = paneCount;
+        }
+        if wantsText(page) != wantsText(game.screen.kind) {
             if game.screen.kind == inSource {
                 fitSource(mut game.picker.source, h.area);
             }
@@ -266,47 +315,53 @@ fn pump(
 fn wantsText(page: i32) -> bool {
     return page == inSource || page == inSaveShip;
 }
+fn releasePointer(view: mut ViewState) -> unit {
+    view.panes.dragging = paneCount;
+    clearGuide(mut view.guide);
+    view.tool.handle = 0usize;
+}
 fn gameInput(
     jobs: read Executor,
-    win: read Window,
     h: read InputState,
     view: mut ViewState,
     game: mut Game,
     event: InputEvent
-) -> Result!(bool, Failure) {
+) -> unit {
+    if (event.kind == middleEvent || event.kind == rightEvent) && overPane(
+        read game,
+        read view,
+        read h
+    ) {
+        return;
+    }
+    if event.kind == rightEvent {
+        warpClick(mut game, read view, read h);
+        return;
+    }
     if event.kind == middleEvent {
         if game.screen.kind == inOrbit {
             followMarker(read game, mut view, read h);
         }
-        return ok!(bool, Failure)(true);
+        return;
     }
     if event.kind == releaseEvent {
-        clearGuide(mut view.guide);
-        view.tool.handle = 0usize;
-        return ok!(bool, Failure)(true);
+        releasePointer(mut view);
+        return;
     }
     if event.kind == textEvent {
         if game.screen.kind == inSaveShip {
             shipText(mut view.ships, event.content);
         }
-        return ok!(bool, Failure)(true);
+        return;
     }
     if event.kind == clickEvent {
         handleClick(read jobs, mut game, mut view, read h);
-        return ok!(bool, Failure)(game.screen.kind != exiting);
+        return;
     }
     if event.kind != keyEvent {
         trap;
     }
-    var key: i32 = event.key;
-    if key == keyFullscreen {
-        let value(toggled) = toggleFullscreen(read win) else error(e) {
-            return err!(bool, Failure)(move e);
-        }
-    } else {
-        handleKey(read jobs, mut game, mut view, read h, key);
-    }
-    return ok!(bool, Failure)(game.screen.kind != exiting);
+    handleKey(read jobs, mut game, mut view, read h, event.key);
 }
 fn pickerMotion(picker: mut ScriptPicker, h: mut InputState) -> unit {
     if h.wheel != 0i32 {
@@ -350,8 +405,12 @@ fn flightViewCommand(game: mut Game, view: mut ViewState, action: u32) -> bool {
     if action != actPortCamera {
         return logCommand(mut view.logView, read game.w.history, action);
     }
-    if game.screen.kind == inFlight {
+    if activeFlight(game.screen) {
         if portAvailable(read game) {
+            if game.screen.kind == inOrbit {
+                game.screen = playScreen(inFlight);
+                view.portView = false;
+            }
             view.portView = !view.portView;
             if view.portView {
                 var index: i32 = game.w.ports.source;
@@ -363,4 +422,10 @@ fn flightViewCommand(game: mut Game, view: mut ViewState, action: u32) -> bool {
         }
     }
     return true;
+}
+fn freezeDiagnostics(game: mut Game) -> unit {
+    if game.diagnostics.count > 0usize {
+        game.diagnostics.frozen = !game.diagnostics.frozen;
+        refreshDiagnostics(mut game.diagnostics);
+    }
 }

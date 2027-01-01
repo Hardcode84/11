@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record ShadowOrbit {
+    base: Vec32;
+    along: Vec32;
+    normal: Vec32;
+    rate: f32;
+    eccX: f32;
+    eccY: f32;
+    vmax: f32;
+    apo: f32;
+    padding: f32;
+    radius: f32;
+    starRadius: f32;
+}
+fn shadowOrbit(planet: read FlightPlanet, path: read PanelPath) -> ShadowOrbit {
+    var a: read Conic = read path.arc;
+    var alpha: f32 = a.alpha as f32;
+    var r: f32 = a.radius as f32;
+    var v: f32 = a.speed as f32;
+    var ex: f32 = 1f32 - alpha;
+    var ey: f32 = sqrt(alpha) * a.radial as f32;
+    var ecc: f32 = norm32(ex, ey);
+    var rate: f32 = v * alpha * sqrt(alpha) / r;
+    expect(
+        ecc <= 0.25f32 && rate * 1000000f32 / tickRate as f32 < 100f32,
+        "Use a low eccentricity orbit within 100 radians"
+    );
+    var p: Vec32 = narrow(a.initial.pos);
+    var q: Vec32 = mul32(narrow(a.initial.vel), r / v);
+    return make ShadowOrbit {
+        base: p,
+        along: mul32(q, 1f32 / sqrt(alpha)),
+        normal: mul32(sub32(mul32(q, a.radial as f32), p), 1f32 / alpha),
+        rate: rate,
+        eccX: ex,
+        eccY: ey,
+        apo: conicLimits(read path.arc).high as f32,
+        vmax: v * sqrt(alpha * (1f32 + ecc) / (1f32 - ecc)),
+        padding: r * 0.0001f32,
+        radius: atRead!(SunKey)(read planet.light, path.host).radius,
+        starRadius: atRead!(SunKey)(read planet.light, 0usize).radius
+    };
+}
+fn localShadowPosition(o: read ShadowOrbit, t: f32) -> Vec32 {
+    var m: f32 = t * o.rate;
+    var x: f32 = m;
+    if ab(o.eccX) + ab(o.eccY) > 0.000001f32 {
+        var i: i32 = 0i32;
+        while i < 4i32 {
+            var s: f32 = sin(x);
+            var c: f32 = cos(x);
+            x = x - ((x - m) - o.eccX * s + o.eccY * (1f32 - c)) / (
+                1f32 - o.eccX * c + o.eccY * s
+            );
+            i = i + 1i32;
+        }
+    }
+    return add32(
+        o.base,
+        add32(mul32(o.along, sin(x)), mul32(o.normal, 1f32 - cos(x)))
+    );
+}
+record ShadowScan {
+    at: i32;
+    span: i32;
+    probes: i32;
+}
+fn startShadow() -> ShadowScan {
+    return make ShadowScan {
+        at: 0i32,
+        span: tickRate * sunInterval as i32,
+        probes: 0i32
+    };
+}
+fn intervalLight(
+    planet: read FlightPlanet,
+    w: mut World,
+    path: read PanelPath,
+    slot: read ShadowSlot,
+    o: read ShadowOrbit,
+    at: i32,
+    span: i32,
+    mode: u32
+) -> Insolation {
+    var light: Insolation = make Insolation {
+        sun: zero32(),
+        ratio: 0f32,
+        refine: false,
+        candidate: 0usize
+    };
+    if o.apo < slot.mask.darkBelow {
+        light.ratio = 0f32;
+    } else if slot.mask.count == 0usize || o.apo < slot.mask.clearBelow {
+        light = localShadowLight(read slot, read o, at, span, false);
+    } else if mode != bandHeat && slot.mask.count == 1usize && slot.mask.radius > 0f32 {
+        light = localShadowLight(read slot, read o, at, span, true);
+    } else {
+        light = treeLight(read planet, mut w, read path, at, span, 0usize);
+    }
+    return light;
+}
+fn shadowSpan(
+    planet: read FlightPlanet,
+    w: mut World,
+    path: read PanelPath,
+    slots: read Table!(ShadowSlot),
+    o: read ShadowOrbit,
+    ticks: i32,
+    mode: u32,
+    shadowCursor: mut ShadowScan
+) -> Insolation {
+    var at: i32 = shadowCursor.at;
+    var block: i32 = tickRate * sunInterval as i32;
+    var span: i32 = shadowCursor.span;
+    if span > ticks - at {
+        span = ticks - at;
+    }
+    var slot: read ShadowSlot = atRead!(ShadowSlot)(read slots, (at / block) as usize);
+    while true {
+        var light: Insolation = intervalLight(
+            read planet,
+            mut w,
+            read path,
+            read slot,
+            read o,
+            at,
+            span,
+            mode
+        );
+        shadowCursor.probes = shadowCursor.probes + 1i32;
+        if light.refine && span > tickRate {
+            span = span / 2i32;
+            continue;
+        }
+        shadowCursor.at = at + span;
+        shadowCursor.span = 2i32 * span;
+        if shadowCursor.span > block - shadowCursor.at % block {
+            shadowCursor.span = block - shadowCursor.at % block;
+        }
+        return light;
+    }
+}
+fn shadowTree(
+    planet: read FlightPlanet,
+    w: mut World,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    request: ThermalWindow,
+    track: read HeatTrack,
+    slots: read Table!(ShadowSlot)
+) -> TreePeak {
+    var o: ShadowOrbit = shadowOrbit(read planet, read track.path);
+    var result: TreePeak = emptyTreePeak();
+    var body: Body = tableValue!(Body)(read w.bodies, 0usize);
+    var steps: ThermalSteps = thermalSteps(
+        read nodes,
+        read ports,
+        read track.frame,
+        read track.path,
+        spinMeanHeat,
+        track.fluxLimit
+    );
+    var costOnly: bool = lightOnly(request.mode);
+    var averaging: ThermalWindow = request;
+    averaging.mode = spinMeanHeat;
+    var mean: OrbitInput = orbitInput(
+        read track.path.arc,
+        steps.maximum,
+        read track.frame,
+        averaging
+    );
+    var bound: i32 = steps.maximum / 2i32;
+    if phaseWindows(request.mode) {
+        bound = bound / 2i32;
+    }
+    var window: SolarWindow = make SolarWindow {
+        at: 0i32,
+        ticks: 0i32,
+        length: 0i32,
+        energy: 0f32,
+        direction: zero32()
+    };
+    if phaseWindows(request.mode) || request.mode == pairHeat || request.mode == windowHeat {
+        expect(bound > 0i32, "Resolve the thermal response on the flight clock");
+        if steps.stride > bound {
+            steps.stride = bound;
+        }
+        if request.mode == windowHeat {
+            mean.width = rotationStride(bound, read track.frame, 0.9f32);
+            mean.step = mean.width;
+            mean.until = request.commit - request.commit % mean.width;
+        }
+    }
+    var shadowCursor: ShadowScan = startShadow();
+    while shadowCursor.at < request.commit {
+        var at: i32 = shadowCursor.at;
+        var light: Insolation = shadowSpan(
+            read planet,
+            mut w,
+            read track.path,
+            read slots,
+            read o,
+            request.ticks,
+            request.mode,
+            mut shadowCursor
+        );
+        var span: i32 = shadowCursor.at - at;
+        if phaseWindows(request.mode) {
+            phaseInterval(
+                mut window,
+                mut nodes,
+                mut ports,
+                read track.frame,
+                mut result,
+                request,
+                read light,
+                shadowCursor.at,
+                steps.stride,
+                bound
+            );
+        } else if !costOnly {
+            treeInterval(
+                mut nodes,
+                mut ports,
+                mut result,
+                request,
+                read track.frame,
+                mut body,
+                w.ticks,
+                read light,
+                at,
+                span,
+                steps,
+                mut mean
+            );
+        }
+    }
+    result.probes = shadowCursor.probes;
+    return result;
+}

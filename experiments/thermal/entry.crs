@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const skinLimit: f32 = 1100f32;
+const plateLimit: f32 = 1800f32;
+record EntryTest {
+    pitch: f32;
+    periapsis: f32;
+    velocity: f32;
+    ablator: f32;
+}
+record HeatPeak {
+    skin: f32;
+    core: f32;
+    plate: f32;
+    remaining: f32;
+    firstFailure: i32;
+    endTick: i32;
+}
+fn trialNodes(w: read World, plate: bool, ablator: f32) -> Table!(HeatNode) {
+    var nodes: Table!(HeatNode) = sizedTable!(HeatNode)(2usize * w.n as usize);
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        var parent: usize = 0usize;
+        var joint: f32 = 0f32;
+        if i > 0usize {
+            expect(p.parent >= 0i32 && p.parent as usize < i, "Use a parent-first assembly");
+            parent = 2usize * p.parent as usize;
+            joint = 100f32;
+        }
+        var cap: f32 = p.dryMass * 800f32;
+        var skin: HeatNode = heatNode(2usize * i, 450f32, 0.06f32 * cap, 290f32);
+        var r: f32 = p.width as f32;
+        skin.emission = 0.8f32 * 5.67e-8f32 * 2f32 * pi * r * (r + 2f32 * p.half as f32);
+        if plate && i == 1usize {
+            skin.conductance = 40f32;
+            skin.ablator = ablator;
+        }
+        putValue!(HeatNode)(
+            mut nodes,
+            2usize * i,
+            heatNode(parent, joint, 0.94f32 * cap, 290f32)
+        );
+        putValue!(HeatNode)(mut nodes, 2usize * i + 1usize, skin);
+        i = i + 1usize;
+    }
+    return move nodes;
+}
+fn entryFlux(
+    nodes: mut Table!(HeatNode),
+    faces: read Table!(HeatFace),
+    w: read World,
+    direction: Vec32,
+    rho: f32,
+    v: f32
+) -> unit {
+    var heating: f32 = 0.0007f32 * sqrt(rho) * v * v * v;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var r: f32 = atRead!(Part)(read w.parts, i).width as f32;
+        var face: read HeatFace = atRead!(HeatFace)(read faces, i);
+        var skin: mut HeatNode = atMut!(HeatNode)(mut nodes, 2usize * i + 1usize);
+        skin.watts = heating * heatArea(read face, direction) / sqrt(r);
+        skin.convection = 15f32 * rho * (1f32 + face.area);
+        i = i + 1usize;
+    }
+}
+fn recordEntry(peak: mut HeatPeak, nodes: read Table!(HeatNode), tickIndex: i32) -> unit {
+    peak.skin = max(peak.skin, kelvin(read nodes, 1usize));
+    peak.core = max(peak.core, kelvin(read nodes, 0usize));
+    if tableCapacity!(HeatNode)(read nodes) > 2usize {
+        peak.plate = max(peak.plate, kelvin(read nodes, 3usize));
+        peak.remaining = atRead!(HeatNode)(read nodes, 3usize).ablator;
+    }
+    if peak.firstFailure < 0i32 && (peak.skin >= skinLimit || peak.plate >= plateLimit) {
+        peak.firstFailure = tickIndex;
+    }
+    peak.endTick = tickIndex;
+}
+fn entryBody(w: read World, test: EntryTest) -> Body {
+    var b: Body = tableValue!(Body)(read w.bodies, 0usize);
+    var r: f64 = atmosphereRadius();
+    var peri: f64 = worldRadius() + test.periapsis as f64;
+    var v2: f64 = sq(test.velocity as f64);
+    var tangent: f64 = peri / r * sqrt64(v2 + 2f64 * mu() * (1f64 / peri - 1f64 / r));
+    expect(v2 >= tangent * tangent, "Intersect the atmosphere");
+    b.pos = vec(r, 0f64, 0f64);
+    b.vel = vec(-sqrt64(v2 - tangent * tangent), tangent, 0f64);
+    b.orbitJetStep = false;
+    return b;
+}
+fn setEntryPose(body: mut Body, direction: Vec32) -> unit {
+    var along: Vec = normal(body.vel);
+    var left: Vec = vec(-along.y, along.x, 0f64);
+    var c: f64 = direction.x as f64;
+    var s: f64 = direction.y as f64;
+    body.pose = axes(
+        sub(mul(along, c), mul(left, s)),
+        add(mul(along, s), mul(left, c)),
+        vec(0f64, 0f64, 1f64)
+    );
+}
+fn freshEntry(
+    jobs: read Executor,
+    w: mut World,
+    b: read Body,
+    faces: mut Table!(HeatFace),
+    direction: Vec32,
+    v: f32
+) -> Vec {
+    var body: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    body.pos = b.pos;
+    body.vel = b.vel;
+    setEntryPose(mut body, direction);
+    drop body;
+    var sampled: Vec32 = sampleHeat(read jobs, mut w, mut faces, direction, v);
+    totalForces(mut w, 0i32);
+    var actual: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var correction: Vec = mul(remoteGravity(read b), b.mass - actual.mass);
+    return add(global(read actual.pose, actual.force), correction);
+}
+record EntryResult {
+    exited: bool;
+    zones: ZonePeak;
+    slowSpread: ZonePeak;
+    rapidSpread: ZonePeak;
+    explicit: HeatPeak;
+    implicit: HeatPeak;
+    fine: HeatPeak;
+    frozen: HeatPeak;
+    lumped: HeatPeak;
+}
+fn initialPeak() -> HeatPeak {
+    return make HeatPeak {
+        skin: 290f32,
+        core: 290f32,
+        plate: 0f32,
+        remaining: 0f32,
+        firstFailure: -1i32,
+        endTick: 0i32
+    };
+}
+record EntryAir {
+    direction: Vec32;
+    rho: f32;
+    speed: f32;
+    tick: i32;
+}
+fn entryStep(
+    nodes: mut Table!(HeatNode),
+    peak: mut HeatPeak,
+    w: read World,
+    faces: read Table!(HeatFace),
+    air: EntryAir,
+    implicit: bool,
+    substeps: i32
+) -> unit {
+    entryFlux(mut nodes, read faces, read w, air.direction, air.rho, air.speed);
+    var j: i32 = 0i32;
+    while j < substeps {
+        heatStep(mut nodes, 1f32 / (tickRate * substeps) as f32, 250f32, implicit);
+        j = j + 1i32;
+    }
+    recordEntry(mut peak, read nodes, air.tick);
+}
+fn flyEntry(
+    jobs: read Executor,
+    w: mut World,
+    frozen: read Table!(HeatFace),
+    test: EntryTest
+) -> EntryResult {
+    var nodes: Table!(HeatNode) = trialNodes(read w, w.n == 2i32, test.ablator);
+    var zones: Table!(HeatNode) = splitSkin(read nodes);
+    var slowZones: Table!(HeatNode) = splitSkin(read nodes);
+    var rapidZones: Table!(HeatNode) = splitSkin(read nodes);
+    var slowRate: f32 = spreadFraction(60f32, 1f32 / tickRate as f32);
+    var rapidRate: f32 = spreadFraction(10f32, 1f32 / tickRate as f32);
+    var backward: Table!(HeatNode) = copyTable!(HeatNode)(read nodes);
+    var fine: Table!(HeatNode) = copyTable!(HeatNode)(read nodes);
+    var cached: Table!(HeatNode) = copyTable!(HeatNode)(read nodes);
+    var lumped: Table!(HeatNode) = copyTable!(HeatNode)(read nodes);
+    if w.n == 1i32 {
+        var coreCapacity: f32 = atRead!(HeatNode)(read nodes, 0usize).capacity;
+        var skin: mut HeatNode = atMut!(HeatNode)(mut lumped, 1usize);
+        skin.capacity = skin.capacity + coreCapacity;
+        skin.conductance = 0f32;
+    }
+    var faces: Table!(HeatFace) = sizedTable!(HeatFace)(w.n as usize);
+    var b: Body = entryBody(read w, test);
+    var initial: f64 = b.mass;
+    b.mass = initial + test.ablator as f64;
+    var run: EntryResult = make EntryResult {
+        exited: false,
+        zones: initialZones(),
+        slowSpread: initialZones(),
+        rapidSpread: initialZones(),
+        explicit: initialPeak(),
+        implicit: initialPeak(),
+        fine: initialPeak(),
+        frozen: initialPeak(),
+        lumped: initialPeak()
+    };
+    var direction: Vec32 = vec32(
+        airDegrees(test.pitch).s,
+        -airDegrees(test.pitch).c,
+        0f32
+    );
+    var t: i32 = 0i32;
+    while t < 90000i32 {
+        var r: f64 = mag(b.pos);
+        var v: f32 = mag(b.vel) as f32;
+        if r > atmosphereRadius() || r <= worldRadius() || v <= 290f32 {
+            run.exited = r > atmosphereRadius();
+            return run;
+        }
+        var rho: f32 = densityAt(groundWorld(read b).body, r);
+        var force: Vec = freshEntry(read jobs, mut w, read b, mut faces, direction, v);
+        advanceTranslation(mut b, force, 1f64 / tickRate as f64);
+        t = t + 1i32;
+        var air: EntryAir = make EntryAir {
+            direction: direction,
+            rho: rho,
+            speed: v,
+            tick: t
+        };
+        entryStep(mut nodes, mut run.explicit, read w, read faces, air, false, 1i32);
+        entryStep(mut backward, mut run.implicit, read w, read faces, air, true, 1i32);
+        var watts: Vec32 = spanWatts(read w, 0usize, rho);
+        zoneStep(mut zones, mut run.zones, read backward, watts, t, 0f32);
+        zoneStep(mut slowZones, mut run.slowSpread, read backward, watts, t, slowRate);
+        zoneStep(mut rapidZones, mut run.rapidSpread, read backward, watts, t, rapidRate);
+        entryStep(mut fine, mut run.fine, read w, read faces, air, false, 8i32);
+        entryStep(mut cached, mut run.frozen, read w, read frozen, air, false, 1i32);
+        if w.n == 1i32 {
+            entryStep(mut lumped, mut run.lumped, read w, read faces, air, false, 1i32);
+        }
+        b.mass = initial + run.fine.remaining as f64;
+    }
+    trap;
+}

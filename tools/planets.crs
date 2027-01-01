@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: Apache-2.0
+
+host_source(run, "../crust/stages/build/load.crs");
+host_source(run, "embed.crs");
+host_source(run, "../src/solar/identity.crs");
+host_source(run, "build/graph.crs");
+
+record OrbitSlot {
+    name: *u8;
+    parent: *u8;
+    key: usize;
+    radius: *CrustExpr;
+    home: bool;
+    source: *CrustSource;
+    factory: *CrustDecl;
+    index: usize;
+    style: usize;
+}
+fn slotError(run: *CrustRun, slot: *OrbitSlot, message: *u8) -> bool {
+    crust_set_error(run -> context, slot -> source, 0usize, message);
+    return false;
+}
+fn fieldIs(item: *CrustInit, key: *u8, kind: u32) -> bool {
+    return item != null(*CrustInit) && item -> name != null(*CrustName) && buildCompare(
+        item -> name -> text,
+        key
+    ) == 0i32 && item -> value -> kind == kind;
+}
+fn orbitType(t: *CrustTypeSyntax) -> bool {
+    return t != null(*CrustTypeSyntax) && t -> kind == CRUST_T_NAME && t -> param_count == 0usize && buildCompare(
+        t -> name -> text,
+        "OrbitSlot"
+    ) == 0i32;
+}
+fn orbitHeader(d: *CrustDecl) -> bool {
+    return d != null(*CrustDecl) && d -> kind == CRUST_D_CONST && orbitType(d -> syntax_type) && d -> init -> kind == CRUST_E_RECORD && orbitType(
+        d -> init -> syntax_type
+    );
+}
+fn acceptedPrefix(text: *u8, size: usize, allowed: *u8) -> usize {
+    var i: usize = 0usize;
+    while i < size {
+        var j: usize = 0usize;
+        while allowed[j] != 0u8 && allowed[j] != text[i] {
+            j = j + 1usize;
+        }
+        if allowed[j] == 0u8 {
+            break;
+        }
+        i = i + 1usize;
+    }
+    return i;
+}
+fn slotFields(slot: *OrbitSlot, field: *CrustInit) -> bool {
+    if !fieldIs(field, "name", CRUST_E_STRING) {
+        return false;
+    }
+    slot -> name = field -> value -> bytes;
+    if host_path_length(slot -> name) + 1usize != field -> value -> byte_count {
+        return false;
+    }
+    field = field -> next;
+    if !fieldIs(field, "parent", CRUST_E_STRING) {
+        return false;
+    }
+    slot -> parent = field -> value -> bytes;
+    if host_path_length(slot -> parent) + 1usize != field -> value -> byte_count {
+        return false;
+    }
+    field = field -> next;
+    if !fieldIs(field, "semimajor", CRUST_E_FLOAT) || field -> value -> literal_type != CRUST_T_F64 {
+        return false;
+    }
+    slot -> radius = field -> value;
+    if (slot -> parent[0usize] == 0u8) != (slot -> radius -> integer == 0u64) {
+        return false;
+    }
+    field = field -> next;
+    if !fieldIs(field, "home", CRUST_E_BOOL) || field -> next != null(*CrustInit) {
+        return false;
+    }
+    slot -> home = field -> value -> integer != 0u64;
+    slot -> index = ~0usize;
+    return true;
+}
+fn readSlot(run: *CrustRun, slot: *OrbitSlot, i: usize) -> bool {
+    var path: *u8 = stage_path(run, "..", run -> argv[i + 1usize]);
+    if path == null(*u8) {
+        return false;
+    }
+    slot -> source = host_input(run, path, i as u64 + 1u64);
+    var unitValue: *CrustUnit = null(*CrustUnit);
+    if slot -> source == null(*CrustSource) || !crust_read(
+        run -> context,
+        slot -> source,
+        &unitValue
+    ) {
+        return false;
+    }
+    var d: *CrustDecl = unitValue -> declarations;
+    if !orbitHeader(d) || !slotFields(slot, d -> init -> inits) {
+        return slotError(
+            run,
+            slot,
+            "Expected an OrbitSlot with name, parent, semimajor and home"
+        );
+    }
+    slot -> factory = d -> next;
+    if slot -> factory == null(*CrustDecl) || slot -> factory -> kind != CRUST_D_FUNCTION {
+        return slotError(run, slot, "Expected a body factory after the OrbitSlot");
+    }
+    slot -> key = bodyId(slot -> name);
+    if slot -> key == 0usize {
+        return slotError(run, slot, "Body name has the reserved null key");
+    }
+    var size: usize = host_path_length(slot -> name);
+    if size == 0usize || acceptedPrefix(
+        slot -> name,
+        size,
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_"
+    ) != size {
+        return slotError(run, slot, "Use a nonempty uppercase body name");
+    }
+    return true;
+}
+fn checkSlot(run: *CrustRun, list: *OrbitSlot, i: usize) -> bool {
+    var slot: *OrbitSlot = &list[i];
+    var j: usize = 0usize;
+    while j < i {
+        if buildCompare(list[j].name, slot -> name) == 0i32 {
+            return slotError(run, slot, "Duplicate body name");
+        }
+        if list[j].home && slot -> home {
+            return slotError(run, slot, "Multiple default launch sites");
+        }
+        if slot -> parent[0usize] == 0u8 && list[j].parent[0usize] == 0u8 {
+            return slotError(run, slot, "Multiple central stars");
+        }
+        if list[j].key == slot -> key {
+            return slotError(run, slot, "Body names have the same script key");
+        }
+        j = j + 1usize;
+    }
+    return true;
+}
+fn nextChild(list: *OrbitSlot, n: usize, parent: *u8) -> *OrbitSlot {
+    var first: *OrbitSlot = null(*OrbitSlot);
+    var i: usize = 0usize;
+    while i < n {
+        if list[i].index == ~0usize && buildCompare(list[i].parent, parent) == 0i32 && (
+            first == null(*OrbitSlot) || list[i].radius -> integer < first -> radius -> integer
+        ) {
+            first = &list[i];
+        }
+        i = i + 1usize;
+    }
+    return first;
+}
+fn number(n: usize) -> unit {
+    var text: [u8; 21] = uninit;
+    var i: usize = 20usize;
+    text[i] = 0u8;
+    while true {
+        i = i - 1usize;
+        text[i] = (48usize + n % 10usize) as u8;
+        n = n / 10usize;
+        if n == 0usize {
+            break;
+        }
+    }
+    writeGraph(&text[i]);
+}
+fn emitBody(slot: *OrbitSlot, index: usize, primary: usize) -> unit {
+    slot -> index = index;
+    writeGraph("if id == ");
+    number(index);
+    writeGraph("usize { var member: SolarMember = ");
+    writeGraph(slot -> factory -> name -> text);
+    writeGraph("(solarText(\"");
+    writeGraph(slot -> name);
+    writeGraph("\"), ");
+    var radius: *u8 = &slot -> source -> bytes[slot -> radius -> loc.offset];
+    var size: usize = acceptedPrefix(
+        radius,
+        slot -> source -> size - slot -> radius -> loc.offset,
+        "0123456789eE+-.f_"
+    );
+    if crust0_host_write_stream(1u32, radius, size) != 0i32 {
+        trap;
+    }
+    writeGraph("); member.geo.key = ");
+    number(index);
+    writeGraph("u32; member.primary = ");
+    number(primary);
+    writeGraph("usize; member.shader.program = ");
+    number(slot -> style);
+    line("u32; return member; }");
+}
+fn emitKeys(list: *OrbitSlot, n: usize, reverse: bool) -> unit {
+    if reverse {
+        line("fn worldIndex(key: usize) -> usize {");
+    } else {
+        line("fn worldKey(key: usize) -> usize {");
+    }
+    var i: usize = 0usize;
+    while i < n {
+        var fromKey: usize = list[i].index;
+        var toKey: usize = list[i].key;
+        if reverse {
+            fromKey = list[i].key;
+            toKey = list[i].index;
+        }
+        writeGraph("if key == ");
+        number(fromKey);
+        writeGraph("usize { return ");
+        number(toKey);
+        line("usize; }");
+        i = i + 1usize;
+    }
+    if reverse {
+        line("return noBody; }");
+    } else {
+        line("trap; }");
+    }
+}
+fn emitCatalogue(run: *CrustRun, list: *OrbitSlot, n: usize) -> bool {
+    var star: *OrbitSlot = nextChild(list, n, "");
+    if star == null(*OrbitSlot) || star -> home {
+        crust_set_error(
+            run -> context,
+            run -> source,
+            0usize,
+            "Expected one central star with an empty parent and home set to false"
+        );
+        return false;
+    }
+    writeGraph("const stockBodyCount: usize = ");
+    number(n);
+    line("usize;");
+    line("fn worldMember(id: usize) -> SolarMember {");
+    emitBody(star, 0usize, 0usize);
+    var home: usize = 0usize;
+    var i: usize = 1usize;
+    var planet: *OrbitSlot = nextChild(list, n, star -> name);
+    while planet != null(*OrbitSlot) {
+        var primary: usize = i;
+        var item: *OrbitSlot = planet;
+        while item != null(*OrbitSlot) {
+            emitBody(item, i, primary);
+            if item -> home {
+                home = i;
+            }
+            i = i + 1usize;
+            item = nextChild(list, n, planet -> name);
+        }
+        planet = nextChild(list, n, star -> name);
+    }
+    line("trap; }");
+    writeGraph("fn defaultSite() -> usize { return ");
+    number(home);
+    line("usize; }");
+    var j: usize = 0usize;
+    while j < n {
+        if list[j].index == ~0usize {
+            return slotError(
+                run,
+                &list[j],
+                "Expected a parent star or planet in this system"
+            );
+        }
+        writeGraph("const ");
+        writeGraph(list[j].factory -> name -> text);
+        writeGraph("Index: usize = ");
+        number(list[j].index);
+        line("usize;");
+        j = j + 1usize;
+    }
+    if home == 0usize {
+        return slotError(run, star, "Expected a default launch site");
+    }
+    emitKeys(list, n, false);
+    emitKeys(list, n, true);
+    return true;
+}
+host_source(run, "build/materials.crs");
+if run -> argc < 1i32 {
+    return 1i32;
+};
+var mode: *u8 = run -> argv[0usize];
+var cpu: bool = buildCompare(mode, "catalogue") == 0i32;
+if !cpu && buildCompare(mode, "land") != 0i32 && buildCompare(mode, "sky") != 0i32 {
+    crust_set_error(run -> context, run -> source, 0usize, "Expected catalogue, land or sky");
+    return 1i32;
+};
+var n: usize = run -> argc as usize - 1usize;
+var list: *OrbitSlot = crust_try_alloc(
+    run -> context,
+    (n + 1usize) * sizeof(OrbitSlot),
+    alignof(OrbitSlot)
+) as *OrbitSlot;
+if list == null(*OrbitSlot) {
+    return 1i32;
+};
+var i: usize = 0usize;
+var style: usize = 1usize;
+while i < n {
+    if !readSlot(run, &list[i], i) || !checkSlot(run, list, i) || !selectMaterials(
+        run,
+        &list[i],
+        style,
+        mode
+    ) {
+        return 1i32;
+    }
+    if list[i].style != 0usize {
+        style = style + 1usize;
+    }
+    if cpu && !writeFunction(list[i].factory) {
+        return 1i32;
+    }
+    i = i + 1usize;
+};
+if cpu {
+    if !emitCatalogue(run, list, n) {
+        return 1i32;
+    }
+} else {
+    emitMaterials(list, n, mode);
+};
+return 0i32;

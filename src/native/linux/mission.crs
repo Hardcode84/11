@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+
+extern fn readFd(fd: i32, data: *u8, n: usize) -> isize = "read";
+extern fn fileStatus(fd: i32, info: *FileStatus) -> i32 = "fstat";
+resource MissionFile {
+    fd: i32;
+}
+opaque drop closeMission;
+fn closeMission(file: mut MissionFile) -> unit {
+    if closeFd(file.fd) != 0i32 {
+        cleanupError("Close mission");
+    }
+}
+fn readPrivateMission(file: read MissionFile) -> Result!(Bytes, Label) {
+    var info: FileStatus = uninit;
+    if fileStatus(file.fd, &info) != 0i32 {
+        cleanupError("Inspect mission");
+        return err!(Bytes, Label)(caption("CANNOT INSPECT MISSION"));
+    }
+    if !privateSave(read info) || info.length < 0isize {
+        return err!(Bytes, Label)(caption("MISSION FILE MUST BE PRIVATE"));
+    }
+    let value(data) = array(1u32, info.length as usize) else error(e) {
+        diagnose(read e);
+        return err!(Bytes, Label)(caption("MISSION ALLOCATION FAILED"));
+    }
+    var pos: usize = 0usize;
+    while pos < data.size {
+        var count: isize = readFd(file.fd, &data.ptr[pos], data.size - pos);
+        if count == 0isize {
+            return err!(Bytes, Label)(caption("INCOMPLETE MISSION FILE"));
+        }
+        if count < 0isize {
+            if *currentError() != interrupted {
+                cleanupError("Read mission");
+                return err!(Bytes, Label)(caption("CANNOT READ MISSION"));
+            }
+        } else {
+            pos = pos + count as usize;
+        }
+    }
+    return ok!(Bytes, Label)(move data);
+}
+const readNoFollowNonblocking: i32 = 0xa0800i32;
+fn missionBytes(path: read Bytes) -> Result!(Bytes, Label) {
+    var fd: i32 = openAt(currentDirectory, path.ptr, readNoFollowNonblocking, 0u32);
+    if fd < 0i32 {
+        if *currentError() == noEntry {
+            return err!(Bytes, Label)(caption("NO SAVED MISSION"));
+        }
+        cleanupError("Open mission");
+        return err!(Bytes, Label)(caption("CANNOT ACCESS MISSION"));
+    }
+    var input: MissionFile = make MissionFile {
+        fd: fd
+    };
+    return readPrivateMission(read input);
+}

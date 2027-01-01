@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record SpanAudit {
+    samples: usize;
+    rejected: usize;
+    total: usize;
+    kept: usize;
+    wraps: usize;
+}
+fn spanCounters() -> SpanAudit {
+    return make SpanAudit {
+        samples: 0usize,
+        rejected: 0usize,
+        total: 0usize,
+        kept: 0usize,
+        wraps: 0usize
+    };
+}
+fn phaseCheck(g: read AirGrid, run: read FaceRun, window: SpanWindow, a: f32, b: f32) -> unit {
+    var counts: mut SpanAudit = mut run.group.audit[0usize];
+    counts.total = counts.total + run.group.count;
+    counts.kept = counts.kept + (window.end - window.first);
+    if window.end > run.group.count {
+        counts.wraps = counts.wraps + 1usize;
+    }
+    var stop: usize = window.first + run.group.count;
+    pressureInvariant(
+        window.first <= window.end && window.end <= stop,
+        "Visit each placement at most once"
+    );
+    var i: usize = window.end;
+    while i < stop {
+        var shift: f32 = run.shifts[i];
+        pressureInvariant(
+            airColumn(read g, a + shift) == airColumn(read g, b + shift),
+            "Only reject spans with no sample before the depth test"
+        );
+        i = i + 1usize;
+    }
+}
+record SpanIndex {
+    audit: *SpanAudit;
+    bins: usize;
+    pad: i32;
+    scale: f32;
+    count: usize;
+}
+opaque;
+fn emptySpanIndex(count: usize) -> SpanIndex {
+    return make SpanIndex {
+        audit: null(*SpanAudit),
+        bins: 0usize,
+        pad: 0i32,
+        scale: 0f32,
+        count: count
+    };
+}
+fn spanWindow(g: read AirGrid, run: read FaceRun, a: f32, b: f32) -> SpanWindow {
+    var window: SpanWindow = phaseWindow(read run, a, b, g.du);
+    if run.group.audit != null(*SpanAudit) {
+        phaseCheck(read g, read run, window, a, b);
+    }
+    return window;
+}
+fn depthCovered(
+    g: read AirGrid,
+    run: read FaceRun,
+    pixels: FaceRow,
+    row: usize,
+    k: usize,
+    end: usize,
+    front: f32,
+    left: f32,
+    slope: f32
+) -> bool {
+    if run.group.audit != null(*SpanAudit) {
+        run.group.audit -> samples = run.group.audit -> samples + (end - k);
+    }
+    if !hiddenSpan(read g, read run, pixels, row, k, end, front, left, slope) {
+        return false;
+    }
+    if run.group.audit != null(*SpanAudit) {
+        run.group.audit -> rejected = run.group.audit -> rejected + (end - k);
+        while k < end {
+            var u: f32 = pixels.columns[k];
+            var testDepth: f32 = front + (u - left) * slope;
+            pressureInvariant(
+                testDepth < pixels.depths[k],
+                "Reject only cap samples behind a nearer surface"
+            );
+            k = k + 1usize;
+        }
+    }
+    return true;
+}

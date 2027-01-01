@@ -81,12 +81,22 @@ fn sectionIndices(
     }
     return right as usize;
 }
+fn sectionRegions(w: read World, take: read Table!(i32)) -> usize {
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        if tableValue!(i32)(read take, i) >= 0i32 {
+            count = count + atRead!(Part)(read w.parts, i).skin.count;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
 fn splitMembers(
     w: mut World,
     other: mut World,
     keep: read Table!(i32),
     take: read Table!(i32),
-    book: read Catalog,
     child: i32
 ) -> unit {
     atMut!(Part)(mut w.parts, child as usize).fail = true;
@@ -96,25 +106,39 @@ fn splitMembers(
     other.phase = flying;
     other.ticks = w.ticks;
     other.launchTick = w.launchTick;
+    resetLiveCache(mut other.solar, cacheOrigin(read w.solar));
     other.elapsed = w.elapsed;
     other.course = w.course;
     other.completed = w.completed;
     other.failed = -1i32;
     other.impact = -1i32;
     other.ports.source = 0i32;
+    other.panelChoice = newIndex(read take, w.panelChoice);
     other.ports.reference = -1i32;
     putValue!(Body)(
         mut other.bodies,
         0usize,
         tableValue!(Body)(read w.bodies, w.nb as usize)
     );
+    var used: usize = 0usize;
     var i: usize = child as usize;
     while i < w.n as usize {
         if tableValue!(i32)(read take, i) >= 0i32 {
             var p: Part = tableValue!(Part)(read w.parts, i);
             if p.features != storesMono {
-                other.totalFuel = other.totalFuel + definition(read book, p.definition).spec.propellantKg;
+                other.totalFuel = other.totalFuel + p.capacityKg;
             }
+            var j: usize = 0usize;
+            while j < p.skin.count {
+                putValue!(SkinCell)(
+                    mut other.regions,
+                    used + j,
+                    tableValue!(SkinCell)(read w.regions, p.skin.first + j)
+                );
+                j = j + 1usize;
+            }
+            p.skin.first = used;
+            used = used + p.skin.count;
             p.body = 0i32;
             remapPart(mut p, read take);
             putValue!(Part)(mut other.parts, other.n as usize, p);
@@ -125,14 +149,12 @@ fn splitMembers(
         }
         i = i + 1usize;
     }
-    var capacity: f32 = w.totalFuel - other.totalFuel;
     measureStack(mut other);
     indexParts(mut other);
     connectSources(mut other);
     scan(mut other);
     remapHistory(mut w, read keep);
     selectParts(mut w, read keep);
-    w.totalFuel = capacity;
 }
 fn remapPeer(
     craft: mut StoredFlight,
@@ -194,8 +216,14 @@ fn separateVehicle(game: mut Game, otherPort: i32) -> Result!(bool, Label) {
     let value(ready) = resetWorld(mut other, count, read game.catalog) else error(e) {
         return err!(bool, Label)(move e);
     }
+    let value(skinSpace) = growTable!(SkinCell)(
+        mut other.regions,
+        sectionRegions(read game.w, read take)
+    ) else error(e) {
+        return err!(bool, Label)(move e);
+    }
     suspendForDock(mut game.w, mut game.auto);
-    splitMembers(mut game.w, mut other, read keep, read take, read game.catalog, child);
+    splitMembers(mut game.w, mut other, read keep, read take, child);
     game.mission.serial = game.mission.serial + 1u64;
     var id: u64 = game.mission.serial;
     var info: Launch = make Launch {
@@ -217,6 +245,8 @@ fn separateVehicle(game: mut Game, otherPort: i32) -> Result!(bool, Label) {
         i = i + 1usize;
     }
     var auto: Autopilot = emptyAutopilot();
+    checkPower(mut game.w, mut game.auto);
+    checkPower(mut other, mut auto);
     storeFlight(mut game.mission.others, read info, mut other, mut auto);
     game.w.ports.source = newIndex(read keep, parent);
     releaseConnection(

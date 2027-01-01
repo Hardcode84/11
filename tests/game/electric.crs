@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkElectric(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    expect(
+        circuit(read game.w, 0usize).capacity == 216000f64,
+        "Command module has 60 Wh"
+    );
+    atMut!(Part)(mut game.w.parts, 0usize).joules = 10f64;
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 60i32,
+        "Cut warp at the first unpowered tick"
+    );
+    expect(
+        game.w.blackout && game.w.event == evPowerLost,
+        "Log power loss at the battery boundary"
+    );
+    flightAction(mut game, actFull);
+    expect(
+        game.w.throttle == 0f32 && !game.w.rcs.enabled,
+        "Unpowered avionics reject throttle"
+    );
+    var jet: Game = jetVehicle(read jobs, 4i32);
+    flightAction(mut jet, actRcs);
+    var pilot: PilotInput = idlePilot();
+    pilot.invert = true;
+    applyPilotInput(mut jet, pilot, 16667u64);
+    expect(
+        jet.w.rcs.enabled && assist(read jet.w) != 0i32,
+        "Enable jets and temporary attitude hold"
+    );
+    atMut!(Part)(mut jet.w.parts, 0usize).joules = 0.1f64;
+    requireSuccess(simulate(read jobs, mut jet, 1i32));
+    expect(
+        jet.w.blackout && !jet.w.rcs.enabled && assist(read jet.w) == 0i32,
+        "Clear temporary hold and jets at depletion"
+    );
+    var damaged: Game = jetVehicle(read jobs, 4i32);
+    atMut!(Part)(mut damaged.w.parts, 0usize).damage = partDamage;
+    requireSuccess(simulate(read jobs, mut damaged, 1i32));
+    expect(
+        damaged.w.blackout && circuit(read damaged.w, 0usize).capacity == 0f64,
+        "Disable flight control when a direct hit disconnects the only pod"
+    );
+}
+fn panelDesign(jobs: read Executor, panelName: ScriptName, count: i32) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    dispatch(read jobs, mut game, press(actManual));
+    var pack: ScriptName = scriptName("stock.battery");
+    var packId: i32 = findPart(read game.catalog, read pack);
+    quickAdd(mut game, packId);
+    quickAdd(mut game, longTank);
+    game.ed.count = count;
+    var modelId: i32 = findPart(read game.catalog, read panelName);
+    quickAdd(mut game, modelId);
+    quickAdd(mut game, motor);
+    expect(game.launch.ok, "Launch a battery, panels, tank and engine");
+    return move game;
+}
+fn panelVehicle(jobs: read Executor, panelName: ScriptName, count: i32) -> Game {
+    var game: Game = panelDesign(read jobs, panelName, count);
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    expect(circuit(read game.w, 0usize).capacity == 1296000f64, "Add 300 Wh of storage");
+    return move game;
+}
+fn checkPanelPower(jobs: read Executor) -> unit {
+    var game: Game = panelVehicle(read jobs, scriptName("stock.tracker"), 2i32);
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 180i32));
+    expect(
+        circuit(read game.w, 0usize).trackingW == 640f32,
+        "Both tracking panels feed the bus"
+    );
+    enterEclipse(mut game);
+    var n: i32 = scheduledAdvance(read jobs, mut game, 60000i32);
+    expect(n == 6i32 && game.w.blackout, "Night side cuts power at tick six");
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 1200f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 1200f64, vec(12f64, 0f64, 0f64));
+    var unlit: NodeInfo = routeReading(mut game, 0usize);
+    expect(
+        unlit.burnStatus == BURN_READY && unlit.requiresSolar,
+        "Keep a conditional burn during an eclipse"
+    );
+    var beforeDawn: World = copyWorld(read game.w);
+    var dawn: i32 = scheduledAdvance(read jobs, mut game, 60000i32);
+    expect(
+        dawn > 6000i32 && dawn < 60000i32 && !game.w.blackout && game.w.event == evPowerBack,
+        "Stop in the first tick of solar recovery"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 6000i32) == 6000i32 && circuit(
+            read game.w,
+            0usize
+        ).joules > 30000f64,
+        "Charge the battery after eclipse"
+    );
+    var chargedPlan: NodeInfo = routeReading(mut game, 0usize);
+    expect(
+        chargedPlan.burnStatus == BURN_READY && !chargedPlan.requiresSolar,
+        "Confirm the burn from stored charge after sunrise"
+    );
+    replaceWorld(mut game.w, move beforeDawn);
+    game.mission.ticks = game.w.launchTick + game.w.ticks;
+    var steps: i32 = 0i32;
+    while game.w.blackout && steps <= dawn + 1i32 {
+        scheduledAdvance(read jobs, mut game, 1i32);
+        steps = steps + 1i32;
+    }
+    report("Eclipse exit difference in ticks", (steps - dawn) as f32, 0i32);
+    expect(
+        !game.w.blackout && steps >= dawn - 1i32 && steps <= dawn + 1i32,
+        "Recover power within one tick of the physics replay"
+    );
+}
+fn coastThroughOutage(jobs: read Executor, game: mut Game, ticks: i32) -> i32 {
+    var first: i32 = scheduledAdvance(read jobs, mut game, ticks);
+    expect(
+        first < ticks && game.w.blackout && game.w.event == evPowerLost,
+        "The first batch ends at battery depletion"
+    );
+    return first + scheduledAdvance(read jobs, mut game, ticks - first);
+}
+fn enterEclipse(game: mut Game) -> unit {
+    var sun: Vec = normal(
+        skyMotion(
+            read game.planet.ephemeris,
+            skyTarget(0usize, 0u32),
+            liveEpoch(read game.w).ticks
+        ).pos
+    );
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    var frame: Axes = horizontalFrame(sun);
+    b.track.mode = localMotion;
+    b.pos = mul(sun, -700000f64);
+    b.vel = mul(frame.x, sqrt64(mu() / 700000f64));
+    drop b;
+    atMut!(Part)(mut game.w.parts, 0usize).joules = 1f64;
+    atMut!(Part)(mut game.w.parts, 1usize).joules = 0f64;
+}
+fn checkPowerScript(jobs: read Executor) -> unit {
+    var game: Game = panelDesign(read jobs, scriptName("stock.tracker"), 2i32);
+    setScripts(read jobs, mut game, singleScript(scriptName("ascent.crs")));
+    let value(file) = assetBytes(caption("tests/controllers/power.crs")) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    installTestProgram(read jobs, mut game, move file);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    enterEclipse(mut game);
+    requireSuccess(simulate(read jobs, mut game, 6i32));
+    expect(game.w.gridEvent == POWER_LOST, "Queue the power event at depletion");
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).extension == 2u32,
+        "Release the springs in the power loss callback"
+    );
+    expect(
+        game.w.blackout && game.w.throttle == 0f32 && eventCount(
+            read game.w.history,
+            logMessage,
+            0i32
+        ) == 1i32,
+        "Notify a script once after reload and block thrust during power loss"
+    );
+    requireSuccess(simulate(read jobs, mut game, 60000i32));
+    expect(
+        !game.w.blackout && game.w.throttle == 0f32 && eventCount(
+            read game.w.history,
+            logMessage,
+            0i32
+        ) == 2i32,
+        "Notify the script at dawn without replaying throttle commands"
+    );
+}
+fn checkPanelSpin(jobs: read Executor) -> unit {
+    comparePanelSpin(read jobs, vec(0f64, 0.12f64, 0f64));
+    comparePanelSpin(read jobs, vec(0.006f64, 0.012f64, 0.003f64));
+}
+fn comparePanelSpin(jobs: read Executor, spin: Vec) -> unit {
+    var game: Game = panelVehicle(read jobs, scriptName("stock.panel"), 4i32);
+    var sun: Vec = normal(
+        skyMotion(
+            read game.planet.ephemeris,
+            skyTarget(0usize, 0u32),
+            liveEpoch(read game.w).ticks
+        ).pos
+    );
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    var frame: Axes = horizontalFrame(sun);
+    b.pos = mul(sun, 700000f64);
+    b.vel = mul(frame.x, sqrt64(mu() / 700000f64));
+    b.pose = axes(sun, frame.z, frame.x);
+    b.spin = spin;
+    expect(symmetricTop(read b.inertia), "Array has symmetric inertia");
+    drop b;
+    atMut!(Part)(mut game.w.parts, 0usize).joules = 100f64;
+    atMut!(Part)(mut game.w.parts, 1usize).joules = 100f64;
+    expect(safeRotation(read game.w, 0usize), "Rotation is safe");
+    var fast: f64 = panelReplay(read jobs, mut game);
+    var slow: f64 = circuit(read game.w, 0usize).joules;
+    report("Rotating array warp error J", absolute(fast - slow) as f32, 3i32);
+    expect(
+        slow > 10000f64 && slow < 20000f64 && absolute(fast - slow) < slow * 0.001f64,
+        "Sum all panel projections before battery clipping"
+    );
+}
+fn checkMoonPower(jobs: read Executor) -> unit {
+    var game: Game = panelVehicle(read jobs, scriptName("stock.tracker"), 2i32);
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 180i32));
+    var at: Epoch = liveEpoch(read game.w);
+    var origin: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(loomWorldIndex, 0u32),
+        at.ticks
+    );
+    var star: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(0usize, 0u32),
+        at.ticks
+    );
+    var sun: Vec = normal(sub(star.pos, origin.pos));
+    var axis: Axes = horizontalFrame(sun);
+    var seed: State = motionState(
+        add(origin.pos, mul(sun, 250000f64)),
+        add(
+            origin.vel,
+            mul(axis.x, sqrt64(worldMember(loomWorldIndex).body.mu / 250000f64))
+        )
+    );
+    placeParking(mut game.w, 0usize, seed);
+    requireSuccess(updateSky(mut game.w));
+    atMut!(Part)(mut game.w.parts, 0usize).joules = 100f64;
+    atMut!(Part)(mut game.w.parts, 1usize).joules = 100f64;
+    expect(safeRotation(read game.w, 0usize), "Rotation is safe");
+    var fast: f64 = panelReplay(read jobs, mut game);
+    var slow: f64 = circuit(read game.w, 0usize).joules;
+    report("Moon warp error J", absolute(fast - slow) as f32, 4i32);
+    expect(
+        slow > 10000f64 && absolute(fast - slow) < slow * 0.001f64,
+        "Use the same irradiance in moon orbit at both warp rates"
+    );
+}
+
+fn panelReplay(jobs: read Executor, game: mut Game) -> f64 {
+    var start: World = copyWorld(read game.w);
+    expect(
+        scheduledAdvance(read jobs, mut game, 3600i32) == 3600i32,
+        "Coast the panel array for one minute"
+    );
+    var fast: f64 = circuit(read game.w, 0usize).joules;
+    replaceWorld(mut game.w, move start);
+    game.mission.ticks = game.w.launchTick + game.w.ticks;
+    var i: i32 = 0i32;
+    while i < 3600i32 {
+        scheduledAdvance(read jobs, mut game, 1i32);
+        i = i + 1i32;
+    }
+    return fast;
+}
+
+fn checkBurnPowerLimit(jobs: read Executor) -> unit {
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(0f64, 700000f64, 0f64),
+        vec(sqrt64(mu() / 700000f64), 0f64, 0f64)
+    );
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 120f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 120f64, vec(12f64, 0f64, 0f64));
+    var burn: BurnPlan = firstPlanLeg(read game).burn;
+    expect(
+        burn.status == BURN_READY && burn.supply == storedPower,
+        "Cover the first burn from storage"
+    );
+    atMut!(Part)(mut game.w.parts, 0usize).joules = burn.cutoff * 10f64;
+    expect(
+        routeReading(mut game, 0usize).burnStatus == BURN_READY,
+        "Permit the last powered throttle command"
+    );
+    game.screen = playScreen(inOrbit);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    selectSkyTarget(mut game, skyTarget(loomWorldIndex, 0u32));
+    finishRoute(read game, mut view, mut h);
+    expect(view.route.progress.index == 1usize, "Plot through the powered burn");
+    atMut!(Part)(mut game.w.parts, 0usize).joules = burn.cutoff * 10f64 - 10f64 / tickRate as f64;
+    expect(
+        firstPlanLeg(read game).burn.status == BURN_NO_POWER,
+        "Reject a burn that runs out of power before cutoff"
+    );
+    finishRoute(read game, mut view, mut h);
+    expect(
+        view.route.progress.index == 0usize && atRead!(RouteNode)(
+            read view.route.nodes,
+            0usize
+        ).burn.status == BURN_NO_POWER,
+        "Invalidate the map when charge changes without an edit"
+    );
+    warpToBurn(mut game, read view.route, 0usize, 60f64);
+    expect(game.goal.destination == 0u64, "Reject warp to an unpowered maneuver");
+    atMut!(Part)(mut game.w.parts, 0usize).joules = 216000f64;
+    finishRoute(read game, mut view, mut h);
+    expect(view.route.progress.index == 1usize, "Recompute after charging");
+    requireSuccess(insertNode(mut game.w.nodes, 1usize, 82689f64, 0f64));
+    reviseNode(mut game.w.nodes, 1usize, 82689f64, vec(12f64, 0f64, 0f64));
+    requireSuccess(insertNode(mut game.w.nodes, 2usize, 83000f64, 0f64));
+    var second: NodeInfo = routeReading(mut game, 1usize);
+    expect(
+        second.reachable && second.burnStatus == BURN_NO_POWER && !routeReading(mut game, 2usize).reachable,
+        "Stop the script forecast at the first unpowered burn"
+    );
+    var first: PlanLeg = firstPlanLeg(read game);
+    expect(
+        nextPlanLeg(read game, read first).burn.status == BURN_NO_POWER,
+        "Use cumulative flight time for the local plan"
+    );
+    reviseNode(mut game.w.nodes, 0usize, 120f64, zero());
+    requireSuccess(simulate(read jobs, mut game, 21600i32 * tickRate));
+    expect(
+        game.w.blackout && game.w.ticks == 21600u64 * tickRate as u64,
+        "Lose power before departure in flight"
+    );
+}
+fn checkLoomSupply(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    expect(
+        selectStockDesign(read jobs, mut game, mut view, read h, shipName("Loom")) && game.launch.ok,
+        "Load the stock Loom vehicle"
+    );
+    dispatch(read jobs, mut game, press(actGoToPad));
+    var bus: Circuit = circuit(read game.w, 0usize);
+    expect(
+        bus.loadW > 0f32 && bus.fixedW > bus.loadW && bus.capacity >= bus.loadW as f64 * 3600f64,
+        "Carry solar generation and at least one hour of reserve on Loom"
+    );
+}

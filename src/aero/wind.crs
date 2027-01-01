@@ -3,6 +3,10 @@
 const pressureScale: f32 = 0.18f32;
 const projectedDrag: f32 = 0.13f32;
 record PartWind {
+    radialCuts: bool;
+    axis: Vec32;
+    first: usize;
+    count: usize;
     center: Vec32;
     velocity: Vec32;
     rotation: Vec32;
@@ -12,12 +16,12 @@ fn windView(v: Vec32, airspeed: f32) -> AirView {
     var r: f32 = norm32(v.x, v.z);
     var view: AirView = airView(0f32, 0f32);
     if airspeed > 0f32 {
-        view.pitch = make AirTurn {
+        view.pitch = make Rotation32 {
             c: v.y / airspeed,
             s: r / airspeed
         };
         if r > 0f32 {
-            view.roll = make AirTurn {
+            view.roll = make Rotation32 {
                 c: v.x / r,
                 s: v.z / r
             };
@@ -25,32 +29,63 @@ fn windView(v: Vec32, airspeed: f32) -> AirView {
     }
     return view;
 }
+fn mountVelocity(p: read Part, vel: Vec32, spin: Vec32, lever: Vec32) -> Vec32 {
+    return add32(vel, add32(cross32(spin, lever), narrow(p.vibration.shift)));
+}
 fn partWind(p: read Part, field: read ForceField, coefficient: f32) -> PartWind {
     var lever: Vec32 = airRelative(partCenter(read p), field.center);
     var spinRate: Vec32 = field.spin;
-    var delta: Vec32 = add32(cross32(spinRate, lever), narrow(p.vibration.shift));
     return make PartWind {
+        radialCuts: false,
+        axis: zero32(),
+        first: 0usize,
+        count: p.skin.count,
         center: lever,
         coefficient: coefficient,
-        velocity: add32(field.vel, delta),
+        velocity: mountVelocity(read p, field.vel, spinRate, lever),
         rotation: add32(spinRate, narrow(p.vibration.turn))
     };
 }
-fn rolledWind(w: PartWind, roll: AirTurn) -> PartWind {
-    roll.s = -roll.s;
-    return make PartWind {
-        center: pixelVector(w.center, roll),
-        coefficient: w.coefficient,
-        velocity: pixelVector(w.velocity, roll),
-        rotation: pixelVector(w.rotation, roll)
+fn windPlane(plane: SkinCut, frame: read Axes, roll: Rotation32) -> SkinCut {
+    var v: Vec32 = add32(
+        add32(
+            mul32(narrow(frame.x), plane.x),
+            mul32(narrow(frame.y), plane.y)
+        ),
+        mul32(narrow(frame.z), plane.z)
+    );
+    v = pixelVector(v, roll);
+    return make SkinCut {
+        kind: plane.kind,
+        x: v.x,
+        y: v.y,
+        z: v.z,
+        offset: plane.offset
     };
 }
-fn localPressure(w: read PartWind, sitePoint: Vec32, push: Vec32) -> Vec32 {
-    var vel: Vec32 = add32(
-        w.velocity,
-        cross32(w.rotation, sub32(sitePoint, w.center))
-    );
-    var length2: f32 = dot32(push, push);
+fn rolledWind(p: read Part, field: read ForceField, coefficient: f32, roll: Rotation32) -> PartWind {
+    var w: PartWind = partWind(read p, read field, coefficient);
+    roll.s = -roll.s;
+    w.center = pixelVector(w.center, roll);
+    w.velocity = pixelVector(w.velocity, roll);
+    w.rotation = pixelVector(w.rotation, roll);
+    return w;
+}
+fn incidentFlux(velocity: Vec32, push: Vec32, area: f32) -> f32 {
+    var speed2: f32 = lengthSquared32(velocity);
+    var incidence: f32 = max(0f32, -dot32(velocity, push));
+    var normal2: f32 = lengthSquared32(push);
+    var rate: f32 = 0.2f32 * speed2;
+    if normal2 > 0f32 {
+        rate = rate + 0.8f32 * incidence * incidence / normal2;
+    }
+    return rate * area * sqrt(speed2);
+}
+fn spanVelocity(w: read PartWind, sitePoint: Vec32) -> Vec32 {
+    return add32(w.velocity, cross32(w.rotation, sub32(sitePoint, w.center)));
+}
+fn localPressure(w: read PartWind, vel: Vec32, push: Vec32) -> Vec32 {
+    var length2: f32 = lengthSquared32(push);
     if length2 == 0f32 {
         return zero32();
     }
@@ -64,6 +99,14 @@ fn pressureFactor(airspeed: f32) -> f32 {
     var m2: f32 = sq32(airspeed / 340f32);
     var scale: f32 = 1f32 + 0.14f32 * m2 / (m2 + 4f32 * sq32(m2 - 1f32));
     return pressureScale * scale;
+}
+const fullCanopyArea: f32 = 1200f32;
+fn canopyDragArea(p: read Part, airspeed: f32) -> f32 {
+    var area: f32 = fullCanopyArea;
+    if p.features == radialChute() {
+        area = area * 0.5f32;
+    }
+    return sq32(canopySpread(read p)) * area / (1f32 + sq32(airspeed / 14f32));
 }
 fn localDrag(p: read Part, wind: PartWind, bulk: Vec32, rho: f32) -> PressureLoad {
     var velocity: Vec32 = wind.velocity;
@@ -85,7 +128,7 @@ fn localDrag(p: read Part, wind: PartWind, bulk: Vec32, rho: f32) -> PressureLoa
     );
     if (p.features & stabilizer) != 0i32 {
         var side: Vec32 = narrow(
-            flexAxis(read p, wedge(p.radialDir, vec(0f64, 1f64, 0f64)))
+            flexAxis(read p, wedge(p.radialDir, mountAxis(read p)))
         );
         load.force = sub32(
             load.force,
@@ -93,7 +136,7 @@ fn localDrag(p: read Part, wind: PartWind, bulk: Vec32, rho: f32) -> PressureLoa
         );
     }
     if p.chute == chuteOpen {
-        var canopyArea: f32 = 1200f32 / (1f32 + sq32(airspeed / 14f32));
+        var canopyArea: f32 = canopyDragArea(read p, airspeed);
         load.force = sub32(
             load.force,
             mul32(velocity, 0.5f32 * rho * airspeed * canopyArea)
@@ -102,31 +145,57 @@ fn localDrag(p: read Part, wind: PartWind, bulk: Vec32, rho: f32) -> PressureLoa
     load.moment = add32(load.moment, cross32(narrow(p.flex.shift), load.force));
     return load;
 }
+fn looseAirScale(
+    b: read Body,
+    field: read ForceField,
+    force: Vec32,
+    moment: Vec32,
+    dt: f32
+) -> f32 {
+    var loss: f32 = -(dot32(field.vel, force) + dot32(field.spin, moment));
+    if loss <= 0f32 {
+        return 0f32;
+    }
+    var angular: Vec32 = vec32(
+        dot32(narrow(b.inv.x), moment),
+        dot32(narrow(b.inv.y), moment),
+        dot32(narrow(b.inv.z), moment)
+    );
+    var mass: f32 = b.mass as f32;
+    var cost: f32 = lengthSquared32(force) / mass + dot32(moment, angular);
+    var scale: f32 = loss / (loss + dt * cost);
+    var momentum: f32 = mass * length32(field.vel);
+    if momentum > 0f32 {
+        scale = min(scale, momentum / (momentum + dt * length32(force)));
+    }
+    return scale;
+}
 fn windLoads(
     p: mut Part,
+    b: read Body,
     field: read ForceField,
     load: PressureLoad,
-    roll: AirTurn,
+    roll: Rotation32,
     factor: f32,
     looseDt: f32
 ) -> unit {
     var wind: PartWind = partWind(read p, read field, 0f32);
+    var gain: f32 = 0.0007f32 * sqrt(field.rho / max(1f32, p.width as f32));
+    p.heat.watts = gain * load.heating;
     var drag: PressureLoad = localDrag(read p, wind, field.vel, field.rho);
     var force: Vec32 = mul32(pixelVector(load.force, roll), factor);
     var aboutBody: Vec32 = mul32(pixelVector(load.moment, roll), factor);
-    var torque: Vec32 = sub32(
-        aboutBody,
-        cross32(airRelative(p.pos, field.center), force)
-    );
+    var arm: Vec32 = airRelative(p.pos, field.center);
+    var torque: Vec32 = add32(sub32(aboutBody, cross32(arm, force)), drag.moment);
     force = add32(force, drag.force);
-    torque = add32(torque, drag.moment);
     if looseDt > 0f32 {
-        var impulseScale: f32 = p.mass as f32 * length32(field.vel);
-        if impulseScale > 0f32 {
-            var fraction: f32 = impulseScale / (impulseScale + looseDt * length32(force));
-            force = mul32(force, fraction);
-            torque = mul32(torque, fraction);
-        }
+        var moment: Vec32 = add32(
+            aboutBody,
+            add32(drag.moment, cross32(arm, drag.force))
+        );
+        var scale: f32 = looseAirScale(read b, read field, force, moment, looseDt);
+        force = mul32(force, scale);
+        torque = mul32(torque, scale);
     }
     p.force = add(p.force, widen(force));
     p.torque = add(p.torque, widen(torque));

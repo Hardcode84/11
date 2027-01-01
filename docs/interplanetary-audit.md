@@ -13,7 +13,7 @@ now uses Loom for the flight from Lyra.
 
 ## Stellar L1 and L2
 
-The [catalogue forecast](flight-design.md#stellar-l1-and-l2) now has two stellar points for each of the five planetary systems. Use `make bench-stellar` to repeat the parking and transfer tests. The table gives median CPU times for seven runs on one core of a Threadripper PRO 7995WX. Each run includes 512 independent 90-day parking forecasts and 20 repetitions of the [Reed transfer](../tests/forecast/vesper.crs). The transfer column gives the mean per flight in each run. Both versions used zero force evaluations for parking. The test excludes encounter searches and rendering.
+The [catalogue forecast](flight-design.md#stellar-l1-and-l2) now has two stellar points for each of the seven planetary systems. Use `make bench-stellar` to repeat the parking and transfer tests. The table gives median CPU times for seven runs on one core of a Threadripper PRO 7995WX. Each run includes 512 independent 90-day parking forecasts and 20 repetitions of the [Reed transfer](../tests/forecast/vesper.crs). The transfer column gives the mean per flight in each run. Both versions used zero force evaluations for parking. The test excludes encounter searches and rendering.
 
 | Gravity law | 512 parking forecasts | One transfer | Transfer force evaluations |
 | --- | ---: | ---: | ---: |
@@ -27,7 +27,7 @@ For a check on the region size, use the same 2,600,000 s trajectory. It spends 3
 ## Results after repair at the time of the audit
 
 The original repairs kept the gravity law of the audit. Run `make test` to check the forecast and
-the game with one worker and with two workers. Use `make bench-planning`
+the game with the default pools. Use `make bench-planning`
 to measure the cost of a new forecast and the cost to extend it.
 
 | Test | Result |
@@ -87,7 +87,7 @@ for each failure. The code links open the current files.
   include script prediction, a save and reload, single ticks and warp to Pip.
 - The [solar forecast](../src/forecast/transfer.crs) supplies the coast for
   [live flight](../src/forecast/live.crs), the
-  [F8 chart](../src/forecast/vesper.crs) and
+  [F8 chart](../src/forecast/system.crs) and
   [script queries](../src/game/script_plan.crs). The chart and script can
   apply impulses. The [maneuver planner](../src/game/route.crs) and
   [node queries](../src/game/node_events.crs) use the same forecast with
@@ -214,7 +214,7 @@ the chart draws. It is separate from the physical closest approach.
 | 30 days | 2 | 19 km |
 
 All four runs reach the terrain limit of Pip at 9,664.598 s.
-[solarAdvance](../src/forecast/vesper.crs#L168) divides the requested
+[solarAdvance](../src/forecast/system.crs#L168) divides the requested
 duration into 256 equal intervals. At 30 days the first interval exceeds
 the entire flight. [chartTrail](../src/ui/solar.crs#L159) draws a
 straight line from departure to contact.
@@ -256,7 +256,7 @@ gravity. The 1.652% figure in `potential.md` applies to the study pair.
 ### A grazing flight gives two false region changes
 
 ```sh
-build/forecast --vesper --ship 2800000 0 1000 6465000000 0 0 0 -8616.608362643276 0 3579728
+build/forecast --system --ship 2800000 0 1000 6465000000 0 0 0 -8616.608362643276 0 3579728
 ```
 
 The client reports entry into the Lyra system at 3,579,726.320680539 s
@@ -277,7 +277,7 @@ sides of the tangent. See `events.md`, lines 75–87.
 ### A parking decision can hide a planetary encounter
 
 ```sh
-build/forecast --single-worker --star 3215954239200000 1000000 \
+build/forecast --workers 1 --star 3215954239200000 1000000 \
   --planet 87913200000 2.0319860769479856 0 0 3e12 600000 1560000 3480000 60000001 \
   --ship 0 0 1000 1200000 0 0 0 -73211 0 510029415.7934771
 ```
@@ -333,7 +333,7 @@ difference applies to this custom system.
 ### Initial surface contact can hide a fleet alarm
 
 ```sh
-build/forecast --single-worker --star 1e12 1000000 --fleet 10 \
+build/forecast --workers 1 --star 1e12 1000000 --fleet 10 \
   --ship 0 0 1000 1000000 0 0 10 0 0 \
   --ship 0 0 1000 1000005 0 0 20 0 0 1
 ```
@@ -356,7 +356,7 @@ at time zero in the [specified order](flight-design.md) before
 ```sh
 for e in 0 1e-10
 do
-  time build/forecast --single-worker --star 3.06e16 1000000 \
+  time build/forecast --workers 1 --star 3.06e16 1000000 \
     --planet 3.6e9 0.016666859851717071 0 0 3e12 600000 1560000 3480000 60000000 \
     --ecc "$e" --ship 0 0 1000 3.6e9 0 0 0 2915.47594742265 0 3600
 done

@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record ThermalLane {
+    arc: HeatArc;
+    current: HeatForecast;
+    plan: HeatForecast;
+}
+fn thermalFleet(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    dispatch(read jobs, mut game, press(actManual));
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    var i: usize = 0usize;
+    while i < 100usize {
+        addOrbiter(read jobs, mut game, i);
+        i = i + 1usize;
+    }
+    expect(
+        flightCount(read game.mission.others) == 99usize,
+        "Keep all 100 vehicles in flight"
+    );
+    return move game;
+}
+fn laneRadius(game: read Game, i: usize) -> f32 {
+    if i == 0usize {
+        return mag(atRead!(Body)(read game.w.bodies, 0usize).pos) as f32;
+    }
+    var ship: read StoredFlight = storedFlight(read game.mission.others, i - 1usize);
+    return mag(atRead!(Body)(read ship.w.bodies, 0usize).pos) as f32;
+}
+fn thermalLanes(game: read Game, policy: u32) -> Table!(ThermalLane) {
+    if policy == noThermal {
+        return emptyTable!(ThermalLane)();
+    }
+    var count: usize = flightCount(read game.mission.others) + 1usize;
+    var lanes: Table!(ThermalLane) = sizedTable!(ThermalLane)(count);
+    var i: usize = 0usize;
+    while i < count {
+        putValue!(ThermalLane)(
+            mut lanes,
+            i,
+            make ThermalLane {
+                arc: heatArc(laneRadius(read game, i), policy),
+                current: initialForecast(),
+                plan: initialForecast()
+            }
+        );
+        i = i + 1usize;
+    }
+    return move lanes;
+}
+fn firstHot(lanes: read Table!(ThermalLane), ticks: i32) -> i32 {
+    var i: usize = 0usize;
+    while i < tableCapacity!(ThermalLane)(read lanes) {
+        var t: f32 = atRead!(ThermalLane)(read lanes, i).plan.first * tickRate as f32;
+        if t >= 0f32 && t < ticks as f32 {
+            ticks = t as i32;
+            if ticks as f32 < t {
+                ticks = ticks + 1i32;
+            }
+        }
+        i = i + 1usize;
+    }
+    return ticks;
+}
+fn thermalBatch(
+    jobs: read Executor,
+    game: mut Game,
+    lanes: mut Table!(ThermalLane),
+    ticks: i32,
+    limit: f32
+) -> i32 {
+    predictFleet(read jobs, mut lanes, ticks, limit);
+    var span: i32 = firstHot(read lanes, ticks);
+    expect(span > 0i32, "Start the warp below the temperature limit");
+    var used: i32 = scheduledAdvance(read jobs, mut game, span);
+    if used < ticks {
+        predictFleet(read jobs, mut lanes, used, limit);
+    }
+    var i: usize = 0usize;
+    while i < tableCapacity!(ThermalLane)(read lanes) {
+        var lane: mut ThermalLane = atMut!(ThermalLane)(mut lanes, i);
+        lane.current = lane.plan;
+        i = i + 1usize;
+    }
+    return used;
+}
+fn fleetReference(jobs: read Executor) -> Table!(EclipsePeak) {
+    var game: Game = thermalFleet(read jobs);
+    var n: usize = flightCount(read game.mission.others) + 1usize;
+    var reference: Table!(EclipsePeak) = sizedTable!(EclipsePeak)(n);
+    var i: usize = 0usize;
+    while i < n {
+        var radius: f32 = laneRadius(read game, i);
+        putValue!(EclipsePeak)(mut reference, i, directHeat(radius, 122880i32, 0f32));
+        i = i + 1usize;
+    }
+    return move reference;
+}
+fn checkFleetEvent(jobs: read Executor, policy: u32, reference: read Table!(EclipsePeak)) -> unit {
+    var game: Game = thermalFleet(read jobs);
+    var lanes: Table!(ThermalLane) = thermalLanes(read game, policy);
+    var earliest: f32 = 1e6f32;
+    var winner: usize = noEdge;
+    var worst: f32 = 0f32;
+    var errorK: f32 = 0f32;
+    var missed: usize = 0usize;
+    var early: usize = 0usize;
+    var i: usize = 0usize;
+    while i < tableCapacity!(ThermalLane)(read lanes) {
+        var fine: EclipsePeak = tableValue!(EclipsePeak)(read reference, i);
+        var a: HeatArc = atRead!(ThermalLane)(read lanes, i).arc;
+        var test: HeatForecast = predictHeat(
+            a,
+            initialForecast(),
+            4f32 * a.period,
+            440f32,
+            96f32
+        );
+        expect(
+            fine.first > 0f32 && test.first > 0f32,
+            "Find the first crossing on every orbit"
+        );
+        if fine.first < earliest {
+            winner = i;
+            earliest = fine.first;
+        }
+        var close: HeatForecast = predictHeat(
+            a,
+            initialForecast(),
+            4f32 * a.period,
+            fine.hot - 0.005f32,
+            96f32
+        );
+        var safe: HeatForecast = predictHeat(
+            a,
+            initialForecast(),
+            4f32 * a.period,
+            fine.hot + 0.005f32,
+            96f32
+        );
+        if close.first < 0f32 {
+            missed = missed + 1usize;
+        } else {
+            var replay: HeatForecast = predictHeat(
+                a,
+                initialForecast(),
+                close.first,
+                fine.hot - 0.005f32,
+                96f32
+            );
+            expect(
+                replay.pair.skin >= fine.hot - 0.0051f32,
+                "Keep the event on a truncated request"
+            );
+        }
+        if safe.first >= 0f32 {
+            early = early + 1usize;
+        }
+        worst = max(worst, ab(test.first - fine.first));
+        errorK = max(errorK, ab(test.hot - fine.hot));
+        i = i + 1usize;
+    }
+    report("Missed crossings near peak", missed as f32, 0i32);
+    report("False crossings near peak", early as f32, 0i32);
+    if policy != coarseEclipse {
+        expect(
+            missed + early == 0usize,
+            "Distinguish limits 0.005 K above and below each reference peak"
+        );
+    }
+    report("Fleet max time error s", worst, 4i32);
+    report("Fleet max peak error K", errorK, 4i32);
+    report("Earliest reference s", earliest, 3i32);
+    report("First lane", winner as f32, 0i32);
+    var begin: u64 = clockUs();
+    var used: i32 = thermalBatch(read jobs, mut game, mut lanes, 1000000i32, 440f32);
+    report("Fleet stop cost us", (clockUs() - begin) as f32, 0i32);
+    report("Fleet stop s", used as f32 / tickRate as f32, 3i32);
+    var first: HeatForecast = atRead!(ThermalLane)(read lanes, winner).current;
+    i = 0usize;
+    while i < tableCapacity!(ThermalLane)(read lanes) {
+        var lane: read ThermalLane = atRead!(ThermalLane)(read lanes, i);
+        expect(
+            i == winner || lane.current.hot < 440f32,
+            "Stop before the other vehicles overheat"
+        );
+        i = i + 1usize;
+    }
+    report("First lane K", first.pair.skin, 5i32);
+    expect(worst < 1f32 && errorK < 0.25f32, "Resolve every orbit in the fleet");
+    expect(
+        ab(used as f32 / tickRate as f32 - earliest) < 1f32 && first.pair.skin >= 440f32,
+        "Commit the first hot tick"
+    );
+}
+fn fleetTiming(jobs: read Executor, policy: u32) -> unit {
+    var game: Game = thermalFleet(read jobs);
+    var lanes: Table!(ThermalLane) = thermalLanes(read game, policy);
+    var samples: Table!(u64) = sizedTable!(u64)(20usize);
+    var j: usize = 0usize;
+    while j < 22usize {
+        var begin: u64 = clockUs();
+        var left: i32 = 1000000i32;
+        while left > 0i32 {
+            if policy != noThermal {
+                left = left - thermalBatch(read jobs, mut game, mut lanes, left, 500f32);
+            } else {
+                left = left - scheduledAdvance(read jobs, mut game, left);
+            }
+        }
+        if j >= 2usize {
+            recordHeatTime(mut samples, j - 2usize, clockUs() - begin);
+        }
+        j = j + 1usize;
+    }
+    report("Fleet median us", tableValue!(u64)(read samples, 9usize) as f32, 0i32);
+    report("Fleet P95 us", tableValue!(u64)(read samples, 18usize) as f32, 0i32);
+}

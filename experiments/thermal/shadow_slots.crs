@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const slotHeat: u32 = 11u32;
+const slotCost: u32 = 12u32;
+
+const projectionCost: u32 = 13u32;
+const bandHeat: u32 = 14u32;
+const pairHeat: u32 = 15u32;
+const pairCost: u32 = 16u32;
+const windowHeat: u32 = 17u32;
+fn useBands(mode: u32) -> bool {
+    return mode == sampledHeat || mode == shadedHeat || mode == bandHeat || mode == pairHeat || mode == pairCost || mode == windowHeat || phaseWindows(
+        mode
+    );
+}
+fn lightOnly(mode: u32) -> bool {
+    return mode == eclipseCost || mode == slotCost || mode == pairCost;
+}
+fn sharedLight(mode: u32) -> bool {
+    return mode == slotHeat || mode == slotCost || mode == projectionCost || useBands(mode);
+}
+
+record SkyArc {
+    origin: Vec32;
+    delta: Vec32;
+    tangent: Vec32;
+    last: Vec32;
+}
+record ShadowSlot {
+    star: SkyArc;
+    drift: f32;
+    mask: ShadowBand;
+}
+fn skyArc(planet: read FlightPlanet, k: usize, host: usize, id: usize) -> SkyArc {
+    var a: State = relativeState(
+        atRead!(SunKey)(read planet.light, k + host).state,
+        atRead!(SunKey)(read planet.light, k + id).state
+    );
+    k = k + planet.members;
+    var b: State = relativeState(
+        atRead!(SunKey)(read planet.light, k + host).state,
+        atRead!(SunKey)(read planet.light, k + id).state
+    );
+    return make SkyArc {
+        origin: narrow(a.pos),
+        delta: narrow(sub(b.pos, a.pos)),
+        tangent: mul32(narrow(a.vel), sunInterval as f32),
+        last: mul32(narrow(b.vel), sunInterval as f32)
+    };
+}
+fn slotPosition(a: read SkyArc, f: f32) -> Vec32 {
+    var v: Vec32 = sub32(mul32(a.tangent, 1f32 - f), mul32(a.last, f));
+    return add32(
+        a.origin,
+        add32(mul32(a.delta, f * f * (3f32 - 2f32 * f)), mul32(v, f * (1f32 - f)))
+    );
+}
+fn slotTravel(a: read SkyArc) -> f32 {
+    return max(
+        length32(a.tangent) / 3f32,
+        length32(a.delta) + length32(a.last) / 3f32
+    );
+}
+fn slotDrift(a: read SkyArc) -> f32 {
+    var mid: Vec32 = sub32(mul32(a.delta, 3f32), add32(a.tangent, a.last));
+    return max(length32(mid), max(length32(a.tangent), length32(a.last))) / sunInterval as f32;
+}
+record ShadowBand {
+    count: usize;
+    clearBelow: f32;
+    darkBelow: f32;
+    other: SkyArc;
+    radius: f32;
+    drift: f32;
+}
+fn remoteShadow(
+    planet: read FlightPlanet,
+    k: usize,
+    host: usize,
+    apo: f32,
+    star: read SkyArc,
+    mode: u32
+) -> ShadowBand {
+    var distance: f32 = length32(star.origin);
+    var starReach: f32 = slotTravel(read star) + atRead!(SunKey)(read planet.light, 0usize).radius;
+    expect(
+        (starReach + apo) / distance < 0.1f32,
+        "Keep the stellar disc and its motion within 0.1 rad"
+    );
+    var sun: Vec32 = normal32(star.origin);
+    var rangeMask: ShadowBand = make ShadowBand {
+        count: 0usize,
+        clearBelow: apo,
+        darkBelow: 0f32,
+        other: star,
+        radius: 0f32,
+        drift: 0f32
+    };
+    var i: usize = 1usize;
+    while i < planet.members {
+        if i != host {
+            var a: SkyArc = skyArc(read planet, k, host, i);
+            var d: f32 = length32(a.origin);
+            var scale: f32 = d / distance;
+            var radius: f32 = atRead!(SunKey)(read planet.light, i).radius;
+            var travel: f32 = slotTravel(read a) + 0.00001f32 * d;
+            var margin: f32 = travel + scale * starReach;
+            var gap: f32 = length32(cross32(a.origin, sun)) - radius;
+            var along: f32 = dot32(a.origin, sun);
+            if along >= -travel - apo - radius && gap <= margin + apo * (1f32 + scale) {
+                rangeMask.count = rangeMask.count + 1usize;
+                if !useBands(mode) {
+                    rangeMask.clearBelow = 0f32;
+                    return rangeMask;
+                }
+                rangeMask.clearBelow = min(
+                    rangeMask.clearBelow,
+                    (gap - margin) / (1f32 + scale)
+                );
+                if d + travel + 2f32 * apo + starReach < distance {
+                    rangeMask.other = a;
+                    rangeMask.radius = radius;
+                    rangeMask.drift = slotDrift(read a);
+                    if along > margin + apo * (1f32 + scale) {
+                        rangeMask.darkBelow = max(
+                            rangeMask.darkBelow,
+                            (-gap - margin) / (1f32 + scale)
+                        );
+                    }
+                }
+            }
+        }
+        i = i + 1usize;
+    }
+    return rangeMask;
+}
+fn shadowSlots(planet: read FlightPlanet, debt: read CoastHeat, search: bool) -> Table!(
+    ShadowSlot
+) {
+    var request: ThermalWindow = debt.request;
+    if search || !sharedLight(request.mode) {
+        return emptyTable!(ShadowSlot)();
+    }
+    var host: usize = atRead!(HeatTrack)(read debt.tracks, 0usize).path.host;
+    if host == 0usize {
+        expect(coarseSun(request.mode), "Use planetary hosts for shared shadow arcs");
+        return emptyTable!(ShadowSlot)();
+    }
+    var apo: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatTrack)(read debt.tracks) {
+        var track: read HeatTrack = atRead!(HeatTrack)(read debt.tracks, i);
+        apo = max(apo, conicLimits(read track.path.arc).high as f32);
+        i = i + 1usize;
+    }
+    var block: i32 = sunInterval as i32 * tickRate;
+    var n: usize = ((request.commit + block - 1i32) / block) as usize;
+    var slots: Table!(ShadowSlot) = sizedTable!(ShadowSlot)(n);
+    i = 0usize;
+    while i < n {
+        var k: usize = i * planet.members;
+        var star: SkyArc = skyArc(read planet, k, host, 0usize);
+        putValue!(ShadowSlot)(
+            mut slots,
+            i,
+            make ShadowSlot {
+                star: star,
+                drift: slotDrift(read star),
+                mask: remoteShadow(read planet, k, host, apo, read star, request.mode)
+            }
+        );
+        i = i + 1usize;
+    }
+    return move slots;
+}

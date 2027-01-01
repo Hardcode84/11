@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn grain(x: f32, y: f32, z: f32) -> f32 {
+    var k: u32 = z as u32;
+    var u: f32 = smooth(x - (x as u32) as f32);
+    var v: f32 = smooth(y - (y as u32) as f32);
+    return mix(
+        plane(x as u32, y as u32, k, u, v),
+        plane(x as u32, y as u32, k + 1u32, u, v),
+        smooth(z - k as f32)
+    );
+}
+fn surfaceSlot(start: u32) -> u32 {
+    var x: f32 = pixel_load(0u32) - zones_load(start + 1u32) + pixel_load(1u32) * zones_load(
+        start + 3u32
+    );
+    var y: f32 = pixel_load(1u32) - zones_load(start + 2u32);
+    var z: f32 = pixel_load(2u32);
+    var rr: f32 = x * x + z * z;
+    var slot: u32 = start + 8u32;
+    var last: u32 = start + zones_load(start) as u32 * 8u32;
+    while slot < last {
+        var shape: f32 = zones_load(slot);
+        var d: f32 = zones_load(slot + 1u32) * x + zones_load(slot + 2u32) * y + zones_load(
+            slot + 3u32
+        ) * z;
+        var edge: f32 = zones_load(slot + 4u32);
+        var hit: bool = d <= edge;
+        if shape == 1f32 {
+            hit = rr <= edge * edge;
+        }
+        if shape == 2f32 {
+            hit = d >= 0f32 && d * d >= rr * edge * edge;
+        }
+        if hit {
+            break;
+        }
+        slot = slot + 8u32;
+    }
+    return slot;
+}
+fn warningInk(u: f32, v: f32) -> f32 {
+    if u < 0f32 {
+        u = -u;
+    }
+    if v < 0f32 {
+        v = -v;
+    }
+    if u > 0.41f32 || v > 0.40f32 || u + v > 0.66f32 {
+        return 0f32;
+    }
+    var core: bool = 2.8f32 * u + v < 0.22f32;
+    var jaws: bool = u + 0.94f32 * v < 0.32f32 && u + 0.47f32 * v > 0.18f32;
+    var fang: bool = u > 0.125f32 + 1.25f32 * v && u < 0.22f32;
+    if core || jaws || fang {
+        return 0.04f32;
+    }
+    return 1f32;
+}
+fn jacketInk(x: f32, z: f32, height: f32) -> f32 {
+    var radius: f32 = shader_sqrt(x * x + z * z);
+    var u: f32 = x / radius;
+    if x * x > z * z {
+        u = -z / radius;
+        if x < 0f32 {
+            u = -u;
+        }
+    } else if z < 0f32 {
+        u = -u;
+    }
+    if height < 0.245f32 {
+        var stripe: f32 = 4f32 + (u - 1.6f32 * height) * 2.828427f32;
+        if stripe - (stripe as u32) as f32 < 0.5f32 {
+            return 0.04f32;
+        }
+        return 1f32;
+    }
+    return warningInk(u, (height - 0.554f32) * 2.064f32);
+}
+fn compute() -> unit {
+    var r: f32 = color_load(0u32);
+    var g: f32 = color_load(1u32);
+    var b: f32 = color_load(2u32);
+    var material: f32 = finish_load(0u32);
+    if color_load(3u32) < 0f32 {
+        var ink: f32 = jacketInk(
+            pixel_load(0u32),
+            pixel_load(2u32),
+            -1f32 - color_load(3u32)
+        );
+        if ink == 0f32 {
+            var steel: f32 = pixel_load(3u32);
+            r = 0.19f32 * steel;
+            g = 0.24f32 * steel;
+            b = 0.29f32 * steel;
+        } else {
+            r = r * ink;
+            g = g * ink;
+            b = b * ink;
+        }
+    }
+    var heat: f32 = 0f32;
+    if material < 1f32 {
+        heat = 2f32 * material;
+    }
+    if material <= -257f32 {
+        var start: u32 = (-material - 257f32) as u32 * 8u32;
+        var slot: u32 = surfaceSlot(start);
+        var spent: f32 = zones_load(slot + 6u32);
+        heat = zones_load(slot + 7u32);
+        var mode: f32 = zones_load(start + 4u32);
+        if mode > 0f32 {
+            var level: f32 = sat(zones_load(slot + 5u32));
+            var lightness: f32 = 0.63f32 + 0.37f32 * pixel_load(3u32);
+            if mode == 2f32 {
+                if spent < 0f32 {
+                    r = 0.28f32;
+                    g = 0.32f32;
+                    b = 0.38f32;
+                } else {
+                    r = mix(0.08f32, 1f32, sat(spent * 2f32));
+                    g = mix(0.9f32, 0.07f32, sat((spent - 0.5f32) * 2f32));
+                    b = mix(0.77f32, 0.05f32, sat(spent * 2f32));
+                }
+            } else {
+                r = mix(0.09f32, 1f32, sat((level - 0.35f32) * 2.5f32));
+                g = mix(0.28f32, 0.91f32, sat(level * 2f32)) * (
+                    1f32 - 0.94f32 * sat((level - 0.65f32) / 0.35f32)
+                );
+                b = mix(0.76f32, 0.04f32, sat((level - 0.32f32) * 2.6f32));
+            }
+            r = r * lightness;
+            g = g * lightness;
+            b = b * lightness;
+            heat = 0f32;
+        } else if spent > 0f32 {
+            var ash: f32 = grain(
+                4096f32 + pixel_load(0u32) * 7f32,
+                4096f32 + pixel_load(1u32) * 7f32,
+                4096f32 + pixel_load(2u32) * 7f32
+            );
+            var scorch: f32 = smooth(sat(spent * (1.45f32 - ash * 0.9f32)));
+            r = mix(r, 0.09f32 * r + 0.055f32 * ash, scorch);
+            g = mix(g, 0.11f32 * g + 0.055f32 * ash, scorch);
+            b = mix(b, 0.15f32 * b + 0.055f32 * ash, scorch);
+        }
+    } else if material < 0f32 {
+        var wreck: f32 = (0.25f32 - material) as u32 as f32;
+        heat = sat(2f32 * (-material - wreck));
+        var x: f32 = pixel_load(0u32);
+        var y: f32 = pixel_load(1u32);
+        var z: f32 = pixel_load(2u32);
+        var seed: f32 = 4096f32 + wreck * 13f32;
+        var burn: f32 = grain(seed + x * 1.3f32, 4096f32 + y, 4096f32 + z * 1.3f32);
+        var detail: f32 = color_load(3u32);
+        var flakes: f32 = 0.5f32;
+        var grit: f32 = 0.5f32;
+        if detail > 0.006f32 {
+            var chips: f32 = grain(seed + 5.7f32 * x, 4096f32 + 4f32 * y, 4096f32 + 5.7f32 * z);
+            flakes = mix(flakes, chips, smooth(sat((detail - 0.006f32) * 32f32)));
+        }
+        if detail > 0.024f32 {
+            var fine: f32 = grain(seed + 19f32 * x, 4096f32 + 16f32 * y, 4096f32 + 19f32 * z);
+            grit = mix(grit, fine, smooth(sat((detail - 0.024f32) * 15f32)));
+        }
+        var wear: f32 = 0.6f32 * burn + 0.25f32 * flakes + 0.15f32 * grit;
+        var paint: f32 = smooth(sat((wear - 0.59f32) * 13f32));
+        var bronze: f32 = smooth(sat((wear - 0.41f32) * 6f32));
+        var steel: f32 = smooth(sat((grit + 0.65f32 * flakes - 1.09f32) * 10f32));
+        var light: f32 = 0.25f32 + r * 0.32f32 + g * 0.39f32 + b * 0.18f32;
+        var soot: f32 = 0.065f32 + flakes * 0.12f32 + grit * 0.08f32;
+        r = mix(light * mix(soot + bronze * 0.28f32, 0.61f32, steel), r * 0.82f32, paint);
+        g = mix(light * mix(soot + bronze * 0.13f32, 0.63f32, steel), g * 0.76f32, paint);
+        b = mix(light * mix(soot + bronze * 0.055f32, 0.64f32, steel), b * 0.69f32, paint);
+    }
+    if heat > 0f32 {
+        r = mix(r, 1f32, sat(heat * 1.65f32));
+        g = g * (1f32 - heat * 0.7f32) + 0.44f32 * heat * heat;
+        b = b * (1f32 - heat * 0.88f32) + 0.075f32 * heat * heat;
+    }
+    target_store(0u32, r);
+    target_store(1u32, g);
+    target_store(2u32, b);
+    target_store(3u32, 1f32);
+}

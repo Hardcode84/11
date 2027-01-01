@@ -12,7 +12,7 @@ record RoundShape {
     tip: Vec;
     u: Vec;
     v: Vec;
-    nose: bool;
+    endScale: f64;
 }
 record ContactHull {
     shape: RoundShape;
@@ -34,6 +34,9 @@ fn partShape(p: read Part, b: read Body, origin: Vec) -> RoundShape {
         sub(b.pos, origin),
         global(read b.pose, sub(flexCenter(read p), b.center))
     );
+    if p.extension > 0u32 {
+        return wingShape(read p, b.panelSun, pos, read b.pose);
+    }
     var frame: Axes = orient(read b.pose, deltaRotation(p.flex.turn, 1f64));
     var shape: RoundShape = mountedShape(read p, pos, read frame, p.width);
     if p.travel > 0u32 {
@@ -45,23 +48,31 @@ fn partShape(p: read Part, b: read Body, origin: Vec) -> RoundShape {
     return shape;
 }
 fn mountedShape(p: read Part, pos: Vec, frame: read Axes, width: f64) -> RoundShape {
-    var basis: Axes = portMount(read frame, read p);
-    var top: Vec = mul(basis.y, p.half);
+    var basis: Axes = mountedFrame(read frame, read p);
+    var top: Vec = global(read basis, stackHalf(read p));
     var base: Vec = sub(pos, top);
-    var nose: bool = p.features == noseMount;
     var tip: Vec = add(pos, top);
-    if nose {
+    var scale: f64 = 1f64;
+    if p.features == noseMount {
         tip = add(base, global(read basis, coneAxis(read p)));
+        scale = 0f64;
+    } else if taperedMesh(p.mesh) {
+        width = bottomRadius(read p);
+        scale = topRadius(read p) / width;
     }
-    return roundShape(pos, base, tip, nose, read basis, width);
+    if p.mesh == bladeMesh {
+        profileFrame(mut basis, read p);
+        basis.z = mul(basis.z, bladeHalfThickness / width);
+    }
+    return roundShape(pos, base, tip, scale, read basis, width);
 }
-fn roundShape(pos: Vec, base: Vec, tip: Vec, nose: bool, basis: read Axes, width: f64) -> RoundShape {
+fn roundShape(pos: Vec, base: Vec, tip: Vec, scale: f64, basis: read Axes, width: f64) -> RoundShape {
     return make RoundShape {
         center: pos,
         axis: basis.y,
         base: base,
         tip: tip,
-        nose: nose,
+        endScale: scale,
         u: mul(basis.x, width),
         v: mul(basis.z, width)
     };
@@ -76,14 +87,11 @@ fn ringHull(shape: read RoundShape) -> ContactHull {
     var v: Vec = shape.v;
     var base: Vec = shape.base;
     var tip: Vec = shape.tip;
-    var nose: bool = shape.nose;
+    var tapered: bool = shape.endScale != 1f64;
     var i: usize = 0usize;
     while i < ringSides {
         h.vertices[i] = add(base, u);
-        var end: Vec = tip;
-        if !nose {
-            end = add(end, u);
-        }
+        var end: Vec = add(tip, mul(u, shape.endScale));
         h.vertices[i + ringSides] = end;
         var next: Vec = add(mul(u, rimCos), mul(v, rimSin));
         v = sub(mul(v, rimCos), mul(u, rimSin));
@@ -93,18 +101,31 @@ fn ringHull(shape: read RoundShape) -> ContactHull {
         if i < 8usize {
             h.edges[i] = normal(rim);
         }
-        if nose {
+        if tapered {
             h.edges[8usize + i] = normal(wall);
         }
         u = next;
         i = i + 1usize;
     }
     h.edgeCount = 24usize;
-    if !nose {
+    if !tapered {
         h.edges[8usize] = normal(sub(tip, base));
         h.edgeCount = 9usize;
     }
     return h;
+}
+fn lowRimPoint(shape: read RoundShape, axis: Vec) -> Vec {
+    var at: Vec = shape.base;
+    if inner(axis, shape.axis) < 0f64 {
+        at = shape.tip;
+    }
+    var u: f64 = inner(axis, shape.u);
+    var v: f64 = inner(axis, shape.v);
+    var d: f64 = norm(u, v);
+    if d > 1e-12f64 {
+        at = sub(at, add(mul(shape.u, u / d), mul(shape.v, v / d)));
+    }
+    return at;
 }
 fn roundMax(shape: read RoundShape, n: Vec) -> f64 {
     var rim: f64 = norm(inner(shape.u, n), inner(shape.v, n));
@@ -113,7 +134,7 @@ fn roundMax(shape: read RoundShape, n: Vec) -> f64 {
 fn roundGap(a: read RoundShape, b: read RoundShape) -> Gap {
     var d: Vec = sub(b.center, a.center);
     var n: Vec = a.axis;
-    if inner(d, d) > 1e-18f64 {
+    if lengthSquared(d) > 1e-18f64 {
         n = normal(d);
     }
     var best: Gap = make Gap {
@@ -150,10 +171,7 @@ fn shapeMax(shape: read RoundShape, n: Vec) -> f64 {
     return endSupport(read shape, n, rim);
 }
 fn endSupport(shape: read RoundShape, n: Vec, rim: f64) -> f64 {
-    var tip: f64 = inner(shape.tip, n);
-    if !shape.nose {
-        tip = tip + rim;
-    }
+    var tip: f64 = inner(shape.tip, n) + rim * shape.endScale;
     return greater64(inner(shape.base, n) + rim, tip);
 }
 fn hullMax(h: read ContactHull, n: Vec) -> f64 {
@@ -178,7 +196,7 @@ fn hullGap(a: read ContactHull, b: read ContactHull, range: f64) -> Gap {
         axis: zero()
     };
     var axis: Vec = sub(b.shape.center, a.shape.center);
-    if inner(axis, axis) > 1e-18f64 {
+    if lengthSquared(axis) > 1e-18f64 {
         testAxis(read a, read b, normal(axis), mut best);
     }
     var i: usize = 0usize;
@@ -191,9 +209,11 @@ fn hullGap(a: read ContactHull, b: read ContactHull, range: f64) -> Gap {
         return best;
     }
     // For parallel prisms each edge cross product is parallel to a face normal.
-    if !a.shape.nose && !b.shape.nose && mag(wedge(a.shape.axis, b.shape.axis)) == 0f64 && mag(
-        wedge(a.edges[8usize], a.shape.axis)
-    ) == 0f64 && mag(wedge(b.edges[8usize], b.shape.axis)) == 0f64 {
+    if a.shape.endScale == 1f64 && b.shape.endScale == 1f64 && mag(
+        wedge(a.shape.axis, b.shape.axis)
+    ) == 0f64 && mag(wedge(a.edges[8usize], a.shape.axis)) == 0f64 && mag(
+        wedge(b.edges[8usize], b.shape.axis)
+    ) == 0f64 {
         return best;
     }
     i = 0usize;
@@ -201,7 +221,7 @@ fn hullGap(a: read ContactHull, b: read ContactHull, range: f64) -> Gap {
         var j: usize = 0usize;
         while j < b.edgeCount {
             var n: Vec = wedge(a.edges[i], b.edges[j]);
-            if inner(n, n) > 1e-20f64 {
+            if lengthSquared(n) > 1e-20f64 {
                 n = normal(n);
                 testAxis(read a, read b, n, mut best);
                 testAxis(read a, read b, mul(n, -1f64), mut best);

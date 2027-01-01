@@ -38,19 +38,32 @@ Each worker reuses its own buffers for transformed geometry and
 the image. The tasks read the same mesh catalog. Keep the 304² budget for the primary body
 and all assemblies.
 
-During a repeat calculation at the same time in a tick, reuse a
-detached part's pressure result only if its velocity and spin in
-body coordinates agree exactly. Exclude parts with movable legs
-from this reuse. Apply the density, damping and canopy loads again.
+Calculate the pressure on each active part once per physics tick.
+Use the tick duration for the impulse limit. If a body breaks apart
+during the tick, the fragments start with the motion at separation.
+Project each fragment separately on the next tick.
 
-For a body with one part, let P be its mass times its airspeed.
-Let F be the total air force and h the duration of the proposed
-step. For positive P, multiply the air force and moment by
-P / (P + h |F|). For drag opposite the velocity with a constant
-quadratic drag coefficient, this gives the exact speed at the
-end of the step. For other force directions, it limits the air
-impulse to less than P. In the 1,000-part test, the largest
-opposing impulse decreased from 160.1% to 60.6% of P.
+For a body with one part, [limit the air impulse](../src/aero/wind.crs)
+for translation and rotation together. A long array can have a large
+moment about its mount and a small moment of inertia. A limit on the
+linear impulse alone can let the array gain energy on each step.
+
+Use body coordinates. Let F be the air force and T the air moment
+about the centre of mass. Let v be the velocity relative to the air,
+ω the angular velocity, m the mass, I the inertia tensor and h the
+step duration. Calculate two quantities.
+
+- D = −(v · F + ω · T) is the rate of energy loss.
+- Q = |F|² / m + T · (I⁻¹ T) includes linear and angular acceleration.
+
+If D is zero or negative, apply no air impulse. Otherwise, set
+s = D / (D + h Q). For positive linear momentum P = m |v|, also
+limit s to P / (P + h |F|). Multiply the force and moment by s.
+For a single impulse at the initial attitude, the change in kinetic
+energy is −h s D + (h s)² Q / 2. Thus the impulse can only remove
+energy. For pure quadratic drag opposite the velocity with zero
+moment, this gives the exact speed at the end of the step.
+In the 1,000-part test, the largest opposing impulse was 59.7% of P.
 
 Separate the [mixed vehicle](../experiments/aero/vehicles.crs).
 Test 13 directions from 0° to 180° at 140 m/s. At 304², the
@@ -87,8 +100,13 @@ the ground or have a full tick of local motion left. This includes
 bodies in contact with the ground. Use the standard search for
 orbital thrust, partial steps and motion after an impact.
 
-1. Select the axis with the largest spread of part centres. Subtract
-   a common velocity and acceleration along this axis. Include the
+1. Compare two axes. Use the coordinate axis with the largest spread
+   of part centres and the longitudinal axis of the middle part in
+   the list. For each axis, sum the absolute distances from the middle
+   centre along that axis. Divide by the sum of the projected hull
+   radii. Select the axis with the larger ratio. Use the coordinate
+   axis for a tie. Subtract a common velocity and acceleration along
+   the selected axis. Include the
    rotation of each part in its interval. Test pairs with overlapping
    intervals. Skip pairs on the same body and pairs at rest.
 2. For N parts, permit 16 N interval comparisons and at most
@@ -181,7 +199,10 @@ limit for many ticks.
 
 The [contact tests](../experiments/aero/crowd.crs) check these cases.
 
-- A projectile at 500 m/s breaks two mounts at the time of impact.
+- A projectile at 500 m/s breaks the mount of the tank that it hits.
+  The other mount stays intact through the next tick.
+- At 1,200 m/s the other mount fails under continuous load at the start
+  of the next tick. Check both times in the flight log.
 - A falling part wakes a body at rest on the pad.
 - All 1,600 parts on a grid with 10 m spacing keep full motion.
 - A spacer at 1,500 m/s hits a motor even if the search for the
@@ -322,8 +343,15 @@ of the debris queue on the full mission.
 | 100 | 1.32 | 196.81 | 1.57 | 205.08 | 7.30 |
 | 1,000 | 8.82 | — | 8.99 | — | 16.47 |
 
-The distant launch kept the same 104 and 1,004 pressure passes.
+Before the [change to one force calculation per tick](collision-performance.md#one-force-calculation-per-tick),
+the distant launch kept the same 104 and 1,004 pressure passes.
 The crossing tests used 120 and 1,019 passes. The second vehicle
 had 16 and 15 contacts. Each contact can change the next time of
 impact between flights. The 1,000-part crossing also took 21.78 ms
 in a separate run. This exceeds the 16.67 ms interval.
+
+With one force calculation per tick, the fragment cloud used 100 and
+1,000 pressure projections in both tests. The incoming vehicle used
+one projection in each crossing. The two crossings registered 14 and
+13 contacts. The [flight benchmark](collision-performance.md#one-force-calculation-per-tick)
+gives the times and the impulse comparison.

@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn coastTo(jobs: read Executor, game: mut Game, seconds: u64) -> unit {
+    var end: u64 = seconds * tickRate as u64;
+    expect(game.w.ticks <= end, "Reach each check in time order");
+    while game.w.ticks < end {
+        var left: i32 = (end - game.w.ticks) as i32;
+        var count: i32 = scheduledAdvance(read jobs, mut game, left);
+        expect(count > 0i32 && count <= left && !game.w.crashed, "Advance an intact flight");
+    }
+}
+fn parkingFlight(jobs: read Executor, date: u64, course: i32) -> Game {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    expect(
+        selectStockDesign(read jobs, mut game, mut view, read h, shipName("Loom")) && game.launch.ok,
+        "Load the lander"
+    );
+    var files: ScriptSet = game.plan.scripts;
+    expect(files.count == 3usize, "Load the three stock controllers");
+    removeScriptName(mut files, 2usize);
+    setScripts(read jobs, mut game, files);
+    game.plan.course = course;
+    rebuild(mut game);
+    game.mission.ticks = date * tickRate as u64;
+    dispatch(read jobs, mut game, press(actGoToPad));
+    dispatch(read jobs, mut game, press(actStage));
+    coastTo(read jobs, mut game, 620u64);
+    var orbit: Orbit = elements(atRead!(Body)(read game.w.bodies, 0usize));
+    report("Launch s", game.w.launchTick as f32 / tickRate as f32, 0i32);
+    report("Heading", course as f32, 0i32);
+    report("Peri m", orbit.peri, 1i32);
+    report("Apo m", orbit.apo, 1i32);
+    report("Pole z", orbit.pole.z as f32, 5i32);
+    expect(
+        game.w.launchTick == date * tickRate as u64 && game.w.nodes.count == 0usize && orbit.peri > 70000f32 && orbit.apo < 100000f32,
+        "Achieve low parking orbit without a plan"
+    );
+    expect(
+        near(
+            orbit.pole.z,
+            rotation((180i32 - course) as f64 * fullCircle / 360f64).c,
+            0.001f64
+        ),
+        "Use the selected parking plane"
+    );
+    return move game;
+}
+fn showPair(p: OptionPair) -> unit {
+    report("Departure s", p.start as f32, 2i32);
+    report("Injection m/s", p.injection as f32, 4i32);
+    report("Arrival s", p.arrival.at as f32, 2i32);
+    report("Coast s", (p.arrival.at - p.start) as f32, 2i32);
+    report("Peri m", p.arrival.altitude, 2i32);
+    report("Entry speed m/s", p.arrival.entrySpeed as f32, 3i32);
+    report("Capture m/s", p.arrival.brake as f32, 3i32);
+    report("Total m/s", (p.injection + p.arrival.brake) as f32, 3i32);
+    report("Fuel kg", p.kg as f32, 3i32);
+}
+fn percentile95(times: mut Table!(u64), n: usize) -> u64 {
+    var i: usize = 1usize;
+    while i < n {
+        var v: u64 = tableValue!(u64)(read times, i);
+        var j: usize = i;
+        while j > 0usize && tableValue!(u64)(read times, j - 1usize) > v {
+            var last: u64 = tableValue!(u64)(read times, j - 1usize);
+            putValue!(u64)(mut times, j, last);
+            j = j - 1usize;
+        }
+        putValue!(u64)(mut times, j, v);
+        i = i + 1usize;
+    }
+    return tableValue!(u64)(read times, n - 1usize - n / 20usize);
+}
+fn solveWindows(game: read Game, moon: usize, height: f64) -> Alternatives {
+    var start: u64 = clockUs();
+    var w: World = copyWorld(read game.w);
+    var earliest: f64 = flightSeconds(read w) + leadSeconds;
+    addTransferNode(mut w, earliest, 0f64);
+    var q: TransferSearch = newSearch(read w, moon, height);
+    var finishedSearch: bool = false;
+    var worst: u64 = 0u64;
+    var times: Table!(u64) = emptyTable!(u64)();
+    var first: u64 = 0u64;
+    var slices: usize = 0usize;
+    while !finishedSearch {
+        var before: u64 = clockUs();
+        finishedSearch = searchSlice(
+            read game.planet.ephemeris,
+            mut w,
+            mut q,
+            before + 1000u64
+        );
+        var span: u64 = clockUs() - before;
+        if first == 0u64 && q.options.count > 0usize {
+            first = clockUs() - start;
+        }
+        ensureTable!(u64)(mut times, slices + 1usize);
+        putValue!(u64)(mut times, slices, span);
+        if span > worst {
+            worst = span;
+        }
+        slices = slices + 1usize;
+    }
+    report("Search us", (clockUs() - start) as f32, 0i32);
+    report("First pair us", first as f32, 0i32);
+    report("P95 us", percentile95(mut times, slices) as f32, 0i32);
+    report("Slices", slices as f32, 0i32);
+    report("Maximum us", worst as f32, 0i32);
+    report("Windows", q.windows as f32, 0i32);
+    report("Shots", q.shots as f32, 0i32);
+    report("Miss", q.misses as f32, 0i32);
+    report("Unsafe", q.unsafePasses as f32, 0i32);
+    report("Fuel limit", q.unfunded as f32, 0i32);
+    report("Choices", q.options.count as f32, 0i32);
+    expect(q.options.count > 0usize, "Find a feasible pair");
+    expect(
+        q.options.fastest.arrival.at - q.options.fastest.start < q.options.efficient.arrival.at - q.options.efficient.start && q.options.slowest.arrival.entrySpeed <= q.options.efficient.arrival.entrySpeed,
+        "Compare flight time and arrival speed with minimum delta V"
+    );
+    report(
+        "Minimum delta V",
+        (q.options.efficient.injection + q.options.efficient.arrival.brake) as f32,
+        3i32
+    );
+    showPair(q.options.efficient);
+    report(
+        "Shortest flight s",
+        (q.options.fastest.arrival.at - q.options.fastest.start) as f32,
+        2i32
+    );
+    showPair(q.options.fastest);
+    report("Lowest entry speed", q.options.slowest.arrival.entrySpeed as f32, 3i32);
+    showPair(q.options.slowest);
+    return q.options;
+}
+fn runCase(jobs: read Executor, date: u64, course: i32) -> unit {
+    var game: Game = parkingFlight(read jobs, date, course);
+    var moon: usize = loomWorldIndex;
+    fixedPlan(read jobs, mut game, moon, date == 0u64);
+    var options: Alternatives = solveWindows(read game, moon, 17000f64);
+    if date == 0u64 {
+        report("Fly shortest transfer s", options.fastest.start as f32, 2i32);
+        replayPair(read jobs, mut game, moon, options.fastest);
+    }
+    report("Fly minimum delta V transfer s", options.efficient.start as f32, 2i32);
+    flyTransferBurns(read jobs, mut game, moon, options.efficient);
+}

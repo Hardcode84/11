@@ -16,8 +16,7 @@ stack exceeded the [tick time target](vehicle-physics.md#timing-experiment-and-d
 
 Run `make bench-aero`. The [raster tests](../experiments/aero/raster.crs)
 start with "Depth map exposure". They compare pressure coverage, check
-staging, compare mount failures and separate a vehicle. Use
-`./build/aero-bench --single-worker --test` for one worker.
+staging, compare mount failures and separate a vehicle.
 
 ## Separate pressure from visibility
 

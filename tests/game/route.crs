@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
+fn transferVehicle(jobs: read Executor, pos: Vec, vel: Vec) -> Game {
+    var game: Game = panelVehicle(read jobs, scriptName("stock.panel"), 4i32);
+    game.w.sasEnabled = false;
+    atMut!(Body)(mut game.w.bodies, 0usize).pos = pos;
+    atMut!(Body)(mut game.w.bodies, 0usize).vel = vel;
+    return move game;
+}
 fn reedDeparture(jobs: read Executor) -> Game {
-    var game: Game = solarVehicle(
+    var game: Game = transferVehicle(
         read jobs,
         vec(426743.8243586f64, -529423.9401197f64, 0f64),
         vec(-2381.6925948f64, -1919.7707722f64, 14.2013126f64)
@@ -66,6 +73,7 @@ fn checkInterplanetaryMap(jobs: read Executor) -> unit {
     finishRoute(read game, mut view, mut h);
     report("Transfer preview us", (clockUs() - start) as f32, 0i32);
     checkRouteBudget(read game, read view.route);
+    checkTransferCountdown(read jobs, read game);
     checkBodyTarget(read jobs, mut game, mut view);
     var lists: DrawLists = newDrawLists();
     renderMap(read jobs, mut lists, read game, read view, read h);
@@ -87,7 +95,7 @@ fn checkInterplanetaryMap(jobs: read Executor) -> unit {
     var reed: bool = false;
     while i < view.route.count {
         var p: RoutePoint = tableValue!(RoutePoint)(read view.route.points, i);
-        if p.reference == 5usize && p.crossing {
+        if p.reference == reedWorldIndex && p.crossing {
             expect(
                 absolute(p.time.ticks as f64 / ticksPerSecond as f64 - 2185899.912752f64) < 0.001f64,
                 "Reach Reed at the forecast crossing"
@@ -101,7 +109,7 @@ fn checkInterplanetaryMap(jobs: read Executor) -> unit {
     handleKey(read jobs, mut game, mut view, read h, keyLeft);
     finishRoute(read game, mut view, mut h);
     expect(
-        view.route.progress.current.live.time.ticks == 15768000u64 * ticksPerSecond,
+        view.route.progress.current.live.time.ticks == 31536000u64 * ticksPerSecond,
         "Shorten the transfer horizon from the map"
     );
     handleKey(read jobs, mut game, mut view, read h, keyRight);
@@ -115,6 +123,30 @@ fn routeReading(game: mut Game, index: usize) -> NodeInfo {
     var info: NodeInfo = nodeReading(read game.w, index);
     predictNode(read game.planet.ephemeris, read game.w, mut info);
     return info;
+}
+fn checkTransferCountdown(jobs: read Executor, game: read Game) -> unit {
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    view.routeSpan = 901234f64;
+    view.mapScale = 3.5e-8f32;
+    finishRoute(read game, mut view, mut h);
+    var last: read RoutePoint = atRead!(RoutePoint)(
+        read view.route.points,
+        view.route.count - 1usize
+    );
+    var m: Camera = editCamera(read game, read view);
+    var p: Vec = mapPoint(
+        read m,
+        add(routeOrigin(read game, last.reference), last.pos)
+    );
+    h.mx = p.x as f32;
+    h.my = p.y as f32;
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        hoverText(read lists, caption("T-10D10:20:34 8973 M/S")),
+        "Show days, time and speed relative to the star at the end of the path"
+    );
 }
 fn checkTransferClicks(
     jobs: read Executor,
@@ -159,7 +191,7 @@ fn checkTransferClicks(
         first.visible && first.reference == 0usize && first.section == 2u32 && first.item.epoch > 899000f64,
         "Resolve the node in stellar axes"
     );
-    var input: Flight = measurements(read game.w, 1u64);
+    var input: Flight = controllerSample(read game.planet, read game.w, 1u64);
     var sample: OrbitForecast = predictOrbit(
         read game.planet.ephemeris,
         read input,
@@ -208,7 +240,7 @@ fn checkArrivalBurn(
     var second: RouteNode = tableValue!(RouteNode)(read view.route.nodes, 1usize);
     var info: NodeInfo = routeReading(mut game, 1usize);
     expect(
-        second.visible && second.burn.status == BURN_READY && info.reachable && info.burnStatus == BURN_READY,
+        second.visible && second.burn.status == BURN_READY && second.burn.supply == solarRequired && info.requiresSolar && info.reachable && info.burnStatus == BURN_READY,
         "Plan the second burn after the flyby"
     );
     expect(
@@ -221,6 +253,17 @@ fn checkArrivalBurn(
         mag(sub(second.motion.pos, second.burn.finish.pos)) > 10f64,
         "Advance through the second powered segment"
     );
+    handleKey(read jobs, mut game, mut view, read h, keyPageDown);
+    var enableBurn: Button = helperButton(nodeBounds(read game, read view, h.area), true);
+    nodeButtonClick(read jobs, mut game, mut view, h.area, enableBurn);
+    var m: BurnMeter = meterAt(read game.w.nodes, 1usize);
+    expect(
+        game.w.nodes.tracking == 2usize && m.reference == second.reference && mag(
+            sub(m.position, second.position)
+        ) == 0f64 && mag(sub(m.goal, second.direction)) == 0f64,
+        "Use the flyby forecast to open the arrival helper early"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyPageUp);
     handleKey(read jobs, mut game, mut view, read h, keyDelete);
     expect(
         game.w.nodes.count == 1usize && nodeAt(read game.w.nodes, 0usize).id == second.item.id,
@@ -237,16 +280,25 @@ fn checkTransferContact(jobs: read Executor) -> unit {
     finishRoute(read game, mut view, mut h);
     var info: NodeInfo = routeReading(mut game, 0usize);
     var blocked: NodeInfo = routeReading(mut game, 1usize);
+    selectSkyTarget(mut game, skyTarget(loomWorldIndex, 0u32));
+    finishRoute(read game, mut view, mut h);
     checkMoonPass(read game, read view);
     var last: LiveFix = view.route.progress.current.live;
+    view.mapScale = 0.000015f32;
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
     expect(
-        last.contact == 5usize && info.reachable && !blocked.reachable,
+        mapLabel(read lists, lists.count - 2usize, caption("TERRAIN 932 M/S")),
+        "Show terrain entry speed relative to Loom"
+    );
+    expect(
+        last.contact == loomWorldIndex + 1usize && info.reachable && !blocked.reachable,
         "End at the terrain envelope before the next node"
     );
     reachSolarTick(read jobs, mut game, 594000u64, 1000000i32);
     var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
     expect(
-        b.sky.reference == 4usize && mag(sub(info.position, b.pos)) < 0.001f64,
+        b.sky.reference == loomWorldIndex && mag(sub(info.position, b.pos)) < 0.001f64,
         "Match live flight after the moon crossing"
     );
     finishRoute(read game, mut view, mut h);
@@ -256,7 +308,7 @@ fn checkTransferContact(jobs: read Executor) -> unit {
     );
 }
 fn checkPlannedEscape(jobs: read Executor) -> unit {
-    var game: Game = solarVehicle(
+    var game: Game = transferVehicle(
         read jobs,
         vec(0f64, 700000f64, 0f64),
         vec(sqrt64(mu() / 700000f64), 0f64, 0f64)
@@ -292,7 +344,7 @@ fn checkPlannedEscape(jobs: read Executor) -> unit {
 fn routeError(game: read Game, view: read ViewState, h: read InputState) -> f64 {
     var m: Camera = editCamera(read game, read view);
     var route: read FlightRoute = read view.route;
-    var cache: LiveCache = emptyLiveCache();
+    var cache: LiveCache = emptyLiveCache(defaultSite());
     var seed: RouteStart = routeSeed(read game.w);
     var worst: f64 = 0f64;
     var samples: usize = 0usize;
@@ -344,7 +396,7 @@ fn routeError(game: read Game, view: read ViewState, h: read InputState) -> f64 
                     );
                     worst = greater64(
                         worst,
-                        sqrt64(mapDistance(z, mul(add(x, y), 0.5f64)))
+                        sqrt64(distanceSquaredXY(z, mul(add(x, y), 0.5f64)))
                     );
                     samples = samples + 1usize;
                 }
@@ -429,7 +481,7 @@ fn checkEccentricZoom(jobs: read Executor) -> unit {
 }
 fn checkOuterPick(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
     var w: read World = read game.w;
-    var cache: LiveCache = emptyLiveCache();
+    var cache: LiveCache = emptyLiveCache(defaultSite());
     var seed: RouteStart = routeSeed(read w);
     var q: LiveQuery = make LiveQuery {
         start: seed.time,
@@ -451,16 +503,21 @@ fn checkOuterPick(jobs: read Executor, game: mut Game, view: mut ViewState) -> u
         trap;
     }
     expect(
-        earlierFix.time.ticks == q.until.ticks && earlierFix.reference == homeBody,
+        earlierFix.time.ticks == q.until.ticks && earlierFix.reference == defaultSite(),
         "Rewind a live query to its departure when no warp interval was saved"
     );
     drop w;
     var h: InputState = newInput();
     h.mx = pixel.x as f32;
     h.my = pixel.y as f32;
-    var picked: NodePick = pickTransit(read game, read view, pixel);
+    var picked: NodePick = pickTransit(
+        showPlaneNodes(read game, read view, read h),
+        read game,
+        read view,
+        pixel
+    );
     expect(
-        mapDistance(picked.position, pixel) < 0.25f64,
+        distanceSquaredXY(picked.position, pixel) < 0.25f64,
         "Snap the predicted point within half a pixel of live flight"
     );
     var lists: DrawLists = newDrawLists();
@@ -541,14 +598,14 @@ fn checkPlotFrames(jobs: read Executor) -> unit {
         wide.time.ticks == end.time.ticks && mag(sub(wide.pos, end.pos)) == 0f64,
         "Zoom without changing the predicted orbit"
     );
-    view.follow.body = 4usize;
+    view.follow.body = loomWorldIndex;
     view.mapScale = 4e-6f32;
     finishRoute(read transfer, mut view, mut h);
     expect(
         routeError(read transfer, read view, read h) < 0.5f64,
         "Resolve the motion of the moon at plot origin"
     );
-    view.follow.body = 5usize;
+    view.follow.body = reedWorldIndex;
     view.mapScale = 6e-6f32;
     finishRoute(read transfer, mut view, mut h);
     expect(
@@ -582,9 +639,9 @@ fn gapClear(lists: read DrawLists, layer: usize, area: Viewport, p: Vec, tint: u
             var end: Vec = dashVertex(read lists, layer, i + 2usize, area);
             var nearP: Vec = add(
                 start,
-                mul(sub(end, start), closestFraction(start, end, p))
+                mul(sub(end, start), segmentFractionXY(start, end, p))
             );
-            if mapDistance(p, nearP) < 4f64 {
+            if distanceSquaredXY(p, nearP) < 4f64 {
                 return false;
             }
         }
@@ -623,8 +680,8 @@ fn checkMapDashes(
                 ),
                 0.5f64
             );
-            expect(mapDistance(start, end) < 101f64, "Limit each dash to ten pixels");
-            var gap: f64 = mapDistance(start, last);
+            expect(distanceSquaredXY(start, end) < 101f64, "Limit each dash to ten pixels");
+            var gap: f64 = distanceSquaredXY(start, last);
             if gap > 35f64 && gap < 37f64 {
                 gaps = gaps + 1usize;
                 if gapClear(
@@ -719,7 +776,7 @@ fn testTransitDrag(jobs: read Executor, delta: Vec) -> unit {
         add(routeOrigin(read game, finalNode.reference), finalNode.position)
     );
     expect(
-        finalNode.visible && mapDistance(finalPoint, view.guide.marker) < 0.04f64,
+        finalNode.visible && distanceSquaredXY(finalPoint, view.guide.marker) < 0.04f64,
         "Keep the marker in place after the forecast finishes"
     );
 }

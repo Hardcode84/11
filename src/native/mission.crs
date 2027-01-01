@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 resource FlightStore {
+    graph: TrafficGraph;
     memory: Bytes;
     traffic: Bytes;
     structure: Structure;
@@ -11,6 +12,7 @@ resource FlightStore {
 opaque drop dropFlightStore;
 fn emptyFlights() -> FlightStore {
     return make FlightStore {
+        graph: emptyTrafficGraph(),
         structure: emptyStructure(),
         traffic: make Bytes {
             ptr: null(*u8),
@@ -139,6 +141,10 @@ fn exchangeFlight(
     replaceWorld(mut other.w, move world);
 }
 record TrafficLane {
+    island: Island;
+    sweeps: *BodySweep;
+    frozen: bool;
+    localHit: Strike;
     w: *World;
     auto: *Autopilot;
     id: u64;
@@ -255,29 +261,21 @@ fn stopLane(lane: mut TrafficLane, event: TrafficHit, i: usize) -> unit {
     stopTraffic(read w[0usize], mut lane.step.plan, event, i);
     if lane.step.queued > 0usize {
         var queue: mut DebrisQueue = mut w -> scratch.contacts;
-        lane.step.queued = debrisSelect(
+        lane.step.queued = selectContacts(
             read w[0usize],
             mut lane.step.plan,
-            queue.hits.base,
+            mut queue,
             lane.step.queued
         );
-        queue.stats.selected = lane.step.queued;
         lane.step.plan.cursor = event.hit.time;
     }
 }
 fn findTraffic(
     jobs: read Executor,
-    land: read Atlas,
-    maps: mut GroundMaps,
     lanes: *TrafficLane,
     n: usize,
-    structure: *Structure
+    graph: mut TrafficGraph
 ) -> Result!(TrafficHit, Label) {
-    let value(ready) = prepareFleet(read jobs, read land, mut maps, lanes, n, structure) else error(
-        e
-    ) {
-        return err!(TrafficHit, Label)(move e);
-    }
     var best: TrafficHit = make TrafficHit {
         a: 0usize,
         b: 0usize,
@@ -286,6 +284,11 @@ fn findTraffic(
     var i: usize = 0usize;
     while i < n {
         var a: *World = lanes[i].w;
+        if lanes[i].frozen {
+            chooseTraffic(mut best, i, i, lanes[i].localHit);
+            i = i + 1usize;
+            continue;
+        }
         let value(queued) = prepareDebris(read jobs, mut lanes[i]) else error(e) {
             return err!(TrafficHit, Label)(move e);
         }
@@ -301,29 +304,14 @@ fn findTraffic(
         ) else error(e) {
             return err!(TrafficHit, Label)(move e);
         }
+        lanes[i].localHit = localHit;
         chooseTraffic(mut best, i, i, localHit);
         i = i + 1usize;
     }
-    i = 0usize;
-    while i < n {
-        var w: *World = lanes[i].w;
-        var j: usize = i + 1usize;
-        while j < n {
-            var other: *World = lanes[j].w;
-            let value(hit) = searchPairs(
-                read jobs,
-                read w[0usize],
-                read lanes[i].step.plan,
-                read other[0usize],
-                read lanes[j].step.plan,
-                best.hit.time
-            ) else error(e) {
-                return err!(TrafficHit, Label)(move e);
-            }
-            chooseTraffic(mut best, i, j, hit);
-            j = j + 1usize;
-        }
-        i = i + 1usize;
+    let value(predicted) = predictCrossings(read jobs, lanes, n, mut graph, mut best) else error(
+        e
+    ) {
+        return err!(TrafficHit, Label)(move e);
     }
     return ok!(TrafficHit, Label)(localDebris(lanes, n, best));
 }
@@ -354,6 +342,24 @@ fn resolveTraffic(
         );
     }
 }
+fn holdInterval(lane: read TrafficLane, event: TrafficHit, i: usize) -> bool {
+    if participates(event, i) || lane.step.population != 0i32 || lane.step.first != 0i32 || joined(
+        read lane.w[0usize]
+    ) || event.hit.time >= lane.localHit.time {
+        return false;
+    }
+    var id: usize = 0usize;
+    while id < lane.w -> nb as usize {
+        var span: read VesselStep = read lane.step.plan.spans.base[id];
+        if span.active || span.coupled || span.left == 0f64 || (
+            span.prepared == 0f64 && span.motion != freeOrbit
+        ) {
+            return false;
+        }
+        id = id + 1usize;
+    }
+    return true;
+}
 fn moveTraffic(
     jobs: read Executor,
     land: read Atlas,
@@ -364,24 +370,18 @@ fn moveTraffic(
 ) -> Result!(bool, Label) {
     var i: usize = 0usize;
     while i < n {
-        var a: *World = lanes[i].w;
-        stopLane(mut lanes[i], event, i);
-        if !event.hit.hit || event.hit.time > 0f64 {
-            let value(broken) = moveInterval(
-                read land,
-                mut maps,
-                read jobs,
-                mut a[0usize],
-                lanes[i].step.first,
-                mut lanes[i].step.plan
-            ) else error(e) {
-                return err!(bool, Label)(move e);
-            }
-            lanes[i].step.broken = broken;
+        lanes[i].frozen = holdInterval(read lanes[i], event, i);
+        if lanes[i].frozen {
+            lanes[i].step.plan.cursor = event.hit.time;
+        } else {
+            stopLane(mut lanes[i], event, i);
         }
         i = i + 1usize;
     }
     if !event.hit.hit || event.hit.time > 0f64 {
+        let value(moved) = moveIslands(read jobs, read land, mut maps, lanes, n) else error(e) {
+            return err!(bool, Label)(move e);
+        }
         settleGroups(fleetSupports(lanes, n), n);
         projectIntervals(lanes, n);
     }
@@ -392,6 +392,11 @@ fn moveTraffic(
     i = 0usize;
     while i < n {
         var w: *World = lanes[i].w;
+        if lanes[i].frozen {
+            pending = true;
+            i = i + 1usize;
+            continue;
+        }
         if resolveDebris(
             read land,
             mut maps,
@@ -420,48 +425,67 @@ fn missionMotion(
     w: mut World,
     auto: mut Autopilot,
     id: u64,
-    store: mut FlightStore
+    store: mut FlightStore,
+    cost: mut MotionCost
 ) -> Result!(bool, Label) {
+    beginGroundTick(mut maps);
     var lanes: *TrafficLane = store.traffic.ptr as *TrafficLane;
     var n: usize = gatherLanes(lanes, &w, &auto, id, &store);
     pruneAssemblies(lanes, n);
     prepareAssemblies(lanes, n, id);
+    store.graph.count = 0usize;
     var i: usize = 0usize;
     while i < n {
         let value(aligned) = alignSolar(mut lanes[i].w[0usize], 1i32) else error(e) {
             return err!(bool, Label)(move e);
         }
-        lanes[i].w -> scratch.contacts.stats = emptyDebrisStats();
+        lanes[i].frozen = false;
         lanes[i].step = beginTraffic(mut lanes[i].w[0usize]);
         lanes[i].step.plan.lane = i;
-        i = i + 1usize;
-    }
-    var pending: bool = true;
-    while pending {
-        let value(event) = findTraffic(
+        lanes[i].step.plan.cost.active = cost.active;
+        var started: u64 = startCost(read cost);
+        let value(loaded) = beginTickForces(
             read jobs,
-            read land,
-            mut maps,
-            lanes,
-            n,
-            &store.structure
+            mut lanes[i].w[0usize],
+            mut lanes[i].step.plan
         ) else error(e) {
             return err!(bool, Label)(move e);
         }
-        let value(more) = moveTraffic(read jobs, read land, mut maps, lanes, n, event) else error(
-            e
-        ) {
-            return err!(bool, Label)(move e);
-        }
-        pending = more;
+        finishLoadsCost(mut cost, started);
+        i = i + 1usize;
     }
+    var supportsStart: u64 = startCost(read cost);
+    var batch: *SupportLane = prepareFleetSupports(read land, mut maps, lanes, n);
+    let value(changed) = fleetStructure(lanes, n, &store.structure) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if changed {
+        resetFleetLoads(lanes, n, true);
+        batch = prepareFleetSupports(read land, mut maps, lanes, n);
+    }
+    finishFleet(read land, mut maps, lanes, batch, n);
+    finishLoadsCost(mut cost, supportsStart);
+    let value(integrated) = integrateFleet(
+        read jobs,
+        read land,
+        mut maps,
+        lanes,
+        n,
+        mut store.graph,
+        mut cost
+    ) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    var heatLoss: bool = false;
+    finishFleetHeat(lanes, n, mut cost);
     i = 0usize;
     while i < n {
         var craft: *World = lanes[i].w;
-        if lanes[i].step.sleeping {
-            craft -> elapsed = lanes[i].step.plan.start + lanes[i].step.plan.duration;
-        }
+        coolFlight(mut craft[0usize], lanes[i].step.plan.duration as f32, 1u64);
         craft -> ticks = craft -> ticks + 1u64;
+        if finishSystems(mut craft[0usize], mut lanes[i].auto[0usize]) {
+            heatLoss = true;
+        }
         let value(synced) = updateSky(mut craft[0usize]) else error(e) {
             return err!(bool, Label)(move e);
         }
@@ -469,6 +493,9 @@ fn missionMotion(
             clearGuidance(mut craft[0usize], mut lanes[i].auto[0usize]);
         }
         i = i + 1usize;
+    }
+    if heatLoss {
+        pruneAssemblies(lanes, n);
     }
     updateCouplings(lanes, n);
     return ok!(bool, Label)(true);
@@ -483,4 +510,52 @@ fn blankTrace() -> BurnTrace {
     var plan: BurnTrace = uninit;
     clear(&plan as *u8, sizeof(BurnTrace));
     return plan;
+}
+fn emptyLoadTrace() -> LoadTrace {
+    var trace: LoadTrace = uninit;
+    clear(&trace as *u8, sizeof(LoadTrace));
+    return trace;
+}
+fn blankSimSample() -> SimSample {
+    var sample: SimSample = uninit;
+    clear(&sample as *u8, sizeof(SimSample));
+    return sample;
+}
+fn durationOrder(a: *u8, b: *u8) -> i32 {
+    var x: u64 = (a as *u64)[0usize];
+    var y: u64 = (b as *u64)[0usize];
+    if x < y {
+        return -1i32;
+    }
+    if x > y {
+        return 1i32;
+    }
+    return 0i32;
+}
+fn reserveHistory(data: mut Table!(u8)) -> Result!(bool, Label) {
+    return growTable!(u8)(mut data, sizeof(SimHistory));
+}
+fn editHistory(data: mut Table!(u8)) -> mut SimHistory from data {
+    return mut(data.base as *SimHistory)[0usize];
+}
+fn readHistory(data: read Table!(u8)) -> read SimHistory from data {
+    return read(data.base as *SimHistory)[0usize];
+}
+fn durationP95(history: mut SimHistory, n: usize) -> u64 {
+    sortRows(&history.times[0usize] as *u8, n, sizeof(u64), durationOrder);
+    return history.times[n - 1usize - n / 20usize];
+}
+
+fn finishFleetHeat(lanes: *TrafficLane, n: usize, cost: mut MotionCost) -> unit {
+    var i: usize = 0usize;
+    while i < n {
+        var craft: *World = lanes[i].w;
+        cost.air = cost.air + lanes[i].step.plan.cost.air;
+        if lanes[i].step.sleeping && craft -> phase == flying {
+            craft -> elapsed = lanes[i].step.plan.start + lanes[i].step.plan.duration;
+        }
+        finishFuel(mut craft[0usize], lanes[i].step.plan.duration);
+        i = i + 1usize;
+    }
+    var sharedTicks: i32 = dockHeatSpan(lanes, n, 1i32);
 }

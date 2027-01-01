@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 record AirTree {
+    heat: *f32;
+    zones: usize;
     draw: SinglePass;
     work: *AirWork;
     sums: *PressureLoad;
@@ -33,6 +35,18 @@ fn airMerge(node: mut AirJob, ctx: read Context) -> Step {
 fn airCombine(tree: read AirTree, first: usize, end: usize, stride: usize) -> unit {
     var batch: read AirWork = read tree.work[0usize];
     var out: *PressureLoad = airPartial(read tree, first);
+    if tree.zones > 0usize {
+        var sourceTile: usize = first + stride;
+        while sourceTile < end {
+            var k: usize = 0usize;
+            while k < tree.zones {
+                var idx: usize = first * tree.zones + k;
+                tree.heat[idx] = tree.heat[idx] + tree.heat[sourceTile * tree.zones + k];
+                k = k + 1usize;
+            }
+            sourceTile = sourceTile + stride;
+        }
+    }
     if stride == 1usize {
         var last: AirBin = batch.bins[end - 1usize];
         airAccumulate(
@@ -60,7 +74,7 @@ fn airBranch(
     first: usize,
     end: usize,
     stride: usize
-) -> Result!(Event, usize) {
+) -> Result!(Task!(AirJob), usize) {
     var deps: Dependencies = deps_new();
     while stride > 1usize && end - first <= stride {
         stride = stride / tree.fan;
@@ -72,11 +86,11 @@ fn airBranch(
             let value(child) = airBranch(read ctx, read tree, i, next, stride / tree.fan) else error(
                 code
             ) {
-                return err!(Event, usize)(code);
+                return err!(Task!(AirJob), usize)(code);
             }
-            var status: usize = deps_add(mut deps, move child);
+            var status: usize = deps_add(mut deps, task_event!(AirJob)(read child));
             if status != TASK_OK {
-                return err!(Event, usize)(status);
+                return err!(Task!(AirJob), usize)(status);
             }
             i = next;
         }
@@ -90,9 +104,9 @@ fn airBranch(
     let value(handle) = spawn!(AirJob)(read ctx, move node, airMerge, move deps) else error(
         rejected
     ) {
-        return err!(Event, usize)(rejected.error);
+        return err!(Task!(AirJob), usize)(rejected.error);
     }
-    return ok!(Event, usize)(task_event!(AirJob)(read handle));
+    return ok!(Task!(AirJob), usize)(move handle);
 }
 fn airDrawPass(
     jobs: read Executor,
@@ -109,6 +123,8 @@ fn airDrawPass(
         return err!(bool, Label)(move e);
     }
     var tree: AirTree = make AirTree {
+        heat: store.heat.base,
+        zones: store.zones,
         work: &batch,
         draw: draw,
         sums: store.sums.base,
@@ -119,10 +135,10 @@ fn airDrawPass(
         stride = stride * fan;
     }
     if !batch.parallel {
-        var tileIndex: usize = 0usize;
-        while tileIndex < count {
-            draw.run(draw.data, tileIndex);
-            tileIndex = tileIndex + 1usize;
+        var sourceTileIndex: usize = 0usize;
+        while sourceTileIndex < count {
+            draw.run(draw.data, sourceTileIndex);
+            sourceTileIndex = sourceTileIndex + 1usize;
         }
         var step: usize = 1usize;
         while step <= stride {
@@ -164,11 +180,9 @@ fn airParallelTree(jobs: read Executor, tree: read AirTree, count: usize, stride
 }
 
 fn airSubmit(ctx: read Context, tree: read AirTree, count: usize, stride: usize) -> usize {
-    let value(finalEvent) = airBranch(read ctx, read tree, 0usize, count, stride) else error(
-        issue
-    ) {
+    let value(root) = airBranch(read ctx, read tree, 0usize, count, stride) else error(issue) {
         return issue;
     }
-    drop finalEvent;
+    drop root;
     return TASK_OK;
 }

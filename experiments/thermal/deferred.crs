@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record HeatSeed {
+    temperature: f32;
+    remainder: f32;
+}
+record HeatReading {
+    temperature: f32;
+    remainder: f32;
+    peak: f32;
+}
+record HeatTrack {
+    path: PanelPath;
+    frame: PanelRotationFrame;
+    offset: usize;
+    bound: f32;
+    fluxLimit: f32;
+    event: TreePeak;
+    retainedTick: i32;
+}
+record CoastHeat {
+    tracks: Table!(HeatTrack);
+    seeds: Table!(HeatSeed);
+    output: Table!(HeatReading);
+    light: Table!(SunKey);
+    request: ThermalWindow;
+}
+fn seedVehicle(w: read World, hot: bool, seeds: mut Table!(HeatSeed), offset: usize) -> usize {
+    var nodes: Table!(HeatNode) = initialTree(read w, hot);
+    var j: usize = 0usize;
+    while j < tableCapacity!(HeatNode)(read nodes) {
+        var node: read HeatNode = atRead!(HeatNode)(read nodes, j);
+        putValue!(HeatSeed)(
+            mut seeds,
+            offset,
+            make HeatSeed {
+                temperature: node.temperature,
+                remainder: node.remainder
+            }
+        );
+        j = j + 1usize;
+        offset = offset + 1usize;
+    }
+    return offset;
+}
+fn thermalStorage(game: read Game, hot: usize, request: ThermalWindow) -> CoastHeat {
+    var count: usize = flightCount(read game.mission.others) + 1usize;
+    var n: usize = 2usize * game.w.n as usize;
+    var i: usize = 1usize;
+    while i < count {
+        n = n + 2usize * storedFlight(read game.mission.others, i - 1usize).w.n as usize;
+        i = i + 1usize;
+    }
+    var seeds: Table!(HeatSeed) = sizedTable!(HeatSeed)(n);
+    var offset: usize = seedVehicle(read game.w, hot == 0usize, mut seeds, 0usize);
+    i = 1usize;
+    while i < count {
+        var peer: read StoredFlight = storedFlight(read game.mission.others, i - 1usize);
+        offset = seedVehicle(read peer.w, i == hot, mut seeds, offset);
+        i = i + 1usize;
+    }
+    return make CoastHeat {
+        tracks: sizedTable!(HeatTrack)(count),
+        seeds: move seeds,
+        output: sizedTable!(HeatReading)(n),
+        light: emptyTable!(SunKey)(),
+        request: request
+    };
+}
+// Bound the distance over complete cubic light intervals for one common host.
+fn seededTree(w: read World, seeds: read Table!(HeatSeed), offset: usize) -> Table!(HeatNode) {
+    var nodes: Table!(HeatNode) = trialNodes(read w, false, 0f32);
+    var j: usize = 0usize;
+    while j < tableCapacity!(HeatNode)(read nodes) {
+        var node: mut HeatNode = atMut!(HeatNode)(mut nodes, j);
+        var seed: read HeatSeed = atRead!(HeatSeed)(read seeds, offset + j);
+        node.temperature = seed.temperature;
+        node.remainder = seed.remainder;
+        j = j + 1usize;
+    }
+    return move nodes;
+}
+fn coastFlux(path: read PanelPath, floorM: f32, ticks: i32) -> f32 {
+    var distance: f32 = floorM;
+    if path.host == 0usize {
+        var a: read Conic = read path.arc;
+        var alpha: f32 = a.alpha as f32;
+        var ecc: f32 = norm32(1f32 - alpha, sqrt(alpha) * a.radial as f32);
+        var r: f32 = a.radius as f32;
+        var tangent: f32 = length32(
+            cross32(normal32(narrow(a.initial.pos)), narrow(a.initial.vel))
+        ) / a.speed as f32;
+        var peri: f32 = r * tangent * tangent / (1f32 + ecc);
+        var radialMax: f32 = ecc * a.speed as f32 / tangent;
+        distance = max(peri, r - radialMax * (ticks as f32 / tickRate as f32)) * 0.9999f32;
+        expect(distance > floorM, "Keep the stellar orbit above the star");
+    } else {
+        distance = floorM - conicLimits(read path.arc).high as f32;
+        expect(distance > 0f32, "Keep the orbit inside the host distance bound");
+    }
+    return sq32(centralStar().fluxDistance / distance);
+}
+fn coastTrack(
+    planet: read FlightPlanet,
+    w: read World,
+    seeds: read Table!(HeatSeed),
+    offset: usize,
+    host: usize,
+    floorM: f32,
+    ticks: i32
+) -> HeatTrack {
+    var path: PanelPath = panelPath(read planet, read w, 0usize);
+    var body: read Body = atRead!(Body)(read w.bodies, 0usize);
+    expect(
+        path.coast && path.host == host && path.arc.alpha > 0f64 && body.track.mode == freeOrbit && w.nb == 1i32 && !joined(
+            read w
+        ),
+        "Use independent ellipses about one host"
+    );
+    var ratio: f32 = coastFlux(read path, floorM, ticks);
+    var nodes: Table!(HeatNode) = seededTree(read w, read seeds, offset);
+    var ports: Table!(ThermalPort) = treePorts(read w, read nodes);
+    var bound: f32 = treeCeiling(read nodes, read ports, ratio);
+    return make HeatTrack {
+        path: path,
+        frame: arrayFrame(read w, 0usize),
+        offset: offset,
+        fluxLimit: ratio,
+        bound: bound + 0.01f32,
+        event: emptyTreePeak(),
+        retainedTick: -1i32
+    };
+}
+const searchOnly: u32 = 0u32;
+const keepResults: u32 = 1u32;
+const readResults: u32 = 2u32;
+const keepCompleted: u32 = 3u32;
+
+fn screenFleet(jobs: read Executor, game: mut Game, debt: mut CoastHeat) -> usize {
+    return searchFleet(read jobs, mut game, mut debt, keepResults);
+}
+fn searchFleet(jobs: read Executor, game: mut Game, debt: mut CoastHeat, stage: u32) -> usize {
+    return measureFleetScan(read jobs, mut game, mut debt, stage).pending;
+}
+record FleetScan {
+    pending: usize;
+    keysUs: u64;
+}
+fn measureFleetScan(jobs: read Executor, game: mut Game, debt: mut CoastHeat, stage: u32) -> FleetScan {
+    debt.request.commit = debt.request.ticks;
+    var request: ThermalWindow = debt.request;
+    expect(
+        request.ticks > 1i32 && request.ticks <= 1000000i32,
+        "Use one solar forecast batch"
+    );
+    swapLight(mut game.planet, mut debt);
+    var start: u64 = clockUs();
+    requireSuccess(prepareLight(read jobs, mut game, request.ticks));
+    var keysUs: u64 = clockUs() - start;
+    var host: usize = panelPath(read game.planet, read game.w, 0usize).host;
+    var floorM: f32 = starFloor(read game.planet, host, request.ticks);
+    var count: usize = tableCapacity!(HeatTrack)(read debt.tracks);
+    var offset: usize = 2usize * game.w.n as usize;
+    putValue!(HeatTrack)(
+        mut debt.tracks,
+        0usize,
+        coastTrack(
+            read game.planet,
+            read game.w,
+            read debt.seeds,
+            0usize,
+            host,
+            floorM,
+            request.ticks
+        )
+    );
+    var pending: usize = 0usize;
+    var i: usize = 0usize;
+    while i < count {
+        if i > 0usize {
+            var peer: read StoredFlight = storedFlight(read game.mission.others, i - 1usize);
+            putValue!(HeatTrack)(
+                mut debt.tracks,
+                i,
+                coastTrack(
+                    read game.planet,
+                    read peer.w,
+                    read debt.seeds,
+                    offset,
+                    host,
+                    floorM,
+                    request.ticks
+                )
+            );
+            offset = offset + 2usize * peer.w.n as usize;
+        }
+        if atRead!(HeatTrack)(read debt.tracks, i).bound >= request.limit {
+            pending = pending + 1usize;
+        }
+        i = i + 1usize;
+    }
+    swapLight(mut game.planet, mut debt);
+    if pending > 0usize {
+        runDeferred(read jobs, mut game, mut debt, 0usize, count, stage);
+    }
+    return make FleetScan {
+        pending: pending,
+        keysUs: keysUs
+    };
+}
+fn fleetHeatEvent(tracks: read Table!(HeatTrack)) -> usize {
+    var best: usize = noEdge;
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatTrack)(read tracks) {
+        var t: i32 = atRead!(HeatTrack)(read tracks, i).event.first;
+        if t >= 0i32 && (
+            best == noEdge || t < atRead!(HeatTrack)(read tracks, best).event.first
+        ) {
+            best = i;
+        }
+        i = i + 1usize;
+    }
+    return best;
+}
+fn recoverRange(
+    jobs: read Executor,
+    game: mut Game,
+    debt: mut CoastHeat,
+    start: usize,
+    count: usize
+) -> unit {
+    var end: usize = start + count;
+    while start < end && atRead!(HeatTrack)(read debt.tracks, start).retainedTick == debt.request.commit {
+        start = start + 1usize;
+    }
+    if start < end {
+        runDeferred(read jobs, mut game, mut debt, start, end - start, readResults);
+    }
+}

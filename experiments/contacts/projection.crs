@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record ImpactPair {
+    a: usize;
+    b: usize;
+    first: usize;
+    second: usize;
+}
+fn separateHit(lanes: *TrafficLane, event: ImpactPair) -> unit {
+    var x: *World = lanes[event.a].w;
+    var y: *World = lanes[event.b].w;
+    var p: read Part = read x -> parts.base[event.first];
+    var q: read Part = read y -> parts.base[event.second];
+    var a: mut Body = mut x -> bodies.base[p.body as usize];
+    var b: mut Body = mut y -> bodies.base[q.body as usize];
+    if a.grounded || b.grounded || a.localFrame != b.localFrame || joined(read x[0usize]) || joined(
+        read y[0usize]
+    ) {
+        return;
+    }
+    var h: ContactHull = contactHull(read p, read a, a.pos);
+    var k: ContactHull = contactHull(read q, read b, a.pos);
+    var gap: Gap = hullGap(read h, read k, contactSkin);
+    if gap.meters < 0f64 {
+        var delta: Vec = mul(
+            gap.axis,
+            lesser64(-gap.meters, 0.25f64 * lesser64(p.width, q.width)) / (a.mass + b.mass)
+        );
+        a.pos = sub(a.pos, mul(delta, b.mass));
+        b.pos = add(b.pos, mul(delta, a.mass));
+    }
+}
+
+fn integrateFleet(
+    jobs: read Executor,
+    land: read Atlas,
+    maps: mut GroundMaps,
+    lanes: *TrafficLane,
+    n: usize,
+    graph: mut TrafficGraph,
+    cost: mut MotionCost
+) -> Result!(bool, Label) {
+    var pending: bool = true;
+    var pairs: [ImpactPair; 96] = uninit;
+    var count: usize = 0usize;
+    while pending {
+        var started: u64 = startCost(read cost);
+        let value(event) = findTraffic(read jobs, lanes, n, mut graph) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        finishLoadsCost(mut cost, started);
+        var prior: u64 = 0u64;
+        if event.hit.hit {
+            prior = lanes[event.a].w -> collision.count;
+        }
+        let value(more) = moveTraffic(read jobs, read land, mut maps, lanes, n, event) else error(
+            e
+        ) {
+            return err!(bool, Label)(move e);
+        }
+        pending = more;
+        if event.hit.hit && event.a != event.b && count < countof(pairs) && lanes[event.a].w -> collision.count > prior {
+            pairs[count] = make ImpactPair {
+                a: event.a,
+                b: event.b,
+                first: event.hit.first,
+                second: event.hit.second
+            };
+            count = count + 1usize;
+        }
+        if pending {
+            started = startCost(read cost);
+            var batch: *SupportLane = prepareFleetSupports(read land, mut maps, lanes, n);
+            finishFleet(read land, mut maps, lanes, batch, n);
+            finishLoadsCost(mut cost, started);
+        }
+    }
+    while count > 0usize {
+        count = count - 1usize;
+        separateHit(lanes, pairs[count]);
+    }
+    return ok!(bool, Label)(true);
+}

@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const gammaHeat: f32 = 0.43586652f32;
+const stage21: f32 = 0.28206674f32;
+const stage31: f32 = 1.20849665f32;
+const stage32: f32 = -0.64436317f32;
+
+fn capWindow(
+    n: read Sink,
+    parent: read Sink,
+    link: f32,
+    cap: f32,
+    ticks: i32,
+    spread: f32,
+    stride: i32
+) -> i32 {
+    var diff: f32 = ab(parent.t - n.t);
+    var gap: f32 = ab(diff - cap / link);
+    var speedK: f32 = ab(n.power / n.capacity - parent.power / parent.capacity);
+    var curvature: f32 = spread * (n.loss / n.capacity + parent.loss / parent.capacity);
+    var coupling: f32 = link / min(parent.capacity, n.capacity);
+    while ticks > 1i32 {
+        var dt: f32 = ticks as f32 / tickRate as f32;
+        var reach: f32 = dt * min(spread, speedK + 0.5f32 * curvature * dt);
+        if coupling * dt * max(0f32, reach - gap) <= 0.00005f32 && (
+            ticks <= stride / 16i32 || coupling * spread < 0.01f32
+        ) {
+            break;
+        }
+        ticks = ticks / 2i32;
+    }
+    return ticks;
+}
+fn screenCaps(r: read HeatNetwork, ticks: i32, spread: f32) -> i32 {
+    var i: usize = 1usize;
+    while i < r.count {
+        var n: read Sink = atRead!(Sink)(read r.rows, i);
+        if n.cap < 1e30f32 && n.link > 0f32 {
+            ticks = capWindow(
+                read n,
+                atRead!(Sink)(read r.rows, n.parent),
+                n.link,
+                n.cap,
+                ticks,
+                spread,
+                r.stride
+            );
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < r.links {
+        var e: read HeatLink = atRead!(HeatLink)(read r.extra, i);
+        if e.cap < 1e30f32 {
+            ticks = capWindow(
+                atRead!(Sink)(read r.rows, e.high),
+                atRead!(Sink)(read r.rows, e.low),
+                e.conductance,
+                e.cap,
+                ticks,
+                spread,
+                r.stride
+            );
+        }
+        i = i + 1usize;
+    }
+    return ticks;
+}
+
+fn limitStep(r: mut HeatNetwork, ticks: i32, fine: i32) -> i32 {
+    var ignored: bool = islandRates(mut r, true);
+    var rate: f32 = 0f32;
+    var lowRate: f32 = 0f32;
+    var margin: f32 = 1e30f32;
+    var i: usize = 0usize;
+    while i < r.count {
+        var n: read Sink = atRead!(Sink)(read r.rows, i);
+        var slope: f32 = n.power / n.capacity;
+        while ticks > fine && slope * ticks as f32 > (0.055f32 * tickRate as f32) * (
+            n.limit - n.t
+        ) {
+            ticks = ticks / 2i32;
+        }
+        rate = max(rate, slope);
+        lowRate = min(lowRate, slope);
+        margin = min(margin, n.limit - n.t);
+        i = i + 1usize;
+    }
+    while ticks > 1i32 && rate * ticks as f32 >= margin * tickRate as f32 {
+        ticks = ticks / 2i32;
+    }
+    if r.capped {
+        ticks = screenCaps(read r, ticks, rate - lowRate);
+    }
+    return ticks;
+}
+
+fn factorHeat(r: mut HeatNetwork, dt: f32) -> unit {
+    var i: usize = 0usize;
+    while i < r.count {
+        var n: mut Sink = atMut!(Sink)(mut r.rows, i);
+        n.rhs = dt * gammaHeat * n.power;
+        n.power = 0f32;
+        n.first = 0f32;
+        n.second = 0f32;
+        n.inv = n.capacity + dt * gammaHeat * n.cooling;
+        i = i + 1usize;
+    }
+    if r.links > 0usize {
+        factorGraph(mut r, dt * gammaHeat);
+        return;
+    }
+    while i > 0usize {
+        i = i - 1usize;
+        var n: mut Sink = atMut!(Sink)(mut r.rows, i);
+        var g: f32 = dt * gammaHeat * n.link;
+        if n.clipped != 0i32 {
+            g = 0f32;
+        }
+        var x: f32 = n.inv;
+        n.inv = 1f32 / (x + g);
+        n.ratio = g * n.inv;
+        var parent: usize = n.parent;
+        var extra: f32 = x * n.ratio;
+        drop n;
+        var upstream: mut Sink = atMut!(Sink)(mut r.rows, parent);
+        upstream.inv = upstream.inv + extra;
+        drop upstream;
+    }
+}
+
+fn islandSolve(r: mut HeatNetwork, a: f32, b: f32) -> bool {
+    var k: usize = r.count;
+    while k > 0usize {
+        k = k - 1usize;
+        var i: usize = heatVertex(read r, k);
+        var n: mut Sink = atMut!(Sink)(mut r.rows, i);
+        var prior: f32 = a * n.first + b * n.second;
+        n.sample = prior;
+        n.delta = n.rhs + n.capacity * prior + n.power;
+        var delta: f32 = n.delta;
+        var head: usize = n.head;
+        var carry: f32 = n.ratio * delta;
+        var parent: usize = n.parent;
+        drop n;
+        if r.links > 0usize {
+            carryGraph(mut r, head, delta);
+        } else {
+            var upstream: mut Sink = atMut!(Sink)(mut r.rows, parent);
+            upstream.power = upstream.power + carry;
+        }
+    }
+    while k < r.count {
+        var i: usize = heatVertex(read r, k);
+        var row: read Sink = atRead!(Sink)(read r.rows, i);
+        var correction: f32 = 0f32;
+        if r.links > 0usize {
+            correction = graphCorrection(read r, row.head);
+        } else {
+            correction = row.ratio * atRead!(Sink)(read r.rows, row.parent).delta;
+        }
+        drop row;
+        var n: mut Sink = atMut!(Sink)(mut r.rows, i);
+        n.delta = n.inv * n.delta + correction;
+        if a == 0f32 {
+            n.first = n.delta / gammaHeat;
+        } else if b == 0f32 {
+            n.second = (n.delta - n.sample) / gammaHeat;
+        }
+        n.power = 0f32;
+        k = k + 1usize;
+    }
+    return r.capped && capsChanged(read r);
+}
+
+fn implicitStep(r: mut HeatNetwork, ticks: i32) -> bool {
+    factorHeat(mut r, ticks as f32 / tickRate as f32);
+    var a: bool = islandSolve(mut r, 0f32, 0f32);
+    var b: bool = islandSolve(mut r, stage21, 0f32);
+    var c: bool = islandSolve(mut r, stage31, stage32);
+    if a || b || c {
+        if ticks <= 8i32 * tickRate && ticks <= r.stride && explicitHeatStep(mut r, ticks) {
+            return true;
+        }
+        var ignored: bool = islandRates(mut r, true);
+        return false;
+    }
+    return true;
+}

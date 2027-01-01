@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const leadSeconds: f64 = 120f64;
+const periTolerance: f64 = 100f64;
+
+record WindowScan {
+    moon: usize;
+    parking: Conic;
+    pole: Vec;
+    turn: f64;
+    coast: f64;
+    horizon: f64;
+    speedStep: f64;
+}
+fn periodAt(r: f64, muValue: f64) -> f64 {
+    return fullCircle * r * sqrt64(r / muValue);
+}
+fn scanForMoon(w: read World, moon: usize) -> WindowScan {
+    var seed: RouteStart = routeSeed(read w);
+    var gm: f64 = worldMember(defaultSite()).body.mu;
+    var c: Conic = conic(gm, seed.time, seed.initial);
+    var radius: f64 = c.radius / c.alpha;
+    var distance: f64 = worldMember(moon).semimajor;
+    var v: f64 = sqrt64(gm * (2f64 / radius - 2f64 / (radius + distance)));
+    return make WindowScan {
+        moon: moon,
+        parking: c,
+        pole: normal(wedge(seed.initial.pos, seed.initial.vel)),
+        turn: periodAt(radius, gm),
+        coast: 0.5f64 * periodAt((radius + distance) * 0.5f64, gm),
+        horizon: periodAt(distance, gm),
+        speedStep: worldMember(moon).body.inner * gm / (3f64 * v * sq(radius + distance))
+    };
+}
+record Departure {
+    at: f64;
+    speed: f64;
+    crossTrack: f64;
+}
+fn windowSeed(cache: read LiveCache, w: read World, search: read WindowScan, dt: f64) -> Departure {
+    var c: read Conic = read search.parking;
+    var s: State = c.initial;
+    var target: Vec = zero();
+    var i: usize = 0usize;
+    while true {
+        expect(i < 10usize, "Converge on opposition in the parking plane");
+        s = universalSample(read c, dt * c.speed / c.radius);
+        var when: Epoch = routeLimit(c.start, dt + search.coast);
+        target = skyMotion(read cache, skyTarget(search.moon, 0u32), when.ticks).pos;
+        var angle: f64 = atan2_64(
+            inner(search.pole, wedge(target, s.pos)),
+            -inner(s.pos, target)
+        );
+        if absolute(angle) < 1e-8f64 {
+            break;
+        }
+        dt = dt + angle * search.turn / fullCircle;
+        i = i + 1usize;
+    }
+    var r: f64 = mag(s.pos);
+    var v: f64 = sqrt64(
+        worldMember(defaultSite()).body.mu * (2f64 / r - 2f64 / (r + mag(target)))
+    );
+    return make Departure {
+        at: flightSeconds(read w) + dt,
+        speed: v - mag(s.vel),
+        crossTrack: inner(target, search.pole)
+    };
+}
+record Shot {
+    dv: f64;
+    errorM: f64;
+}
+record Sweep {
+    step: f64;
+    grid: Shot;
+    next: f64;
+    low: Shot;
+    high: Shot;
+    rounds: usize;
+    last: f64;
+}
+fn speedSweep(first: f64, step: f64) -> Sweep {
+    var left: Shot = make Shot {
+        dv: first,
+        errorM: 0f64
+    };
+    return make Sweep {
+        step: step,
+        grid: left,
+        next: first,
+        low: left,
+        high: left,
+        rounds: 0usize,
+        last: first + 9.5f64 * step
+    };
+}
+fn nextSpeed(s: mut Sweep, residual: f64) -> unit {
+    var current: Shot = make Shot {
+        dv: s.next,
+        errorM: residual
+    };
+    if s.rounds == 0usize {
+        s.low = s.grid;
+        s.high = current;
+        s.grid = current;
+    } else if s.low.errorM * residual > 0f64 {
+        s.low = current;
+    } else {
+        s.high = current;
+    }
+    if s.low.errorM * s.high.errorM < 0f64 && absolute(s.low.errorM) > periTolerance && absolute(
+        s.high.errorM
+    ) > periTolerance && s.rounds < 12usize {
+        var f: f64 = s.low.errorM / (s.low.errorM - s.high.errorM);
+        s.next = s.low.dv + (s.high.dv - s.low.dv) * lesser64(0.9f64, greater64(0.1f64, f));
+        s.rounds = s.rounds + 1usize;
+    } else {
+        s.rounds = 0usize;
+        s.next = s.grid.dv + s.step;
+    }
+}

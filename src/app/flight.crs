@@ -1,24 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn simulateFlight(jobs: read Executor, game: mut Game, cloud: mut Exhaust, ticks: i32) -> Result!(
+fn frameComplete(game: mut Game, deadline: u64, wasCoasting: bool) -> bool {
+    if clockUs() >= deadline {
+        if game.diagnostics.meter.active {
+            game.diagnostics.meter.frame.deadline = true;
+        }
+        return true;
+    }
+    if warpNodeChanged(read game) {
+        return true;
+    }
+    if wasCoasting && !fastCoast(read game) {
+        if game.diagnostics.meter.active {
+            game.diagnostics.meter.frame.coastExit = true;
+        }
+        return true;
+    }
+    return false;
+}
+fn advanceParticles(jobs: read Executor, cloud: mut Exhaust, game: read Game, batch: i32) -> Result!(
     bool,
     Label
 ) {
-    let value(advanced) = runFlight(read jobs, mut game, mut cloud, ticks, 0u64) else error(e) {
+    var emit: bool = batch == 1i32;
+    let value(updated) = updateExhaust(
+        read jobs,
+        mut cloud,
+        read game,
+        batch as f32 / tickRate as f32,
+        emit
+    ) else error(e) {
         return err!(bool, Label)(move e);
     }
+    emitBreaks(mut cloud, read game);
     return ok!(bool, Label)(true);
 }
-fn canAdvanceFlight(game: read Game) -> bool {
-    return game.w.phase != padReady && activeFlight(game.screen);
-}
-fn frameComplete(game: read Game, deadline: u64, wasCoasting: bool) -> bool {
-    if deadline == 0u64 {
-        return false;
+fn prepareParticles(cloud: mut Exhaust, game: read Game) -> unit {
+    if cloud.flightId != game.mission.current.id || game.w.ticks == 0u64 {
+        cloud.flightId = game.mission.current.id;
+        cloud.count = 0usize;
     }
-    return clockUs() >= deadline || (wasCoasting && !fastCoast(read game));
 }
-// A zero deadline requests the entire replay. Interactive deadlines use the host clock in microseconds.
 fn runFlight(
     jobs: read Executor,
     game: mut Game,
@@ -26,33 +48,54 @@ fn runFlight(
     ticks: i32,
     deadline: u64
 ) -> Result!(i32, Label) {
-    var interactive: bool = deadline != 0u64;
-    if cloud.flightId != game.mission.current.id || game.w.ticks == 0u64 || (
-        !interactive && ticks > plumeHistoryTicks
-    ) {
-        cloud.flightId = game.mission.current.id;
-        cloud.count = 0usize;
-    }
-    var highWarp: bool = interactive && game.warp >= highWarpIndex;
+    prepareParticles(mut cloud, read game);
+    return runFlightBatches(read jobs, mut game, mut cloud, ticks, deadline);
+}
+fn runFlightBatches(
+    jobs: read Executor,
+    game: mut Game,
+    cloud: mut Exhaust,
+    ticks: i32,
+    deadline: u64
+) -> Result!(i32, Label) {
+    var highWarp: bool = game.warp >= highWarpIndex;
     var left: i32 = ticks;
-    while left > 0i32 && canAdvanceFlight(read game) {
+    while left > 0i32 && activeFlight(game.screen) {
         var wasCoasting: bool = highWarp && fastCoast(read game);
-        let value(batch) = flightBatch(read jobs, mut game, left) else error(e) {
+        var request: i32 = left;
+        var stop: BurnStop = noBurnStop(left);
+        if game.warp > 0i32 {
+            stop = manualStop(read game, left);
+            request = stop.ticks;
+            if stop.flight != 0u64 {
+                recordLimit(
+                    mut game.diagnostics.meter,
+                    stop.flight,
+                    0u64,
+                    stepLimit(request, spanBurn, stop.node as i32)
+                );
+            }
+            if request == 0i32 {
+                pauseAtBurn(mut game, stop);
+                break;
+            }
+        }
+        let value(batch) = flightBatch(read jobs, mut game, request) else error(e) {
             return err!(i32, Label)(move e);
         }
         left = left - batch;
-        if interactive || left < plumeHistoryTicks {
-            let value(updated) = updateExhaust(
-                read jobs,
-                mut cloud,
-                read game,
-                batch as f32 / tickRate as f32,
-                batch == 1i32
-            ) else error(e) {
-                return err!(i32, Label)(move e);
-            }
+        finishPhase(mut game.diagnostics.meter, phaseOther);
+        let value(updated) = advanceParticles(read jobs, mut cloud, read game, batch) else error(
+            e
+        ) {
+            return err!(i32, Label)(move e);
         }
-        if left > 0i32 && frameComplete(read game, deadline, wasCoasting) {
+        finishPhase(mut game.diagnostics.meter, phaseParticles);
+        noteBatch(mut game.diagnostics.meter, batch);
+        if stopFlightBatch(mut game, stop, batch, highWarp) {
+            break;
+        }
+        if left > 0i32 && frameComplete(mut game, deadline, wasCoasting) {
             break;
         }
     }
@@ -69,12 +112,52 @@ fn update(
     if !activeFlight(game.screen) {
         return ok!(bool, Label)(true);
     }
-    var ticks: i32 = ticksDue(mut game, controls, us);
+    var priorWarp: i32 = game.warp;
+    if game.diagnostics.open && !game.diagnostics.frozen {
+        startSample(mut game.diagnostics, us, deadline, rates(priorWarp as usize));
+    }
+    var due: i32 = ticksDue(mut game, controls, us);
+    var ticks: i32 = warpRequest(read game, due);
+    if ticks < due && !warpNodeChanged(read game) {
+        recordLimit(
+            mut game.diagnostics.meter,
+            game.mission.current.id,
+            0u64,
+            stepLimit(ticks, spanGoal, -1i32)
+        );
+    }
     let value(advanced) = runFlight(read jobs, mut game, mut cloud, ticks, deadline) else error(e) {
+        game.diagnostics.meter.active = false;
         return err!(bool, Label)(move e);
     }
-    if advanced < ticks && canAdvanceFlight(read game) {
+    if game.diagnostics.meter.active {
+        finishSample(
+            mut game.diagnostics,
+            read game.w,
+            read game.mission.others,
+            due,
+            advanced
+        );
+    }
+    if warpNodeChanged(read game) {
+        timeInput(mut game, actResetWarp);
+        game.notice = caption("WARP CANCELLED   PLAN CHANGED");
+    } else if game.goal.destination != 0u64 && game.mission.ticks == game.goal.destination {
+        timeInput(mut game, actResetWarp);
+    } else if advanced < ticks && priorWarp == game.warp && activeFlight(game.screen) {
         recordSlowFrame(mut game, advanced, us);
     }
     return ok!(bool, Label)(true);
+}
+fn stopFlightBatch(game: mut Game, stop: BurnStop, batch: i32, highWarp: bool) -> bool {
+    if reachedBurn(stop, batch) {
+        pauseAtBurn(mut game, stop);
+        return true;
+    }
+    if highWarp && game.w.heatAlarm {
+        timeInput(mut game, actResetWarp);
+        game.notice = caption("WARP CANCELLED   HIGH TEMPERATURE");
+        return true;
+    }
+    return false;
 }

@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 record ViewState {
+    fullscreen: bool;
+    volume: i32;
+    audioOnline: bool;
+    clicks: u64;
     route: FlightRoute;
     guide: DragPath;
     routeSpan: f64;
+    mapFrame: u32;
     solar: SolarView;
     tool: NodeTool;
     steps: NodeSteps;
+    lead: usize;
     logView: LogView;
     ships: ShipBrowser;
     gpus: GpuSettings;
@@ -15,6 +21,7 @@ record ViewState {
     missionLoaded: bool;
     rate: FrameRate;
     portView: bool;
+    panes: Panes;
     yaw: f32;
     pitch: f32;
     zoom: f32;
@@ -22,25 +29,26 @@ record ViewState {
     mapPitch: f32;
     mapScale: f32;
     follow: MapFocus;
+    previewWings: bool;
     bayZoom: f32;
     pan: f32;
 }
-fn startViews() -> ViewState {
-    return viewsWithGpus(initialGraphics());
-}
-fn viewsWithGpus(gpus: GpuSettings) -> ViewState {
-    return viewsWithCatalogue(move gpus, vesper());
-}
 fn viewsWithCatalogue(gpus: GpuSettings, data: SolarCatalogue) -> ViewState {
     return make ViewState {
+        previewWings: false,
+        fullscreen: false,
+        volume: defaultVolume,
+        audioOnline: false,
+        clicks: 0u64,
         route: emptyRoute(),
         guide: emptyDrag(),
         routeSpan: 0f64,
+        mapFrame: mapInertial,
         solar: initialChart(move data),
         tool: closedTool(),
         steps: initialNodeSteps(),
+        lead: 3usize,
         logView: make LogView {
-            open: false,
             end: 0u64
         },
         ships: closedBrowser(),
@@ -50,6 +58,7 @@ fn viewsWithCatalogue(gpus: GpuSettings, data: SolarCatalogue) -> ViewState {
         missionLoaded: false,
         rate: startFrameRate(0u64),
         portView: false,
+        panes: initialPanes(),
         yaw: 0.31f32,
         pitch: 0.14f32,
         zoom: 1f32,
@@ -61,12 +70,20 @@ fn viewsWithCatalogue(gpus: GpuSettings, data: SolarCatalogue) -> ViewState {
         pan: 0f32
     };
 }
-fn padView(view: mut ViewState) -> unit {
+fn padView(view: mut ViewState, game: read Game) -> unit {
     view.tool = closedTool();
     view.logView.end = 0u64;
     view.portView = false;
     view.pitch = 0.16f32;
     view.yaw = 0.28f32;
+    if game.w.phase == padReady {
+        var member: SolarMember = worldMember(game.mission.current.site);
+        if member.shader.sky == airTwilight {
+            var sun: Vec = lockedSun(member);
+            view.yaw = atan2(sun.x as f32, -sun.z as f32) + 0.24f32;
+            view.pitch = 0.08f32;
+        }
+    }
     view.zoom = 1f32;
     resetMap(mut view);
 }
@@ -82,6 +99,9 @@ fn moveCameras(view: mut ViewState, game: read Game, h: mut InputState) -> unit 
     var scene: i32 = visibleScene(game.screen);
     if view.portView && !portAvailable(read game) {
         view.portView = false;
+    }
+    if scene == inFlight && paneForecast(read game, read view) {
+        updateRoute(read game, mut view, clockUs() + routeBudgetUs);
     }
     if scene == inFlight && view.portView {
         clearMotion(mut h);
@@ -121,6 +141,16 @@ fn bayCenter(game: read Game, view: read ViewState) -> Vec {
     );
 }
 fn bayCamera(game: read Game, view: read ViewState) -> Camera {
-    var scale: f32 = min(56f32, 438f32 / (game.w.top - game.w.bottom)) * view.bayZoom;
+    var scale: f32 = min(56f32, 438f32 / (game.w.top - game.w.bottom));
+    if view.previewWings && game.w.hasWings {
+        var i: i32 = nextWing(read game.w, -1i32);
+        while i >= 0i32 {
+            var p: read Part = atRead!(Part)(read game.w.parts, i as usize);
+            var radius: f32 = norm(p.pos.x, p.pos.z) as f32 + p.width as f32 + p.electric.spanM;
+            scale = min(scale, 282f32 / radius);
+            i = nextWing(read game.w, i);
+        }
+    }
+    scale = scale * view.bayZoom;
     return camera(640f32, 394f32, scale, view.yaw, view.pitch, 0f32);
 }

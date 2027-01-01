@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-extern fn liveOpen(raw: **u8, data: *SolarCatalogue) -> *u8 = "liveOpen";
-extern fn liveRead(raw: **u8, id: usize, q: *LiveQuery, out: *LiveFix) -> *u8 = "liveRead";
+extern fn liveOpen(raw: **u8, data: *SolarCatalogue, origin: usize) -> *u8 = "liveOpen";
+extern fn liveRead(raw: *u8, id: usize, q: *LiveQuery, out: *LiveFix) -> *u8 = "liveRead";
 extern fn liveClose(raw: *u8) -> unit = "liveClose";
 resource LiveCache {
+    gravityBound: f64;
+    origin: usize;
     raw: *u8;
 }
 opaque drop dropLiveCache;
@@ -12,14 +14,30 @@ fn dropLiveCache(cache: mut LiveCache) -> unit {
         liveClose(cache.raw);
     }
 }
-fn emptyLiveCache() -> LiveCache {
+fn emptyLiveCache(origin: usize) -> LiveCache {
+    var sum: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < stockBodyCount {
+        var b: CelestialBody = worldMember(i).body;
+        sum = sum + b.mu / sq(b.radius);
+        i = i + 1usize;
+    }
     return make LiveCache {
+        gravityBound: sum,
+        origin: origin,
         raw: null(*u8)
     };
 }
 fn liveQuery(cache: mut LiveCache, id: usize, q: LiveQuery) -> Result!(LiveFix, Label) {
     var fix: LiveFix = uninit;
-    var message: *u8 = liveRead(&cache.raw, id, &q, &fix);
+    if cache.raw == null(*u8) {
+        var data: SolarCatalogue = solarCatalogue();
+        var issue: *u8 = liveOpen(&cache.raw, &data, cache.origin);
+        if issue != null(*u8) {
+            return err!(LiveFix, Label)(caption(issue));
+        }
+    }
+    var message: *u8 = liveRead(cache.raw, id, &q, &fix);
     if message != null(*u8) {
         return err!(LiveFix, Label)(caption(message));
     }
@@ -27,16 +45,46 @@ fn liveQuery(cache: mut LiveCache, id: usize, q: LiveQuery) -> Result!(LiveFix, 
 }
 
 extern fn liveNavigation(raw: *u8, target: *SkyTarget, at: u64, out: *State) -> unit = "liveNavigation";
-fn openEphemeris(data: read SolarCatalogue) -> Result!(LiveCache, Label) {
-    if catalogueSize(read data) <= homeBody {
+fn openEphemeris(data: read SolarCatalogue, origin: usize) -> Result!(LiveCache, Label) {
+    if catalogueSize(read data) <= origin {
         return err!(LiveCache, Label)(caption("MISSING MISSION ORIGIN"));
     }
-    var cache: LiveCache = emptyLiveCache();
-    var issue: *u8 = liveOpen(&cache.raw, &data);
+    var sum: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < catalogueSize(read data) {
+        var b: CelestialBody = solarMember(read data, i).body;
+        sum = sum + b.mu / sq(b.radius);
+        i = i + 1usize;
+    }
+    var cache: LiveCache = make LiveCache {
+        gravityBound: sum,
+        origin: origin,
+        raw: null(*u8)
+    };
+    var issue: *u8 = liveOpen(&cache.raw, &data, origin);
     if issue != null(*u8) {
         return err!(LiveCache, Label)(caption(issue));
     }
     return ok!(LiveCache, Label)(move cache);
+}
+fn resetLiveCache(cache: mut LiveCache, origin: usize) -> unit {
+    cache = emptyLiveCache(origin);
+}
+fn gravityBound(cache: read LiveCache) -> f64 {
+    return cache.gravityBound;
+}
+fn cacheOrigin(cache: read LiveCache) -> usize {
+    return cache.origin;
+}
+fn setEphemeris(cache: mut LiveCache, origin: usize) -> Result!(bool, Label) {
+    if cache.origin != origin {
+        var data: SolarCatalogue = solarCatalogue();
+        let value(next) = openEphemeris(read data, origin) else error(e) {
+            return err!(bool, Label)(move e);
+        }
+        cache = move next;
+    }
+    return ok!(bool, Label)(true);
 }
 fn skyMotion(cache: read LiveCache, target: SkyTarget, at: u64) -> State {
     var result: State = uninit;
@@ -112,4 +160,11 @@ fn blankRouteFix() -> RouteFix {
     var p: RouteFix = uninit;
     clear(&p as *u8, sizeof(RouteFix));
     return p;
+}
+
+extern fn liveSpin(raw: *u8, member: usize, at: u64, out: *PairRotation) -> unit = "liveSpin";
+fn mapSpin(cache: read LiveCache, member: usize, at: u64) -> PairRotation {
+    var spin: PairRotation = uninit;
+    liveSpin(cache.raw, member, at, &spin);
+    return spin;
 }

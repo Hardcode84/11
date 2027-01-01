@@ -24,9 +24,25 @@ fn slew(p: mut Part, dt: f64) -> unit {
         p.servo.actual = add(p.servo.actual, mul(change, limit / distance));
     }
 }
+const bellPivotFraction: f64 = 0.2f64;
+fn bellHeightFraction() -> f64 {
+    return (1f64 + bellPivotFraction) * 0.5f64;
+}
+fn hasBell(mesh: i32) -> bool {
+    return mesh == bellMesh || mesh == reactorMesh;
+}
+fn bellScale(mesh: i32) -> f64 {
+    if mesh == reactorMesh {
+        return 0.5f64;
+    }
+    return 1f64;
+}
 fn nozzlePivot(p: read Part) -> f64 {
     if p.mesh == bellMesh {
-        return p.half * 0.2f64;
+        return p.half * bellPivotFraction;
+    }
+    if p.mesh == reactorMesh {
+        return p.half * (2f64 * bellHeightFraction() * bellScale(p.mesh) - 1f64);
     }
     return -p.half;
 }
@@ -50,9 +66,7 @@ fn addColumn(matrix: mut Axes, col: Vec) -> unit {
     if n == 0f64 {
         return;
     }
-    matrix.x = add(matrix.x, mul(col, col.x / n));
-    matrix.y = add(matrix.y, mul(col, col.y / n));
-    matrix.z = add(matrix.z, mul(col, col.z / n));
+    addOuter(mut matrix, col, vec(col.x / n, col.y / n, col.z / n));
 }
 fn pitchColumn(p: read Part, arm: Vec) -> Vec {
     return wedge(arm, flexAxis(read p, vec(0f64, 0f64, -1f64)));
@@ -75,6 +89,9 @@ fn contribution(p: read Part, arm: Vec, power: f64, matrix: mut Axes) -> Vec {
 fn wheelLimits() -> Vec {
     return vec(18000f64, 3500f64, 18000f64);
 }
+fn hasWheel(p: read Part) -> bool {
+    return p.features == commandModule && p.damage != partDamage;
+}
 record ControlFrame {
     pose: Axes;
     center: Vec;
@@ -89,7 +106,7 @@ fn turnDrive(sources: read TorqueSources, jets: JetMix) -> TurnAuthority {
     return make TurnAuthority {
         jets: jets,
         matrix: sources.matrix,
-        inv: inverse(read sources.matrix),
+        inv: inverseSymmetric(read sources.matrix),
         bias: sources.bias,
         slew: sources.slew
     };
@@ -146,14 +163,25 @@ fn turnAuthority(w: read World, b: read Body, coasting: bool, useJets: bool) -> 
     }
     return turnDrive(read sources, jets);
 }
-fn allocateTorque(w: read World, inv: read Axes, drive: read TurnAuthority) -> Vec {
+fn allocateTorque(
+    w: read World,
+    inertia: read Axes,
+    inv: read Axes,
+    drive: read TurnAuthority,
+    dt: f64,
+    correction: mut Vec32
+) -> Vec {
+    if w.blackout {
+        return zero();
+    }
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
-    if w.pilot && w.controlMode == aimDirection {
+    if aimAttitude(read w) {
         return sub(
-            turnDemand(read b, read drive, w.command),
+            turnDemand(b.spin, read inertia, read drive, w.command, dt, mut correction),
             global(read drive.inv, drive.jets.bias)
         );
     }
+    correction = zero32();
     var cmd: Vec = control(read w, read b);
     var matrix: Axes = drive.matrix;
     var bias: Vec = drive.bias;
@@ -185,15 +213,31 @@ fn actuate(w: mut World, dt: f64) -> unit {
     var peak: f64 = 1f64;
     var solution: Vec = zero();
     if !w.crashed && !driving(read w) {
+        var correction: Vec32 = w.turnTrim;
         var b: read Body = atRead!(Body)(read w.bodies, 0usize);
         var drive: TurnAuthority = turnAuthority(read w, read b, false, rcsDemand(read w));
-        solution = allocateTorque(read w, read b.inv, read drive);
+        solution = allocateTorque(
+            read w,
+            read b.inertia,
+            read b.inv,
+            read drive,
+            dt,
+            mut correction
+        );
+        w.turnTrim = correction;
         if drive.jets.scale > 0f64 {
             frame.jets = true;
             peak = commandJets(mut w, read frame, read drive.jets, solution);
         }
     }
     applyAllocation(mut w, read frame, solution, peak, dt);
+}
+fn wheelSetting(solution: Vec) -> Vec {
+    return vec(
+        clamp64(solution.x, -1f64, 1f64),
+        clamp64(solution.y, -1f64, 1f64),
+        clamp64(solution.z, -1f64, 1f64)
+    );
 }
 fn applyAllocation(
     w: mut World,
@@ -202,13 +246,12 @@ fn applyAllocation(
     peak: f64,
     dt: f64
 ) -> unit {
-    var solution: Vec = mul(local(read frame.pose, allocation), 1f64 / peak);
+    var solution: Vec = mul(toLocal(read frame.pose, allocation), 1f64 / peak);
+    if w.blackout {
+        solution = zero();
+    }
     var cg: Vec = frame.center;
-    w.wheelCommand = vec(
-        greater64(-1f64, lesser64(1f64, solution.x)),
-        greater64(-1f64, lesser64(1f64, solution.y)),
-        greater64(-1f64, lesser64(1f64, solution.z))
-    );
+    w.wheelCommand = wheelSetting(solution);
     var i: usize = 0usize;
     while i < w.n as usize {
         var p: mut Part = atMut!(Part)(mut w.parts, i);

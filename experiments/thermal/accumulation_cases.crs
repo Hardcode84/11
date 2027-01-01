@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn compareOrbitHeat(
+    test: read CoastHeat,
+    detailed: read CoastHeat,
+    reference: read CoastHeat
+) -> unit {
+    var probes: i32 = 0i32;
+    var steps: i32 = 0i32;
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatTrack)(read test.tracks) {
+        var event: TreePeak = atRead!(HeatTrack)(read test.tracks, i).event;
+        var baseline: TreePeak = atRead!(HeatTrack)(read detailed.tracks, i).event;
+        expect(
+            event.steps > 0i32 && event.probes > 0i32,
+            "Calculate every vehicle temperature"
+        );
+        if !sharedLight(test.request.mode) {
+            expect(
+                event.probes == baseline.probes,
+                "Use the same light samples for each averaging method"
+            );
+        }
+        steps = steps + event.steps;
+        probes = probes + event.probes;
+        i = i + 1usize;
+    }
+    report("Recovery mode", test.request.mode as f32, 0i32);
+    report("Light samples", probes as f32, 0i32);
+    report("Thermal steps", steps as f32, 0i32);
+    var missed: usize = compareHeatAnswers(read test.output, read reference.output);
+    if test.request.mode != orbitMeanHeat && test.request.mode != shortMeanHeat && test.request.mode != windowHeat {
+        expect(missed == 0usize, "Recover every peak and final temperature within tolerance");
+    }
+}
+fn orbitHeatTrial(game: read Game, ticks: i32, mode: u32) -> CoastHeat {
+    return thermalStorage(read game, noEdge, treeWindow(ticks, mode, 355f32));
+}
+fn trialScreen(jobs: read Executor, game: mut Game, debt: mut CoastHeat) -> unit {
+    debt.request.commit = debt.request.ticks;
+    expect(
+        screenFleet(read jobs, mut game, mut debt) == 0usize,
+        "Use only coasts below the thermal limit"
+    );
+}
+fn finishCoast(jobs: read Executor, game: mut Game, debt: mut CoastHeat, used: i32) -> unit {
+    debt.request.commit = used;
+    var count: usize = tableCapacity!(HeatTrack)(read debt.tracks);
+    recoverRange(read jobs, mut game, mut debt, 0usize, count);
+    carryHeat(mut debt.seeds, read debt.output);
+}
+fn accumulatedTrials(jobs: read Executor) -> unit {
+    var game: Game = rotatingFleet(read jobs);
+    var ticks: i32 = 1000000i32;
+    var reference: CoastHeat = orbitHeatTrial(read game, ticks, resolvedHeat);
+    var detailed: CoastHeat = orbitHeatTrial(read game, ticks, recoverHeat);
+    var averaged: CoastHeat = orbitHeatTrial(read game, ticks, orbitMeanHeat);
+    var grouped: CoastHeat = orbitHeatTrial(read game, ticks, shortMeanHeat);
+    var phased: CoastHeat = orbitHeatTrial(read game, ticks, spinMeanHeat);
+    var localized: CoastHeat = orbitHeatTrial(read game, ticks, slotCost);
+    var windows: CoastHeat = orbitHeatTrial(read game, ticks, windowHeat);
+    var aligned: CoastHeat = orbitHeatTrial(read game, ticks, phaseHeat);
+    var plain: CoastHeat = orbitHeatTrial(read game, ticks, uniformHeat);
+    var shaded: CoastHeat = orbitHeatTrial(read game, ticks, shadedHeat);
+    var sampled: CoastHeat = orbitHeatTrial(read game, ticks, sampledHeat);
+    timeUniform(read jobs, mut game, mut plain, mut shaded, mut sampled);
+    var count: usize = tableCapacity!(HeatTrack)(read averaged.tracks);
+    timeAligned(read jobs, mut game, mut aligned);
+    heatPrint("Continuous windows");
+    timeDeferred(read jobs, mut game, mut windows, count, noEdge);
+    heatPrint("Contact cost");
+    timeDeferred(read jobs, mut game, mut localized, count, noEdge);
+    localized.request.mode = projectionCost;
+    heatPrint("Contact projections");
+    timeDeferred(read jobs, mut game, mut localized, count, noEdge);
+    var projected: Table!(HeatTrack) = copyTable!(HeatTrack)(read localized.tracks);
+    localized.request.mode = slotHeat;
+    heatPrint("Contact recovery");
+    timeDeferred(read jobs, mut game, mut localized, count, noEdge);
+    checkWork(read projected, read localized.tracks);
+    heatPrint("Eclipse cost");
+    detailed.request.mode = eclipseCost;
+    timeDeferred(read jobs, mut game, mut detailed, count, noEdge);
+    profileLight(mut game, mut detailed);
+    detailed.request.mode = recoverHeat;
+    heatPrint("Short window");
+    timeDeferred(read jobs, mut game, mut grouped, count, noEdge);
+    heatPrint("Whole orbit average");
+    timeDeferred(read jobs, mut game, mut averaged, count, noEdge);
+    heatPrint("Rotation window");
+    timeDeferred(read jobs, mut game, mut phased, count, noEdge);
+    var pass: i32 = 0i32;
+    while pass < 4i32 {
+        trialScreen(read jobs, mut game, mut reference);
+        trialScreen(read jobs, mut game, mut plain);
+        trialScreen(read jobs, mut game, mut shaded);
+        trialScreen(read jobs, mut game, mut sampled);
+        trialScreen(read jobs, mut game, mut detailed);
+        trialScreen(read jobs, mut game, mut averaged);
+        trialScreen(read jobs, mut game, mut grouped);
+        trialScreen(read jobs, mut game, mut phased);
+        trialScreen(read jobs, mut game, mut localized);
+        trialScreen(read jobs, mut game, mut aligned);
+        trialScreen(read jobs, mut game, mut windows);
+        swapLight(mut game.planet, mut localized);
+        var slots: Table!(ShadowSlot) = shadowSlots(read game.planet, read localized, false);
+        reportSlots(read slots);
+        swapLight(mut game.planet, mut localized);
+        var used: i32 = scheduledAdvance(read jobs, mut game, ticks);
+        report("Accumulated ticks", used as f32, 0i32);
+        if pass == 1i32 {
+            expect(
+                used > 1i32 && used < ticks && game.w.blackout,
+                "Cut the second request at battery depletion"
+            );
+        } else {
+            expect(used == ticks, "Complete a maximum warp request");
+        }
+        finishCoast(read jobs, mut game, mut reference, used);
+        finishCoast(read jobs, mut game, mut detailed, used);
+        finishCoast(read jobs, mut game, mut averaged, used);
+        finishCoast(read jobs, mut game, mut grouped, used);
+        finishCoast(read jobs, mut game, mut phased, used);
+        finishCoast(read jobs, mut game, mut localized, used);
+        finishCoast(read jobs, mut game, mut windows, used);
+        finishCoast(read jobs, mut game, mut aligned, used);
+        finishCoast(read jobs, mut game, mut plain, used);
+        finishCoast(read jobs, mut game, mut shaded, used);
+        finishCoast(read jobs, mut game, mut sampled, used);
+        uniformErrors(read plain, read shaded, read sampled, read reference);
+        compareOrbitHeat(read aligned, read localized, read reference);
+        compareOrbitHeat(read windows, read localized, read reference);
+        compareOrbitHeat(read localized, read detailed, read reference);
+        compareOrbitHeat(read detailed, read detailed, read reference);
+        compareOrbitHeat(read averaged, read detailed, read reference);
+        compareOrbitHeat(read grouped, read detailed, read reference);
+        compareOrbitHeat(read phased, read detailed, read reference);
+        pass = pass + 1i32;
+    }
+    resumeDetail(read jobs, mut game, mut plain, mut shaded, mut sampled, mut reference);
+}

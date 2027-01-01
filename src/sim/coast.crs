@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The epoch is a flight tick. Elapsed time starts at lift-off.
-// The conic uses seconds from the epoch in nonrotating Lyra axes.
+// The conic uses seconds from the epoch in nonrotating mission axes.
 const localMotion: u32 = 0u32;
 const orbitWithTorque: u32 = 1u32;
 const freeOrbit: u32 = 2u32;
 record FlightCoast {
+    origin: usize;
     solar: bool;
     mode: u32;
     epoch: u64;
@@ -23,16 +24,21 @@ fn startRotation(b: mut Body, step: u64) -> unit {
 }
 fn prepareOrbit(b: mut Body, now: u64, elapsed: f64, controlled: bool) -> unit {
     if b.track.mode == localMotion {
-        var air: f64 = atmosphereRadius();
+        var host: SolarMember = groundWorld(read b);
+        var air: f64 = physicsRadius(host);
         if mag(b.pos) <= air {
             return;
         }
-        var a: Conic = conic(mu(), instant(0u64), motionState(b.pos, b.vel));
+        var a: Conic = conic(
+            host.body.mu,
+            instant(0u64),
+            motionState(b.pos, b.vel)
+        );
         var x: f64 = radialAnomaly(read a, air / a.radius, false, false);
         b.track.epoch = now;
         b.track.elapsed = elapsed;
         b.track.arc = a;
-        b.track.solar = solarCoast(read a);
+        b.track.solar = solarCoast(read a, host);
         b.track.airStep = -1f64;
         if x > 0f64 && !b.track.solar {
             var h: f64 = conicTime(read a, x, conicTerms(a.alpha, x));
@@ -41,9 +47,7 @@ fn prepareOrbit(b: mut Body, now: u64, elapsed: f64, controlled: bool) -> unit {
         startRotation(mut b, now);
     }
     b.track.mode = orbitWithTorque;
-    if !b.vibrating && !controlled && (
-        symmetricTop(read b.inertia) || principalSpin(read b)
-    ) {
+    if !b.vibrating && !controlled && (canCoastRotation(read b.inertia, b.spin)) {
         b.track.mode = freeOrbit;
     }
 }
@@ -57,7 +61,7 @@ fn trackCoast(w: mut World, id: usize) -> unit {
         atMut!(Body)(mut w.bodies, id).track.arc.start = now;
     }
     if !wasFree && atRead!(Body)(read w.bodies, id).track.mode == freeOrbit {
-        if !safeRotation(read w, id) || unloadCoast(mut w, id) {
+        if !safeRotation(read w, id) || needsUnloading(mut w, id, initial) {
             atMut!(Body)(mut w.bodies, id).track.mode = orbitWithTorque;
         }
     }
@@ -77,13 +81,13 @@ fn prepareBodyOrbit(w: mut World, id: usize) -> unit {
     var tracked: bool = atRead!(Body)(read w.bodies, id).track.mode != localMotion;
     wakeForControl(mut w, id);
     if !atRead!(Body)(read w.bodies, id).grounded {
-        if id == 0usize && w.phase != padReady && !w.pilot {
+        if id == 0usize && w.phase != padReady && w.controlMode == 0u32 {
             attitudeCommand(mut w);
         }
-        if w.phase != flying || hasThrust(read w, id as i32) || atRead!(Body)(
-            read w.bodies,
-            id
-        ).localFrame != 0usize {
+        if w.phase != flying || atRead!(Body)(read w.bodies, id).anchors > 0usize || hasThrust(
+            read w,
+            id as i32
+        ) || atRead!(Body)(read w.bodies, id).localFrame != 0usize {
             atMut!(Body)(mut w.bodies, id).track.mode = localMotion;
         } else {
             trackCoast(mut w, id);
@@ -139,9 +143,32 @@ fn sampleCenter(b: mut Body, step: u64, extra: f64) -> unit {
 fn orbitElapsed(track: read FlightCoast, step: u64, extra: f64) -> f64 {
     return track.elapsed + (step - track.epoch) as f64 / tickRate as f64 + extra;
 }
-fn principalSpin(b: read Body) -> bool {
-    var d: Vec = wedge(b.spin, global(read b.inertia, b.spin));
-    return inner(d, d) == 0f64;
+// Keep residual spin after cutoff at a constant rate below 0.05 degrees per day.
+const residualSpin: f64 = 1e-8f64;
+fn canCoastRotation(t: read Axes, spin: Vec) -> bool {
+    return symmetricTop(read t) || lengthSquared(spin) <= sq(residualSpin) || principalSpin(
+        read t,
+        spin
+    );
+}
+fn principalSpin(t: read Axes, spin: Vec) -> bool {
+    var momentum: Vec = global(read t, spin);
+    var d: Vec = wedge(spin, momentum);
+    var error2: f64 = lengthSquared(d);
+    if error2 == 0f64 {
+        return true;
+    }
+    var speed2: f64 = lengthSquared(spin);
+    if error2 > 1e-16f64 * speed2 * lengthSquared(momentum) {
+        return false;
+    }
+    var moment: f64 = inner(spin, momentum) / speed2;
+    var x: f64 = t.x.x - moment;
+    var y: f64 = t.y.y - moment;
+    var z: f64 = t.z.z - moment;
+    var gapProduct: f64 = x * y + x * z + y * z - sq(t.x.y) - sq(t.x.z) - sq(t.y.z);
+    var scale: f64 = t.x.x + t.y.y + t.z.z;
+    return gapProduct > 0f64 && error2 * sq(scale) <= sq(1e-7f64 * speed2 * gapProduct);
 }
 fn symmetricTop(t: read Axes) -> bool {
     var epsilon: f64 = 1e-14f64 * lesser64(t.x.x, t.y.y);
@@ -169,33 +196,7 @@ fn symmetricRotation(b: mut Body, pose: Axes, spin: Vec, dt: f64) -> unit {
     b.spin = rotate(deltaRotation(axialRate, -dt), spin);
 }
 fn canJump(w: read World) -> bool {
-    if joined(read w) || underControl(read w) || closeFlight(read w) {
-        return false;
-    }
-    var id: usize = 0usize;
-    while id < w.nb as usize {
-        var b: read Body = atRead!(Body)(read w.bodies, id);
-        if !b.grounded && b.track.mode != freeOrbit {
-            return false;
-        }
-        id = id + 1usize;
-    }
-    return true;
-}
-fn beforeEntry(w: read World, n: i32) -> i32 {
-    var id: usize = 0usize;
-    while id < w.nb as usize {
-        var orbitBody: read Body = atRead!(Body)(read w.bodies, id);
-        var c: read FlightCoast = read orbitBody.track;
-        if c.mode != localMotion && c.airStep >= 0f64 {
-            var remaining: f64 = c.airStep - (w.ticks - c.epoch) as f64;
-            if remaining <= n as f64 {
-                n = ceiling(remaining) as i32 - 1i32;
-            }
-        }
-        id = id + 1usize;
-    }
-    return n;
+    return coastWindow(read w, 1i32).ticks > 0i32;
 }
 fn sampleSpan(b: mut Body, step: u64, span: read VesselStep) -> unit {
     var extra: f64 = 0f64;
@@ -210,10 +211,19 @@ fn sampleSpan(b: mut Body, step: u64, span: read VesselStep) -> unit {
         startRotation(mut b, step);
     }
     if span.entry {
-        if b.track.solar && b.sky.reference != homeBody {
+        if b.track.solar && b.sky.reference != b.track.origin {
             enterLocal(mut b);
         } else {
-            b.pos = mul(normal(b.pos), atmosphereRadius());
+            var host: SolarMember = groundWorld(read b);
+            b.pos = mul(normal(b.pos), physicsRadius(host));
+            if host.spinRate != 0f64 {
+                var at: u64 = b.track.arc.start.ticks + (step - b.track.epoch) * unitsPerTick();
+                enterOriginSurface(
+                    mut b,
+                    host,
+                    instant(at + (extra * ticksPerSecond as f64) as u64)
+                );
+            }
         }
         b.track.mode = localMotion;
     }

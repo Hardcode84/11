@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record PlaneMarker {
+    epoch: f64;
+    position: Vec;
+    speed: f32;
+    ascending: bool;
+}
+fn noPlaneMarker() -> PlaneMarker {
+    return make PlaneMarker {
+        epoch: 0f64,
+        position: zero(),
+        speed: 0f32,
+        ascending: false
+    };
+}
+fn drawPlaneMarker(g: mut Canvas, mark: PlaneMarker) -> unit {
+    if mark.epoch == 0f64 || !ringVisible(g.area, mark.position, mark.position) {
+        return;
+    }
+    var x: f32 = mark.position.x as f32;
+    var y: f32 = mark.position.y as f32;
+    var name: Label = caption("DN");
+    if mark.ascending {
+        name = caption("AN");
+    }
+    var depth: f32 = g.layer;
+    g.layer = 0.115f32;
+    targetSymbol(mut g, x, y, 5f32, true);
+    text(mut g, x + 8f32, y - 17f32, 1.5f32, targetTint, name);
+    g.layer = depth;
+}
+fn snapPlaneNode(
+    snap: mut NodePick,
+    cursorPos: Vec,
+    mark: PlaneMarker,
+    index: usize,
+    section: usize
+) -> unit {
+    if mark.epoch == 0f64 {
+        return;
+    }
+    var distance: f64 = distanceSquaredXY(mark.position, cursorPos);
+    var labelAt: Vec = add(mark.position, vec(16f64, -12f64, 0f64));
+    distance = lesser64(distance, distanceSquaredXY(labelAt, cursorPos));
+    if distance < snap.distance {
+        snap.position = mark.position;
+        snap.speed = mark.speed;
+        snap.distance = distance;
+        snap.epoch = mark.epoch;
+        snap.index = index;
+        snap.section = section;
+    }
+}
+fn routePlaneMarker(
+    route: read FlightRoute,
+    i: usize,
+    curve: read MapCurve,
+    from: u64,
+    launch: u64
+) -> PlaneMarker {
+    if i == 0usize || curve.extent == 0f64 {
+        return noPlaneMarker();
+    }
+    var b: read RoutePoint = atRead!(RoutePoint)(read route.points, i);
+    if b.powered || b.gap || b.time.ticks > route.aim.until.ticks {
+        return noPlaneMarker();
+    }
+    var left: PlaneSample = atRead!(PassSample)(read route.aim.offsets, i - 1usize).plane;
+    var right: PlaneSample = atRead!(PassSample)(read route.aim.offsets, i).plane;
+    if !crossesPlane(left, right) {
+        return noPlaneMarker();
+    }
+    var a: read RoutePoint = atRead!(RoutePoint)(read route.points, i - 1usize);
+    var start: u64 = a.time.ticks;
+    var dt: f64 = (b.time.ticks - start) as f64;
+    var f: f64 = crossingFraction(left, right, dt / ticksPerSecond as f64);
+    var ticks: f64 = dt * f - (from - start) as f64;
+    var t: f64 = ticks / (b.time.ticks - from) as f64;
+    if t <= 0f64 || t > curve.extent {
+        return noPlaneMarker();
+    }
+    return make PlaneMarker {
+        epoch: ((from - launch) as f64 + ticks) / ticksPerSecond as f64,
+        position: curveAt(read curve, t),
+        speed: mag(
+            passSample(
+                routeState(read a),
+                routeState(read b),
+                dt / ticksPerSecond as f64,
+                f
+            ).vel
+        ) as f32,
+        ascending: left.height < 0f32
+    };
+}
+fn localPlaneMarker(
+    m: read Camera,
+    leg: read PlanLeg,
+    axis: Vec,
+    ascending: bool,
+    until: f64
+) -> PlaneMarker {
+    if mag(axis) == 0f64 {
+        return noPlaneMarker();
+    }
+    if !ascending {
+        axis = mul(axis, -1f64);
+    }
+    var f: f64 = planeNodeFraction(read leg, axis);
+    if f < 0f64 {
+        return noPlaneMarker();
+    }
+    var at: f64 = leg.start + pathSeconds(read leg.path, f);
+    if at > until {
+        return noPlaneMarker();
+    }
+    var sample: State = pathStateAt(read leg.path, f);
+    return make PlaneMarker {
+        epoch: at,
+        position: mapPoint(read m, sample.pos),
+        speed: mag(sample.vel) as f32,
+        ascending: ascending
+    };
+}
+fn markLegPlane(
+    g: mut Canvas,
+    m: read Camera,
+    leg: read PlanLeg,
+    search: read Rendezvous,
+    cursorPos: Vec,
+    snap: mut NodePick
+) -> unit {
+    if !search.active {
+        return;
+    }
+    var marks: [PlaneMarker; 2] = pickLegPlane(
+        read m,
+        read leg,
+        read search,
+        cursorPos,
+        mut snap
+    );
+    drawPlaneMarker(mut g, marks[0usize]);
+    drawPlaneMarker(mut g, marks[1usize]);
+}
+fn showPlaneNodes(game: read Game, view: read ViewState, h: read InputState) -> bool {
+    return routeInfo(read game.w, read h) && hasTarget(read game.w) && length(
+        read view.route.issue
+    ) == 0f32 && samePassTarget(read view.route.aim, read game);
+}
+fn preferPlane(best: mut NodePick, snap: read NodePick) -> unit {
+    if snap.epoch > 0f64 && best.handle == 0usize {
+        best = snap;
+    }
+}
+fn pickLegPlane(
+    m: read Camera,
+    leg: read PlanLeg,
+    search: read Rendezvous,
+    cursorPos: Vec,
+    snap: mut NodePick
+) -> [PlaneMarker; 2] {
+    var axis: Vec = orbitPlane(leg.path.arc.initial, search.target.initial).ascending;
+    var until: f64 = search.now + search.until;
+    var up: PlaneMarker = localPlaneMarker(read m, read leg, axis, true, until);
+    var down: PlaneMarker = localPlaneMarker(read m, read leg, axis, false, until);
+    snapPlaneNode(mut snap, cursorPos, up, leg.index, leg.index);
+    snapPlaneNode(mut snap, cursorPos, down, leg.index, leg.index);
+    return make [PlaneMarker; 2] {
+        up,
+        down
+    };
+}

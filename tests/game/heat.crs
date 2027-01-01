@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkEngineHeat(jobs: read Executor) -> unit {
+    var game: Game = solarVehicle(
+        read jobs,
+        vec(0f64, 700000f64, 0f64),
+        vec(sqrt64(mu() / 700000f64), 0f64, 0f64)
+    );
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    var motorIndex: usize = game.w.engine as usize;
+    var hot: Part = tableValue!(Part)(read game.w.parts, motorIndex);
+    expect(
+        hot.heat.core > 1f32 && hot.heat.skin > 0f32 && hot.heat.skin < hot.heat.core && hot.heat.watts == 0f32,
+        "Heat an engine from thrust alone and conduct heat to its skin"
+    );
+    expect(
+        hot.heat.rate > 0f32 && hot.heat.cause == heatDrive,
+        "Attribute the rising core temperature to propulsion"
+    );
+    dispatch(read jobs, mut game, press(actCut));
+    var files: SaveFixture = saveFixture("/engine-heat.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    var i: i32 = 0i32;
+    while i < 600i32 {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        i = i + 1i32;
+    }
+    var slow: PartHeat = atRead!(Part)(read game.w.parts, motorIndex).heat;
+    expect(
+        slow.rate < 0f32 && slow.core < hot.heat.core && slow.skin > hot.heat.skin,
+        "Let a hot engine warm its surface after cutoff"
+    );
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    var restored: PartHeat = atRead!(Part)(read game.w.parts, motorIndex).heat;
+    expect(
+        restored.core == hot.heat.core && restored.skin == hot.heat.skin,
+        "Restore both engine temperatures"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 600i32,
+        "Cool during one continuous coast"
+    );
+    var fast: PartHeat = atRead!(Part)(read game.w.parts, motorIndex).heat;
+    expect(
+        ab(fast.core - slow.core) < 0.001f32 && ab(fast.skin - slow.skin) < 0.001f32,
+        "Match physical and coast cooling"
+    );
+}
+fn checkHeatBreak(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, chute);
+    checkBurnedPack(read jobs, mut game, vec(0f64, 2200f64, 0f64));
+}
+fn checkDisabledChuteHeat(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    var name: ScriptName = scriptName("stock.radial-chute");
+    var pack: i32 = findPart(read game.catalog, read name);
+    quickAdd(mut game, pack);
+    var staged: Schedule = stagePlan(read game.plan);
+    replaceSchedule(mut game.plan.schedule, move staged);
+    game.plan.schedule.custom = true;
+    setGroup(mut game.plan.schedule, 1usize, 0usize, 0u32);
+    rebuild(mut game);
+    checkBurnedPack(read jobs, mut game, vec(0f64, 0f64, 2400f64));
+    expect(
+        atRead!(Part)(read game.w.parts, 1usize).activate == 0u32 && atRead!(Part)(
+            read game.w.parts,
+            2usize
+        ).activate != 0u32 && atRead!(Part)(read game.w.parts, 2usize).chute == chutePacked,
+        "Preserve the other pack and its stage when the disabled pack fails"
+    );
+}
+fn checkBurnedPack(jobs: read Executor, game: mut Game, velocity: Vec) -> unit {
+    setScripts(read jobs, mut game, blankScripts());
+    enterPad(read jobs, mut game);
+    game.w.phase = flying;
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    b.pose = identity();
+    b.pos = vec(worldRadius() + 25000f64, 0f64, 0f64);
+    b.vel = velocity;
+    b.grounded = false;
+    b.track.mode = localMotion;
+    drop b;
+    var hotChute: mut Part = atMut!(Part)(mut game.w.parts, 1usize);
+    hotChute.heat.skin = thermalMargin(read hotChute) - 0.01f32;
+    drop hotChute;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var loose: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    expect(
+        !game.w.crashed && game.w.nb == 2i32 && loose.body == 1i32 && loose.heat.ruined && loose.damage == partDamage && loose.chute == chuteSpent && loose.parent < 0i32,
+        "Separate an overheated parachute and keep control of the pod"
+    );
+    checkPackSupply(read game.w, 1i32);
+    var files: SaveFixture = saveFixture("/burned.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 3i32));
+    checkPackSupply(read game.w, 4i32);
+    expect(
+        eventCount(read game.w.history, logOverheat, 1i32) == 1i32 && atRead!(Part)(
+            read game.w.parts,
+            1usize
+        ).heat.ruined,
+        "Preserve thermal failure and its cause through reload"
+    );
+    atMut!(Part)(mut game.w.parts, 0usize).joules = 0.1f64;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    flightAction(mut game, actFull);
+    expect(
+        game.w.blackout && game.w.throttle == 0f32 && game.w.event == evPowerLost,
+        "Cut control at depletion after pack loss"
+    );
+}
+fn checkPackSupply(w: read World, ticks: i32) -> unit {
+    var modulePart: read Part = atRead!(Part)(read w.parts, 0usize);
+    var bus: Circuit = circuit(read w, 0usize);
+    expect(
+        modulePart.damage == mountDamage && partMaterial(read modulePart) < 0f32 && !w.blackout && bus.loadW == 10f32 && bus.capacity == 216000f64 && near(
+            bus.joules,
+            216000f64 - ticks as f64 * 10f64 / tickRate as f64,
+            1e-7f64
+        ),
+        "Keep drawing from the pod battery after its parachute mount breaks"
+    );
+}
+fn checkShieldStack(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    var key: ScriptName = scriptName("stock.shield");
+    var index: i32 = findPart(read game.catalog, read key);
+    expect(index >= 0i32, "Load the heat shield");
+    quickAdd(mut game, index);
+    quickAdd(mut game, ring);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    quickAdd(mut game, chute);
+    expect(game.launch.ok && game.w.n == 6i32, "Assemble a shielded return stage");
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    dispatch(read jobs, mut game, press(actCut));
+    dispatch(read jobs, mut game, press(actStage));
+    var plate: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    var engine: Part = tableValue!(Part)(read game.w.parts, 4usize);
+    expect(
+        plate.body == 0i32 && plate.parent == 0i32 && (plate.features & heatShield) != 0i32 && engine.body != 0i32 && engine.heat.core > 0f32,
+        "Keep the shield on the pod and the hot engine on the discarded stage"
+    );
+}
+fn checkThermalBurst(jobs: read Executor) -> unit {
+    checkHotMounts(read jobs, turnVehicle(read jobs, 2i32, false));
+    checkHotMounts(read jobs, branchCraft(read jobs));
+}
+fn checkHotMounts(jobs: read Executor, game: Game) -> unit {
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    var initial: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    var i: usize = 1usize;
+    while i < game.w.n as usize {
+        var p: mut Part = atMut!(Part)(mut game.w.parts, i);
+        p.heat.skin = thermalMargin(read p);
+        i = i + 1usize;
+    }
+    var duplicate: World = copyWorld(read game.w);
+    expect(
+        resolveHeat(mut duplicate) && resolveHeat(mut game.w) && game.w.nb == game.w.n,
+        "Release all hot mounts together"
+    );
+    checkThermalScatter(read initial, read game.w, read duplicate);
+    var total: Budget = pairBudget(read game.w, initial.pos, initial.vel);
+    expect(
+        mag(total.linear) < 1e-6f64 && mag(total.angular) < 1e-5f64,
+        "Preserve linear and angular momentum during thermal breakup"
+    );
+    expect(
+        total.energy > 0f64 && total.energy <= 0.5f64 * initial.mass * sq(thermalBurstSpeed),
+        "Limit the separation energy of a hot stack"
+    );
+}
+fn checkThermalScatter(initial: read Body, w: read World, duplicate: read World) -> unit {
+    var i: usize = 0usize;
+    var lastDrift: Vec = zero();
+    var spread: f64 = 0f64;
+    var turn: f64 = 0f64;
+    while i < w.nb as usize {
+        var b: read Body = atRead!(Body)(read w.bodies, i);
+        sameCoast(read b, atRead!(Body)(read duplicate.bodies, i));
+        var radialVelocity: Vec = mul(
+            sub(b.center, initial.center),
+            (thermalBurstSpeed - thermalScatterSpeed) / initial.hullRadius
+        );
+        var dv: Vec = sub(sub(b.vel, initial.vel), radialVelocity);
+        var rim: f64 = mag(b.spin) * b.hullRadius;
+        expect(
+            mag(dv) + rim <= thermalScatterSpeed + 1e-8f64,
+            "Share the scatter limit across failed mounts"
+        );
+        spread = greater64(spread, mag(wedge(lastDrift, dv)));
+        lastDrift = dv;
+        turn = greater64(turn, rim);
+        i = i + 1usize;
+    }
+    expect(
+        spread > 1e-6f64 && turn > 0.01f64,
+        "Give the fragments spin and different directions of drift"
+    );
+}

@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record PlaybackSpec {
+    format: i32;
+    channels: i32;
+    freq: i32;
+}
+extern fn SDL_InitSubSystem(flags: u32) -> bool = "SDL_InitSubSystem";
+extern fn SDL_OpenAudioDeviceStream(
+    device: u32,
+    spec: *PlaybackSpec,
+    cb: fn(*u8, *u8, i32, i32) -> unit,
+    user: *u8
+) -> *u8 = "SDL_OpenAudioDeviceStream";
+extern fn SDL_ResumeAudioStreamDevice(stream: *u8) -> bool = "SDL_ResumeAudioStreamDevice";
+extern fn SDL_PutAudioStreamData(stream: *u8, data: *u8, size: i32) -> bool = "SDL_PutAudioStreamData";
+extern fn SDL_DestroyAudioStream(stream: *u8) -> unit = "SDL_DestroyAudioStream";
+
+// The producer and consumer each own one slot. An exchange transfers the third
+// slot. Bit 2 marks a new publication. Each frame carries cumulative cue counts.
+record Playback {
+    middle: usize;
+    failed: usize;
+    problem: Failure;
+    slots: [SoundFrame; 3];
+    front: usize;
+    mix: SoundMixer;
+}
+opaque;
+resource AudioOutput {
+    stream: *u8;
+    memory: Bytes;
+    back: usize;
+}
+opaque drop closeAudio;
+fn closeAudio(out: mut AudioOutput) -> unit {
+    if out.stream != null(*u8) {
+        SDL_DestroyAudioStream(out.stream);
+    }
+}
+fn emptyMixer() -> SoundMixer {
+    var mix: SoundMixer = uninit;
+    clear(&mix as *u8, sizeof(SoundMixer));
+    var i: usize = 0usize;
+    while i < voiceCount {
+        mix.voices[i].noise = seededRng(73939133u32 * (i as u32 + 1u32));
+        i = i + 1usize;
+    }
+    return mix;
+}
+fn emptySoundFrame() -> SoundFrame {
+    var frame: SoundFrame = uninit;
+    clear(&frame as *u8, sizeof(SoundFrame));
+    return frame;
+}
+fn audioCallback(data: *u8, stream: *u8, additional: i32, total: i32) -> unit {
+    var p: *Playback = data as *Playback;
+    if additional <= 0i32 || ts_read(&p -> failed) != 0usize {
+        return;
+    }
+    var remaining: usize = (additional as usize + 7usize) / 8usize;
+    while remaining > 0usize {
+        var count: usize = remaining;
+        if count > 256usize {
+            count = 256usize;
+        }
+        if (ts_read(&p -> middle) & 4usize) != 0usize {
+            p -> front = ts_change_acq_rel(&p -> middle, p -> front) & 3usize;
+        }
+        mixSound(mut p -> mix, read p -> slots[p -> front], count);
+        if !SDL_PutAudioStreamData(
+            stream,
+            &p -> mix.samples[0usize] as *u8,
+            (count * 8usize) as i32
+        ) {
+            p -> problem = sdlFailure("Audio stream write failed");
+            ts_store_release(&p -> failed, 1usize);
+            return;
+        }
+        remaining = remaining - count;
+    }
+}
+fn startAudio(out: mut AudioOutput) -> Result!(bool, Failure) {
+    if !SDL_InitSubSystem(16u32) {
+        return err!(bool, Failure)(sdlFailure("Audio initialization failed"));
+    }
+    var spec: PlaybackSpec = make PlaybackSpec {
+        format: 0x8120i32,
+        channels: 2i32,
+        freq: sampleRate
+    };
+    out.stream = SDL_OpenAudioDeviceStream(
+        0xffffffffu32,
+        &spec,
+        audioCallback,
+        out.memory.ptr
+    );
+    if out.stream == null(*u8) {
+        return err!(bool, Failure)(sdlFailure("Cannot open default audio device"));
+    }
+    if !SDL_ResumeAudioStreamDevice(out.stream) {
+        var problem: Failure = sdlFailure("Cannot start audio playback");
+        closeAudio(mut out);
+        out.stream = null(*u8);
+        return err!(bool, Failure)(move problem);
+    }
+    return ok!(bool, Failure)(true);
+}
+fn openAudio() -> Result!(AudioOutput, Failure) {
+    let value(mem) = array(1u32, sizeof(Playback)) else error(e) {
+        return err!(AudioOutput, Failure)(move e);
+    }
+    var p: *Playback = mem.ptr as *Playback;
+    p -> mix = emptyMixer();
+    p -> front = 2usize;
+    var out: AudioOutput = make AudioOutput {
+        stream: null(*u8),
+        memory: move mem,
+        back: 1usize
+    };
+    let value(started) = startAudio(mut out) else error(e) {
+        diagnose(read e);
+        return ok!(AudioOutput, Failure)(move out);
+    }
+    return ok!(AudioOutput, Failure)(move out);
+}
+fn audioOnline(out: read AudioOutput) -> bool {
+    return out.stream != null(*u8);
+}
+fn publishSound(out: mut AudioOutput, frame: read SoundFrame) -> unit {
+    if !audioOnline(read out) {
+        return;
+    }
+    var p: *Playback = out.memory.ptr as *Playback;
+    if ts_read(&p -> failed) != 0usize {
+        diagnose(read p -> problem);
+        closeAudio(mut out);
+        out.stream = null(*u8);
+        return;
+    }
+    p -> slots[out.back] = frame;
+    out.back = ts_change_acq_rel(&p -> middle, out.back | 4usize) & 3usize;
+}
+fn loadVolume(path: read Bytes) -> Result!(i32, Failure) {
+    return loadBytePreference(read path, defaultVolume, 100u8, "Invalid volume preference");
+}
+fn writeVolume(path: read Bytes, volume: i32) -> Result!(bool, SaveFailure) {
+    var percent: u8 = volume as u8;
+    return replaceContents(path.ptr, &percent, 1usize);
+}

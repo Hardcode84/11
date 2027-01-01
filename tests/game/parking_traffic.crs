@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn parkingState(pool: read LiveCache, at: Epoch, host: usize, radius: f64, opposite: f64) -> State {
+    var origin: State = skyMotion(read pool, skyTarget(host, 0u32), at.ticks);
+    var speedNow: f64 = sqrt64(
+        worldMember(host).body.mu * (2f64 / radius - 2f64 / (radius + opposite))
+    );
+    return motionState(
+        add(origin.pos, vec(radius, 0f64, 0f64)),
+        add(origin.vel, vec(0f64, speedNow, 0f64))
+    );
+}
+fn placeParking(w: mut World, id: usize, seed: State) -> unit {
+    var b: mut Body = atMut!(Body)(mut w.bodies, id);
+    b.track.mode = localMotion;
+    b.grounded = false;
+    b.spin = zero();
+    b.pos = seed.pos;
+    b.vel = seed.vel;
+}
+fn parkingPair(game: mut Game, a: State, b: State) -> unit {
+    placeParking(mut game.w, 0usize, a);
+    placePeerOrbit(editFlight(mut game.mission.others, 0usize), b);
+}
+fn placePeerOrbit(peer: mut StoredFlight, b: State) -> unit {
+    placeParking(mut peer.w, 0usize, b);
+}
+fn checkParkedPass(jobs: read Executor, cap: i32) -> ImpactReport {
+    var game: Game = reedCapsules(read jobs);
+    var parkingEpoch: Epoch = liveEpoch(read game.w);
+    var moonState: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(loomWorldIndex, 0u32),
+        parkingEpoch.ticks
+    );
+    var a: State = parkingState(
+        read game.planet.ephemeris,
+        parkingEpoch,
+        loomWorldIndex,
+        250000f64,
+        250000f64
+    );
+    var b: State = a;
+    a.pos.y = a.pos.y - 150f64;
+    b.pos.y = b.pos.y + 150f64;
+    b.vel = sub(mul(moonState.vel, 2f64), a.vel);
+    parkingPair(mut game, a, b);
+    var first: i32 = scheduledAdvance(read jobs, mut game, cap);
+    var x: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var y: read Body = atRead!(Body)(
+        read storedFlight(read game.mission.others, 0usize).w.bodies,
+        0usize
+    );
+    expect(
+        x.sky.parking.rate.apo > 0f64 && y.sky.parking.rate.apo > 0f64 && parkingClearance(
+            read game.w.solar,
+            read x,
+            read y
+        ) < 20u64,
+        "Keep intersecting parking orbits in the collision search"
+    );
+    expect(first > 0i32 && first < 19i32, "Guard the encounter before the impact tick");
+    while game.w.collision.count == 0u64 && game.w.ticks < 22u64 {
+        scheduledAdvance(read jobs, mut game, cap);
+    }
+    expect(
+        game.w.ticks == 20u64 && game.w.collision.count > 0u64 && game.w.collision.speed > 890f64,
+        "Detect an impact on opposite parking orbits"
+    );
+    return game.w.collision;
+}
+fn checkParkingTraffic(jobs: read Executor) -> unit {
+    var game: Game = reedCapsules(read jobs);
+    var t: Epoch = liveEpoch(read game.w);
+    var a: State = parkingState(
+        read game.planet.ephemeris,
+        t,
+        loomWorldIndex,
+        250000f64,
+        275000f64
+    );
+    var b: State = parkingState(
+        read game.planet.ephemeris,
+        t,
+        loomWorldIndex,
+        310000f64,
+        275026f64
+    );
+    parkingPair(mut game, a, b);
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000000i32) == 1000000i32,
+        "Coast separated eccentric moon orbits in one batch"
+    );
+    t = liveEpoch(read game.w);
+    a = parkingState(read game.planet.ephemeris, t, loomWorldIndex, 250000f64, 275000f64);
+    b = parkingState(read game.planet.ephemeris, t, loomWorldIndex, 310000f64, 275024f64);
+    parkingPair(mut game, a, b);
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000000i32) < 1000000i32,
+        "Keep the approach margin between ellipses"
+    );
+    t = liveEpoch(read game.w);
+    a = parkingState(read game.planet.ephemeris, t, keelWorldIndex, 120000f64, 140000f64);
+    b = parkingState(read game.planet.ephemeris, t, loomWorldIndex, 250000f64, 250000f64);
+    parkingPair(mut game, a, b);
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000000i32) < 1000000i32 && storedFlight(
+            read game.mission.others,
+            0usize
+        ).w.blackout && !game.w.blackout && scheduledAdvance(read jobs, mut game, 1000000i32) == 31i32 && game.w.blackout && scheduledAdvance(
+            read jobs,
+            mut game,
+            1000000i32
+        ) == 1000000i32,
+        "Separate parking orbits in two planetary systems"
+    );
+    checkStellarGap(read jobs, mut game, 26f64, true);
+    checkStellarGap(read jobs, mut game, 24f64, false);
+    checkParkingDrift(read jobs, mut game);
+    checkParkingBurn(read jobs);
+    var physicalHit: ImpactReport = checkParkedPass(read jobs, 1i32);
+    var warpHit: ImpactReport = checkParkedPass(read jobs, 1000000i32);
+    expect(
+        near(physicalHit.time, warpHit.time, 1e-8f64) && near(
+            physicalHit.impulse,
+            warpHit.impulse,
+            0.01f64
+        ),
+        "Preserve impact time and impulse under warp"
+    );
+}
+fn checkParkingDrift(jobs: read Executor, game: mut Game) -> unit {
+    var t: Epoch = liveEpoch(read game.w);
+    var origin: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(loomWorldIndex, 0u32),
+        t.ticks
+    );
+    var a: State = parkingState(
+        read game.planet.ephemeris,
+        t,
+        loomWorldIndex,
+        250000f64,
+        250000f64
+    );
+    var r: f64 = 250020f64;
+    var angle: f64 = 0.0004f64;
+    var phase: Rotation = rotation(angle);
+    var v: f64 = sqrt64(worldMember(loomWorldIndex).body.mu / r);
+    var b: State = motionState(
+        add(origin.pos, vec(r * phase.c, r * phase.s, 0f64)),
+        add(origin.vel, vec(-v * phase.s, v * phase.c, 0f64))
+    );
+    parkingPair(mut game, a, b);
+    var n: i32 = scheduledAdvance(read jobs, mut game, 1000000i32);
+    var innerSpeed: f64 = sqrt64(worldMember(loomWorldIndex).body.mu / 250000f64);
+    var closest: f64 = angle / (innerSpeed / 250000f64 - v / r);
+    expect(
+        n > 60000i32 && n as f64 < closest * tickRate as f64,
+        "Stop a long coast before conjunction on nearby circular orbits"
+    );
+    var gap: f64 = mag(
+        sub(
+            atRead!(Body)(read game.w.bodies, 0usize).pos,
+            atRead!(Body)(
+                read storedFlight(read game.mission.others, 0usize).w.bodies,
+                0usize
+            ).pos
+        )
+    );
+    expect(
+        gap >= approachDistance && gap < 35f64,
+        "Retain the approach margin during slow drift"
+    );
+}
+fn checkStellarGap(jobs: read Executor, game: mut Game, gap: f64, clearPair: bool) -> unit {
+    var t: Epoch = liveEpoch(read game.w);
+    var r: f64 = 90e9f64;
+    var a: State = parkingState(read game.planet.ephemeris, t, 0usize, r, r);
+    var b: State = parkingState(read game.planet.ephemeris, t, 0usize, r + gap, r + gap);
+    parkingPair(mut game, a, b);
+    var span: i32 = scheduledAdvance(read jobs, mut game, 1000000i32);
+    expect(
+        (span == 1000000i32) == clearPair && atRead!(Body)(read game.w.bodies, 0usize).sky.parking.rate.apo > r - 1f64,
+        "Resolve the approach distance on stellar parking orbits"
+    );
+}
+fn checkParkedStages(jobs: read Executor, game: mut Game) -> unit {
+    var t: Epoch = liveEpoch(read game.w);
+    var a: State = parkingState(
+        read game.planet.ephemeris,
+        t,
+        loomWorldIndex,
+        250000f64,
+        275000f64
+    );
+    var b: State = parkingState(
+        read game.planet.ephemeris,
+        t,
+        loomWorldIndex,
+        310000f64,
+        310000f64
+    );
+    placeParking(mut game.w, 1usize, a);
+    placeParking(mut game.w, 2usize, b);
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000000i32) == 1000000i32,
+        "Keep detached stages on separate moon orbits"
+    );
+    t = liveEpoch(read game.w);
+    var c: State = parkingState(
+        read game.planet.ephemeris,
+        t,
+        loomWorldIndex,
+        250000f64,
+        560000f64
+    );
+    placeParking(mut game.w, 1usize, c);
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000000i32) < 1000000i32 && atRead!(Body)(
+            read game.w.bodies,
+            1usize
+        ).sky.parking.rate.apo == 0f64,
+        "Discard parking bounds when a stage leaves its gravity region"
+    );
+}
+
+fn checkParkingBurn(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    addOrbiter(read jobs, mut game, 0usize);
+    addOrbiter(read jobs, mut game, 1usize);
+    var at: Epoch = liveEpoch(read game.w);
+    var a: State = parkingState(
+        read game.planet.ephemeris,
+        at,
+        loomWorldIndex,
+        250000f64,
+        250000f64
+    );
+    var b: State = parkingState(
+        read game.planet.ephemeris,
+        at,
+        loomWorldIndex,
+        250100f64,
+        250100f64
+    );
+    parkingPair(mut game, a, b);
+    expect(scheduledAdvance(read jobs, mut game, 600i32) == 600i32, "Coast before ignition");
+    var files: SaveFixture = saveFixture("/parking.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 600i32,
+        "Restore separate parking orbits"
+    );
+    dispatch(read jobs, mut game, press(actFull));
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 1i32 && hasThrust(read game.w, 0i32),
+        "Stop the coast at ignition"
+    );
+    dispatch(read jobs, mut game, press(actCut));
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000000i32) < 1000000i32 && atRead!(Body)(
+            read game.w.bodies,
+            0usize
+        ).sky.parking.rate.apo > 250100f64,
+        "Recheck overlapping radial intervals after the burn"
+    );
+}

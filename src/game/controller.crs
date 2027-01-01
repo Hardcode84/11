@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn measurements(w: read World, step: u64) -> Flight {
+fn radarHeight(planet: read FlightPlanet, w: read World) -> f32 {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var member: SolarMember = worldMember(referenceId(read b));
+    var radar: f32 = -1f32;
+    if landingRange(read b, member) {
+        var pos: Vec = landingMotion(read b, member, liveEpoch(read w)).pos;
+        radar = max(
+            0f32,
+            aboveTerrain(planetData(read planet.atlas), member, pos) as f32
+        );
+    }
+    return radar;
+}
+fn controllerSample(planet: read FlightPlanet, w: read World, step: u64) -> Flight {
+    var time: f64 = flightSeconds(read w);
+    if w.phase == padReady {
+        time = 0f64;
+        step = 0u64;
+    }
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
     var state: State = missionMotionState(read b);
     var nav: State = surfaceMotionState(read b);
@@ -11,9 +29,16 @@ fn measurements(w: read World, step: u64) -> Flight {
     var orbit: Orbit = elements(read b);
     var perf: EnginePerformance = enginePerformance(read w);
     var sensor: Axes = partFrame(read w, 0i32);
+    var bus: Circuit = circuit(read w, 0usize);
     return make Flight {
+        batteryWh: (bus.joules / 3600f64) as f32,
+        capacityWh: (bus.capacity / 3600f64) as f32,
+        loadW: bus.loadW,
+        generatorW: bus.generatorW,
+        solarW: w.generationW,
+        powered: !w.blackout,
         missionTick: w.launchTick + w.ticks,
-        time: flightSeconds(read w),
+        time: time,
         position: state.pos,
         velocity: state.vel,
         forward: sensor.y,
@@ -35,11 +60,16 @@ fn measurements(w: read World, step: u64) -> Flight {
         elapsed: w.elapsed,
         duration: 1f64 / tickRate as f64,
         altitude: h,
+        radar: radarHeight(read planet, read w),
         vertical: (inner(nav.pos, nav.vel) / r) as f32,
         horizontal: inner(nav.vel, tangent) as f32,
         lateral: inner(nav.vel, wedge(normal(nav.pos), tangent)) as f32,
         circular: sqrt(body.mu as f32 / (r as f32)),
         radius: r as f32,
+        originBody: worldKey(b.track.origin),
+        referenceBody: worldKey(referenceId(read b)),
+        orbitFloor: orbitFloor(read b),
+        orbitCeiling: (body.inner - body.radius) as f32,
 
         periapsis: orbit.peri,
         apoapsis: orbit.apo,
@@ -58,7 +88,9 @@ fn measurements(w: read World, step: u64) -> Flight {
         monopropellant: w.rcs.propellant,
         rcsBlocks: w.rcs.blocks,
         rcsEnabled: w.rcs.enabled,
-        canStage: canStage(read w),
+        canStage: !w.blackout && canStage(read w),
+        grounded: b.grounded,
+        legsDown: legStatus(read w) == gearDown,
         hasFuel: perf.thrust > 0f64
     };
 }
@@ -98,6 +130,9 @@ fn acceptedCommands(auto: mut Autopilot) -> Request {
         }
         var r: Request = slot.pending;
         result.disarm = result.disarm || r.disarm;
+        if r.legs != 0i32 {
+            result.legs = r.legs;
+        }
         if r.stage != 0u32 {
             result.stage = r.stage;
         }
@@ -172,14 +207,14 @@ fn applyRequest(
 }
 fn runControllers(
     jobs: read Executor,
-    cache: read LiveCache,
+    planet: read FlightPlanet,
     w: mut World,
     auto: mut Autopilot
 ) -> Result!(bool, Label) {
-    var sample: Flight = measurements(read w, w.ticks + 1u64);
+    var sample: Flight = controllerSample(read planet, read w, w.ticks + 1u64);
     let value(collected) = collectScripts(
         read jobs,
-        read cache,
+        read planet,
         mut auto,
         read w,
         read sample
@@ -187,7 +222,12 @@ fn runControllers(
         return err!(bool, Label)(move e);
     }
     acknowledgeNodes(mut w.nodes);
-    resolveScriptPlans(mut w, mut auto);
+    if !w.blackout {
+        resolveScriptPlans(mut w, mut auto);
+    } else {
+        rejectConflicts(mut auto, mut w);
+    }
+    w.gridEvent = 0u32;
     w.emptyCount = 0usize;
     var i: usize = 0usize;
     while i < auto.count {
@@ -206,13 +246,22 @@ fn runControllers(
     }
     var commands: Request = acceptedCommands(mut auto);
     updatePilot(mut w, mut auto);
+    if w.blackout {
+        powerCut(mut w, mut auto);
+        applySprings(mut w, read auto);
+        return ok!(bool, Label)(true);
+    }
     applyRequest(mut w, mut auto, read commands, read sample);
+    if commands.legs != 0i32 {
+        setGear(planetData(read planet.atlas), mut w, commands.legs > 0i32);
+    }
     return ok!(bool, Label)(true);
 }
 // The handler for tick K reads the state after tick K - 1.
-fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
-    if w.linkCount != 0usize || w.emptyCount != 0usize || w.nodes.dirty {
-        return 0i32;
+fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> BatchStep {
+    var window: BatchStep = stepLimit(left, spanClear, -1i32);
+    if w.gridEvent != 0u32 || w.linkCount != 0usize || w.emptyCount != 0usize || w.nodes.dirty {
+        return stepLimit(0i32, spanEvent, -1i32);
     }
     var i: usize = 0usize;
     while i < auto.count {
@@ -222,7 +271,7 @@ fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
             continue;
         }
         if slot.resume || selectionChanged(read slot, read w) {
-            return 0i32;
+            return stepLimit(0i32, spanScript, i as i32 - 1i32);
         }
         var j: usize = 0usize;
         while j < slot.subscriptions.count {
@@ -230,37 +279,51 @@ fn scriptSpan(w: read World, auto: read Autopilot, left: i32) -> i32 {
             j = j + 1usize;
             var gap: u64 = callbackGap(read w, item);
             if gap == 0u64 {
-                return 0i32;
+                return stepLimit(0i32, spanScript, i as i32 - 1i32);
             }
-            if gap < left as u64 {
-                left = gap as i32;
+            if gap < window.ticks as u64 {
+                window = stepLimit(gap as i32, spanScript, i as i32 - 1i32);
             }
         }
     }
-    return left;
+    return window;
 }
 fn prepareControllers(
     jobs: read Executor,
-    cache: read LiveCache,
+    planet: read FlightPlanet,
     w: mut World,
     auto: mut Autopilot,
+    flight: u64,
+    meter: mut SimMeter,
     left: i32
 ) -> Result!(i32, Label) {
     w.rcs.pulse = zero();
+    if w.phase == padReady {
+        return ok!(i32, Label)(left);
+    }
     if !w.pilot && w.linkCount == 0usize {
+        w.gridEvent = 0u32;
         acknowledgeNodes(mut w.nodes);
         return ok!(i32, Label)(left);
     }
     w.command = zero();
-    w.controlMode = 0u32;
-    var span: i32 = scriptSpan(read w, read auto, left);
+    var window: BatchStep = scriptSpan(read w, read auto, left);
+    var span: i32 = window.ticks;
     if span == 0i32 {
-        let value(ran) = runControllers(read jobs, read cache, mut w, mut auto) else error(e) {
+        let value(ran) = runControllers(read jobs, read planet, mut w, mut auto) else error(e) {
             return err!(i32, Label)(move e);
         }
         span = 1i32;
     }
+    if meter.active {
+        window.ticks = span;
+        recordLimit(mut meter, flight, 0u64, window);
+    }
     if auto.steering {
+        recordLimit(mut meter, flight, 0u64, stepLimit(1i32, spanGuidance, 0i32));
+        if w.controlMode != auto.aim.mode {
+            w.turnTrim = zero32();
+        }
         w.controlMode = auto.aim.mode;
         if auto.aim.mode == aimDirection {
             w.target = auto.aim.value;
@@ -276,15 +339,51 @@ fn prepareControllers(
     }
     return ok!(i32, Label)(span);
 }
+fn sourceConsumer(w: read World, p: read Part) -> i32 {
+    if p.consumer < 0i32 || (p.features & storesFuel) == 0i32 {
+        return p.consumer;
+    }
+    var primary: read Part = atRead!(Part)(read w.parts, p.consumer as usize);
+    if primary.body == 0i32 && primary.lit && (
+        primary.engine.fuelPercent == 100u32 || oxidizerKg(read p) > 0f64
+    ) {
+        return p.consumer;
+    }
+    var engine: i32 = p.consumer;
+    var i: i32 = 0i32;
+    while i < w.n {
+        var drive: read Part = atRead!(Part)(read w.parts, i as usize);
+        if drive.body == 0i32 && drive.consumer == p.consumer && drive.lit {
+            engine = i;
+            if drive.engine.fuelPercent == 100u32 {
+                break;
+            }
+        }
+        i = i + 1i32;
+    }
+    return engine;
+}
 fn partReading(w: read World, i: usize) -> PartInfo {
     var p: read Part = atRead!(Part)(read w.parts, i);
     var activation: u32 = p.activate;
     var lit: bool = false;
-    if p.consumer >= 0i32 {
-        activation = atRead!(Part)(read w.parts, p.consumer as usize).activate;
-        lit = atRead!(Part)(read w.parts, p.consumer as usize).lit;
+    var engine: i32 = sourceConsumer(read w, read p);
+    if engineActions(p.features) {
+        engine = i as i32;
+    }
+    if engine >= 0i32 {
+        activation = atRead!(Part)(read w.parts, engine as usize).activate;
+        lit = atRead!(Part)(read w.parts, engine as usize).lit;
     }
     return make PartInfo {
+        deployable: usableWing(read p),
+        deployRequested: p.unfold,
+        extension: wingFraction(read p),
+        batteryWh: (p.joules / 3600f64) as f32,
+        capacityWh: p.electric.storageWh,
+        loadW: p.electric.loadW,
+        generatorW: p.electric.generatorW,
+        solarW: p.electric.solarW,
         position: sub(
             partCenter(read p),
             atRead!(Body)(read w.bodies, p.body as usize).center
@@ -300,10 +399,14 @@ fn partReading(w: read World, i: usize) -> PartInfo {
         kind: p.launchKind,
         features: p.features,
         row: p.row,
-        engine: p.consumer,
+        engine: engine,
         activation: activation,
         release: p.releaseStage,
         fuel: p.fuel,
+        oxidizer: oxidizerKg(read p),
+        tankFuelPercent: p.fuelPercent,
+        engineFuelPercent: p.engine.fuelPercent,
+        supplied: engineActions(p.features) && engineSupplied(read w, i as i32),
         lit: lit,
         attached: p.body == 0i32
     };

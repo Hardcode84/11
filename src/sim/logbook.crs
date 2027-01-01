@@ -12,12 +12,15 @@ const logLoaded: u32 = 42u32;
 const logReloaded: u32 = 43u32;
 const logUnloaded: u32 = 44u32;
 record LogEntry {
+    region: usize;
+    source: u32;
     note: ScriptNote;
     time: f64;
     kind: u32;
     subject: i32;
 }
 record FlightLog {
+    pending: u64;
     total: u64;
     entries: [LogEntry; 128];
 }
@@ -29,8 +32,11 @@ fn oldestEntry(history: read FlightLog) -> u64 {
     return 0u64;
 }
 fn appendEvent(history: mut FlightLog, time: f64, kind: u32, subject: i32) -> unit {
+    history.pending = history.pending | (1u64 << kind as u64);
     var item: mut LogEntry = mut history.entries[(history.total % logCapacity) as usize];
     item.kind = kind;
+    item.region = 0usize;
+    item.source = 0u32;
     item.time = time;
     item.subject = subject;
     item.note.bytes[0usize] = 0u8;
@@ -43,12 +49,35 @@ fn announce(w: mut World, kind: u32) -> unit {
     w.event = kind;
     logEvent(mut w, kind, -1i32);
 }
+fn queueDry(w: mut World, index: i32) -> bool {
+    var pos: usize = w.emptyCount;
+    while pos > 0usize && tableValue!(i32)(read w.emptied, pos - 1usize) > index {
+        pos = pos - 1usize;
+    }
+    if pos > 0usize && tableValue!(i32)(read w.emptied, pos - 1usize) == index {
+        return false;
+    }
+    var j: usize = w.emptyCount;
+    while j > pos {
+        var next: i32 = tableValue!(i32)(read w.emptied, j - 1usize);
+        putValue!(i32)(mut w.emptied, j, next);
+        j = j - 1usize;
+    }
+    putValue!(i32)(mut w.emptied, pos, index);
+    w.emptyCount = w.emptyCount + 1usize;
+    return true;
+}
 fn logPartEvents(w: mut World) -> unit {
     var i: i32 = 0i32;
     while i < w.n {
         if atRead!(Part)(read w.parts, i as usize).ranDry {
             atMut!(Part)(mut w.parts, i as usize).ranDry = false;
-            logEvent(mut w, logDry, i);
+            if !w.pilot || atRead!(Part)(read w.parts, i as usize).body != 0i32 || queueDry(
+                mut w,
+                i
+            ) {
+                logEvent(mut w, logDry, i);
+            }
         }
         if atRead!(Part)(read w.parts, i as usize).legBroke {
             atMut!(Part)(mut w.parts, i as usize).legBroke = false;
@@ -69,6 +98,9 @@ fn logCoast(w: mut World) -> unit {
     }
 }
 fn timedEvent(history: mut FlightLog, time: f64, kind: u32, part: i32) -> unit {
+    insertTimedEvent(mut history, time, kind, part);
+}
+fn insertTimedEvent(history: mut FlightLog, time: f64, kind: u32, part: i32) -> usize {
     var slot: u64 = history.total;
     appendEvent(mut history, time, kind, part);
     var first: u64 = oldestEntry(read history);
@@ -83,6 +115,7 @@ fn timedEvent(history: mut FlightLog, time: f64, kind: u32, part: i32) -> unit {
         history.entries[prev] = earlier;
         slot = slot - 1u64;
     }
+    return (slot % logCapacity) as usize;
 }
 fn logImpact(w: mut World, part: usize, time: f64) -> unit {
     var i: u64 = w.history.total;

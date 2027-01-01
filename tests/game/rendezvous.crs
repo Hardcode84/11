@@ -62,8 +62,9 @@ fn checkMeeting(jobs: read Executor) -> unit {
         "Select the offset marker and keep control of the second Surveyor"
     );
     var initial: State = game.w.tracking.delta;
+    report("Initial Surveyor range", mag(initial.pos) as f32, 6i32);
     expect(
-        near(mag(initial.pos), 17.750198f64, 0.01f64),
+        near(mag(initial.pos), 21.395280f64, 0.01f64),
         "Repeat the Surveyor rendezvous within one centimeter"
     );
     expect(
@@ -94,13 +95,14 @@ fn checkIntercept(
     var now: f64 = flightSeconds(read game.w);
     var unpowered: Intercept = plannedPass(read game);
     requireSuccess(insertNode(mut game.w.nodes, 0usize, now + 30f64, now));
-    reviseNode(mut game.w.nodes, 0usize, now + 30f64, vec(-0.010f64, 0f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, now + 30f64, vec(-0.0065f64, 0f64, 0f64));
     var forecast: Intercept = plannedPass(read game);
     var lists: DrawLists = newDrawLists();
     renderMap(read jobs, mut lists, read game, read view, read h);
+    checkShipFrame(read jobs, mut game, read forecast);
     report("Predicted miss m", mag(forecast.delta.pos) as f32, 5i32);
     expect(
-        near(mag(unpowered.delta.pos), 17.75f64, 0.01f64) && mag(forecast.delta.pos) < 12f64 && forecast.seconds > 600f64 && absolute(
+        near(mag(unpowered.delta.pos), 21.395280f64, 0.01f64) && mag(forecast.delta.pos) < 12f64 && forecast.seconds > 600f64 && absolute(
             rangeSlope(read forecast)
         ) < 1e-6f64,
         "Find the minimum after the braking burn"
@@ -142,7 +144,7 @@ fn checkApproach(
     handleKey(read jobs, mut game, mut view, read h, keyCloseBracket);
     var track: Tracking = game.w.tracking;
     expect(
-        track.id == target && track.relative && game.w.hold == pointTarget && mag(
+        track.id == target && track.relative && assist(read game.w) == pointTarget && mag(
             add(reverse.pos, track.delta.pos)
         ) < 1e-8f64 && mag(add(reverse.vel, track.delta.vel)) < 1e-8f64,
         "Rebuild both targets at one epoch after reload"
@@ -161,7 +163,7 @@ fn checkApproach(
         );
         var pilot: PilotInput = idlePilot();
         pilot.translation = narrow(
-            local(read atRead!(Body)(read game.w.bodies, 0usize).pose, approach)
+            toLocal(read atRead!(Body)(read game.w.bodies, 0usize).pose, approach)
         );
         applyPilotInput(mut game, pilot, 16667u64);
         var n: i32 = scheduledAdvance(read jobs, mut game, 1i32);
@@ -196,8 +198,10 @@ fn checkApproach(
     dispatch(read jobs, mut game, press(actRevert));
     var remaining: read StoredFlight = storedFlight(read game.mission.others, 0usize);
     expect(
-        game.screen.kind == inAssembly && remaining.w.tracking.id == 0u64 && !remaining.w.tracking.relative && remaining.w.hold == 0i32,
-        "Release the hold when its target is discarded"
+        game.screen.kind == inAssembly && remaining.w.tracking.id == 0u64 && !remaining.w.tracking.relative && assist(
+            read remaining.w
+        ) == stability,
+        "Hold the current attitude when the target is discarded"
     );
 }
 fn plannedPass(game: read Game) -> Intercept {
@@ -266,8 +270,22 @@ fn checkCircularPass(cache: read LiveCache, source: read World) -> unit {
     var tilted: State = level;
     tilted.vel = vec(0f64, 0f64, v);
     var plane: RelativePlane = orbitPlane(level, tilted);
-    var up: Vec = planeCrossing(read path, plane.ascending);
-    var down: Vec = planeCrossing(read path, mul(plane.ascending, -1f64));
+    var f: f64 = planeNodeFraction(read leg, plane.ascending);
+    var up: Vec = pathPoint(read path, f);
+    var down: Vec = pathPoint(
+        read path,
+        planeNodeFraction(read leg, mul(plane.ascending, -1f64))
+    );
+    var at: f64 = leg.start + pathSeconds(read path, f);
+    expect(
+        near(at, leg.start + 0.5f64 * fullCircle * r / v, 1e-6f64),
+        "Place the ship plane change half a revolution ahead"
+    );
+    leg.stop = 0.25f64;
+    expect(
+        planeNodeFraction(read leg, plane.ascending) < 0f64,
+        "Trim ship plane markers at the next burn"
+    );
     expect(
         near(plane.angle, fullCircle * 0.25f64, 1e-10f64) && near(up.x, -r, 1e-6f64) && near(
             down.x,
@@ -275,5 +293,34 @@ fn checkCircularPass(cache: read LiveCache, source: read World) -> unit {
             1e-6f64
         ) && mag(orbitPlane(level, level).ascending) == 0f64,
         "Distinguish ascending and descending nodes and hide coplanar nodes"
+    );
+}
+
+fn checkShipFrame(jobs: read Executor, game: mut Game, expected: read Intercept) -> unit {
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var m: Camera = editCamera(read game, read view);
+    var spot: Vec = mapPoint(read m, expected.position);
+    clickAt(read jobs, mut game, mut view, spot.x as f32, spot.y as f32);
+    expect(
+        view.mapFrame == mapRelative && view.follow.flight == game.w.tracking.id,
+        "Focus a ship approach from its local prediction"
+    );
+    finishRoute(read game, mut view, mut h);
+    var pass: RoutePass = plannedPassOnRoute(read view.route, liveEpoch(read game.w));
+    var hit: Intercept = passIntercept(read game, read view, read pass);
+    report("Target frame miss m", mag(hit.delta.pos) as f32, 5i32);
+    expect(
+        pass.kind == closestTarget && absolute(hit.seconds - expected.seconds) < 0.2f64 && mag(
+            sub(hit.delta.pos, expected.delta.pos)
+        ) < 0.01f64,
+        "Keep the same rendezvous in the target frame"
+    );
+    m = editCamera(read game, read view);
+    var lists: DrawLists = newDrawLists();
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        passRingAt(read lists, h.area, mapPoint(read m, hit.position)),
+        "Draw the ship approach ring in the target frame"
     );
 }

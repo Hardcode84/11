@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-var target_periapsis: f32 = 80000f32;
+var aborted: bool = false;
+var launch_body: usize = 0usize;
+var target_periapsis: f32 = 0f32;
+var target_height: f32 = 0f32;
 var last_stage_step: u64 = 0u64;
 
 fn advance(event: *FlightEvent) -> unit {
@@ -16,8 +19,14 @@ fn advance(event: *FlightEvent) -> unit {
     while i < flight.partCount {
         var p: PartInfo = uninit;
         readPart(i as usize, &p);
-        if p.attached && p.release == flight.next && p.features != storesMono && p.fuel > 0f64 {
-            return;
+        if p.attached && p.release == flight.next && p.engine >= 0i32 && (
+            p.fuel > 0f64 || p.oxidizer > 0f64
+        ) {
+            var drive: PartInfo = uninit;
+            readPart(p.engine as usize, &drive);
+            if drive.supplied && (p.fuel > 0f64 || drive.engineFuelPercent < 100u32) {
+                return;
+            }
         }
         i = i + 1i32;
     }
@@ -61,22 +70,36 @@ fn ascentDirection(out: *Vec, tilt: f32) -> unit {
     }
     trackDirection(out);
 }
-fn guide() -> unit {
-    if flight.engine < 0i32 {
-        if last_stage_step != flight.step && flight.canStage && flight.actions == actionIgnite {
-            stage();
-        }
-        return;
-    }
-    if !flight.hasFuel {
-        if flight.next == 0u32 || (flight.actions & actionDeploy) != 0u32 {
+fn ascentReady() -> bool {
+    if target_height == 0f32 {
+        launch_body = flight.referenceBody;
+        var band: f32 = flight.orbitCeiling - flight.orbitFloor;
+        if band <= 0f32 {
+            logMessage("NO PARKING ORBIT");
+            aborted = true;
             cutoff();
+            return false;
         }
-        return;
+        var limit: f32 = flight.orbitFloor + band * 0.4f32;
+        var margin: f32 = clamp(6000f32, 0f32, band * 0.25f32);
+        target_periapsis = clamp(80000f32, flight.orbitFloor + margin, limit);
+        if limit < 86000f32 {
+            target_periapsis = flight.orbitFloor + band * 0.25f32;
+        }
+        target_height = clamp(target_periapsis + margin, 0f32, limit);
     }
+    if flight.referenceBody != launch_body {
+        aborted = true;
+        logMessage("LEFT LAUNCH BODY");
+        cutoff();
+        return false;
+    }
+    return true;
+}
+fn flyAscent() -> unit {
     var h: f32 = flight.altitude;
     var direction: Vec = uninit;
-    if h <= 23000f32 {
+    if h <= 23000f32 && target_height >= 86000f32 {
         ascentDirection(
             &direction,
             clamp((h - 4000f32) / 23000f32, 0f32, 1f32) * 1.35f32
@@ -88,17 +111,27 @@ fn guide() -> unit {
         cutoff();
         return;
     }
-    var gap: f32 = 86000f32 - h;
+    var gap: f32 = target_height - h;
     var target: f32 = clamp(
         gap / 25f32,
         -60f32,
         sqrt(6f32 * clamp(gap, 0f32, 70000f32))
     );
+    if target_height < 86000f32 {
+        var limit: f32 = 0.65f32 * flight.circular;
+        target = clamp(gap / 32f32, -limit, limit);
+    }
     var lift: f32 = (target - flight.vertical) * 0.065f32 + (
         flight.circular * flight.circular - flight.horizontal * flight.horizontal
     ) / flight.radius;
     var acc: f32 = flight.thrust as f32 / flight.mass as f32;
     var right: f32 = clamp((flight.circular - flight.horizontal) * 0.24f32, -acc, acc);
+    if target_height < 86000f32 {
+        right = clamp(right, -0.05f32 * flight.circular, 0.05f32 * flight.circular);
+        if h < 150f32 {
+            right = 0f32;
+        }
+    }
     var tilt: f32 = atan2(right, lift);
     ascentDirection(&direction, tilt);
     if pointingError(&direction) > 0.5f64 {
@@ -108,5 +141,27 @@ fn guide() -> unit {
     }
 }
 
+fn guide() -> unit {
+    if aborted {
+        return;
+    }
+    if flight.engine < 0i32 {
+        if last_stage_step != flight.step && flight.canStage && flight.actions == actionIgnite {
+            stage();
+        }
+        return;
+    }
+    if !flight.hasFuel {
+        if flight.next == 0u32 || (flight.actions & actionDeploy) != 0u32 {
+            aborted = true;
+            logMessage("ASCENT OUT OF FUEL");
+            cutoff();
+        }
+        return;
+    }
+    if ascentReady() {
+        flyAscent();
+    }
+}
 onEvent(FUEL_EMPTY, advance);
 eachNthTick(1u32, guide);

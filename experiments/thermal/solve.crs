@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Each node after the root has one link to an earlier node.
+record HeatNode {
+    parent: usize;
+    conductance: f32;
+    capacity: f32;
+    temperature: f32;
+    remainder: f32;
+    emission: f32;
+    convection: f32;
+    watts: f32;
+    ablator: f32;
+    energy: f32;
+    diagonal: f32;
+}
+fn heatNode(parent: usize, link: f32, capacity: f32, tempK: f32) -> HeatNode {
+    return make HeatNode {
+        parent: parent,
+        conductance: link,
+        capacity: capacity,
+        temperature: tempK,
+        remainder: 0f32,
+        emission: 0f32,
+        convection: 0f32,
+        watts: 0f32,
+        ablator: 0f32,
+        energy: 0f32,
+        diagonal: 0f32
+    };
+}
+const pyrolysis: f32 = 950f32;
+const latentHeat: f32 = 3e6f32;
+fn ablate(node: mut HeatNode, excess: f32) -> f32 {
+    var used: f32 = min(node.ablator, max(excess, 0f32) / latentHeat);
+    node.ablator = node.ablator - used;
+    return used * latentHeat;
+}
+fn heatCommit(node: mut HeatNode, delta: f32) -> unit {
+    var change: f32 = delta + node.remainder;
+    var old: f32 = node.temperature;
+    node.temperature = old + change;
+    node.remainder = change - (node.temperature - old);
+}
+fn heatSources(nodes: mut Table!(HeatNode), dt: f32, ambient: f32, implicit: bool) -> unit {
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var n: mut HeatNode = atMut!(HeatNode)(mut nodes, i);
+        var t: f32 = n.temperature;
+        var radiation: f32 = n.emission * (t + ambient) * (t * t + ambient * ambient);
+        var sink: f32 = radiation + n.convection;
+        n.energy = dt * n.watts;
+        if implicit {
+            n.energy = n.energy + dt * sink * (ambient - t);
+            n.diagonal = n.capacity + dt * (4f32 * n.emission * t * t * t + n.convection);
+        } else {
+            n.diagonal = dt * (sink + n.conductance);
+        }
+        i = i + 1usize;
+    }
+}
+fn solveHeatTree(nodes: mut Table!(HeatNode), dt: f32) -> unit {
+    var i: usize = tableCapacity!(HeatNode)(read nodes);
+    while i > 1usize {
+        i = i - 1usize;
+        var child: HeatNode = tableValue!(HeatNode)(read nodes, i);
+        var parent: mut HeatNode = atMut!(HeatNode)(mut nodes, child.parent);
+        var ratio: f32 = dt * child.conductance / (child.diagonal + dt * child.conductance);
+        var weight: f32 = ratio * child.diagonal;
+        parent.energy = parent.energy + ratio * child.energy + weight * (
+            child.temperature - parent.temperature
+        );
+        parent.diagonal = parent.diagonal + weight;
+    }
+    i = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var node: HeatNode = tableValue!(HeatNode)(read nodes, i);
+        var parent: HeatNode = tableValue!(HeatNode)(read nodes, node.parent);
+        var link: f32 = dt * node.conductance;
+        var invHeat: f32 = 1f32 / (node.diagonal + link);
+        var solved: mut HeatNode = atMut!(HeatNode)(mut nodes, i);
+        solved.energy = invHeat * (
+            node.energy + link * (parent.temperature - node.temperature + parent.energy)
+        );
+        solved.diagonal = invHeat + sq32(link * invHeat) * parent.diagonal;
+        i = i + 1usize;
+    }
+}
+// The trial permits one ablating surface per tree.
+fn implicitHeat(nodes: mut Table!(HeatNode), dt: f32, ambient: f32) -> unit {
+    heatSources(mut nodes, dt, ambient, true);
+    solveHeatTree(mut nodes, dt);
+    var i: usize = 0usize;
+    var lost: f32 = 0f32;
+    var plate: usize = noEdge;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var n: mut HeatNode = atMut!(HeatNode)(mut nodes, i);
+        if n.ablator > 0f32 {
+            expect(plate == noEdge, "Use only one ablating surface per trial");
+            var excess: f32 = (n.energy + n.remainder - (pyrolysis - n.temperature)) / n.diagonal;
+            lost = ablate(mut n, excess);
+            plate = i;
+        }
+        i = i + 1usize;
+    }
+    if lost > 0f32 {
+        heatSources(mut nodes, dt, ambient, true);
+        var n: mut HeatNode = atMut!(HeatNode)(mut nodes, plate);
+        n.energy = n.energy - lost;
+        drop n;
+        solveHeatTree(mut nodes, dt);
+    }
+    i = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var delta: f32 = atRead!(HeatNode)(read nodes, i).energy;
+        heatCommit(atMut!(HeatNode)(mut nodes, i), delta);
+        i = i + 1usize;
+    }
+}
+fn heatBound(n: read HeatNode) -> f32 {
+    return n.capacity / max(n.capacity, 2f32 * n.diagonal);
+}
+fn explicitHeat(nodes: mut Table!(HeatNode), dt: f32, ambient: f32) -> unit {
+    heatSources(mut nodes, dt, ambient, false);
+    var i: usize = 1usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var p: usize = atRead!(HeatNode)(read nodes, i).parent;
+        var g: f32 = atRead!(HeatNode)(read nodes, i).conductance;
+        var parent: mut HeatNode = atMut!(HeatNode)(mut nodes, p);
+        parent.diagonal = parent.diagonal + dt * g;
+        i = i + 1usize;
+    }
+    i = 1usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var child: HeatNode = tableValue!(HeatNode)(read nodes, i);
+        var parent: mut HeatNode = atMut!(HeatNode)(mut nodes, child.parent);
+        var exchange: f32 = min(heatBound(read child), heatBound(read parent)) * dt * child.conductance * (
+            parent.temperature - child.temperature
+        );
+        parent.energy = parent.energy - exchange;
+        drop parent;
+        atMut!(HeatNode)(mut nodes, i).energy = child.energy + exchange;
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var n: mut HeatNode = atMut!(HeatNode)(mut nodes, i);
+        var t: f32 = n.temperature;
+        var loss: f32 = n.emission * (sq32(sq32(t)) - sq32(sq32(ambient))) + n.convection * (
+            t - ambient
+        );
+        var joules: f32 = n.energy - heatBound(read n) * dt * loss;
+        if n.ablator > 0f32 {
+            var excess: f32 = joules - (pyrolysis - t - n.remainder) * n.capacity;
+            joules = joules - ablate(mut n, excess);
+        }
+        var delta: f32 = joules / n.capacity;
+        heatCommit(mut n, delta);
+        i = i + 1usize;
+    }
+}

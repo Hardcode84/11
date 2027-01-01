@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn setTreeOrbit(w: mut World, basis: Axes, height: f32, ecc: f32, spin: Vec32) -> unit {
+    w.phase = flying;
+    w.sasEnabled = false;
+    w.throttle = 0f32;
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    var peri: f64 = worldRadius() + height as f64;
+    b.pos = mul(basis.y, peri);
+    b.vel = mul(basis.x, sqrt64(mu() * (1f64 + ecc as f64) / peri));
+    b.spin = widen(spin);
+    b.pose = basis;
+    b.grounded = false;
+    b.track.mode = localMotion;
+    drop b;
+    requireSuccess(updateSky(mut w));
+    expect(safeRotation(read w, 0usize), "Stay within the structural coast limit");
+}
+fn treeGame(jobs: read Executor, stock: bool, spin: Vec32, ecc: f32) -> Game {
+    var game: Game = newGame(read jobs);
+    if !stock {
+        dispatch(read jobs, mut game, press(actNew));
+        quickAdd(mut game, longTank);
+        quickAdd(mut game, motor);
+    }
+    dispatch(read jobs, mut game, press(actManual));
+    enterPad(read jobs, mut game);
+    requireSuccess(prepareLight(read jobs, mut game, 1i32));
+    var basis: Axes = horizontalFrame(lightPosition(read game.planet, 0usize, 0f64).pos);
+    setTreeOrbit(mut game.w, basis, 100000f32, ecc, spin);
+    var warm: i32 = scheduledAdvance(read jobs, mut game, 1i32);
+    expect(warm == 1i32 && game.w.phase == flying, "Prepare the coasting assembly");
+    return move game;
+}
+fn initialTree(w: read World, hot: bool) -> Table!(HeatNode) {
+    var nodes: Table!(HeatNode) = trialNodes(read w, false, 0f32);
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        if !hot {
+            atMut!(HeatNode)(mut nodes, i).temperature = 210f32;
+        }
+        i = i + 1usize;
+    }
+    if hot {
+        var motorIndex: usize = 0usize;
+        var j: usize = 1usize;
+        while j < w.n as usize {
+            if liquid(atRead!(Part)(read w.parts, j).features) {
+                motorIndex = j;
+            }
+            j = j + 1usize;
+        }
+        expect(motorIndex > 0usize && motorIndex < w.n as usize, "Use an attached engine");
+        atMut!(HeatNode)(mut nodes, 2usize * motorIndex).temperature = 480f32;
+    }
+    return move nodes;
+}
+fn showTree(result: TreePeak) -> unit {
+    report("Thermal steps", result.steps as f32, 0i32);
+    report("Light samples", result.probes as f32, 0i32);
+    report("Peak K", result.hot, 4i32);
+    report("First tick", result.first as f32, 0i32);
+    if result.node != noEdge {
+        report("First node", result.node as f32, 0i32);
+    }
+}
+fn treeError(a: read Table!(HeatNode), b: read Table!(HeatNode)) -> f32 {
+    var worst: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read a) {
+        worst = max(worst, ab(kelvin(read a, i) - kelvin(read b, i)));
+        i = i + 1usize;
+    }
+    return worst;
+}
+fn peakError(a: read Table!(ThermalPort), b: read Table!(ThermalPort)) -> f32 {
+    var worst: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < tableCapacity!(ThermalPort)(read a) {
+        worst = max(
+            worst,
+            ab(
+                atRead!(ThermalPort)(read a, i).peak - atRead!(ThermalPort)(read b, i).peak
+            )
+        );
+        i = i + 1usize;
+    }
+    return worst;
+}
+fn treeCase(jobs: read Executor, stock: bool, spin: Vec32, ecc: f32, hot: bool) -> unit {
+    var game: Game = treeGame(read jobs, stock, spin, ecc);
+    var elapsed: i32 = 0i32;
+    while atRead!(Body)(read game.w.bodies, 0usize).track.mode != freeOrbit && elapsed < 10i32 * tickRate {
+        expect(
+            scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+            "Advance the flexible vehicle at flight rate"
+        );
+        elapsed = elapsed + 1i32;
+    }
+    report("Ticks before free rotation", elapsed as f32, 0i32);
+    expect(
+        atRead!(Body)(read game.w.bodies, 0usize).track.mode == freeOrbit,
+        "Reach free rotation within ten seconds of flight"
+    );
+    report("Parts", game.w.n as f32, 0i32);
+    var ticks: i32 = tickRate * 6000i32;
+    var limit: f32 = 234f32;
+    if !stock {
+        limit = 240f32;
+    }
+    if hot {
+        limit = 355f32;
+    }
+    requireSuccess(prepareLight(read jobs, mut game, ticks));
+    var fine: Table!(HeatNode) = initialTree(read game.w, hot);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read fine);
+    var reference: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut fine,
+        mut ports,
+        treeWindow(ticks, tickHeat, limit)
+    );
+    heatPrint("Flight ticks");
+    showTree(reference);
+    var plan: TreePeak = emptyTreePeak();
+    var request: ThermalWindow = treeWindow(ticks, sparseHeat, limit);
+    while true {
+        var mode: u32 = request.mode;
+        var nodes: Table!(HeatNode) = initialTree(read game.w, hot);
+        var loads: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+        var begin: u64 = clockUs();
+        var result: TreePeak = treeForecast(
+            read game.planet,
+            mut game.w,
+            mut nodes,
+            mut loads,
+            request
+        );
+        report("Tree forecast us", (clockUs() - begin) as f32, 0i32);
+        report("Sampling mode", mode as f32, 0i32);
+        showTree(result);
+        report("All peak error K", peakError(read ports, read loads), 4i32);
+        report("End error K", treeError(read fine, read nodes), 4i32);
+        if mode == contactHeat {
+            plan = result;
+        }
+        if mode == resolvedHeat {
+            report("Resolved skin peak difference K", result.hot - reference.hot, 6i32);
+        }
+        if mode >= contactHeat {
+            expect(
+                reference.first > 0i32 && result.node == reference.node && ab(
+                    (result.first - reference.first) as f32
+                ) < tickRate as f32,
+                "Identify the first hot skin within one second"
+            );
+            expect(
+                peakError(read ports, read loads) < 0.25f32 && treeError(read fine, read nodes) < 0.25f32,
+                "Preserve all peak and final temperatures"
+            );
+        }
+        if request.rotationTest != shortTurns {
+            break;
+        }
+        if mode == resolvedHeat {
+            heatPrint("Sampled energy steps with refinement");
+            request.rotationTest = energyTurns;
+        } else {
+            request.mode = mode + 1u32;
+        }
+    }
+    checkTreePeaks(mut game, hot, ticks, reference.hot, shortTurns);
+    checkTreePeaks(mut game, hot, ticks, reference.hot, energyTurns);
+    checkTreeReplay(
+        read jobs,
+        mut game,
+        hot,
+        plan,
+        treeWindow(ticks, contactHeat, limit)
+    );
+}
+fn runTreeTrials(jobs: read Executor) -> unit {
+    var guard: Game = treeGame(
+        read jobs,
+        true,
+        vec32(0.01f32, 0.012f32, 0.015f32),
+        0.23f32
+    );
+    var b: read Body = atRead!(Body)(read guard.w.bodies, 0usize);
+    expect(
+        b.track.mode == orbitWithTorque && !principalSpin(read b.inertia, b.spin) && !symmetricTop(
+            read b.inertia
+        ),
+        "Keep a nonprincipal stock spin on flight ticks"
+    );
+    drop b;
+    expect(
+        scheduledAdvance(read jobs, mut guard, 1000i32) == 1i32,
+        "Reject coast for an asymmetric tumble"
+    );
+    heatPrint("Stock circular");
+    treeCase(read jobs, true, zero32(), 0f32, false);
+    heatPrint("Stock eccentric");
+    treeCase(read jobs, true, zero32(), 0.23f32, false);
+    heatPrint("Compact precession");
+    treeCase(read jobs, false, vec32(0.04f32, 0.03f32, 0.02f32), 0.23f32, false);
+    heatPrint("Fast precession");
+    treeCase(read jobs, false, vec32(0.15f32, 0.07f32, 0.04f32), 0.23f32, false);
+    heatPrint("Stock engine");
+    treeCase(read jobs, true, zero32(), 0.23f32, true);
+    checkTreeCut(read jobs);
+    treeFleetTrial(read jobs);
+}

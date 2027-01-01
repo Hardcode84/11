@@ -6,10 +6,7 @@ fn spinningTank(jobs: read Executor, game: mut Game) -> usize {
     var w: mut World = mut game.w;
     var engineIndex: usize = w.n as usize - 1usize;
     var tankIndex: usize = atRead!(Part)(read w.parts, engineIndex).parent as usize;
-    atMut!(Part)(mut w.parts, tankIndex).fuel = 0f64;
-    var tankPart: mut Part = atMut!(Part)(mut w.parts, tankIndex);
-    tankPart.mass = tankPart.dryMass as f64;
-    drop tankPart;
+    setStores(atMut!(Part)(mut w.parts, tankIndex), 0f64, 0f64);
     atMut!(Part)(mut w.parts, tankIndex).fail = true;
     atMut!(Part)(mut w.parts, engineIndex).fail = true;
     release(mut w, false);
@@ -51,6 +48,7 @@ fn checkRollingTank(jobs: read Executor) -> unit {
     var n: usize = 0usize;
     while n < 600usize {
         var plan: TickPlan = beginStep(read w, dt);
+        requireSuccess(prepareTickMotion(read land, mut maps, read jobs, mut w, mut plan));
         while true {
             let value(finished) = stepBodies(read land, mut maps, read jobs, mut w, mut plan) else error(
                 e
@@ -62,6 +60,7 @@ fn checkRollingTank(jobs: read Executor) -> unit {
                 break;
             }
         }
+        finishFuel(mut w, dt);
         w.ticks = w.ticks + 1u64;
         var b: read Body = atRead!(Body)(read w.bodies, id);
         var hit: Contact = ground(
@@ -85,8 +84,8 @@ fn checkRollingTank(jobs: read Executor) -> unit {
     report("Tank spin in rad/s", mag(tankBody.spin) as f32, 5i32);
     report("Tank axis along ground normal", tilt as f32, 6i32);
     expect(
-        near(tilt, 0.15668f64, 0.003f64),
-        "Keep the tilt of the rolling tank close to the short step replay"
+        near(tilt, 0.14568f64, 0.003f64),
+        "Keep the tilt of the rolling tank close to the fixed tick replay"
     );
     expect(steps < 20000usize, "Limit repeated ground steps during precession");
     expect(
@@ -95,11 +94,20 @@ fn checkRollingTank(jobs: read Executor) -> unit {
             16.76f64,
             0.1f64
         ),
-        "Match the energy loss and spin from the short step replay"
+        "Match the energy loss and spin from the fixed tick replay"
     );
 }
 fn countPlaneSteps(jobs: read Executor, game: mut Game) -> usize {
     var plan: TickPlan = beginStep(read game.w, 1f64 / tickRate as f64);
+    requireSuccess(
+        prepareTickMotion(
+            planetData(read game.planet.atlas),
+            groundMaps(mut game.planet.maps),
+            read jobs,
+            mut game.w,
+            mut plan
+        )
+    );
     var steps: usize = 0usize;
     while true {
         let value(completedStep) = stepBodies(
@@ -117,6 +125,7 @@ fn countPlaneSteps(jobs: read Executor, game: mut Game) -> usize {
             break;
         }
     }
+    finishFuel(mut game.w, plan.duration);
     game.w.ticks = game.w.ticks + 1u64;
     return steps;
 }
@@ -132,8 +141,8 @@ fn checkPlaneSteps(jobs: read Executor) -> unit {
     var steps: usize = countPlaneSteps(read jobs, mut game);
     report("Airborne steps", steps as f32, 0i32);
     expect(
-        steps == 3usize && atRead!(Body)(read game.w.bodies, id).pos.y > clearHeight,
-        "Limit acceleration error to half a millimetre per step for a freely spinning tank"
+        steps == 2usize && atRead!(Body)(read game.w.bodies, id).pos.y > clearHeight,
+        "Use two gravity steps for a freely spinning tank"
     );
     checkCapLanding(read jobs);
 }
@@ -155,5 +164,78 @@ fn checkCapLanding(jobs: read Executor) -> unit {
     expect(
         atRead!(Body)(read game.w.bodies, 0usize).grounded,
         "Settle on the end cap"
+    );
+}
+
+// Separator motion 20 seconds after a 40 m/s impact beside the pad barriers.
+fn checkRollingSeparator(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    separateAlong(read jobs, mut game, 690000f64, identity());
+    atMut!(Part)(mut game.w.parts, 5usize).fail = true;
+    release(mut game.w, false);
+    var id: usize = atRead!(Part)(read game.w.parts, 4usize).body as usize;
+    var collarBody: mut Body = atMut!(Body)(mut game.w.bodies, id);
+    expect(
+        atRead!(Part)(read game.w.parts, 4usize).mesh == collarMesh && collarBody.members.end == collarBody.members.begin + 1usize,
+        "Release the separator as a single body"
+    );
+    collarBody.track.mode = localMotion;
+    collarBody.pos = vec(11.542f64, worldRadius() + 0.4260229f64, 8.64f64);
+    var up: Vec = normal(vec(0.1251053f64, -0.9824672f64, 0.1382282f64));
+    var front: Vec = normal(wedge(vec(-0.7858422f64, -0.0130773f64, 0.6182888f64), up));
+    collarBody.pose = axes(wedge(up, front), up, front);
+    collarBody.vel = vec(0.2552270f64, -0.1092032f64, -0.2526040f64);
+    collarBody.spin = vec(0.3020573f64, 0.1458041f64, -1.9956080f64);
+    var previous: f64 = rollingEnergy(read collarBody);
+    var elapsedTicks: usize = 0usize;
+    while elapsedTicks < 900usize && !atRead!(Body)(read game.w.bodies, id).grounded {
+        var steps: usize = countPlaneSteps(read jobs, mut game);
+        expect(steps <= 3usize, "Keep the separator within the site contact budget");
+        elapsedTicks = elapsedTicks + 1usize;
+        if elapsedTicks % tickRate as usize == 0usize {
+            var energy: f64 = rollingEnergy(atRead!(Body)(read game.w.bodies, id));
+            expect(
+                energy < previous,
+                "Lose energy each second as the separator rolls on its rim"
+            );
+            previous = energy;
+        }
+    }
+    expect(
+        atRead!(Body)(read game.w.bodies, id).grounded,
+        "Let the wobbling separator come to rest"
+    );
+}
+
+fn checkAnvilWreckage(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var launchBodyIndex: usize = anvilWorldIndex;
+    game.mission.current.site = launchBodyIndex;
+    dispatch(read jobs, mut game, press(actGoToPad));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 650i32 * tickRate));
+    expect(
+        !game.w.crashed && game.w.nb > 4i32 && !atRead!(Body)(read game.w.bodies, 0usize).grounded,
+        "Keep the stock vehicle in flight after the spent stages break up on Anvil"
+    );
+    var i: usize = 1usize;
+    while i < game.w.nb as usize {
+        var b: read Body = atRead!(Body)(read game.w.bodies, i);
+        var height: f64 = aboveTerrain(
+            planetData(read game.planet.atlas),
+            worldMember(launchBodyIndex),
+            b.pos
+        );
+        expect(
+            b.grounded && referenceId(read b) == launchBodyIndex && height >= -restDepth && height <= b.hullRadius * 2f64,
+            "Keep each fragment at rest on the rotating surface"
+        );
+        i = i + 1usize;
+    }
+    expect(fastCoast(read game), "Release physical warp after the last stage comes to rest");
+    var ticks: i32 = 600i32 * tickRate;
+    expect(
+        scheduledAdvance(read jobs, mut game, ticks) == ticks,
+        "Coast for one turn of Anvil in one batch"
     );
 }

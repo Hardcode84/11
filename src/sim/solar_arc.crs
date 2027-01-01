@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record PanelArc {
+    curve: f32;
+    slope: f32;
+    value: f32;
+    at: f64;
+    scale: f64;
+}
+fn fitPanel(at: f64, h: f64, left: f32, mid: f32, right: f32) -> PanelArc {
+    return make PanelArc {
+        curve: (left + right) * 0.5f32 - mid,
+        slope: (right - left) * 0.5f32,
+        value: mid,
+        at: at,
+        scale: 0.5f64 * h
+    };
+}
+fn arcArea(q: read PanelArc, a: f64, b: f64) -> f64 {
+    return (b - a) * q.scale * (
+        q.value as f64 + 0.5f64 * (a + b) * q.slope as f64 + q.curve as f64 * (
+            a * a + a * b + b * b
+        ) / 3f64
+    );
+}
+record ArcCuts {
+    left: f64;
+    right: f64;
+}
+fn arcCuts(q: read PanelArc, v: f32, disc: f32, a: f64, b: f64) -> ArcCuts {
+    var root: f32 = sqrt(disc);
+    if q.slope >= 0f32 {
+        root = -root;
+    }
+    var u: f32 = 0.5f32 * (root - q.slope);
+    var x: f64 = clamp64((v / u) as f64, a, b);
+    if q.curve == 0f32 {
+        if q.slope > 0f32 {
+            return make ArcCuts {
+                left: a,
+                right: x
+            };
+        }
+        return make ArcCuts {
+            left: x,
+            right: b
+        };
+    }
+    var y: f64 = clamp64((u / q.curve) as f64, a, b);
+    return make ArcCuts {
+        left: lesser64(x, y),
+        right: greater64(x, y)
+    };
+}
+// Return the integrated generation for the front face of the panel.
+fn frontArea(q: read PanelArc, a: f64, b: f64) -> f64 {
+    var spread: f32 = ab(q.slope) + ab(q.curve);
+    if q.value >= spread {
+        return arcArea(read q, a, b);
+    }
+    if q.value <= -spread {
+        return 0f64;
+    }
+    var disc: f32 = sq32(q.slope) - 4f32 * q.curve * q.value;
+    if disc <= 0f32 {
+        return greater64(0f64, arcArea(read q, a, b));
+    }
+    var cuts: ArcCuts = arcCuts(read q, q.value, disc, a, b);
+    if q.curve < 0f32 {
+        return arcArea(read q, cuts.left, cuts.right);
+    }
+    return arcArea(read q, a, cuts.left) + arcArea(read q, cuts.right, b);
+}
+fn applyArc(cell: mut Battery, q: read PanelArc, a: f64, b: f64) -> unit {
+    if b <= a {
+        return;
+    }
+    var supply: f64 = frontArea(read q, a, b);
+    cell.energy = cell.energy + supply;
+    var change: f64 = supply - cell.demand * (b - a) * q.scale;
+    if cell.joules == 0f64 && change > 0f64 {
+        cell.recoveries = cell.recoveries + 1u64;
+        if cell.firstUp < 0f64 {
+            cell.firstUp = q.at + a * q.scale;
+        }
+    }
+    if cell.joules > 0f64 && cell.joules + change <= 0f64 {
+        cell.outages = cell.outages + 1u64;
+        if cell.firstOut < 0f64 {
+            var lo: f64 = a;
+            var hi: f64 = b;
+            while hi - lo > 1e-9f64 {
+                var mid: f64 = (lo + hi) * 0.5f64;
+                if cell.joules + frontArea(read q, a, mid) > cell.demand * (mid - a) * q.scale {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            cell.firstOut = q.at + hi * q.scale;
+        }
+    }
+    cell.joules = clamp64(cell.joules + change, 0f64, cell.capacity);
+}
+fn storeArc(cell: mut Battery, q: read PanelArc, a: f64, b: f64) -> unit {
+    var span: f64 = (b - a) * q.scale;
+    var spread: f32 = ab(q.slope) + ab(q.curve);
+    var v: f32 = q.value - cell.demand as f32;
+    if ab(v) >= spread || (
+        cell.joules > cell.demand * span && cell.capacity - cell.joules > (spread + v) as f64 * span
+    ) {
+        applyArc(mut cell, read q, a, b);
+        return;
+    }
+    var disc: f32 = sq32(q.slope) - 4f32 * q.curve * v;
+    if disc <= 0f32 {
+        applyArc(mut cell, read q, a, b);
+        return;
+    }
+    var cuts: ArcCuts = arcCuts(read q, v, disc, a, b);
+    applyArc(mut cell, read q, a, cuts.left);
+    applyArc(mut cell, read q, cuts.left, cuts.right);
+    applyArc(mut cell, read q, cuts.right, b);
+}

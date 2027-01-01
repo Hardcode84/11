@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const spanScript: u32 = 10u32;
+const spanGuidance: u32 = 11u32;
+const spanTraffic: u32 = 12u32;
+const spanPower: u32 = 13u32;
+const spanThermal: u32 = 14u32;
+const spanLight: u32 = 15u32;
+const spanBurn: u32 = 16u32;
+const spanGoal: u32 = 17u32;
+const spanThrust: u32 = 18u32;
+const spanAir: u32 = 19u32;
+const spanSurface: u32 = 20u32;
+const spanFlex: u32 = 21u32;
+const spanGear: u32 = 22u32;
+const spanSas: u32 = 23u32;
+const spanEvent: u32 = 24u32;
+const spanPad: u32 = 25u32;
+
+const phaseController: usize = 0usize;
+const phaseOrbit: usize = 1usize;
+const phaseSystems: usize = 2usize;
+const phaseMotion: usize = 3usize;
+const phaseParticles: usize = 4usize;
+const phaseOther: usize = 5usize;
+const phaseAero: usize = 6usize;
+const phaseLoads: usize = 7usize;
+const phaseCount: usize = 8usize;
+
+record WarpConstraint {
+    flight: u64;
+    peer: u64;
+    step: BatchStep;
+}
+record SimSample {
+    stamp: u64;
+    wall: u64;
+    budget: u64;
+    elapsed: u64;
+    phases: [u64; 8];
+    limits: [WarpConstraint; 3];
+    count: usize;
+    requested: i32;
+    due: i32;
+    advanced: i32;
+    batches: i32;
+    singles: i32;
+    deadline: bool;
+    coastExit: bool;
+    flights: usize;
+    debris: usize;
+    parts: usize;
+}
+record SimMeter {
+    active: bool;
+    mark: u64;
+    frame: SimSample;
+}
+fn finishPhase(meter: mut SimMeter, phase: usize) -> unit {
+    if meter.active {
+        var now: u64 = clockUs();
+        meter.frame.phases[phase] = meter.frame.phases[phase] + now - meter.mark;
+        meter.mark = now;
+    }
+}
+fn recordLimit(meter: mut SimMeter, flight: u64, peer: u64, step: BatchStep) -> unit {
+    if !meter.active || step.reason == spanClear {
+        return;
+    }
+    var sample: mut SimSample = mut meter.frame;
+    var i: usize = 0usize;
+    while i < sample.count {
+        var old: WarpConstraint = sample.limits[i];
+        if old.flight == flight && old.peer == peer && old.step.reason == step.reason && old.step.body == step.body {
+            if old.step.ticks <= step.ticks {
+                return;
+            }
+            break;
+        }
+        i = i + 1usize;
+    }
+    if i == 3usize {
+        i = i - 1usize;
+        if sample.limits[i].step.ticks <= step.ticks {
+            return;
+        }
+    } else if i == sample.count {
+        sample.count = i + 1usize;
+    }
+    while i > 0usize && sample.limits[i - 1usize].step.ticks > step.ticks {
+        sample.limits[i] = sample.limits[i - 1usize];
+        i = i - 1usize;
+    }
+    sample.limits[i] = make WarpConstraint {
+        flight: flight,
+        peer: peer,
+        step: step
+    };
+}
+fn physicalReason(w: read World, step: BatchStep) -> u32 {
+    if step.reason == spanControl && !steeringInput(read w) && !w.pilot {
+        return spanSas;
+    }
+    if step.reason == spanStation {
+        return stationReason(read w);
+    }
+    if step.reason == spanTorque && atRead!(Body)(read w.bodies, step.body as usize).vibrating {
+        return spanFlex;
+    }
+    if step.reason != spanLocal {
+        return step.reason;
+    }
+    if w.phase == padIgnited {
+        return spanPad;
+    }
+    if hasThrust(read w, step.body) {
+        return spanThrust;
+    }
+    var b: read Body = atRead!(Body)(read w.bodies, step.body as usize);
+    if b.support > 0f64 || b.quiet > 0f64 {
+        return spanSurface;
+    }
+    if groundWorld(read b).body.atmosphere > 0f32 && altitude(read b) <= groundWorld(read b).body.atmosphere {
+        return spanAir;
+    }
+    return spanLocal;
+}
+fn recordPhysics(
+    meter: mut SimMeter,
+    flight: u64,
+    w: read World,
+    step: BatchStep,
+    guided: bool
+) -> unit {
+    if step.reason == spanControl {
+        if !guided {
+            step.reason = physicalReason(read w, step);
+            recordLimit(mut meter, flight, 0u64, step);
+        }
+        var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+        if b.grounded || b.track.mode != localMotion {
+            return;
+        }
+        step.reason = spanLocal;
+    }
+    var peer: u64 = 0u64;
+    step.reason = physicalReason(read w, step);
+    if step.reason == spanPanel {
+        step.body = movingWing(read w);
+    } else if step.reason == spanApproach {
+        peer = w.watch.pass.second as u64;
+    }
+    recordLimit(mut meter, flight, peer, step);
+}
+fn noteBatch(meter: mut SimMeter, batch: i32) -> unit {
+    if meter.active {
+        meter.frame.batches = meter.frame.batches + 1i32;
+        if batch == 1i32 {
+            meter.frame.singles = meter.frame.singles + 1i32;
+        }
+    }
+}
+fn stationReason(w: read World) -> u32 {
+    var gear: u32 = legStatus(read w);
+    if gear == gearExtending || gear == gearRetracting {
+        return spanGear;
+    }
+    if wingsMoving(read w) {
+        return spanPanel;
+    }
+    if dockPowered(read w) {
+        return spanThrust;
+    }
+    return spanStation;
+}
+fn finishMotionCost(meter: mut SimMeter, cost: read MotionCost) -> unit {
+    if meter.active {
+        finishPhase(mut meter, phaseMotion);
+        meter.frame.phases[phaseMotion] = meter.frame.phases[phaseMotion] - cost.loads;
+        meter.frame.phases[phaseLoads] = meter.frame.phases[phaseLoads] + cost.loads - cost.air;
+        meter.frame.phases[phaseAero] = meter.frame.phases[phaseAero] + cost.air;
+    }
+}

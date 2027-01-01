@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn soundPeak(mix: read SoundMixer, n: usize) -> f32 {
+    var peak: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < n * 2usize {
+        var sample: f32 = mix.samples[i];
+        expect(sample >= -1f32 && sample <= 1f32, "Finite audio in the device range");
+        peak = max(peak, ab(sample));
+        i = i + 1usize;
+    }
+    return peak;
+}
+fn sampleFlight(scene: mut SoundScene, game: mut Game, view: read ViewState) -> unit {
+    var shot: FlightCamera = frameCamera(read game, read view, fitViewport(1280f32, 720f32));
+    updateSound(mut scene, mut game, read shot, read view);
+}
+fn checkPlayback(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var scene: SoundScene = initialSound();
+    var mix: SoundMixer = emptyMixer();
+    dispatch(read jobs, mut game, press(actGoToPad));
+    sampleFlight(mut scene, mut game, read view);
+    mixSound(mut mix, read scene.frame, 256usize);
+    expect(soundPeak(read mix, 256usize) == 0f32, "An unlit vehicle is silent");
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 180i32));
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[ignitionSound].serial == 1u64,
+        "Capture ignition across a warp batch"
+    );
+    expect(
+        scene.frame.levels[solidBus].gain > 0f32 && scene.frame.levels[liquidBus].gain > 0f32,
+        "Both kinds of motor contribute"
+    );
+    mixSound(mut mix, read scene.frame, 256usize);
+    expect(soundPeak(read mix, 256usize) > 0.05f32, "Audible launch");
+    dispatch(read jobs, mut game, press(actStage));
+    dispatch(read jobs, mut game, press(actCut));
+    requireSuccess(simulate(read jobs, mut game, 30i32));
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[liquidBus].gain == 0f32 && scene.frame.levels[solidBus].gain > 0f32,
+        "Detached boosters keep firing after liquid cutoff"
+    );
+    expect(
+        scene.frame.levels[shutdownSound].serial == 1u64 && scene.frame.levels[separationSound].serial == 1u64,
+        "Keep both events from a single frame"
+    );
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[separationSound].serial == 1u64,
+        "No replay on the next frame"
+    );
+    dispatch(read jobs, mut game, press(actMap));
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.world < 1f32 && scene.frame.levels[solidBus].gain == 0f32,
+        "The map suppresses external engines"
+    );
+    dispatch(read jobs, mut game, press(actPause));
+    sampleFlight(mut scene, mut game, read view);
+    var i: usize = 0usize;
+    while i < 48usize {
+        mixSound(mut mix, read scene.frame, 256usize);
+        i = i + 1usize;
+    }
+    expect(soundPeak(read mix, 256usize) == 0f32, "Paused audio fades to silence");
+    var generation: u64 = scene.frame.generation;
+    dispatch(read jobs, mut game, press(actRetry));
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.generation != generation && scene.frame.levels[ignitionSound].serial == 0u64,
+        "Clear previous sounds on retry"
+    );
+}
+fn checkAudioSettings() -> unit {
+    var fixture: SaveFixture = saveFixture("/volume.bin");
+    var path: Bytes = fixturePath(read fixture);
+    let value(initial) = loadVolume(read path) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    expect(initial == defaultVolume, "Default volume on a fresh install");
+    let value(saved) = writeVolume(read path, 0i32) else error(e) {
+        diagnose(read e.problem);
+        trap;
+    }
+    let value(restored) = loadVolume(read path) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    expect(restored == 0i32, "Mute survives restart");
+    expect(
+        optionsKey(keyLeft) == actQuieter && optionsKey(keyRight) == actLouder,
+        "Options volume keys"
+    );
+    var frame: SoundFrame = emptySoundFrame();
+    var mix: SoundMixer = emptyMixer();
+    cueSound(mut frame, clickSound, 0.5f32);
+    mixSound(mut mix, read frame, 128usize);
+    expect(soundPeak(read mix, 128usize) == 0f32, "Mute includes menu navigation");
+    frame.master = 0.6f32;
+    cueSound(mut frame, clickSound, 0.5f32);
+    mixSound(mut mix, read frame, 128usize);
+    expect(
+        soundPeak(read mix, 128usize) > 0.01f32,
+        "Menu sound works while the world is paused"
+    );
+}
+fn checkFlightAudio(jobs: read Executor) -> unit {
+    checkPlayback(read jobs);
+    checkAudioSettings();
+    rejectPack(
+        read jobs,
+        caption("tests/rejected-parts/audio/"),
+        caption("INVALID ENGINE SOUND")
+    );
+    checkJetAudio(read jobs);
+    checkGearAudio(read jobs);
+    checkWheelAudio(read jobs);
+}
+fn checkJetAudio(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    var view: ViewState = startViews();
+    var scene: SoundScene = initialSound();
+    var pilot: PilotInput = idlePilot();
+    pilot.translation.x = 1f32;
+    dispatch(read jobs, mut game, press(actRcs));
+    applyPilotInput(mut game, pilot, 16667u64);
+    expect(scheduledAdvance(read jobs, mut game, 1i32) == 1i32, "Fire jets for one tick");
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[jetBus].gain > 0f32 && scene.frame.levels[windBus].gain == 0f32,
+        "Hear hull vibration in vacuum with no wind"
+    );
+    dispatch(read jobs, mut game, press(actRcs));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    sampleFlight(mut scene, mut game, read view);
+    expect(scene.frame.levels[jetBus].gain == 0f32, "Disarming RCS stops the jets");
+}
+fn checkGearAudio(jobs: read Executor) -> unit {
+    var game: Game = startLegTravel(read jobs);
+    var view: ViewState = startViews();
+    var scene: SoundScene = initialSound();
+    sampleFlight(mut scene, mut game, read view);
+    expect(scene.frame.levels[gearBus].gain > 0f32, "Hear the leg motor while it moves");
+    requireSuccess(simulate(read jobs, mut game, legTravelTicks as i32));
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[gearBus].gain == 0f32 && scene.frame.levels[latchSound].serial == 1u64,
+        "The motor stops and the legs latch"
+    );
+}
+fn checkWheelAudio(jobs: read Executor) -> unit {
+    var game: Game = roverVehicle(read jobs);
+    var view: ViewState = startViews();
+    var scene: SoundScene = initialSound();
+    var pilot: PilotInput = idlePilot();
+    pilot.stick.x = -1f32;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[wheelBus].gain > 0f32,
+        "Loaded moving wheels produce tire noise"
+    );
+}

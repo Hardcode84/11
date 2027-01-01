@@ -41,7 +41,7 @@ fn flowSurface(p: read Part, field: read ForceField, deflect: f64) -> FlowSurfac
     var s: RoundShape = mountedShape(read p, flexCenter(read p), read frame, p.width);
     var isFin: bool = (p.features & stabilizer) != 0i32;
     var travel: Vec = zero();
-    var radius: f64 = p.width;
+    var radius: f64 = bottomRadius(read p);
     if isFin {
         var spanDir: Vec = global(read frame, p.radialDir);
         var chord: Vec = rotate(deltaRotation(spanDir, deflect), frame.y);
@@ -77,7 +77,7 @@ fn flowSurface(p: read Part, field: read ForceField, deflect: f64) -> FlowSurfac
         spin: add(widen(field.spin), p.vibration.turn),
         travel: travel,
         density: field.rho as f64,
-        top: !s.nose,
+        top: s.endScale > 0f64,
         bottom: true,
         open: p.chute == chuteOpen
     };
@@ -123,8 +123,14 @@ fn flowRoot(a: f64, b: f64, c: f64, limit: f64) -> f64 {
     }
     return t;
 }
+fn flowRadius(p: read FlowSurface) -> f64 {
+    return p.radius * greater64(1f64, p.shape.endScale);
+}
+fn flowSide(p: read FlowSurface, rim: Vec) -> Vec {
+    return add(p.extent, mul(rim, p.shape.endScale - 1f64));
+}
 fn flowParallel(p: read FlowSurface, d: Vec) -> bool {
-    return !p.shape.nose && inner(d, d) < 1e-26f64;
+    return p.shape.endScale == 1f64 && inner(d, d) < 1e-26f64;
 }
 fn flowGrazingRadius2(r: f64) -> f64 {
     return sq(r) * (1f64 - 1e-12f64);
@@ -157,10 +163,9 @@ fn flowHit(p: read FlowSurface, sitePoint: Vec, ray: Vec) -> f64 {
     if flowParallel(read p, d) && inner(x, x) >= flowGrazingRadius2(r) {
         return flowMiss;
     }
-    if p.shape.nose {
-        r = r * (1f64 - h - dh * enter);
-        dr = -p.radius * dh;
-    }
+    var slope: f64 = p.shape.endScale - 1f64;
+    r = r * (1f64 + slope * (h + dh * enter));
+    dr = p.radius * slope * dh;
     return enter + flowRoot(
         inner(d, d) - dr * dr,
         inner(x, d) - r * dr,
@@ -203,7 +208,7 @@ fn flowJointEnd(p: read Part, s: read FlowSurface, top: bool) -> Vec {
         return s.shape.base;
     }
     var frame: Axes = identity();
-    var axis: Vec = portMount(read frame, read p).y;
+    var axis: Vec = mountedFrame(read frame, read p).y;
     var height: f64 = -p.half;
     if top {
         height = p.half;
@@ -217,28 +222,28 @@ fn continuousWall(
     left: read Part,
     right: read Part
 ) -> bool {
-    return a.radius == b.radius && !a.shape.nose && !b.shape.nose && left.beam.bending == 0f32 && left.travel == 0u32 && right.travel == 0u32;
+    return a.radius == b.radius && a.shape.endScale == 1f64 && b.shape.endScale == 1f64 && left.beam.bending == 0f32 && left.travel == 0u32 && right.travel == 0u32;
 }
 fn flowContact(a: mut FlowSurface, b: mut FlowSurface, left: read Part, right: read Part) -> unit {
     if a.fin || b.fin || mag(sub(a.shape.axis, b.shape.axis)) > 1e-12f64 {
         return;
     }
-    if !a.shape.nose && mag(
+    if a.shape.endScale > 0f64 && mag(
         sub(
             flowJointEnd(read left, read a, true),
             flowJointEnd(read right, read b, false)
         )
     ) < flowContactGap {
-        a.top = a.top && a.radius > b.radius;
-        b.bottom = b.bottom && b.radius > a.radius;
-    } else if !b.shape.nose && mag(
+        a.top = a.top && topRadius(read left) > b.radius;
+        b.bottom = b.bottom && b.radius > topRadius(read left);
+    } else if b.shape.endScale > 0f64 && mag(
         sub(
             flowJointEnd(read right, read b, true),
             flowJointEnd(read left, read a, false)
         )
     ) < flowContactGap {
-        b.top = b.top && b.radius > a.radius;
-        a.bottom = a.bottom && a.radius > b.radius;
+        b.top = b.top && topRadius(read right) > a.radius;
+        a.bottom = a.bottom && a.radius > topRadius(read right);
     } else {
         return;
     }
@@ -269,10 +274,7 @@ fn flowProtrusion(p: read FlowSurface, sitePoint: Vec, n: Vec) -> f64 {
         return greater64(greater64(a, b), a + u);
     }
     var rim: f64 = norm(u, inner(s.v, n));
-    if s.nose {
-        return greater64(a + rim, b);
-    }
-    return greater64(a, b) + rim;
+    return greater64(a + rim, b + rim * s.endScale);
 }
 fn flowAttenuate(
     wake: mut FlowWake,
@@ -302,7 +304,7 @@ fn flowInsideWall(p: read FlowSurface, b: read FlowSurface) -> bool {
     if p.wallRoot == b.wallRoot {
         return true;
     }
-    if p.top || p.bottom || p.fin || p.shape.nose || b.fin || b.radius > p.radius {
+    if p.top || p.bottom || p.fin || p.shape.endScale != 1f64 || b.fin || flowRadius(read b) > p.radius {
         return false;
     }
     var axis: Vec = p.shape.axis;
@@ -311,6 +313,6 @@ fn flowInsideWall(p: read FlowSurface, b: read FlowSurface) -> bool {
     }
     var a: Vec = wedge(axis, sub(b.shape.base, p.shape.base));
     var c: Vec = wedge(axis, sub(b.shape.tip, p.shape.base));
-    var room: f64 = sq(p.radius - b.radius);
+    var room: f64 = sq(p.radius - flowRadius(read b));
     return inner(a, a) <= room && inner(c, c) <= room;
 }

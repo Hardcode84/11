@@ -48,13 +48,6 @@ fn dropVessel(v: mut VesselPath) -> unit {
     dropPlan(mut v.plan);
     freeBodies(v.pieces.items as *u8);
 }
-record PairLane {
-    events: Buffer!(FleetEvent);
-    result: Result!(usize, Problem);
-    searches: u64;
-    samples: u64;
-}
-opaque;
 resource FleetForecast {
     lanes: *PairLane;
     vessels: *VesselPath;
@@ -123,12 +116,7 @@ fn joinFleet(map: read StarMap, f: mut FleetForecast, plan: FlightPlan) -> Resul
         },
         outcome: ok!(usize, Problem)(0usize)
     };
-    f.lanes[id] = make PairLane {
-        events: emptyBuffer!(FleetEvent)(),
-        result: ok!(usize, Problem)(0usize),
-        searches: 0u64,
-        samples: 0u64
-    };
+    f.lanes[id] = emptyPairLane();
     f.count = id + 1usize;
     return ok!(usize, Problem)(id);
 }
@@ -310,9 +298,6 @@ fn orderKeys(keys: mut Buffer!(PieceKey)) -> unit {
         siftKey(mut keys, 0usize, n);
     }
 }
-fn fleetProgress(f: read FleetForecast) -> FleetClock {
-    return f.clock;
-}
 record PairWork {
     map: *StarMap;
     vessels: *VesselPath;
@@ -322,56 +307,33 @@ record PairWork {
     clock: FleetClock;
 }
 opaque;
-fn scanLane(
-    work: read PairWork,
-    i: usize,
-    q: mut Buffer!(FleetEvent),
-    clock: mut FleetClock
-) -> Result!(usize, Problem) {
-    q.count = 0usize;
+fn scanLane(work: read PairWork, i: usize, lane: mut PairLane) -> Result!(usize, Problem) {
+    lane.events.count = 0usize;
     while i < work.keys.count {
         var a: PieceKey = work.keys.items[i];
         var j: usize = i + 1usize;
         while j < work.keys.count {
             var b: PieceKey = work.keys.items[j];
-            if pastKey(a, b, clock.meters) {
+            if pastKey(a, b, work.clock.meters) {
                 break;
             }
             j = j + 1usize;
-            if !overlapKey(a, b, clock.initial) {
+            if !overlapKey(a, b, work.clock.initial) {
                 continue;
             }
-            let value(count) = scanPieces(
-                read * work.map,
-                read work.vessels[a.id].pieces.items[a.slot],
-                read work.vessels[b.id].pieces.items[b.slot],
-                a,
-                b,
-                mut q,
-                mut clock
-            ) else error(e) {
+            let value(count) = scanLanePair(read work, a, b, mut lane) else error(e) {
                 return err!(usize, Problem)(move e);
             }
         }
         i = i + work.stride;
     }
-    return ok!(usize, Problem)(q.count);
+    return ok!(usize, Problem)(lane.events.count);
 }
 fn pairWorker(data: *u8, id: usize) -> unit {
     var work: *PairWork = data as *PairWork;
-    var clock: FleetClock = work -> clock;
-    clock.searches = 0u64;
-    clock.samples = 0u64;
     var lane: *PairLane = &work -> lanes[id];
-    var result: Result!(usize, Problem) = scanLane(
-        read * work,
-        id,
-        mut lane -> events,
-        mut clock
-    );
+    var result: Result!(usize, Problem) = scanLane(read * work, id, mut lane[0usize]);
     lane -> result = result;
-    lane -> searches = clock.searches;
-    lane -> samples = clock.samples;
 }
 fn scanWindow(jobs: read Executor, map: read StarMap, f: mut FleetForecast) -> Result!(
     usize,
@@ -399,8 +361,6 @@ fn scanWindow(jobs: read Executor, map: read StarMap, f: mut FleetForecast) -> R
         if !lane.result.ok {
             return err!(usize, Problem)(lane.result.data.error);
         }
-        f.clock.samples = f.clock.samples + lane.samples;
-        f.clock.searches = f.clock.searches + lane.searches;
         var j: usize = 0usize;
         while j < lane.events.count {
             if !queueEvent(mut f.timeline, lane.events.items[j]) {

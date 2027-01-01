@@ -16,6 +16,9 @@ fn buildLayer(data: *u8, i: usize) -> unit {
     var g: mut Canvas = mut batch -> lists -> storage.layers[i];
     g.n = 0usize;
     g.instances = 0usize;
+    g.storage.sampleCount = 0usize;
+    g.heatView = 0u32;
+    g.inspectPart = -1i32;
     g.skyCount = 0usize;
     g.particles = false;
     g.layer = 0.9f32;
@@ -60,13 +63,22 @@ fn collectInstances(plan: mut FramePlan, layer: mut Canvas) -> bool {
     }
     return true;
 }
-fn display(
+fn frameCamera(game: read Game, view: read ViewState, area: Viewport) -> FlightCamera {
+    if visibleScene(game.screen) == inFlight {
+        return flightCamera(read game, read view, area);
+    }
+    var shot: FlightCamera = uninit;
+    clear(&shot as *u8, sizeof(FlightCamera));
+    return shot;
+}
+fn displayShot(
     jobs: read Executor,
     lists: mut DrawLists,
     game: read Game,
     view: read ViewState,
     h: read InputState,
-    exhaust: read Exhaust
+    exhaust: read Exhaust,
+    shot: read FlightCamera
 ) -> Result!(bool, Failure) {
     var batch: DrawBatch = uninit;
     batch.lists = &lists;
@@ -75,15 +87,18 @@ fn display(
     batch.h = &h;
     batch.exhaust = &exhaust;
     var scene: i32 = visibleScene(game.screen);
-    clear(&batch.shot as *u8, sizeof(FlightCamera));
-    if scene == inFlight {
-        batch.shot = flightCamera(read game, read view, h.area);
-    }
+    batch.shot = shot;
     batch.preview = hiddenPath(caption(""));
-    if scene == inOrbit {
-        let value(prediction) = conicPreview(game.planet.origin, read game.w, 0usize) else error(
-            e
-        ) {
+    if scene == inOrbit || (
+        scene == inFlight && (
+            paneOpen(read view.panes, orbitPane) || paneForecast(read game, read view)
+        )
+    ) {
+        let value(prediction) = conicPreview(
+            missionDomain(read game.w),
+            read game.w,
+            0usize
+        ) else error(e) {
             return err!(bool, Failure)(failure(e.message, 0i32));
         }
         batch.preview = prediction;
@@ -114,6 +129,7 @@ fn packFrame(lists: mut DrawLists, batch: read DrawBatch, count: usize) -> Resul
     var i: usize = 0usize;
     var plan: mut FramePlan = mut lists.plan;
     plan.groupCount = 0usize;
+    plan.surfaces = 0usize;
     plan.skyCount = lists.storage.layers[0usize].skyCount;
     plan.particleCount = 0usize;
 
@@ -129,11 +145,16 @@ fn packFrame(lists: mut DrawLists, batch: read DrawBatch, count: usize) -> Resul
         if !collectInstances(mut plan, mut layer) {
             return err!(bool, Failure)(failure("Allocate mesh groups", 0i32));
         }
+        layer.storage.sampleStart = plan.surfaces;
+        plan.surfaces = plan.surfaces + layer.storage.sampleCount;
         if layer.particles {
             layer.storage.offset = plan.skyCount + plan.particleCount;
-            plan.particleCount = plan.particleCount + layer.n;
+            plan.particleCount = plan.particleCount + layer.n - layer.skyCount;
         }
         i = i + 1usize;
+    }
+    if surfaceBytes(read plan) > 134217728u64 {
+        return err!(bool, Failure)(failure("Vulkan surface buffer exceeds 128 MiB", 0i32));
     }
     assignInstances(mut plan);
     if plan.instances > 4294967295usize {
@@ -168,9 +189,23 @@ fn copyLayer(data: *u8, i: usize, ctx: read Context) -> Step {
         cameraPtr[0usize] = batch -> lists -> plan.cameraData;
     }
     var j: usize = 0usize;
+    if layer.storage.sampleCount > 0usize {
+        var dst: *SurfaceSample = &(batch -> output as *u8)[
+            surfaceOffset(read batch -> lists -> plan) as usize
+        ] as *SurfaceSample;
+        copy(
+            &dst[layer.storage.sampleStart] as *u8,
+            layer.storage.samples as *u8,
+            layer.storage.sampleCount * sizeof(SurfaceSample)
+        );
+    }
     while j < layer.instances {
         var item: read Placement = read layer.storage.placements[j];
-        out[batch -> lists -> plan.groups.base[item.groupIndex].first + item.ordinal] = item.transform;
+        var drawTransform: Transform = item.transform;
+        if drawTransform.lens[2usize] <= surfaceBase {
+            drawTransform.lens[2usize] = drawTransform.lens[2usize] - layer.storage.sampleStart as f32;
+        }
+        out[batch -> lists -> plan.groups.base[item.groupIndex].first + item.ordinal] = drawTransform;
         j = j + 1usize;
     }
     if layer.skyCount != 0usize {
@@ -194,9 +229,11 @@ fn growUpload(dev: read Device, canvas: mut Upload, needed: u64) -> Result!(bool
     while bytes < needed {
         bytes = bytes * 2u64;
     }
-    let value(larger) = newUpload(read dev, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) else error(
-        e
-    ) {
+    let value(larger) = newUpload(
+        read dev,
+        bytes,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+    ) else error(e) {
         return err!(bool, Failure)(move e);
     }
     var ptr: *Upload = &canvas;

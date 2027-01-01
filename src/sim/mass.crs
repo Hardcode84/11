@@ -2,6 +2,7 @@
 
 // After a change of ownership, each body lists its parts in ascending launch order.
 fn indexParts(w: mut World) -> unit {
+    clearHulls(read w);
     var id: usize = 0usize;
     while id < w.nb as usize {
         atMut!(Body)(mut w.bodies, id).members.end = 0usize;
@@ -36,34 +37,70 @@ fn nextMember(members: read Table!(usize), remaining: mut MemberRange) -> usize 
     remaining.begin = i + 1usize;
     return tableValue!(usize)(read members, i);
 }
-fn massDelta(b: mut Body, p: read Part, dm: f64) -> unit {
+fn coatingDelta(b: mut Body, p: read Part, dm: f64) -> unit {
+    if taperedMesh(p.mesh) {
+        var shellData: SectionMoments = shellMoments(read p);
+        massDelta(
+            mut b,
+            read p,
+            dm,
+            add(p.pos, sectionOffset(read p, shellData.shift)),
+            sectionInertia(shellData)
+        );
+    } else {
+        massDelta(mut b, read p, dm, p.pos, p.unitI);
+    }
+}
+fn fuelDelta(b: mut Body, p: read Part, dm: f64) -> unit {
+    if taperedMesh(p.mesh) {
+        var contentsMoment: SectionMoments = fillMoments(read p);
+        var fuelLocation: Vec = add(p.pos, sectionOffset(read p, contentsMoment.shift));
+        massDelta(mut b, read p, dm, fuelLocation, sectionInertia(contentsMoment));
+    } else {
+        massDelta(mut b, read p, dm, p.pos, p.unitI);
+    }
+}
+fn massDelta(b: mut Body, p: read Part, dm: f64, centroid: Vec, unitI: Vec) -> unit {
     b.mass = b.mass + dm;
-    b.first = add(b.first, mul(p.pos, dm));
-    parallelAxis(mut b.originI, p.pos, dm);
+    b.first = add(b.first, mul(centroid, dm));
+    parallelAxis(mut b.originI, centroid, dm);
+    if p.mesh == bladeMesh {
+        var blade: Axes = bladeFrame(read p);
+        addOuter(mut b.originI, blade.x, mul(blade.x, unitI.x * dm));
+        addOuter(mut b.originI, blade.y, mul(blade.y, unitI.y * dm));
+        addOuter(mut b.originI, blade.z, mul(blade.z, unitI.z * dm));
+        return;
+    }
     if p.features == noseMount {
         parallelAxis(mut b.originI, coneAxis(read p), dm * coneVariance);
     }
-    if p.features == radialPort() {
-        var along: f64 = p.unitI.y * dm;
+    if p.mesh == flushAdapterMesh {
+        var moment: f64 = heightVariance(unitI) * dm;
+        parallelAxis(mut b.originI, sectionAxis(read p), moment);
+        parallelAxis(mut b.originI, vec(0f64, 1f64, 0f64), -moment);
+    }
+    if tiltedAxis(read p) {
+        var along: f64 = unitI.y * dm;
         b.originI.x.x = b.originI.x.x + along;
         b.originI.y.y = b.originI.y.y + along;
         b.originI.z.z = b.originI.z.z + along;
-        parallelAxis(mut b.originI, p.radialDir, (p.unitI.x - p.unitI.y) * dm);
+        parallelAxis(mut b.originI, mountAxis(read p), (unitI.x - unitI.y) * dm);
         return;
     }
-    b.originI.x.x = b.originI.x.x + p.unitI.x * dm;
-    b.originI.y.y = b.originI.y.y + p.unitI.y * dm;
-    b.originI.z.z = b.originI.z.z + p.unitI.z * dm;
+    b.originI.x.x = b.originI.x.x + unitI.x * dm;
+    b.originI.y.y = b.originI.y.y + unitI.y * dm;
+    b.originI.z.z = b.originI.z.z + unitI.z * dm;
 }
 fn principal(b: mut Body) -> unit {
     b.center = mul(b.first, 1f64 / b.mass);
     b.inertia = b.originI;
     parallelAxis(mut b.inertia, b.center, -b.mass);
-    b.inv = inverse(read b.inertia);
+    b.inv = inverseSymmetric(read b.inertia);
 }
 fn properties(w: mut World, id: i32) -> unit {
     var b: mut Body = atMut!(Body)(mut w.bodies, id as usize);
     b.compliance = 0f64;
+    b.anchors = 0usize;
     b.mass = 0f64;
     b.first = zero();
     b.originI = axes(zero(), zero(), zero());
@@ -71,15 +108,22 @@ fn properties(w: mut World, id: i32) -> unit {
     while remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
         var p: read Part = atRead!(Part)(read w.parts, i);
+        if p.features == launchClamp() {
+            b.anchors = b.anchors + 1usize;
+        }
         if p.parent >= 0i32 && !p.fail && p.beam.bending > 0f32 {
             b.compliance = b.compliance + 1f64 / p.beam.bending as f64;
         }
-        massDelta(mut b, read p, p.mass);
+        massDelta(mut b, read p, p.mass, massPoint(read p), p.unitI);
+    }
+    if b.anchors > 0usize {
+        b.compliance = 0f64;
     }
     principal(mut b);
     measureHull(mut w, id);
 }
 fn measureHull(w: mut World, id: i32) -> unit {
+    dirtyHull(read w, id as usize);
     var b: mut Body = atMut!(Body)(mut w.bodies, id as usize);
     b.hullRadius = 0f64;
     var remaining: MemberRange = b.members;
@@ -97,9 +141,19 @@ fn recenter(b: mut Body, old: Vec) -> unit {
 const maxSpinSteps: usize = 64usize;
 const turnLimit: f64 = 0.12f64;
 fn spinStep(b: mut Body, t: f64, torque: Vec) -> unit {
+    if b.localFrame != 0usize {
+        var member: SolarMember = groundWorld(read b);
+        if member.spinRate != 0f64 {
+            surfaceTurn(mut b, t, torque, member);
+            return;
+        }
+    }
+    inertialTurn(mut b, t, torque);
+}
+fn inertialTurn(b: mut Body, t: f64, torque: Vec) -> unit {
     var angle: f64 = mag(b.spin) * t;
     if angle > turnLimit {
-        if symmetricTop(read b.inertia) && inner(torque, torque) == 0f64 {
+        if symmetricTop(read b.inertia) && lengthSquared(torque) == 0f64 {
             var pose: Axes = b.pose;
             var spin: Vec = b.spin;
             symmetricRotation(mut b, pose, spin, t);
@@ -110,7 +164,7 @@ fn spinStep(b: mut Body, t: f64, torque: Vec) -> unit {
         var external: Vec = global(read b.pose, torque);
         var i: usize = 0usize;
         while i < count {
-            var next: Vec = local(read b.pose, external);
+            var next: Vec = toLocal(read b.pose, external);
             turnBody(mut b, dt, next);
             i = i + 1usize;
         }
@@ -125,5 +179,5 @@ fn turnBody(b: mut Body, t: f64, torque: Vec) -> unit {
     var mid: Vec = global(read b.inv, adjust);
     var momentum: Vec = global(read b.pose, add(initial, mul(torque, t)));
     b.pose = orient(read b.pose, deltaRotation(mid, t));
-    b.spin = global(read b.inv, local(read b.pose, momentum));
+    b.spin = global(read b.inv, toLocal(read b.pose, momentum));
 }

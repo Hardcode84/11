@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn uniformPod(w: read World, expected: f32) -> bool {
+    var p: read Part = atRead!(Part)(read w.parts, 0usize);
+    var i: usize = 0usize;
+    while i < p.skin.count {
+        if atRead!(SkinCell)(read w.regions, p.skin.first + i).temperature != expected {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return p.skin.count == 3usize;
+}
+fn starRig(
+    jobs: read Executor,
+    phase: f32,
+    host: usize,
+    radius: f32,
+    peri: f32,
+    apo: f32
+) -> Game {
+    var planet: SolarMember = worldMember(flintWorldIndex);
+    var axis: f32 = planet.semimajor as f32;
+    var scale: f32 = axis * sqrt(axis / worldMember(0usize).body.mu as f32);
+    var game: Game = turnVehicle(read jobs, 1i32, false);
+    setScripts(read jobs, mut game, blankScripts());
+    game.mission.ticks = ((phase - planet.phase as f32) * scale * tickRate as f32) as u64;
+    addOrbiter(read jobs, mut game, 0usize);
+    var origin: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(host, 0u32),
+        liveEpoch(read game.w).ticks
+    );
+    var gravity: f32 = worldMember(host).body.mu as f32;
+    var tangent: f32 = sqrt(2f32 * gravity * peri * apo / (peri + apo)) / radius;
+    var inward: f32 = sqrt(
+        max(0f32, 2f32 * gravity * (1f32 / radius - 1f32 / (peri + apo)) - tangent * tangent)
+    );
+    if peri == apo {
+        inward = 0f32;
+    }
+    var seed: State = motionState(
+        add(origin.pos, widen(vec32(radius, 0f32, 0f32))),
+        add(origin.vel, widen(vec32(-inward, tangent, 0f32)))
+    );
+    placeParking(mut game.w, 0usize, seed);
+    requireSuccess(updateSky(mut game.w));
+    return move game;
+}
+fn checkStellarWarp(jobs: read Executor) -> unit {
+    var game: Game = starRig(read jobs, pi, 0usize, 400e6f32, 400e6f32, 400e6f32);
+    var cloud: Exhaust = emptyExhaust();
+    selectFastWarp(read jobs, mut game);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16667u64));
+    var podHeat: PartHeat = atRead!(Part)(read game.w.parts, 0usize).heat;
+    expect(
+        game.warp == 0i32 && !game.limited && podHeat.warned && !podHeat.ruined && uniformPod(
+            read game.w,
+            podHeat.core
+        ) && !game.w.crashed,
+        "Stop high warp at a stellar warning before failure"
+    );
+    expect(
+        podHeat.rate > 0f32 && podHeat.cause == heatSun,
+        "Measure stellar heating over the warp interval"
+    );
+    var warningStep: u64 = game.w.ticks;
+    expect(
+        warningStep > 17000u64 && warningStep < 18000u64,
+        "Reach the warning in the expected orbit interval"
+    );
+    selectFastWarp(read jobs, mut game);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16667u64));
+    expect(
+        game.w.crashed && game.w.nb == 3i32 && game.w.ticks == 39295u64 && cloud.count > 0usize,
+        "Release the overheated stack and show the breakup during warp"
+    );
+    var file: SaveFixture = saveFixture("/stellar-loss.bin");
+    var path: Bytes = fixturePath(read file);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 3i32));
+    expect(
+        game.w.nb == 3i32 && eventCount(read game.w.history, logOverheat, 0i32) == 1i32 && heatRecord(
+            read game.w.history,
+            logOverheat,
+            0i32
+        ).source == heatSun,
+        "Resume all fragments without repeating the failure"
+    );
+}
+fn stellarBurn(jobs: read Executor, fleet: bool) -> Game {
+    var game: Game = starRig(read jobs, pi, 0usize, 400e6f32, 400e6f32, 400e6f32);
+    if fleet {
+        addOrbiter(read jobs, mut game, 1usize);
+        dispatch(read jobs, mut game, press(actNextFlight));
+    }
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 30i32 * tickRate));
+    dispatch(read jobs, mut game, press(actCut));
+    return move game;
+}
+fn checkStellarEngine(jobs: read Executor) -> unit {
+    var game: Game = stellarBurn(read jobs, false);
+    var engineIndex: usize = game.w.engine as usize;
+    var cloud: Exhaust = emptyExhaust();
+    var cutoff: u64 = game.w.ticks;
+    var stops: i32 = 0i32;
+    while stops < 3i32 {
+        selectFastWarp(read jobs, mut game);
+        requireSuccess(
+            replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16667u64)
+        );
+        expect(game.warp == 0i32, "Stop at each warning and at engine separation");
+        stops = stops + 1i32;
+        if stops == 1i32 {
+            expect(
+                atRead!(Part)(read game.w.parts, engineIndex).heat.warned && !atRead!(Part)(
+                    read game.w.parts,
+                    0usize
+                ).heat.warned,
+                "Warn at the hot engine first"
+            );
+        }
+        if stops == 2i32 {
+            expect(
+                game.w.nb == 1i32 && atRead!(Part)(read game.w.parts, 0usize).heat.warned,
+                "Warn at the hull before losing the engine"
+            );
+        }
+    }
+    expect(
+        game.w.ticks == cutoff + 36883u64 && game.w.nb == 2i32 && !game.w.crashed && atRead!(Part)(
+            read game.w.parts,
+            engineIndex
+        ).heat.ruined,
+        "Stop when the hot engine leaves the active vehicle"
+    );
+}
+fn checkStellarFleet(jobs: read Executor) -> unit {
+    var game: Game = starRig(read jobs, pi, 0usize, 400e6f32, 400e6f32, 400e6f32);
+    addOrbiter(read jobs, mut game, 1usize);
+    var elapsedTicks: i32 = scheduledAdvance(read jobs, mut game, 60000i32);
+    var other: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    expect(
+        elapsedTicks > 17000i32 && elapsedTicks < 18000i32 && atRead!(Part)(
+            read other.w.parts,
+            0usize
+        ).heat.warned,
+        "Limit the fleet coast at the background vehicle warning"
+    );
+    expect(
+        other.w.ticks == game.w.ticks && atRead!(Part)(read game.w.parts, 0usize).heat.skin == 0f32,
+        "Keep the home orbiter cold on the shared clock"
+    );
+}
+fn checkStellarShadow(jobs: read Executor) -> unit {
+    checkPlanetShadow(read jobs, flintWorldIndex, 450000f64);
+    checkPlanetShadow(read jobs, cinderWorldIndex, 180000f64);
+}
+fn checkPlanetShadow(jobs: read Executor, index: usize, radius: f64) -> unit {
+    var game: Game = panelDesign(read jobs, scriptName("stock.tracker"), 2i32);
+    var planet: SolarMember = worldMember(index);
+    var scale: f32 = planet.semimajor as f32 * sqrt(
+        planet.semimajor as f32 / worldMember(0usize).body.mu as f32
+    );
+    game.mission.ticks = ((2f32 * pi - planet.phase as f32) * scale * tickRate as f32) as u64;
+    addOrbiter(read jobs, mut game, 0usize);
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 180i32));
+    setShadowOrbit(mut game, index, radius, 1f64);
+    expect(
+        scheduledAdvance(read jobs, mut game, 1800i32) == 1800i32,
+        "Coast on the sunlit side of the planet"
+    );
+    var warm: f32 = atRead!(Part)(read game.w.parts, 0usize).heat.skin;
+    expect(
+        warm > 10f32 && game.w.generationW > 0f32,
+        "Receive heat and power from the same star"
+    );
+    setShadowOrbit(mut game, index, radius, -1f64);
+    expect(
+        scheduledAdvance(read jobs, mut game, 1800i32) == 1800i32,
+        "Coast through full shadow"
+    );
+    var cool: f32 = atRead!(Part)(read game.w.parts, 0usize).heat.skin;
+    expect(
+        game.w.generationW == 0f32 && ab(cool - warm * exp32(-30f32 / 240f32)) < 0.001f32,
+        "Use only passive cooling when the planet blocks the star"
+    );
+}
+fn setShadowOrbit(game: mut Game, index: usize, radius: f64, side: f64) -> unit {
+    var now: Epoch = liveEpoch(read game.w);
+    var origin: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(index, 0u32),
+        now.ticks
+    );
+    var star: State = skyMotion(
+        read game.planet.ephemeris,
+        skyTarget(0usize, 0u32),
+        now.ticks
+    );
+    var radialUnit: Vec = mul(normal(sub(star.pos, origin.pos)), side);
+    var ship: State = motionState(
+        add(origin.pos, mul(radialUnit, radius)),
+        add(
+            origin.vel,
+            mul(
+                horizontalFrame(radialUnit).x,
+                sqrt64(worldMember(index).body.mu / radius)
+            )
+        )
+    );
+    placeParking(mut game.w, 0usize, ship);
+    requireSuccess(updateSky(mut game.w));
+}

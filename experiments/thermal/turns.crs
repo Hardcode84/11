@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Estimate the highest temperature in the group at the specified flux.
+fn turnCeiling(
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    ratio: f32,
+    span: i32
+) -> f32 {
+    var upperK: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        upperK = max(upperK, atRead!(HeatNode)(read nodes, i).temperature);
+        i = i + 1usize;
+    }
+    var fourth: f32 = sq32(sq32(upperK));
+    var rise: f32 = 0f32;
+    i = 1usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var port: read ThermalPort = atRead!(ThermalPort)(read ports, i);
+        var skin: read HeatNode = atRead!(HeatNode)(read nodes, i);
+        var peakW: f32 = norm32(port.cap, port.side) * ratio;
+        rise = max(rise, (peakW - skin.emission * fourth) / skin.capacity);
+        i = i + 2usize;
+    }
+    return upperK + rise * (span as f32 / tickRate as f32);
+}
+fn turnPower(
+    nodes: mut Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    frame: read PanelRotationFrame,
+    light: read Insolation,
+    at: i32,
+    stride: i32,
+    span: i32
+) -> unit {
+    var count: i32 = span / stride;
+    var star: Vec32 = vec32(
+        dot32(narrow(frame.pose.x), light.sun),
+        dot32(narrow(frame.pose.y), light.sun),
+        dot32(narrow(frame.pose.z), light.sun)
+    );
+    var axis: Vec32 = frame.top.axis;
+    var along: f32 = axis.y * dot32(axis, star);
+    var a: f32 = star.y - along;
+    var b: f32 = cross32(star, axis).y;
+    var rate: f32 = frame.top.rate as f32;
+    var angle: f32 = rate * ((at as f32 + 0.5f32 * stride as f32) / tickRate as f32);
+    var delta: f32 = rate * (stride as f32 / tickRate as f32);
+    var c: f32 = cos(delta);
+    var s: f32 = sin(delta);
+    var x: f32 = a * cos(angle) + b * sin(angle);
+    var y: f32 = b * cos(angle) - a * sin(angle);
+    var cap: f32 = 0f32;
+    var side: f32 = 0f32;
+    var j: i32 = 0i32;
+    while j < count {
+        var p: f32 = along + x;
+        cap = cap + ab(p);
+        side = side + sqrt(max(0f32, 1f32 - p * p));
+        var nextX: f32 = c * x + s * y;
+        y = c * y - s * x;
+        x = nextX;
+        j = j + 1i32;
+    }
+    var tail: i32 = span - count * stride;
+    if tail > 0i32 {
+        var t: f32 = ((at + span) as f32 - 0.5f32 * tail as f32) / tickRate as f32;
+        var last: f32 = treeSun(read frame, read light, t);
+        var weight: f32 = tail as f32 / stride as f32;
+        cap = cap + weight * last;
+        side = side + weight * sqrt(max(0f32, 1f32 - last * last));
+    }
+    incidentPower(
+        mut nodes,
+        read ports,
+        cap,
+        side,
+        light.ratio * (stride as f32 / span as f32)
+    );
+}
+fn turnSpan(steps: ThermalSteps, left: i32) -> i32 {
+    var count: i32 = steps.maximum / 8i32 / steps.stride;
+    if count > 32i32 {
+        count = 32i32;
+    }
+    var span: i32 = count * steps.stride;
+    if span > left {
+        span = left;
+    }
+    return span;
+}
+fn smallTurnSpan(steps: ThermalSteps) -> i32 {
+    return (steps.maximum / 64i32 / steps.stride) * steps.stride;
+}
+fn turnChoice(
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    request: ThermalWindow,
+    frame: read PanelRotationFrame,
+    light: read Insolation,
+    at: i32,
+    end: i32,
+    steps: ThermalSteps
+) -> i32 {
+    var h: i32 = turnSpan(steps, end - at);
+    var smaller: i32 = smallTurnSpan(steps);
+    if request.rotationTest == energyTurns && h > smaller {
+        h = smaller;
+    }
+    if h <= steps.stride {
+        return 0i32;
+    }
+    var guard: f32 = request.limit - 0.25f32;
+    if turnCeiling(read nodes, read ports, light.ratio, h) >= guard {
+        if request.rotationTest == peakTurns {
+            return 0i32;
+        }
+        if h > smaller {
+            h = smaller;
+        }
+        if h <= steps.stride || refineTurns(
+            read nodes,
+            read ports,
+            read frame,
+            read light,
+            guard,
+            request.rotationTest,
+            at,
+            h,
+            steps.stride
+        ) {
+            return 0i32;
+        }
+    }
+    if at + h > request.commit {
+        return 0i32;
+    }
+    return h;
+}
+fn groupedSteps(
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    result: mut TreePeak,
+    request: ThermalWindow,
+    frame: read PanelRotationFrame,
+    light: read Insolation,
+    at: i32,
+    end: i32,
+    steps: ThermalSteps
+) -> i32 {
+    while at < end && at < request.commit {
+        var h: i32 = turnChoice(
+            read nodes,
+            read ports,
+            request,
+            read frame,
+            read light,
+            at,
+            end,
+            steps
+        );
+        if h == 0i32 {
+            break;
+        }
+        turnPower(mut nodes, read ports, read frame, read light, at, steps.stride, h);
+        treeStep(mut nodes, mut ports, mut result, request, at, h);
+        expect(
+            request.mode != stopHeat || result.first < 0i32,
+            "Resolve all crossings with short steps"
+        );
+        at = at + h;
+    }
+    return at;
+}

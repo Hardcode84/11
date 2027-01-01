@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn stationParking(w: read World, b: read Body) -> bool {
+    var member: SolarMember = worldMember(referenceId(read b));
+    var extent: f64 = b.hullRadius + trafficOffset(read w, 0usize);
+    var state: State = w.group.motion;
+    if inTransit(read b) {
+        state = relativeState(relativeState(b.sky.relative, b.sky.motion), state);
+    }
+    var r: f64 = mag(state.pos);
+    if r <= physicsRadius(member) + extent || r >= member.body.inner - extent {
+        return false;
+    }
+    var a: Conic = conic(member.body.mu, liveEpoch(read w), state);
+    if a.alpha <= 0f64 {
+        return false;
+    }
+    var e: f64 = sqrt64(sq(1f64 - a.alpha) + a.alpha * sq(a.radial));
+    var axis: f64 = r / a.alpha;
+    return axis * (1f64 - e) > physicsRadius(member) + extent && axis * (1f64 + e) < member.body.inner - extent;
+}
+fn passiveStation(w: read World) -> bool {
+    if w.nb != 1i32 || w.phase != flying || w.linkCount != 0usize || w.ports.armed || underControl(
+        read w
+    ) {
+        return false;
+    }
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    if b.localFrame != 0usize || b.grounded || b.vibrating || mag(b.spin) > idleSpin {
+        return false;
+    }
+    var gear: u32 = legStatus(read w);
+    return !wingsMoving(read w) && gear != gearExtending && gear != gearRetracting && !jetRequest(
+        read w
+    ) && !dockPowered(read w) && stationParking(read w, read b);
+}
+fn stationTrack(w: read World) -> FlightCoast {
+    var c: FlightCoast = atRead!(Body)(read w.bodies, 0usize).track;
+    c.solar = false;
+    c.epoch = w.ticks;
+    c.arc = conic(
+        worldMember(cacheOrigin(read w.solar)).body.mu,
+        liveEpoch(read w),
+        w.group.motion
+    );
+    c.airStep = -1f64;
+    return c;
+}
+fn stationPosition(w: mut World, step: u64) -> Result!(State, Label) {
+    var now: Epoch = liveEpoch(read w);
+    if w.group.anchor.ticks == forever {
+        w.group.anchor = now;
+    }
+    var at: Epoch = instant(now.ticks + step * unitsPerTick());
+    if !inTransit(atRead!(Body)(read w.bodies, 0usize)) {
+        var a: Conic = conic(
+            worldMember(cacheOrigin(read w.solar)).body.mu,
+            w.group.anchor,
+            w.group.initial
+        );
+        var ticks: u64 = (at.ticks - w.group.anchor.ticks) / unitsPerTick();
+        return ok!(State, Label)(
+            stateAtTerms(read a, coastRoot(read a, ticks, 0f64).terms)
+        );
+    }
+    var q: LiveQuery = make LiveQuery {
+        start: w.group.anchor,
+        now: now,
+        until: at,
+        interval: unitsPerTick(),
+        initial: w.group.initial,
+        localFrame: 0usize
+    };
+    let value(fix) = liveQuery(mut w.solar, 0usize, q) else error(e) {
+        return err!(State, Label)(move e);
+    }
+    if fix.time.ticks != at.ticks || fix.contact != 0usize {
+        return err!(State, Label)(caption("STATION LEFT PARKING ORBIT"));
+    }
+    return ok!(State, Label)(fix.motion);
+}
+fn coastStation(w: mut World, batch: i32) -> Result!(i32, Label) {
+    let value(next) = stationPosition(mut w, batch as u64) else error(e) {
+        return err!(i32, Label)(move e);
+    }
+    var dt: f64 = batch as f64 / tickRate as f64;
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    var turn: Quaternion = deltaRotation(w.group.omega, dt);
+    var offset: Vec = rotate(turn, sub(b.pos, w.group.motion.pos));
+    turn.v = toLocal(read b.pose, turn.v);
+    b.pose = orient(read b.pose, turn);
+    rigidMember(mut b, next, offset, w.group.omega);
+    drop b;
+    w.group.motion = next;
+    w.elapsed = w.elapsed + dt;
+    w.ticks = w.ticks + batch as u64;
+    coolFlight(mut w, dt as f32, batch as u64);
+    actuate(mut w, dt);
+    advanceDeployments(mut w, batch as u32);
+    logPartEvents(mut w);
+    let value(synced) = updateSky(mut w) else error(e) {
+        return err!(i32, Label)(move e);
+    }
+    return ok!(i32, Label)(batch);
+}

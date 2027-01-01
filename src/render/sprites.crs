@@ -60,52 +60,83 @@ fn billboard(g: mut Canvas, at: Vec, axis: Vec, color: u32, alpha: f32) -> unit 
     particlePoint(mut g, at, 1f32, 1f32, axis, color, alpha);
     particlePoint(mut g, at, -1f32, 1f32, axis, color, alpha);
 }
+const luminous: u32 = 0x02000000u32;
 fn plumeColor(solidFuel: bool, t: f32) -> u32 {
     if solidFuel {
-        if t < 0.21f32 {
-            return 0xfff0a2u32;
-        }
-        if t < 0.48f32 {
-            return 0xffab31u32;
-        }
-        return 0xff4c0cu32;
+        return luminous | tonePixel(
+            toneMix(
+                vec32(1f32, 0.77f32, 0.34f32),
+                vec32(1f32, 0.17f32, 0.015f32),
+                smooth32(t * 1.65f32)
+            )
+        );
     }
-    if t < 0.19f32 {
-        return 0xd9fbffu32;
-    }
-    if t < 0.5f32 {
-        return 0x68baffu32;
-    }
-    return 0x8353ffu32;
+    return luminous | tonePixel(
+        toneMix(
+            vec32(0.58f32, 0.82f32, 1f32),
+            vec32(0.11f32, 0.31f32, 1f32),
+            smooth32(t * 2f32)
+        )
+    );
 }
-fn drawParticle(g: mut Canvas, m: read Camera, focus: Vec, p: read Particle) -> unit {
+fn particleAxis(m: read Camera, velocity: Vec, size: f32, stretch: f32) -> Vec {
+    var vel: Vec = toLocal(read m.view, velocity);
+    var across: f64 = norm(vel.x, vel.y);
+    if across < 0.001f64 {
+        return vec(size as f64, 0f64, 1f64);
+    }
+    var scale: f64 = size as f64 / across;
+    var aspect: f64 = 1f64 + (stretch - 1f32) as f64 * across / mag(vel);
+    return vec(vel.y * scale, vel.x * scale, aspect);
+}
+fn drawParticle(
+    g: mut Canvas,
+    m: read Camera,
+    focus: Vec,
+    observer: Vec,
+    p: read Particle
+) -> unit {
     var at: Vec = project(read m, sub(p.pos, focus));
     var t: f32 = p.age / p.life;
     var size: f32 = p.size * m.scale / at.z as f32;
-    var color: u32 = 0xffb626u32;
+    var color: u32 = 0u32;
     var alpha: f32 = p.strength * (1f32 - t);
-    if p.kind == vapor {
-        size = size * (1.1f32 + 7.6f32 * sqrt(t));
-        alpha = alpha * 0.55f32 * min(1f32, p.age * 7f32);
-        color = 0x1d0d5dfu32;
-        if p.age < 0.22f32 {
-            color = 0x1ffd4a2u32;
-        }
+    var stretch: f32 = 1f32;
+    if p.kind == spark || p.kind == ember {
+        color = plumeColor(true, t);
+        stretch = 4f32;
+        alpha = sqrt(alpha);
+    } else if p.kind == chip {
+        color = 0x35485bu32;
+        alpha = alpha * (0.72f32 + 0.28f32 * cos(t * 31f32));
+    } else if p.kind == vapor {
+        size = size * (1.1f32 + 5.6f32 * sqrt(t));
+        alpha = alpha * 0.56f32 * smooth32(p.age * 6f32);
+        var heat: f32 = smooth32(1f32 - p.age * 4f32);
+        var shade: Vec32 = toneMix(
+            vec32(0.79f32, 0.81f32, 0.83f32),
+            vec32(1f32, 0.73f32, 0.42f32),
+            heat
+        );
+        color = tonePixel(shade) | ((4u32 + (p.life * 100f32) as u32) << 24u32);
     } else if p.kind == gasJet {
-        size = size * (1f32 + 1.8f32 * t);
+        var fan: f32 = t * (1f32 - p.air);
+        size = size * (1f32 + 1.8f32 * t + fan);
         color = 0xb9edffu32;
-        alpha = alpha * 0.65f32;
+        alpha = alpha * 0.47f32 / (1f32 + fan);
+        stretch = 1.55f32;
     } else if p.kind == flame {
-        size = size * (1.13f32 + 0.23f32 * t);
+        var fan: f32 = t * (1f32 - p.air);
+        var wave: f32 = cos(p.age * 184f32) * (1f32 - t) * p.air;
+        size = size * (1.23f32 - 0.7f32 * t + 0.16f32 * wave + 3.2f32 * fan);
+        alpha = alpha * (0.38f32 - 0.1f32 * wave) / (1f32 + 4f32 * fan);
+        stretch = 0.63f32 + 1.85f32 * t - 1.5f32 * fan;
         color = plumeColor(p.solidFuel, t);
     }
     var axis: Vec = vec(size as f64, 0f64, 1f64);
-    if p.kind == ember {
-        var vel: Vec = local(read m.view, p.vel);
-        var scale: f64 = size as f64 / (0.001f64 + norm(vel.x, vel.y));
-        axis = vec(vel.y * scale, vel.x * scale, 4f64);
-        size = size * 4f32;
-        alpha = sqrt(alpha);
+    if stretch != 1f32 {
+        axis = particleAxis(read m, sub(p.vel, observer), size, stretch);
+        size = size * max(1f32, stretch);
     }
     if at.x < -(size + g.area.extraX) as f64 || at.y < -(size + g.area.extraY) as f64 || at.x > (
         logicalWidth + g.area.extraX + size
@@ -115,7 +146,13 @@ fn drawParticle(g: mut Canvas, m: read Camera, focus: Vec, p: read Particle) -> 
     at.z = 1f64 - m.nearFraction as f64 / at.z;
     billboard(mut g, at, axis, color, alpha);
 }
-fn drawExhaust(g: mut Canvas, m: read Camera, focus: Vec, cloud: read Exhaust) -> unit {
+fn drawExhaust(
+    g: mut Canvas,
+    m: read Camera,
+    focus: Vec,
+    observer: Vec,
+    cloud: read Exhaust
+) -> unit {
     if cloud.count == 0usize {
         return;
     }
@@ -140,7 +177,7 @@ fn drawExhaust(g: mut Canvas, m: read Camera, focus: Vec, cloud: read Exhaust) -
     }
     while batch.count > 0usize {
         var k: usize = batch.order[0usize].index as usize;
-        drawParticle(mut g, read m, focus, read cloud.particles[k]);
+        drawParticle(mut g, read m, focus, observer, read cloud.particles[k]);
         batch.count = batch.count - 1usize;
         batch.order[0usize] = batch.order[batch.count];
         siftSprites(mut batch, 0usize);

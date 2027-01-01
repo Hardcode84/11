@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkStackSizes(book: read Catalog, d: f64) -> unit {
+    var tanks: u32 = 0u32;
+    var motors: u32 = 0u32;
+    var adapters: u32 = 1u32 << d as u32;
+    var lift: f32 = 0f32;
+    var orbital: f32 = 0f32;
+    var modules: i32 = 0i32;
+    var i: i32 = 0i32;
+    while i < catalogCount(read book) {
+        var p: Blueprint = definition(read book, i).spec;
+        i = i + 1i32;
+        var diameter: f64 = 2f64 * p.radiusM;
+        if p.features == openStack && p.mesh == adapterMesh && 2f64 * p.ends.top as f64 == d {
+            var bottom: f64 = 2f64 * p.ends.bottom as f64;
+            adapters = adapters | (1u32 << bottom as u32);
+        }
+        if diameter != d {
+            continue;
+        }
+        if p.features == storesFuel && !taperedMesh(p.mesh) {
+            tanks = tanks | sizeBit(p.heightM);
+        } else if p.mesh == motorMesh {
+            motors = motors | sizeBit(p.heightM);
+            expect(
+                p.strength.compression > p.engine.thrust,
+                "Carry the rated solid thrust"
+            );
+        } else if p.features == liquidDrive {
+            expect(
+                p.strength.compression > p.engine.thrust,
+                "Carry the rated liquid thrust"
+            );
+            if p.engine.exhaust >= 3000f32 {
+                orbital = p.engine.thrust;
+            } else {
+                lift = p.engine.thrust;
+            }
+        } else {
+            modules = modules | p.features;
+        }
+    }
+    expect(tanks == 15u32 && motors == 14u32, "Supply the four tank and three solid lengths");
+    expect(adapters == 30u32, "Connect each top diameter to every other base diameter");
+    expect(lift > orbital && orbital > 0f32, "Supply lift and orbital engines");
+    var needed: i32 = commandModule | separates | storesMono;
+    expect((modules & needed) == needed, "Match pods, separators and monopropellant tanks");
+}
+fn sizeBit(height: f64) -> u32 {
+    if height == 1.5f64 {
+        return 1u32;
+    }
+    if height == 3f64 {
+        return 2u32;
+    }
+    if height == 6f64 {
+        return 4u32;
+    }
+    if height == 9f64 {
+        return 8u32;
+    }
+    return 0u32;
+}
+fn checkProfiles(book: read Catalog) -> unit {
+    var i: i32 = 0i32;
+    while i < catalogCount(read book) {
+        var entry: PartSpec = definition(read book, i);
+        var other: i32 = entry.alternate;
+        expect(
+            (other >= 0i32) == taperedMesh(entry.spec.mesh),
+            "Offer a profile only for unequal diameters"
+        );
+        if entry.spec.mesh == adapterMesh {
+            var flush: PartSpec = definition(read book, other);
+            expect(
+                flush.spec.mesh == flushAdapterMesh && flush.alternate == i && flush.family == entry.family && flush.spec.dryKg == entry.spec.dryKg && flush.spec.propellantKg == entry.spec.propellantKg,
+                "Preserve the family, mass and capacity of every flush part"
+            );
+        }
+        i = i + 1i32;
+    }
+}
+fn checkStockShelf(jobs: read Executor) -> unit {
+    let value(stock) = loadPartDirectory(read jobs, caption("parts/stock/")) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    checkProfiles(read stock);
+    var i: i32 = 1i32;
+    while i <= 4i32 {
+        checkStackSizes(read stock, i as f64);
+        i = i + 1i32;
+    }
+    var game: Game = partsGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var filter: u32 = actTanks;
+    var families: i32 = shelfCount(read game);
+    var j: i32 = 0i32;
+    var count: i32 = 0i32;
+    while j < catalogCount(read game.catalog) {
+        if familyOf(read game.catalog, j) == j {
+            count = count + 1i32;
+        }
+        j = j + 1i32;
+    }
+    expect(count == families, "Show one entry per family");
+    var total: i32 = 0i32;
+    var visitedPart: Table!(bool) = sizedTable!(bool)(
+        catalogCount(read game.catalog) as usize
+    );
+    while filter <= actEquipment {
+        var r: Rect = filterBounds(filter);
+        clickAt(read jobs, mut game, mut view, r.x + 5f32, r.y + 5f32);
+        expect(
+            game.ed.firstPart == 0i32 && game.ed.shelf.filter == filter,
+            "Start each category on page one"
+        );
+        var visited: i32 = 0i32;
+        var lastKind: i32 = -1i32;
+        var lastDiameter: f32 = 0f32;
+        while visited < shelfCount(read game) {
+            var row: i32 = 0i32;
+            while row < visibleParts(read game) {
+                var index: i32 = catalog(read game, row);
+                expect(
+                    !tableValue!(bool)(read visitedPart, index as usize) && partCategory(
+                        partKey(read game.catalog, index).features
+                    ) == filter,
+                    "List each matching part once"
+                );
+                putValue!(bool)(mut visitedPart, index as usize, true);
+                var part: PartSpec = definition(read game.catalog, index);
+                var item: ShelfItem = shelfItem(read part);
+                expect(
+                    item.kind > lastKind || (
+                        item.kind == lastKind && item.diameter >= lastDiameter
+                    ),
+                    "Group filtered parts by function and diameter across pages"
+                );
+                lastKind = item.kind;
+                lastDiameter = item.diameter;
+                row = row + 1i32;
+            }
+            visited = visited + row;
+            handleKey(read jobs, mut game, mut view, read h, keyPageDown);
+            expect(
+                visited == shelfCount(read game) || game.ed.firstPart == visited,
+                "Advance the filtered page"
+            );
+        }
+        total = total + visited;
+        filter = filter + 1u32;
+    }
+    expect(total == families, "Include each stock and custom family once");
+}
+fn partIndexFor(game: read Game, name: ScriptName) -> i32 {
+    var index: i32 = findPart(read game.catalog, read name);
+    expect(index >= 0i32, "Find the part by ID");
+    return index;
+}
+fn checkAdapterSave(game: read Game, joint: i32) -> unit {
+    var flipped: i32 = partIndexFor(read game, scriptName("stock.adapter-2-1"));
+    var first: PartSpec = definition(read game.catalog, joint);
+    var second: PartSpec = definition(read game.catalog, flipped);
+    var io: Archive = archive(noBytes(), false);
+    checkBlueprint(mut io, read game.catalog, read first.spec);
+    expect(!io.failed, "Save the adapter dimensions");
+    io.loading = true;
+    io.pos = 0usize;
+    checkBlueprint(mut io, read game.catalog, read second.spec);
+    var reason: Label = caption("PART DEFINITION CHANGED");
+    expect(
+        io.failed && hasReason(read io.reason, read reason),
+        "Reject a reversed taper with the same mass and diameter"
+    );
+}
+fn checkAdapterFlight(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var testAdapter: i32 = partIndexFor(
+        read game,
+        scriptName("demo.adapter.wide-top.minimum-radius.lower-ring")
+    );
+    quickAdd(mut game, testAdapter);
+    var narrowBase: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    var reverse: ContactHull = designHull(read narrowBase);
+    checkShapeSupport(read reverse);
+    expect(
+        bottomRadius(read narrowBase) == 0.05f32 as f64 && topRadius(read narrowBase) == 1.5f64,
+        "Keep the minimum socket radius on a wide custom adapter"
+    );
+    var view: ViewState = startViews();
+    clickSize(read jobs, mut game, mut view, actSizeProfile);
+    var flushPart: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    var offsetHull: ContactHull = designHull(read flushPart);
+    checkShapeSupport(read offsetHull);
+    expect(
+        flushPart.mesh == flushAdapterMesh && offsetHull.shape.tip.x == 0f64 && near(
+            offsetHull.shape.base.x,
+            0.05f32 as f64 - 1.5f64,
+            1e-10f64
+        ),
+        "Offset the narrow base of a fixed custom adapter"
+    );
+    var data: DesignData = encode(read game.plan, read game.catalog);
+    var restored: Design = blankDesign();
+    expect(
+        decoded(decodeData(mut restored, read game.catalog, read data)) && tableValue!(PartKey)(
+            read restored.items,
+            1usize
+        ).index == flushPart.definition,
+        "Restore a flush profile with a 47-byte registered ID"
+    );
+    removeGroup(mut game, 1i32);
+    var h: InputState = newInput();
+    var r: Rect = filterBounds(actEquipment);
+    clickAt(read jobs, mut game, mut view, r.x + 6f32, r.y + 6f32);
+    var row: i32 = shelfSlot(read jobs, mut game, mut view, scriptName("stock.probe"));
+    handleKey(read jobs, mut game, mut view, read h, keyOne + row);
+    var small: i32 = partIndexFor(read game, scriptName("stock.tank-1x3"));
+    var joint: i32 = partIndexFor(read game, scriptName("stock.adapter-1-2"));
+    checkAdapterSave(read game, joint);
+    quickAdd(mut game, small);
+    quickAdd(mut game, joint);
+    quickAdd(mut game, vacuum);
+    expect(
+        game.launch.ok && game.w.n == 4i32 && fuelSource(read game.w, 3i32) == 1i32,
+        "Feed the engine across a passive adapter"
+    );
+    var p: Part = tableValue!(Part)(read game.w.parts, 2usize);
+    var hull: ContactHull = designHull(read p);
+    checkShapeSupport(read hull);
+    expect(
+        near(hull.vertices[0usize].x, 1f64, 1e-8f64) && near(
+            hull.vertices[16usize].x,
+            0.5f64,
+            1e-8f64
+        ),
+        "Match both contact rings to the stack"
+    );
+    var distance: f64 = hitDistance(
+        read game,
+        read p,
+        0i32,
+        add(p.pos, vec(2f64, 0f64, 0f64)),
+        vec(-1f64, 0f64, 0f64),
+        1f32
+    );
+    expect(near(distance, 1.25f64, 1e-8f64), "Pick the tapered wall at its actual radius");
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    expect(
+        game.w.nb == 1i32 && atRead!(Part)(read game.w.parts, 1usize).propellantKg < 1000f64,
+        "Fly the mixed stack under power"
+    );
+}
+fn checkVenture(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    expect(
+        selectStockDesign(read jobs, mut game, mut view, read h, shipName("Venture")),
+        "Load the heavy launcher"
+    );
+    expect(
+        game.launch.ok && game.w.n == 24i32 && launchWarnings(read game.plan, read game.w) == 0u32,
+        "Fit four capped solid motors"
+    );
+    selectRow(mut game, 9i32);
+    clickSize(read jobs, mut game, mut view, actSizeDown + 2u32);
+    var motorIndex: usize = 12usize;
+    while motorIndex < 16usize {
+        var motorPart: Part = tableValue!(Part)(read game.w.parts, motorIndex);
+        var capPart: Part = tableValue!(Part)(read game.w.parts, motorIndex + 4usize);
+        expect(
+            motorPart.half == 1.5f64 && near(
+                capPart.pos.y - capPart.half,
+                motorPart.pos.y + motorPart.half,
+                1e-8f64
+            ),
+            "Resize the four motors and move their adapters"
+        );
+        motorIndex = motorIndex + 1usize;
+    }
+    handleKey(read jobs, mut game, mut view, read h, keyU);
+    expect(
+        atRead!(Part)(read game.w.parts, 12usize).half == 3f64,
+        "Undo the symmetric resize"
+    );
+    removeGroup(mut game, 10i32);
+    expect(game.w.n == 16i32, "Remove all four adapters and cones");
+    var socketPoint: Vec = mountSocketPoint(
+        atRead!(Part)(read game.w.parts, 12usize),
+        faceTop
+    );
+    var adapter: i32 = partIndexFor(read game, scriptName("stock.adapter-1-2"));
+    clickMount(read jobs, mut game, mut view, adapter, socketPoint);
+    var cone: i32 = partIndexFor(read game, scriptName("stock.flush-cone"));
+    quickAdd(mut game, cone);
+    expect(
+        game.launch.ok && game.w.n == 24i32 && launchWarnings(read game.plan, read game.w) == 0u32,
+        "Rebuild all four caps from one booster socket"
+    );
+    var top: Part = tableValue!(Part)(read game.w.parts, 16usize);
+    expect(
+        topRadius(read top) == 0.5f64 && atRead!(Part)(read game.w.parts, 20usize).width == 0.5f64,
+        "Fit each cone to the smaller socket"
+    );
+    var file: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read file);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, tickRate * 3i32));
+    expect(
+        game.w.nb == 1i32 && speed(atRead!(Body)(read game.w.bodies, 0usize)) > 20f32,
+        "Lift the heavy stack intact"
+    );
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.nb == 5i32 && game.w.boosters == 0i32,
+        "Release four burning solid stacks"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        game.w.nb == 6i32 && atRead!(Part)(read game.w.parts, 3usize).lit,
+        "Release the core and light the upper stage"
+    );
+}

@@ -16,8 +16,7 @@ applies to the complete physics tick. See the
 
 ## Procedure
 
-Run `make bench-aero`. Find "Projection at 40". For a check with
-one worker, run `./build/aero-bench --single-worker --test`.
+Run `make bench-aero`. Find "Projection at 40".
 The [test](../experiments/aero/partition.crs) uses the
 [direct pressure law](aerodynamic-experiment.md#test-conditions)
 and a 512² pixel budget. Keep the same grid, depth test, part order,

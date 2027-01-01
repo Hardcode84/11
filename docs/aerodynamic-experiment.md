@@ -18,8 +18,7 @@ spacing and reduction trees with different branch depths.
 See [parallel geometry](aerodynamic-projection.md) for independent
 projection tasks and shared cylinder sections.
 
-Run `make bench-aero`. For a test with one worker, run
-`./build/aero-bench --single-worker --test`. The [test](../experiments/aero/bench.crs)
+Run `make bench-aero`. The [test](../experiments/aero/bench.crs)
 uses the vehicle assembly code and the Crust task pool. The test uses
 [fixed areas](../experiments/aero/default.crs) for comparison. See [one rule for all
 vehicles](#one-rule-for-all-vehicles) for the pressure sweep. See the

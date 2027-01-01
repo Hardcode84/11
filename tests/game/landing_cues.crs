@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn approachSurface(game: mut Game, id: usize, down: f64, sideways: f64) -> unit {
+    var member: SolarMember = worldMember(id);
+    var d: Vec = vec(1f64, 0f64, 0f64);
+    var hit: GroundHit = surfaceHit(planetData(read game.planet.atlas), member, d);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var depth: f64 = b.center.y - legEnd(atRead!(Part)(read game.w.parts, 4usize)).y;
+    drop b;
+    arriveAt(
+        mut game.w,
+        id,
+        add(hit.point, mul(d, depth + 16f64)),
+        vec(-down, sideways, 0f64)
+    );
+}
+fn checkBrakeFlight(jobs: read Executor, id: usize) -> unit {
+    var game: Game = legVehicle(read jobs);
+    approachSurface(mut game, id, 4f64, 0f64);
+    var nav: LandingInfo = landingReading(read game.planet, read game.w);
+    var lowest: f64 = 1e6f64;
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var iFoot: usize = 4usize;
+    while iFoot < 8usize {
+        var foot: read Part = atRead!(Part)(read game.w.parts, iFoot);
+        var surface: SurfacePlane = footSurface(
+            planetData(read game.planet.atlas),
+            read b,
+            legEnd(read foot)
+        );
+        lowest = lesser64(lowest, surface.height / surface.up.x);
+        iFoot = iFoot + 1usize;
+    }
+    drop b;
+    expect(
+        nav.status == LAND_READY && near(nav.clearance as f64, lowest, 0.01f64) && nav.ignition > 0f32 && nav.ignition < nav.impactTime && nav.throttle > 0f32 && nav.throttle < 1f32,
+        "Plan vertical braking from the feet of the lander"
+    );
+    requireSuccess(
+        simulate(read jobs, mut game, (nav.ignition * tickRate as f32) as i32)
+    );
+    var burn: LandingInfo = landingReading(read game.planet, read game.w);
+    expect(
+        ab(burn.clearance - burn.stoppingDistance) < 0.4f32,
+        "Start within one tick of the braking point"
+    );
+    dispatch(read jobs, mut game, press(actFull));
+    var i: i32 = 0i32;
+    while i < tickRate * 2i32 && atRead!(Body)(read game.w.bodies, 0usize).vel.x < -0.5f64 {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        i = i + 1i32;
+    }
+    dispatch(read jobs, mut game, press(actCut));
+    expect(
+        i > 0i32 && i < tickRate * 2i32 && landingReading(read game.planet, read game.w).clearance < 0.4f32,
+        "Arrest descent just above the ground"
+    );
+    requireSuccess(simulate(read jobs, mut game, 2400i32));
+    expect(
+        atRead!(Body)(read game.w.bodies, 0usize).grounded && !game.w.crashed && game.w.nb == 1i32 && legStatus(
+            read game.w
+        ) == gearDown,
+        "Land on the legs after a full throttle braking burn"
+    );
+}
+fn checkDescentPanel(jobs: read Executor) -> unit {
+    var game: Game = legVehicle(read jobs);
+    approachSurface(mut game, anvilWorldIndex, 3f64, 2f64);
+    var nav: LandingInfo = landingReading(read game.planet, read game.w);
+    expect(
+        nav.ignition > 0f32 && nav.ignition < nav.impactTime,
+        "Allow time to brake when drifting uphill"
+    );
+    expect(
+        nav.east == 2f32 && nav.north == 0f32 && nav.vertical == -3f32 && nav.impactTime > 0f32,
+        "Measure ground drift in the rotating frame"
+    );
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyF1);
+    expect(
+        paneOpen(read view.panes, landPane) && !view.portView,
+        "Show landing instruments with F1"
+    );
+    var lists: DrawLists = newDrawLists();
+    h.area = fitViewport(1920f32, 820f32);
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    var shot: FlightCamera = flightCamera(read game, read view, h.area);
+    var p: Vec = impactProjection(read shot, nav.impact);
+    var q: Vec = project(read shot.lens, sub(nav.impact, shot.focus));
+    expect(
+        p.z > 0f64 && norm(p.x - q.x, p.y - q.y) < 0.001f64,
+        "Project the impact point through the flight camera"
+    );
+    var toggle: Rect = paneTab(h.area, landPane);
+    h.mx = toggle.x + 15f32;
+    h.my = toggle.y + 12f32;
+    handleClick(read jobs, mut game, mut view, read h);
+    expect(
+        !paneOpen(read view.panes, landPane),
+        "Close the instruments on a wide display"
+    );
+    var source: Label = caption(
+        "var a:LandingInfo=uninit;readLanding(&a);fn run()->unit{var b:LandingInfo=uninit;readLanding(&b);if a.status!=LAND_READY || b.east!=2f32 || b.impactTime!=a.impactTime || b.clearance>=flight.radar {trap;}logMessage(\"SURFACE\");}wakeAfter(1u64,run);"
+    );
+    var n: usize = game.auto.count;
+    loadRevision(read jobs, mut game, scriptName("surface.crs"), testSource(read source));
+    expect(game.auto.count == n + 1usize, "Read the landing forecast at initialization");
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.slots[n].status == scriptOn && eventCount(
+            read game.w.history,
+            logMessage,
+            n as i32
+        ) == 1i32,
+        "Resume with the same landing forecast in flight"
+    );
+    requireSuccess(
+        simulate(read jobs, mut game, (nav.impactTime * tickRate as f32) as i32 - 2i32)
+    );
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var groundBelow: GroundHit = surfaceHit(
+        planetData(read game.planet.atlas),
+        worldMember(anvilWorldIndex),
+        b.pos
+    );
+    expect(
+        mag(sub(groundBelow.point, nav.impact)) < 0.3f64 && landingReading(
+            read game.planet,
+            read game.w
+        ).clearance < 0.4f32,
+        "Coast to the indicated location and time on Anvil"
+    );
+}
+fn checkLandingLimits(jobs: read Executor) -> unit {
+    var game: Game = legVehicle(read jobs);
+    var air: LandingInfo = landingReading(read game.planet, read game.w);
+    expect(
+        air.inAir && air.status == LAND_IDLE && air.impactTime < 0f32,
+        "Hide descent cues during atmospheric ascent"
+    );
+    approachSurface(mut game, loomWorldIndex, 40f64, 0f64);
+    var late: LandingInfo = landingReading(read game.planet, read game.w);
+    expect(
+        late.status == LAND_LATE && late.throttle > 1f32 && late.ignition == 0f32,
+        "Warn when full power cannot prevent impact"
+    );
+    approachSurface(mut game, loomWorldIndex, 4f64, 0f64);
+    var engine: mut Part = atMut!(Part)(mut game.w.parts, 3usize);
+    engine.servo.individual = 1u32;
+    drop engine;
+    var manual: LandingInfo = landingReading(read game.planet, read game.w);
+    expect(
+        manual.status == LAND_NO_DRIVE && manual.ignition < 0f32 && manual.impactTime > 0f32,
+        "Keep the coast prediction with individual throttles"
+    );
+    atMut!(Part)(mut game.w.parts, 3usize).servo.individual = 0u32;
+    var tankPart: mut Part = atMut!(Part)(mut game.w.parts, 2usize);
+    var fuel: f64 = fuelShare(0.01f64, tankPart.fuelPercent);
+    setStores(mut tankPart, fuel, 0.01f64 - fuel);
+    drop tankPart;
+    var low: LandingInfo = landingReading(read game.planet, read game.w);
+    expect(
+        low.status == LAND_LOW_FUEL && low.ignition < 0f32,
+        "Reject a braking burn longer than the available fuel"
+    );
+    atMut!(Body)(mut game.w.bodies, 0usize).pos.x = worldMember(loomWorldIndex).body.radius + 10001f64;
+    var outside: LandingInfo = landingReading(read game.planet, read game.w);
+    expect(
+        outside.status == LAND_UNAVAILABLE && outside.impactTime < 0f32,
+        "Suppress readings beyond radar range"
+    );
+}
+fn checkLandingCues(jobs: read Executor) -> unit {
+    checkBrakeFlight(read jobs, loomWorldIndex);
+    checkBrakeFlight(read jobs, keelWorldIndex);
+    checkBrakeFlight(read jobs, anvilWorldIndex);
+    checkDescentPanel(read jobs);
+    checkLandingLimits(read jobs);
+}

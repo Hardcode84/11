@@ -5,12 +5,15 @@ fn saveRecovery(io: mut Archive, w: mut World) -> unit {
     var i: usize = 0usize;
     while i < w.n as usize {
         var p: mut Part = atMut!(Part)(mut w.parts, i);
-        if p.features == recovery {
+        if parachute(p.features) {
             found = true;
             saveU8(mut io, mut p.chute);
-            if p.chute > chuteSpent || (p.chute != chutePacked && p.activate == 0u32) {
-                rejectSave(mut io, caption("INVALID PARACHUTE STATE"));
-                return;
+            if p.chute == chuteOpen {
+                saveU8(mut io, mut p.inflation);
+                if p.inflation > canopyTicks {
+                    rejectSave(mut io, caption("INVALID CANOPY TRAVEL"));
+                    return;
+                }
             }
         }
         i = i + 1usize;
@@ -23,7 +26,38 @@ fn saveRecovery(io: mut Archive, w: mut World) -> unit {
         }
     }
 }
-fn saveControls(io: mut Archive, w: mut World) -> unit {
+const savedStandby: i32 = 262144i32;
+const savedTrim: i32 = 524288i32;
+fn saveAssist(io: mut Archive, w: mut World, flags: i32) -> unit {
+    var mode: i32 = w.sasMode;
+    if !w.sasEnabled && mode == stability {
+        mode = 0i32;
+    }
+    saveI32(mut io, mut mode);
+    var standby: bool = (flags & savedStandby) != 0i32;
+    if mode < -1i32 || mode > pointTarget || (mode == pointTarget && !hasTarget(read w)) || (
+        standby && (mode == 0i32 || mode == stability)
+    ) {
+        rejectSave(mut io, caption("INVALID SAS MODE"));
+        return;
+    }
+    if io.loading {
+        w.sasEnabled = mode != 0i32 && !standby;
+        w.sasMode = mode;
+        if mode == 0i32 {
+            w.sasMode = stability;
+        }
+    }
+    if (flags & savedTrim) != 0i32 {
+        saveF32(mut io, mut w.turnTrim.x);
+        saveF32(mut io, mut w.turnTrim.y);
+        saveF32(mut io, mut w.turnTrim.z);
+        if length32(w.turnTrim) > maxTurnTrim + 1e-7f32 {
+            rejectSave(mut io, caption("INVALID ATTITUDE TRIM"));
+        }
+    }
+}
+fn saveControls(io: mut Archive, w: mut World, flags: i32) -> unit {
     saveFlag(mut io, mut w.parking);
     saveFlag(mut io, mut w.braking);
     saveF32(mut io, mut w.throttle);
@@ -34,11 +68,9 @@ fn saveControls(io: mut Archive, w: mut World) -> unit {
     saveVector(mut io, mut w.rollRef);
     saveFlag(mut io, mut w.invertSas);
     saveVector(mut io, mut w.target);
-    saveI32(mut io, mut w.hold);
+    saveAssist(mut io, mut w, flags);
     saveRecovery(mut io, mut w);
-    if w.throttle < 0f32 || w.throttle > 1f32 || w.hold < -1i32 || w.hold > pointTarget || (
-        w.hold == pointTarget && !hasTarget(read w)
-    ) {
+    if w.throttle < 0f32 || w.throttle > 1f32 {
         rejectSave(mut io, caption("INVALID PILOT CONTROLS"));
     }
 }
@@ -103,6 +135,12 @@ fn flightFlags(w: read World) -> i32 {
             flags = flags | savedMeters;
         }
     }
+    if !w.sasEnabled && w.sasMode != stability {
+        flags = flags | savedStandby;
+    }
+    if lengthSquared32(w.turnTrim) > 0f32 {
+        flags = flags | savedTrim;
+    }
     if w.fineControl {
         flags = flags | savedFineControl;
     }
@@ -135,7 +173,7 @@ fn saveFlightHeader(io: mut Archive, w: mut World, original: usize) -> i32 {
     if io.loading && !io.failed {
         w.fineControl = (flags & savedFineControl) != 0i32;
         w.phase = flags & ~(
-            savedHistory | savedNodes | savedMeters | savedRcs | savedTarget | savedSky | savedDock | savedFineControl
+            savedHistory | savedNodes | savedMeters | savedRcs | savedTarget | savedSky | savedDock | savedFineControl | savedStandby | savedTrim
         );
     }
     return flags;
@@ -159,6 +197,20 @@ fn saveFlightState(io: mut Archive, w: mut World, original: usize) -> unit {
     saveU64(mut io, mut w.ticks);
     saveF64(mut io, mut w.elapsed);
     saveU32(mut io, mut w.event);
+    saveBus(mut io, mut w);
+    saveFlightDetails(mut io, mut w, original, flags);
+}
+fn saveBus(io: mut Archive, w: mut World) -> unit {
+    saveFlag(mut io, mut w.blackout);
+    saveU32(mut io, mut w.gridEvent);
+    saveF32(mut io, mut w.generationW);
+    if w.generationW < 0f32 || (
+        w.gridEvent != 0u32 && w.gridEvent != POWER_LOST && w.gridEvent != POWER_RESTORED
+    ) {
+        rejectSave(mut io, caption("INVALID POWER STATE"));
+    }
+}
+fn saveFlightDetails(io: mut Archive, w: mut World, original: usize, flags: i32) -> unit {
     saveU32(mut io, mut w.completed);
     if w.phase < padReady || w.phase > flying || w.elapsed < 0f64 || w.completed > original as u32 * 2u32 {
         rejectSave(mut io, caption("INVALID FLIGHT STATE"));
@@ -172,21 +224,25 @@ fn saveFlightState(io: mut Archive, w: mut World, original: usize) -> unit {
         saveHistory(mut io, mut w, original);
     }
     savePlanState(mut io, mut w.nodes, flags);
-    saveControls(mut io, mut w);
+    saveControls(mut io, mut w, flags);
     saveDamage(mut io, mut w);
     saveFlightVehicles(mut io, mut w, flags);
+    validateBus(mut io, read w);
     if io.failed {
         return;
     }
     saveEncounter(mut io, mut w);
     saveSize(mut io, mut w.emptyCount, w.n as usize);
     var i: usize = 0usize;
+    var last: i32 = -1i32;
     while i < w.emptyCount {
         saveI32(mut io, atMut!(i32)(mut w.emptied, i));
-        if tableValue!(i32)(read w.emptied, i) < 0i32 || tableValue!(i32)(read w.emptied, i) >= w.n {
+        var index: i32 = tableValue!(i32)(read w.emptied, i);
+        if index <= last || index >= w.n {
             rejectSave(mut io, caption("INVALID FUEL EVENT"));
             return;
         }
+        last = index;
         i = i + 1usize;
     }
 }
@@ -208,9 +264,7 @@ fn saveSubscriptions(io: mut Archive, table: mut Subscriptions) -> unit {
         saveU64(mut io, mut subItem.node);
         saveF64(mut io, mut subItem.offset);
         saveU64(mut io, mut subItem.due);
-        if subItem.kind > CONNECTION_FAILED || (subItem.kind == 0u32) != (
-            subItem.period != 0u32
-        ) || subItem.handler == 0u64 || subItem.token <= previous || subItem.token > table.serial {
+        if subItem.kind > POWER_RESTORED || (subItem.kind == 0u32) != (subItem.period != 0u32) || subItem.handler == 0u64 || subItem.token <= previous || subItem.token > table.serial {
             rejectSave(mut io, caption("INVALID SCRIPT CALLBACK"));
             return;
         }
@@ -315,6 +369,9 @@ fn saveControllers(io: mut Archive, auto: mut Autopilot, w: mut World) -> unit {
             clearGuidance(mut w, mut auto);
         } else {
             updatePilot(mut w, mut auto);
+            if auto.steering {
+                w.controlMode = auto.aim.mode;
+            }
         }
     }
 }
@@ -356,5 +413,18 @@ fn savePorts(io: mut Archive, w: mut World) -> unit {
             }
         }
         i = i + 1i32;
+    }
+}
+fn validateBus(io: mut Archive, w: read World) -> unit {
+    if !io.loading || io.failed {
+        return;
+    }
+    var bus: Circuit = circuit(read w, 0usize);
+    if busOffline(read w, read bus) != w.blackout || (
+        w.blackout && (
+            w.gridEvent == POWER_RESTORED || w.throttle != 0f32 || w.rcs.enabled || w.sasEnabled || w.invertSas
+        )
+    ) || (!w.blackout && w.gridEvent == POWER_LOST) {
+        rejectSave(mut io, caption("INVALID ELECTRICAL STATE"));
     }
 }

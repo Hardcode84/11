@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn clickSize(jobs: read Executor, game: mut Game, view: mut ViewState, action: u32) -> unit {
+    var o: PartOptions = partOptions(read game.catalog, sizingPart(read game));
+    var r: Rect = profileButton(read o, game.ed.tool != 0i32).bounds;
+    if action != actSizeProfile {
+        r = sizeButton(action, read o).bounds;
+    }
+    clickAt(read jobs, mut game, mut view, r.x + 6f32, r.y + 6f32);
+}
+fn checkTankFamily(jobs: read Executor) -> unit {
+    tankProfile(read jobs, false);
+    tankProfile(read jobs, true);
+}
+fn tankProfile(jobs: read Executor, flush: bool) -> unit {
+    var game: Game = partsGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    clickAt(read jobs, mut game, mut view, 130f32, 181f32);
+    expect(game.ed.tool == tank, "Start with a standard tank");
+    clickSize(read jobs, mut game, mut view, actSizeDown + 1u32);
+    var large: i32 = partIndexFor(read game, scriptName("stock.tank@3000.3000.3000"));
+    expect(game.ed.tool == large, "Adjust linked diameters");
+    clickSize(read jobs, mut game, mut view, actSizeLink);
+    clickSize(read jobs, mut game, mut view, actSizeDown);
+    var tapered: i32 = partIndexFor(read game, scriptName("stock.tank@2000.3000.3000"));
+    expect(game.ed.tool == tapered, "Adjust the upper diameter independently");
+    if flush {
+        clickSize(read jobs, mut game, mut view, actSizeProfile);
+        tapered = partIndexFor(read game, scriptName("stock.tank@2000.3000.3000~"));
+        expect(game.ed.tool == tapered, "Select a flush tank before installation");
+    }
+    handleKey(read jobs, mut game, mut view, read h, keyOne);
+    expect(sizingPart(read game) == tapered, "Install the selected variant");
+    clickSize(read jobs, mut game, mut view, actSizeDown + 5u32);
+    expect(
+        atRead!(Part)(read game.w.parts, 1usize).half == 3f64,
+        "Edit the installed tank"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyU);
+    expect(
+        atRead!(Part)(read game.w.parts, 1usize).definition == tapered,
+        "Undo an installed size change"
+    );
+    dispatch(read jobs, mut game, press(actRedo));
+    var chosen: i32 = partIndexFor(read game, scriptName("stock.tank@2000.3000.6000"));
+    if flush {
+        chosen = partIndexFor(read game, scriptName("stock.tank@2000.3000.6000~"));
+    }
+    expect(
+        atRead!(Part)(read game.w.parts, 1usize).definition == chosen,
+        "Redo a size change"
+    );
+    var anvil: i32 = partIndexFor(read game, scriptName("stock.anvil"));
+    quickAdd(mut game, anvil);
+    if flush {
+        checkFlushSection(read game);
+    }
+    var saved: DesignData = encode(read game.plan, read game.catalog);
+    var restored: Design = blankDesign();
+    expect(
+        decoded(decodeData(mut restored, read game.catalog, read saved)) && tableValue!(PartKey)(
+            read restored.items,
+            1usize
+        ).index == chosen,
+        "Save the exact family dimensions"
+    );
+    installDesign(read jobs, mut game, read restored, shipName("Taper"));
+    expect(catalog(read game, 0i32) == chosen, "Keep family preferences");
+    enterPad(read jobs, mut game);
+    var initialOffset: f64 = atRead!(Part)(read game.w.parts, 1usize).massShift;
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    var p: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    expect(
+        topRadius(read p) == 1f64 && bottomRadius(read p) == 1.5f64 && p.propellantKg < 10767f64 && speed(
+            atRead!(Body)(read game.w.bodies, 0usize)
+        ) > 1f32,
+        "Launch the restored taper"
+    );
+    expect(
+        p.massShift > initialOffset && p.massShift < -0.2f64 && near(
+            shellMoments(read p).shift,
+            -0.2f64,
+            1e-10f64
+        ),
+        "Move the tank centroid toward the shell as fuel drains"
+    );
+    var before: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    var file: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read file);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    var after: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    expect(
+        near(before.mass, after.mass, 1e-8f64) && mag(sub(before.center, after.center)) < 1e-10f64 && mag(
+            sub(before.inertia.x, after.inertia.x)
+        ) < 1e-6f64 && mag(sub(before.inertia.y, after.inertia.y)) < 1e-6f64,
+        "Rebuild the same mass, centroid and inertia after a burn"
+    );
+}
+fn checkFlushSection(game: read Game) -> unit {
+    var p: read Part = atRead!(Part)(read game.w.parts, 1usize);
+    var enginePart: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    var hull: ContactHull = designHull(read p);
+    checkShapeSupport(read hull);
+    expect(
+        hull.shape.tip.x == 0f64 && hull.shape.base.x == 0.5f64 && enginePart.pos.x == 0.5f64 && mountSocketPoint(
+            read p,
+            faceBottom
+        ).x == enginePart.pos.x,
+        "Align the pod and engine with the two offset tank ends"
+    );
+    var ray: Vec = vec(1f64, 0f64, 0f64);
+    var t: f64 = hitDistance(
+        read game,
+        read p,
+        tank,
+        vec(-4f64, p.pos.y - 2f64, 0f64),
+        ray,
+        1f32
+    );
+    expect(
+        near(t, 3f64, 1e-10f64) && lowestPoint(read p, zero(), ray).x == -1f64,
+        "Pick and support the tank on its flat wall"
+    );
+    expect(
+        massPoint(read p).x > p.pos.x && inertiaProduct(read p, ray).y > 0f64,
+        "Move the centroid and couple the inertia axes of a flush tank"
+    );
+}
+fn checkCustomFamily(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var h: InputState = newInput();
+    var view: ViewState = startViews();
+    var cabin: i32 = partIndexFor(read game, scriptName("stock.cabin"));
+    quickAdd(mut game, cabin);
+    handleKey(read jobs, mut game, mut view, read h, keyOne);
+    expect(
+        atRead!(Part)(read game.w.parts, 1usize).width == 1.5f64,
+        "Match the cabin diameter"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyOne + 4i32);
+    expect(
+        atRead!(Part)(read game.w.parts, 2usize).width == 1.5f64,
+        "Match the separator to the tank"
+    );
+    clickAt(read jobs, mut game, mut view, 130f32, 181f32);
+    clickSize(read jobs, mut game, mut view, actSizeDown);
+    expect(game.ed.tool == tank, "Start a manual diameter change from the 3 m preview");
+    handleKey(read jobs, mut game, mut view, read h, keyOne);
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).width == 1f64,
+        "Keep the manual diameter on a larger socket"
+    );
+    removeGroup(mut game, 3i32);
+    var row: i32 = shelfSlot(
+        read jobs,
+        mut game,
+        mut view,
+        scriptName("demo.ballast@250000")
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyOne + row);
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).mass == 250f64,
+        "Use the first registration as the default"
+    );
+    clickSize(read jobs, mut game, mut view, actSizeDown);
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).mass == 50f64,
+        "Change a custom setting on the installed part"
+    );
+}
+fn checkTaperMount(jobs: read Executor) -> unit {
+    checkSlopedMounts(read jobs);
+    checkFlushJets(read jobs);
+    checkSlopedPorts(read jobs);
+    checkSideCanopy(read jobs);
+    var game: Game = partsGame(read jobs);
+    var view: ViewState = startViews();
+    quickAdd(mut game, tank);
+    var wall: Vec = atRead!(Part)(read game.w.parts, 1usize).pos;
+    var tapered: i32 = partIndexFor(read game, scriptName("stock.tank@1000.3000.6000"));
+    clickMount(read jobs, mut game, mut view, tapered, wall);
+    expect(game.w.n == 4i32, "Attach two long tapered tanks to a short core");
+    var p: Part = tableValue!(Part)(read game.w.parts, 2usize);
+    expect(
+        near(norm(p.pos.x, p.pos.z), 2.25f64, 1e-10f64) && near(
+            p.joint.y,
+            wall.y - 1.5f64,
+            1e-10f64
+        ),
+        "Touch the lower edge of the shared wall"
+    );
+    clickSize(read jobs, mut game, mut view, actSizeProfile);
+    checkFlushPair(read game);
+    clickSize(read jobs, mut game, mut view, actSizeProfile);
+    expect(sizingPart(read game) == tapered, "Return the side group to a straight taper");
+    clickSize(read jobs, mut game, mut view, actSizeProfile);
+    clickSize(read jobs, mut game, mut view, actSizeLink);
+    expect(
+        alternateProfile(read game.catalog, sizingPart(read game)) < 0i32,
+        "Remove the profile choice for a cylinder"
+    );
+    dispatch(read jobs, mut game, press(actUndo));
+    checkFlushPair(read game);
+}
+fn checkFlushPair(game: read Game) -> unit {
+    var i: usize = 2usize;
+    while i < 4usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, i);
+        var a: Vec = stackEndPoint(read p, true);
+        var b: Vec = stackEndPoint(read p, false);
+        expect(
+            p.mesh == flushAdapterMesh && near(inner(a, p.radialDir), 1.5f64, 1e-10f64) && near(
+                inner(b, p.radialDir),
+                2.5f64,
+                1e-10f64
+            ),
+            "Keep both rims tangent to the core in each copy"
+        );
+        i = i + 1usize;
+    }
+}
+fn checkRejectedSize(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var view: ViewState = startViews();
+    quickAdd(mut game, tank);
+    var wall: Vec = atRead!(Part)(read game.w.parts, 1usize).pos;
+    var small: i32 = partIndexFor(read game, scriptName("stock.tank-1x3"));
+    game.ed.count = 8i32;
+    clickMount(read jobs, mut game, mut view, small, wall);
+    expect(
+        game.w.n == 10i32 && sizingPart(read game) == small,
+        "Fit eight small side tanks"
+    );
+    var history: i32 = game.ed.used;
+    clickSize(read jobs, mut game, mut view, actSizeDown + 1u32);
+    var overlap: Label = caption("MOUNTS OVERLAP");
+    expect(
+        hasReason(read game.notice, read overlap) && game.ed.used == history && sizingPart(
+            read game
+        ) == small && atRead!(Part)(read game.w.parts, 9usize).width == 0.5f64,
+        "Reject overlapping diameters without changing the group or undo history"
+    );
+}
+fn checkSlopedMounts(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var taper: i32 = partIndexFor(read game, scriptName("stock.tank@2000.3000.6000"));
+    quickAdd(mut game, taper);
+    game.ed.count = 2i32;
+    quickAdd(mut game, sideCoupler);
+    expect(game.w.n == 4i32, "Fit two brackets on a tapered tank");
+    var i: usize = 2usize;
+    while i < 4usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, i);
+        var host: read Part = atRead!(Part)(read game.w.parts, 1usize);
+        var up: Vec = partUp(read p);
+        var back: Vec = sub(p.pos, mul(p.radialDir, p.width));
+        expect(
+            near(back.y, host.pos.y, 1e-8f64) && mag(sub(back, p.joint)) < 1e-8f64,
+            "Center the bracket on the selected wall point"
+        );
+        var end: Vec = add(back, mul(up, p.half));
+        var section: Section = sectionAt(read host, end.y);
+        expect(
+            near(norm(end.x, end.z), section.radiusM, 1e-8f64),
+            "Seat the upper edge of each bracket against the slope"
+        );
+        i = i + 1usize;
+    }
+    checkBracketView(read jobs, read game);
+    quickAdd(mut game, tank);
+    var overlap: Label = caption("MOUNTS OVERLAP");
+    expect(
+        game.w.n == 4i32 && hasReason(read game.notice, read overlap),
+        "Require clearance at the wide end of the core"
+    );
+    var short: i32 = partIndexFor(read game, scriptName("stock.tank-2x1.5"));
+    quickAdd(mut game, short);
+    expect(game.w.n == 6i32, "Fit a parallel side tank to each inclined bracket");
+    var side: read Part = atRead!(Part)(read game.w.parts, 4usize);
+    expect(
+        side.radialDir.y == 0f64 && near(
+            norm(side.pos.x - side.joint.x, side.pos.z - side.joint.z),
+            side.width,
+            1e-8f64
+        ),
+        "Keep the new column upright and in contact with the outer edge"
+    );
+}
+fn checkBracketView(jobs: read Executor, game: read Game) -> unit {
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var cloud: Exhaust = emptyExhaust();
+    var lists: DrawLists = newDrawLists();
+    let value(drawn) = display(
+        read jobs,
+        mut lists,
+        read game,
+        read view,
+        read h,
+        read cloud
+    ) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    var lens: Camera = bayCamera(read game, read view);
+    var i: usize = 0usize;
+    var count: usize = 0usize;
+    while i < layerInstances(read lists, 0usize) {
+        var item: Placement = layerPlacement(read lists, 0usize, i);
+        i = i + 1usize;
+        if item.mesh == partMeshStart + sideCoupler as usize {
+            var tr: Transform = item.transform;
+            var up: Vec = global(
+                read lens.view,
+                vec(
+                    tr.up[0usize] as f64,
+                    tr.up[1usize] as f64,
+                    tr.up[2usize] as f64
+                )
+            );
+            var p: read Part = atRead!(Part)(read game.w.parts, 2usize + count);
+            var hull: ContactHull = designHull(read p);
+            expect(
+                mag(sub(up, hull.shape.axis)) < 1e-6f64 && mag(sub(up, partUp(read p))) < 1e-6f64,
+                "Draw each bracket along its collision axis"
+            );
+            var hit: f64 = hitDistance(
+                read game,
+                read p,
+                0i32,
+                add(p.pos, up),
+                mul(up, -1f64),
+                lens.scale
+            );
+            expect(
+                near(hit, 1f64 - p.half, 1e-6f64),
+                "Pick the tilted end of the bracket"
+            );
+            count = count + 1usize;
+        }
+    }
+    expect(count == 2usize, "Render both side decouplers in the bay");
+}
+fn checkFlushJets(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var taper: i32 = partIndexFor(read game, scriptName("stock.tank@3000.1000.3000~"));
+    var jets: i32 = partIndexFor(read game, scriptName("stock.rcs"));
+    quickAdd(mut game, taper);
+    game.ed.count = 4i32;
+    quickAdd(mut game, jets);
+    expect(game.w.n == 6i32, "Fit four jet blocks around an offset taper");
+    var i: usize = 2usize;
+    while i < 6usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, i);
+        var d: Vec = sub(p.joint, atRead!(Part)(read game.w.parts, 1usize).pos);
+        var expected: Vec = normal(vec(d.x, -(1f64 + d.x) / 3f64, d.z));
+        var n: Vec = wedge(axialJet(read p), tangentJet(read p));
+        expect(
+            mag(sub(n, expected)) < 1e-8f64 && near(
+                mag(tangentJet(read p)),
+                1f64,
+                1e-8f64
+            ),
+            "Align jet pairs with the flat, sloped and intermediate walls"
+        );
+        i = i + 1usize;
+    }
+}
+fn checkSlopedPorts(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var taper: i32 = partIndexFor(read game, scriptName("stock.tank@1000.3000.3000"));
+    quickAdd(mut game, taper);
+    var port: i32 = stockPort(read game, true);
+    game.ed.count = 2i32;
+    quickAdd(mut game, port);
+    quickAdd(mut game, port);
+    quickAdd(mut game, tank);
+    expect(game.w.n == 8i32, "Build two docked branches on a taper");
+    var face: PortFace = faceAt(read game.w, 2i32);
+    var gap: PortGap = faceGap(face, faceAt(read game.w, 4i32));
+    expect(
+        near(face.normalAxis.y, 1f64 / sqrt64(10f64), 1e-8f64) && near(
+            gap.axial,
+            0.1f64,
+            1e-8f64
+        ) && gap.angle < 1e-6f64,
+        "Mate the port faces along the wall normal"
+    );
+    var frame: Axes = partFrame(read game.w, 2i32);
+    expect(
+        near(mag(frame.x), 1f64, 1e-8f64) && mag(
+            sub(wedge(frame.x, frame.y), frame.z)
+        ) < 1e-8f64,
+        "Keep the inclined docking camera orthonormal"
+    );
+}
+fn checkSideCanopy(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var view: ViewState = startViews();
+    var taper: i32 = partIndexFor(read game, scriptName("stock.tank@1000.3000.3000"));
+    quickAdd(mut game, taper);
+    var middle: Vec = atRead!(Part)(read game.w.parts, 1usize).pos;
+    clickMount(read jobs, mut game, mut view, chute, middle);
+    expect(game.w.n == 4i32, "Mount standard parachutes on a taper");
+    var p: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    expect(
+        near(partUp(read p).y, 3f64 / sqrt64(10f64), 1e-8f64),
+        "Tilt a standard parachute when attached to a side wall"
+    );
+}

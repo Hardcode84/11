@@ -4,7 +4,7 @@ fn hasIgnition(w: read World) -> bool {
     var i: usize = 0usize;
     while i < w.n as usize {
         var p: read Part = atRead!(Part)(read w.parts, i);
-        if p.activate != 0u32 && p.features != recovery {
+        if p.activate != 0u32 && !parachute(p.features) {
             return true;
         }
         i = i + 1usize;
@@ -25,7 +25,7 @@ fn upcoming(w: mut World, group: u32, action: u32) -> unit {
 }
 fn activeEngine(w: read World, p: read Part) -> bool {
     return p.lit || (
-        w.phase == padReady && p.activate == w.next && w.next != 0u32 && p.features != recovery
+        w.phase == padReady && p.activate == w.next && w.next != 0u32 && !parachute(p.features)
     );
 }
 fn engineSupplied(w: read World, i: i32) -> bool {
@@ -96,15 +96,72 @@ fn scanEngines(w: mut World) -> unit {
         i = i + 1i32;
     }
 }
-fn impulse(b: mut Body, joint: Vec, j: Vec) -> unit {
-    b.vel = add(b.vel, global(read b.pose, mul(j, 1f64 / b.mass)));
-    b.spin = add(b.spin, global(read b.inv, wedge(sub(joint, b.center), j)));
+record MountPush {
+    body: usize;
+    joint: Vec;
+    impulse: Vec;
 }
-// Open marked parent edges in one event. The part index remains the edge identifier.
+record ReleasePair {
+    parent: MountPush;
+    child: MountPush;
+}
+fn releasePair(w: read World, p: read Part, direction: Vec) -> ReleasePair {
+    var parent: read Part = atRead!(Part)(read w.parts, p.parent as usize);
+    var a: read Body = atRead!(Body)(read w.bodies, parent.body as usize);
+    var b: read Body = atRead!(Body)(read w.bodies, p.body as usize);
+    var mount: Vec = flexPoint(read parent, p.joint);
+    var push: Vec = global(read a.pose, flexAxis(read parent, direction));
+    var lever: Vec = add(
+        sub(a.pos, b.pos),
+        global(read a.pose, sub(mount, a.center))
+    );
+    return make ReleasePair {
+        parent: make MountPush {
+            body: parent.body as usize,
+            joint: mount,
+            impulse: toLocal(read a.pose, mul(push, -1f64))
+        },
+        child: make MountPush {
+            body: p.body as usize,
+            joint: add(b.center, toLocal(read b.pose, lever)),
+            impulse: toLocal(read b.pose, push)
+        }
+    };
+}
+fn applyMountPush(w: mut World, push: MountPush, scale: f64) -> unit {
+    var b: mut Body = atMut!(Body)(mut w.bodies, push.body);
+    if b.anchors > 0usize {
+        return;
+    }
+    var j: Vec = mul(push.impulse, scale);
+    b.vel = add(b.vel, global(read b.pose, mul(j, 1f64 / b.mass)));
+    b.spin = add(b.spin, impulseSpin(read b, sub(push.joint, b.center), j));
+}
+fn pushApart(w: mut World, pair: ReleasePair, scale: f64) -> unit {
+    applyMountPush(mut w, pair.child, scale);
+    applyMountPush(mut w, pair.parent, scale);
+}
+fn stageImpulse(w: read World, p: read Part) -> ReleasePair {
+    var j: Vec = vec(0f64, -4000f64, 0f64);
+    if p.sideLink {
+        j = add(mul(p.radialDir, 2200f64), vec(0f64, -220f64, 0f64));
+    }
+    return releasePair(read w, read p, j);
+}
 fn release(w: mut World, kick: bool) -> unit {
     openMounts(mut w, kick, !kick);
 }
 fn openMounts(w: mut World, kick: bool, broken: bool) -> unit {
+    regroupMounts(mut w, kick, broken);
+    finishRelease(mut w, kick);
+}
+fn markMount(p: mut Part) -> unit {
+    if p.damage == 0u8 {
+        p.damage = mountDamage;
+    }
+}
+// Open marked parent edges in one event. The part index remains the edge identifier.
+fn regroupMounts(w: mut World, kick: bool, broken: bool) -> unit {
     w.watch.through = 0u64;
     var i: i32 = 1i32;
     while i < w.n {
@@ -115,10 +172,13 @@ fn openMounts(w: mut World, kick: bool, broken: bool) -> unit {
             wakeBody(atMut!(Body)(mut w.bodies, owner));
             atMut!(Body)(mut w.bodies, owner).track.mode = localMotion;
             var fragment: Body = tableValue!(Body)(read w.bodies, owner);
+            fragment.separatedAt = w.launchTick + w.ticks + 1u64;
             putValue!(Body)(mut w.bodies, w.nb as usize, fragment);
             atMut!(Part)(mut w.parts, i as usize).body = w.nb;
             w.nb = w.nb + 1i32;
             if broken {
+                markMount(atMut!(Part)(mut w.parts, i as usize));
+                markMount(atMut!(Part)(mut w.parts, part.parent as usize));
                 w.failed = i;
                 if owner == 0usize {
                     w.pilot = false;
@@ -144,7 +204,9 @@ fn openMounts(w: mut World, kick: bool, broken: bool) -> unit {
             properties(mut w, i);
             var piece: mut Body = atMut!(Body)(mut w.bodies, i as usize);
             recenter(mut piece, old);
-            if piece.fractureRate > 0f64 {
+            if piece.anchors > 0usize {
+                piece.grounded = piece.members.end - piece.members.begin == 1usize;
+            } else if piece.fractureRate > 0f64 {
                 var offset: Vec = global(read piece.pose, sub(piece.center, old));
                 piece.vel = add(piece.vel, mul(offset, piece.fractureRate));
             }
@@ -156,7 +218,6 @@ fn openMounts(w: mut World, kick: bool, broken: bool) -> unit {
         }
         i = i + 1i32;
     }
-    finishRelease(mut w, kick);
 }
 fn finishRelease(w: mut World, kick: bool) -> unit {
     var i: i32 = 1i32;
@@ -165,42 +226,12 @@ fn finishRelease(w: mut World, kick: bool) -> unit {
             atMut!(Part)(mut w.parts, i as usize).fail = false;
             if localMate(read w, i) == atRead!(Part)(read w.parts, i as usize).parent {
                 disconnectLocal(mut w, i);
-            } else if kick {
-                var joint: Vec = atRead!(Part)(read w.parts, i as usize).joint;
-                var j: Vec = vec(0f64, -4000f64, 0f64);
-                if atRead!(Part)(read w.parts, i as usize).sideLink {
-                    j = add(
-                        mul(
-                            atRead!(Part)(read w.parts, i as usize).radialDir,
-                            2200f64
-                        ),
-                        vec(0f64, -220f64, 0f64)
-                    );
-                }
-                var parent: usize = atRead!(Part)(read w.parts, i as usize).parent as usize;
-                var parentBody: usize = atRead!(Part)(read w.parts, parent).body as usize;
-                var child: usize = atRead!(Part)(read w.parts, i as usize).body as usize;
-                var b: read Body = atRead!(Body)(read w.bodies, parentBody);
-                var mount: Vec = flexPoint(atRead!(Part)(read w.parts, parent), joint);
-                var push: Vec = global(
-                    read b.pose,
-                    flexAxis(atRead!(Part)(read w.parts, parent), j)
+            } else if kick && atRead!(Part)(read w.parts, i as usize).features != launchClamp() {
+                var pair: ReleasePair = stageImpulse(
+                    read w,
+                    atRead!(Part)(read w.parts, i as usize)
                 );
-                var lever: Vec = add(
-                    sub(b.pos, atRead!(Body)(read w.bodies, child).pos),
-                    global(read b.pose, sub(mount, b.center))
-                );
-                var childJoint: Vec = add(
-                    atRead!(Body)(read w.bodies, child).center,
-                    local(read atRead!(Body)(read w.bodies, child).pose, lever)
-                );
-                var childPush: Vec = local(
-                    read atRead!(Body)(read w.bodies, child).pose,
-                    push
-                );
-                var reaction: Vec = local(read b.pose, mul(push, -1f64));
-                impulse(atMut!(Body)(mut w.bodies, child), childJoint, childPush);
-                impulse(atMut!(Body)(mut w.bodies, parentBody), mount, reaction);
+                pushApart(mut w, pair, 1f64);
             }
             if atRead!(Part)(read w.parts, i as usize).features == noseMount {
                 var tankIndex: usize = atRead!(Part)(read w.parts, i as usize).parent as usize;
@@ -213,13 +244,16 @@ fn finishRelease(w: mut World, kick: bool) -> unit {
     scan(mut w);
 }
 fn canStage(w: read World) -> bool {
-    if roverReady(read w) {
+    if startRover(read w) {
         return true;
     }
     if (w.actions & actionDeploy) != 0u32 {
         return safeDeployment(atRead!(Body)(read w.bodies, 0usize));
     }
     return w.next != 0u32;
+}
+fn startRover(w: read World) -> bool {
+    return roverReady(read w) && w.next == 0u32 && atRead!(Body)(read w.bodies, 0usize).anchors == 0usize;
 }
 fn roverReady(w: read World) -> bool {
     return w.phase == padReady && w.wheels > 0i32 && !hasIgnition(read w);
@@ -230,21 +264,33 @@ fn activateGroup(w: mut World) -> unit {
         var p: mut Part = atMut!(Part)(mut w.parts, i);
         if p.body == 0i32 {
             if p.activate == w.completed {
-                if p.features == recovery {
+                if parachute(p.features) {
                     openChute(mut p, mut w.history, w.elapsed, i);
                 } else {
                     p.lit = true;
                 }
             }
             if p.detach == w.completed {
+                if p.features == launchClamp() {
+                    recordBreak(mut w.breaks, w.ticks + 1u64, i);
+                }
                 p.fail = true;
             }
         }
         i = i + 1usize;
     }
 }
+fn startStageClock(w: mut World) -> unit {
+    if w.phase == padReady {
+        w.launchTick = w.launchTick + w.ticks;
+        w.ticks = 0u64;
+        w.watch.through = 0u64;
+        w.breaks.count = 0usize;
+    }
+}
 fn stageVehicle(w: mut World) -> unit {
-    if roverReady(read w) {
+    if startRover(read w) {
+        startStageClock(mut w);
         w.phase = flying;
         announce(mut w, evReady);
         return;
@@ -257,6 +303,7 @@ fn stageVehicle(w: mut World) -> unit {
         announce(mut w, evChuteUnsafe);
         return;
     }
+    startStageClock(mut w);
     var actions: u32 = w.actions;
     w.completed = w.next;
     w.nodes.wake = 0u64;
@@ -275,9 +322,16 @@ fn stageVehicle(w: mut World) -> unit {
     } else {
         scan(mut w);
     }
+    if w.phase == padIgnited && w.wheels > 0i32 && !hasIgnition(read w) && atRead!(Body)(
+        read w.bodies,
+        0usize
+    ).anchors == 0usize {
+        w.phase = flying;
+        announce(mut w, evReady);
+    }
     if (actions & actionDeploy) != 0u32 {
         if hasOpenChute(read w, 0i32) {
-            w.hold = 0i32;
+            switchSasOff(mut w);
         }
         w.event = evDeployed;
     }

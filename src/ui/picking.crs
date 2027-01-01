@@ -47,6 +47,20 @@ fn cylinder(start: Vec, dir: Vec, r: f64, h: f64) -> f64 {
     }
     return lo;
 }
+fn bladeDistance(p: read Part, origin: Vec, dir: Vec) -> f64 {
+    var pose: Axes = bladeFrame(read p);
+    var span: TravelSpan = make TravelSpan {
+        start: 0f64,
+        finish: 1e20f64
+    };
+    clipTravel(mut span, origin, dir, pose.x, p.width);
+    clipTravel(mut span, origin, dir, pose.y, p.half);
+    clipTravel(mut span, origin, dir, pose.z, bladeHalfThickness);
+    if span.start > span.finish {
+        return 1e20f64;
+    }
+    return span.start;
+}
 fn hitDistance(
     game: read Game,
     p: read Part,
@@ -55,22 +69,32 @@ fn hitDistance(
     dir: Vec,
     scale: f32
 ) -> f64 {
+    if p.mesh == bladeMesh {
+        return bladeDistance(read p, sub(origin, p.pos), dir);
+    }
+    if p.mesh == capsuleMesh {
+        return capsuleDistance(read p, sub(origin, p.pos), dir);
+    }
     if p.features == noseMount {
         return coneDistance(read p, sub(origin, p.joint), dir);
     }
-    if p.features == radialPort() {
-        var base: Axes = identity();
-        var mount: Axes = portMount(read base, read p);
-        return cylinder(
-            local(read mount, sub(origin, p.pos)),
-            local(read mount, dir),
-            p.width,
-            p.half
-        );
+    if taperedMesh(p.mesh) || p.mountShift != 0f32 {
+        var base: Vec = stackEndPoint(read p, false);
+        return coneDistance(read p, sub(origin, base), dir);
     }
     var width: f64 = p.width;
     if sideJoint(p.features) && cylindrical(k) && socketChild(read game.plan, p.row) < 0i32 {
         width = width + (7f32 / scale) as f64;
+    }
+    if tiltedAxis(read p) {
+        var base: Axes = identity();
+        var mount: Axes = mountedFrame(read base, read p);
+        return cylinder(
+            toLocal(read mount, sub(origin, p.pos)),
+            toLocal(read mount, dir),
+            width,
+            p.half
+        );
     }
     return cylinder(sub(origin, p.pos), dir, width, p.half);
 }
@@ -82,22 +106,57 @@ fn coneHit(t: f64, start: f64, slope: f64, nearT: f64) -> f64 {
     return nearT;
 }
 fn coneDistance(p: read Part, origin: Vec, dir: Vec) -> f64 {
-    var axis: Vec = coneAxis(read p);
+    var bottom: f64 = bottomRadius(read p);
+    var top: f64 = 0f64;
+    if p.features != noseMount {
+        top = topRadius(read p);
+    }
+    return frustumDistance(origin, dir, coneAxis(read p), bottom, top);
+}
+fn capsuleDistance(p: read Part, origin: Vec, dir: Vec) -> f64 {
+    var scale: f64 = 2f64 * p.half / capsuleHeight as f64;
+    var nearest: f64 = 1e20f64;
+    var i: usize = 0usize;
+    while i < capsuleBands {
+        var b: CapsuleBand = capsuleBand(i);
+        var start: Vec = origin;
+        start.y = origin.y + p.half - b.low as f64 * scale;
+        var axis: Vec = vec(0f64, (b.high - b.low) as f64 * scale, 0f64);
+        nearest = lesser64(
+            nearest,
+            frustumDistance(
+                start,
+                dir,
+                axis,
+                p.width * b.bottom as f64,
+                p.width * b.top as f64
+            )
+        );
+        i = i + 1usize;
+    }
+    return nearest;
+}
+fn frustumDistance(origin: Vec, dir: Vec, axis: Vec, bottom: f64, top: f64) -> f64 {
     var y: f64 = origin.y / axis.y;
     var slope: f64 = dir.y / axis.y;
     var start: Vec = sub(origin, mul(axis, y));
     var ray: Vec = sub(dir, mul(axis, slope));
-    var r: f64 = p.width * (1f64 - y);
-    var dr: f64 = -p.width * slope;
-    var a: f64 = inner(ray, ray) - sq(dr);
+    var r: f64 = lerp64(bottom, top, y);
+    var dr: f64 = (top - bottom) * slope;
+    var a: f64 = lengthSquared(ray) - sq(dr);
     var b: f64 = inner(start, ray) - r * dr;
-    var c: f64 = inner(start, start) - sq(r);
+    var c: f64 = lengthSquared(start) - sq(r);
     var nearT: f64 = 1e20f64;
     if slope != 0f64 {
         var base: f64 = -y / slope;
         var hit: Vec = add(start, mul(ray, base));
-        if base >= 0f64 && inner(hit, hit) <= sq(p.width) {
+        if base >= 0f64 && lengthSquared(hit) <= sq(bottom) {
             nearT = base;
+        }
+        var end: f64 = (1f64 - y) / slope;
+        hit = add(start, mul(ray, end));
+        if end >= 0f64 && end < nearT && lengthSquared(hit) <= sq(top) {
+            nearT = end;
         }
     }
     if sq(a) < 1e-28f64 {
@@ -162,7 +221,7 @@ fn pickPart(game: read Game, view: read ViewState, h: read InputState, surfaces:
             i = i + 1i32;
             continue;
         }
-        if !surfaces || cylindrical(p.features) || (isPort(k) && p.features == k) {
+        if !surfaces || sideHost(p.features, k) || (isPort(k) && p.features == k) {
             var t: f64 = hitDistance(read game, read p, k, origin, dir, m.scale);
             if t < nearT {
                 nearT = t;
@@ -183,6 +242,10 @@ fn showSection(game: read Game, h: read InputState) -> bool {
     ) == recovery || (onBranch(read game.plan, row));
 }
 fn inBay(game: read Game, h: read InputState) -> bool {
+    var shelf: InputState = panelInput(read h, topLeft(h.area));
+    if sizePanel(read game, read shelf) {
+        return false;
+    }
     if showSection(read game, read h) && inside(
         read h,
         796f32 + h.area.extraX,

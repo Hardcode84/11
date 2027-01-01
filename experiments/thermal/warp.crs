@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record HeatPair {
+    core: f32;
+    skin: f32;
+}
+const noThermal: u32 = 0u32;
+const coarseEclipse: u32 = 1u32;
+const fineEclipse: u32 = 2u32;
+const adaptiveEclipse: u32 = 3u32;
+record HeatArc {
+    period: f32;
+    planet: f32;
+    star: f32;
+    outer: f32;
+    inner: f32;
+    policy: u32;
+}
+record HeatForecast {
+    pair: HeatPair;
+    phase: f32;
+    hot: f32;
+    first: f32;
+    steps: i32;
+}
+fn heatArc(radius: f32, policy: u32) -> HeatArc {
+    var period: f32 = 2f32 * pi * radius / sqrt(mu() as f32 / radius);
+    var planet: f32 = discRadius(worldRadius() as f32, radius);
+    var star: f32 = discRadius(
+        worldMember(0usize).body.radius as f32,
+        centralStar().fluxDistance
+    );
+    var scale: f32 = period / (2f32 * pi);
+    return make HeatArc {
+        period: period,
+        policy: policy,
+        planet: planet,
+        star: star,
+        outer: (pi - planet - star) * scale,
+        inner: (pi - planet + star) * scale
+    };
+}
+fn heatSlope(p: HeatPair, watts: f32) -> HeatPair {
+    var joint: f32 = 1.5f32 * (p.skin - p.core);
+    var lost: f32 = 5e-8f32 * sq32(sq32(p.skin));
+    return make HeatPair {
+        core: joint / 20000f32,
+        skin: (watts - lost - joint) / 10000f32
+    };
+}
+fn heatAdd(p: HeatPair, k: HeatPair, dt: f32) -> HeatPair {
+    return make HeatPair {
+        core: p.core + k.core * dt,
+        skin: p.skin + k.skin * dt
+    };
+}
+fn heatRK(p: HeatPair, watts: f32, dt: f32) -> HeatPair {
+    var a: HeatPair = heatSlope(p, watts);
+    var b: HeatPair = heatSlope(heatAdd(p, a, 0.5f32 * dt), watts);
+    var c: HeatPair = heatSlope(heatAdd(p, b, 0.5f32 * dt), watts);
+    var d: HeatPair = heatSlope(heatAdd(p, c, dt), watts);
+    return heatAdd(
+        p,
+        make HeatPair {
+            core: a.core + d.core + 2f32 * (b.core + c.core),
+            skin: a.skin + d.skin + 2f32 * (b.skin + c.skin)
+        },
+        dt / 6f32
+    );
+}
+fn heatRoot(p: HeatPair, watts: f32, dt: f32, limit: f32) -> f32 {
+    var lo: f32 = 0f32;
+    while dt - lo > 0.001f32 {
+        var mid: f32 = 0.5f32 * (lo + dt);
+        if heatRK(p, watts, mid).skin >= limit {
+            dt = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return dt;
+}
+fn heatContact(a: HeatArc, phase: f32) -> f32 {
+    if phase < a.outer {
+        return a.outer;
+    }
+    if phase < a.inner {
+        return a.inner;
+    }
+    if phase < a.period - a.inner {
+        return a.period - a.inner;
+    }
+    if phase < a.period - a.outer {
+        return a.period - a.outer;
+    }
+    return a.period;
+}
+fn trialSunWatts(a: HeatArc, phase: f32) -> f32 {
+    var d: Disc = make Disc {
+        direction: zero32(),
+        gap: ab(2f32 * pi * (phase / a.period - 0.5f32)),
+        radius: a.planet
+    };
+    return 2400f32 * (1f32 - discCoverage(d, a.star));
+}
+fn initialForecast() -> HeatForecast {
+    return make HeatForecast {
+        pair: make HeatPair {
+            core: 300f32,
+            skin: 300f32
+        },
+        phase: 0f32,
+        hot: 300f32,
+        first: -1f32,
+        steps: 0i32
+    };
+}
+fn partialHeatStep(a: HeatArc, margin: f32) -> f32 {
+    var width: f32 = a.inner - a.outer;
+    var rise: f32 = (2400f32 + 1.5f32 * 500f32) / 10000f32;
+    if a.policy == fineEclipse || (
+        a.policy == adaptiveEclipse && ab(margin) <= rise * width + 0.02f32
+    ) {
+        return width / 8f32;
+    }
+    return width / 2f32;
+}
+// Start and end at an orbital phase in seconds. Report the first upward crossing within this request.
+fn predictHeat(a: HeatArc, old: HeatForecast, duration: f32, limit: f32, longest: f32) -> HeatForecast {
+    var result: HeatForecast = old;
+    result.first = -1f32;
+    result.hot = old.pair.skin;
+    result.steps = 0i32;
+    if result.hot >= limit {
+        result.first = 0f32;
+    }
+    var elapsed: f32 = 0f32;
+    while elapsed < duration {
+        var phase: f32 = result.phase;
+        var edge: f32 = heatContact(a, phase);
+        var step: f32 = longest;
+        if edge == a.inner || edge == a.period - a.outer {
+            step = partialHeatStep(a, limit - result.pair.skin);
+        }
+        step = min(edge - phase, step);
+        var watts: f32 = trialSunWatts(a, phase + 0.5f32 * step);
+        var dt: f32 = min(step, duration - elapsed);
+        var next: HeatPair = heatRK(result.pair, watts, dt);
+        if next.skin >= limit && result.first < 0f32 {
+            result.first = elapsed + heatRoot(result.pair, watts, dt, limit);
+        }
+        result.pair = next;
+        result.hot = max(result.hot, next.skin);
+        result.steps = result.steps + 1i32;
+        result.phase = phase + dt;
+        if result.phase >= a.period {
+            result.phase = 0f32;
+        }
+        elapsed = elapsed + dt;
+    }
+    return result;
+}
+fn compareWarp(fine: EclipsePeak, longest: f32) -> unit {
+    var a: HeatArc = heatArc(worldRadius() as f32 + 80000f32, fineEclipse);
+    var result: HeatForecast = predictHeat(
+        a,
+        initialForecast(),
+        4f32 * a.period,
+        440f32,
+        longest
+    );
+    report("Longest step s", longest, 1i32);
+    report("Steps in four orbits", result.steps as f32, 0i32);
+    report("Split peak K", result.hot, 4i32);
+    report("Split crossing s", result.first, 3i32);
+    report("Crossing error s", ab(result.first - fine.first), 4i32);
+    if longest <= 96f32 {
+        var miss: HeatForecast = predictHeat(
+            a,
+            initialForecast(),
+            4f32 * a.period,
+            451f32,
+            longest
+        );
+        expect(miss.first < 0f32 && miss.hot < 451f32, "Stay below the higher threshold");
+        expect(
+            ab(result.hot - fine.hot) < 0.25f32 && ab(result.first - fine.first) < 1f32,
+            "Resolve the thermal peak and first crossing"
+        );
+    }
+}

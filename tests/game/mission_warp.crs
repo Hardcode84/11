@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn addOrbiter(jobs: read Executor, game: mut Game, index: usize) -> unit {
+    if game.w.phase == flying {
+        dispatch(read jobs, mut game, press(actReturnToBay));
+    }
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    circularStage(
+        atMut!(Body)(mut game.w.bodies, 0usize),
+        690000f64 + index as f64 * 1000f64
+    );
+}
+
+fn capsuleGap(game: read Game) -> f64 {
+    var craft: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var peer: read World = read craft.w;
+    var a: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    var b: Body = tableValue!(Body)(read peer.bodies, 0usize);
+    missionBody(read game.w, mut a, 0f64);
+    missionBody(read peer, mut b, 0f64);
+    var ha: ContactHull = contactHull(
+        atRead!(Part)(read game.w.parts, 0usize),
+        read a,
+        a.pos
+    );
+    var hb: ContactHull = contactHull(
+        atRead!(Part)(read peer.parts, 0usize),
+        read b,
+        a.pos
+    );
+    return hullGap(read ha, read hb, contactSkin).meters;
+}
+
+fn straddleShell(game: mut Game, index: usize, phase: u64, sign: f64, miss: f64) -> unit {
+    game.mission.ticks = game.mission.ticks + phase;
+    game.w.launchTick = game.w.launchTick + phase;
+    shellApproach(mut game.w, index, sign * 1.5f64, -sign * 50f64);
+    if miss != 0f64 {
+        atMut!(Body)(mut game.w.bodies, 0usize).pos.z = miss;
+        requireSuccess(updateSky(mut game.w));
+    }
+    shellPeer(editFlight(mut game.mission.others, 0usize), index, phase, sign);
+}
+fn shellPeer(peer: mut StoredFlight, index: usize, phase: u64, sign: f64) -> unit {
+    peer.w.launchTick = peer.w.launchTick + phase;
+    shellApproach(mut peer.w, index, -sign * 1.5f64, sign * 50f64);
+}
+fn checkBoundaryImpact(jobs: read Executor, phase: u64, sign: f64, miss: f64) -> unit {
+    var game: Game = reedCapsules(read jobs);
+    straddleShell(mut game, anvilWorldIndex, phase, sign, miss);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000i32) == 1i32,
+        "Guard the surface boundary"
+    );
+    var hit: ImpactReport = game.w.collision;
+    if miss != 0f64 {
+        expect(hit.count == 0u64, "Pass beside the capsule");
+        return;
+    }
+    report("Anvil impact speed", hit.speed as f32, 4i32);
+    expect(
+        hit.count == 1u64 && near(hit.time, 0.010f64, 1e-5f64) && near(
+            hit.speed,
+            100f64,
+            0.01f64
+        ) && hit.impulse > 0f64 && capsuleGap(read game) > 0f64,
+        "Separate the capsules after one impact across rotating axes"
+    );
+    replayStrike(read jobs, read game, read path);
+}
+fn checkStationReference(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    var other: Game = parallelLocks(read jobs);
+    requireSuccess(simulate(read jobs, mut other, tickRate));
+    var i: i32 = 0i32;
+    while i < tickRate {
+        expect(
+            scheduledAdvance(read jobs, mut other, 1i32) == 1i32,
+            "Replay the docked pair one tick at a time"
+        );
+        i = i + 1i32;
+    }
+    expect(scheduledAdvance(read jobs, mut game, tickRate) == tickRate, "Coast one second");
+    var a: JointMomentum = testPair(read game);
+    var b: JointMomentum = testPair(read other);
+    expect(
+        mag(sub(a.barycenter.pos, b.barycenter.pos)) < 1e-5f64 && mag(
+            sub(a.barycenter.vel, b.barycenter.vel)
+        ) < 1e-6f64 && mag(
+            sub(
+                portFace(read game.w).state.pos,
+                portFace(read other.w).state.pos
+            )
+        ) < 1e-5f64,
+        "Match the centre of mass and port position after sixty physical ticks"
+    );
+    dispatch(read jobs, mut game, press(actFull));
+    expect(
+        game.w.throttle > 0f32 && scheduledAdvance(read jobs, mut game, 600i32) == 1i32,
+        "Wake a docked pair under power"
+    );
+    var brake: Vec = mul(other.w.group.motion.vel, 0.8f64);
+    atMut!(Body)(mut other.w.bodies, 0usize).vel = brake;
+    slowStationPeer(editFlight(mut other.mission.others, 0usize), brake);
+    refreshAssemblies(mut other);
+    expect(
+        !stationParking(read other.w, atRead!(Body)(read other.w.bodies, 0usize)) && scheduledAdvance(
+            read jobs,
+            mut other,
+            600i32
+        ) == 1i32,
+        "Reject a station orbit that intersects the atmosphere"
+    );
+}
+fn slowStationPeer(peer: mut StoredFlight, v: Vec) -> unit {
+    atMut!(Body)(mut peer.w.bodies, 0usize).vel = v;
+}
+fn checkStationCoast(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    var before: Vec = sub(
+        portFace(read game.w).state.pos,
+        portFace(read storedFlight(read game.mission.others, 0usize).w).state.pos
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 960000i32) == 960000i32,
+        "Coast a passive assembly"
+    );
+    var after: Vec = sub(
+        portFace(read game.w).state.pos,
+        portFace(read storedFlight(read game.mission.others, 0usize).w).state.pos
+    );
+    expect(near(mag(before), mag(after), 1e-7f64), "Keep the docked port separation");
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    expect(
+        scheduledAdvance(read jobs, mut game, 300000i32) == 300000i32,
+        "Continue station coast"
+    );
+    var refState: State = motionOf(read game.w);
+    var outage: i32 = scheduledAdvance(read jobs, mut game, 600000i32);
+    expect(
+        outage < 600000i32 && game.w.blackout && storedFlight(
+            read game.mission.others,
+            0usize
+        ).w.blackout,
+        "Station stops for depleted batteries"
+    );
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 300000i32));
+    expect(
+        mag(sub(refState.pos, motionOf(read game.w).pos)) < 0.01f64 && mag(
+            sub(refState.vel, motionOf(read game.w).vel)
+        ) < 1e-5f64,
+        "Replay the station orbit after a reload"
+    );
+    var pilot: PilotInput = idlePilot();
+    pilot.stick.x = 1f32;
+    applyPilotInput(mut game, pilot, 16667u64);
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 1i32,
+        "Wake a docked pair on steering input"
+    );
+    var momentum: JointMomentum = testPair(read game);
+    dispatch(read jobs, mut game, press(actDock));
+    dispatch(read jobs, mut game, press(actSourcePort));
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        !joined(read game.w) && conservedPair(momentum, testPair(read game)),
+        "Conserve momentum on release after warp"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 1i32,
+        "Wake both flights at release"
+    );
+}
+fn checkManualStop(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    addOrbiter(read jobs, mut game, 0usize);
+    var id: u64 = game.mission.current.id;
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 120f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 120f64, vec(12f64, 0f64, 0f64));
+    var leg: PlanLeg = firstPlanLeg(read game);
+    addOrbiter(read jobs, mut game, 1usize);
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 120f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 120f64, vec(12f64, 0f64, 0f64));
+    expect(
+        manualStop(read game, 960000i32).flight == id,
+        "Resolve equal deadlines by launch ID"
+    );
+    reviseNode(mut game.w.nodes, 0usize, 90f64, vec(12f64, 0f64, 0f64));
+    expect(
+        manualStop(read game, 960000i32).flight == game.mission.current.id,
+        "Use the revised burn time"
+    );
+    eraseNode(mut game.w.nodes, 0usize);
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    selectFastWarp(read jobs, mut game);
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(
+        update(
+            read jobs,
+            mut game,
+            mut cloud,
+            idlePilot(),
+            16000u64,
+            clockUs() + 16000u64
+        )
+    );
+    if game.screen.kind == inPause {
+        expect(
+            game.screen.alarm.flight == id && game.screen.alarm.node == 1usize && game.warp == maxWarpIndex,
+            "Identify the background burn and retain the warp selection"
+        );
+    } else {
+        expect(false, "Pause at the first manual burn");
+    }
+    expect(
+        near(
+            flightSeconds(read game.w),
+            leg.burn.ignition - burnCueLead,
+            1f64 / tickRate as f64
+        ),
+        "End the frame at the cue"
+    );
+    dispatch(read jobs, mut game, press(actOptions));
+    dispatch(read jobs, mut game, press(actCancel));
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    dispatch(read jobs, mut game, press(actPause));
+    expect(game.screen.kind == inFlight && game.warp == 0i32, "Resume at normal speed");
+    expect(
+        manualStop(read game, 600i32).flight == 0u64,
+        "Skip the delivered background warning"
+    );
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    expect(game.warp == 0i32, "Reload the burn pause at normal speed");
+    dispatch(read jobs, mut game, press(actPrevFlight));
+    expect(
+        game.mission.current.id == id && manualStop(read game, 600i32).flight == 0u64,
+        "Keep the warning with its flight after reload and selection"
+    );
+}
+fn checkBurnResume(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    addOrbiter(read jobs, mut game, 0usize);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(insertNode(mut game.w.nodes, 0usize, 30f64, 0f64));
+    reviseNode(mut game.w.nodes, 0usize, 30f64, vec(12f64, 0f64, 0f64));
+    handleKey(read jobs, mut game, mut view, read h, keyPeriod);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+    expect(
+        burnPaused(game.screen) && game.w.ticks == 0u64,
+        "Warn before the first accelerated tick"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    handleKey(read jobs, mut game, mut view, read h, keyPeriod);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+    expect(
+        game.screen.kind == inFlight && game.warp == 1i32 && game.w.ticks > 0u64 && activeBurn(
+            read game.w
+        ),
+        "Accelerate after the warning and keep the burn helper active"
+    );
+    reviseNode(mut game.w.nodes, 0usize, 30f64, vec(14f64, 0f64, 0f64));
+    var now: f64 = flightSeconds(read game.w);
+    requireSuccess(insertNode(mut game.w.nodes, 1usize, 120f64, now));
+    reviseNode(mut game.w.nodes, 1usize, 120f64, vec(12f64, 0f64, 0f64));
+    expect(
+        manualStop(read game, 9000i32).node == 2usize,
+        "Warn for the next node after a velocity edit"
+    );
+    reviseNode(mut game.w.nodes, 0usize, 40f64, vec(14f64, 0f64, 0f64));
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+    expect(burnPaused(game.screen), "Warn again when the node time changes");
+    handleKey(read jobs, mut game, mut view, read h, keyS);
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    expect(
+        game.screen.kind == inFlight && game.warp == 0i32,
+        "Resume at normal speed after cancelling a save"
+    );
+}
+fn checkStationRange(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    var station: State = game.w.group.motion;
+    var arm: Vec = sub(motionOf(read game.w).pos, station.pos);
+    var position: Vec = add(
+        station.pos,
+        mul(normal(arm), approachDistance + mag(arm) * 0.5f64)
+    );
+    addOrbiter(read jobs, mut game, 0usize);
+    var visitor: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    visitor.pos = position;
+    visitor.vel = station.vel;
+    drop visitor;
+    expect(
+        scheduledAdvance(read jobs, mut game, 60i32) == 1i32,
+        "Guard the approach range of each docked member"
+    );
+}
+fn checkStationApproach(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    var station: State = game.w.group.motion;
+    addOrbiter(read jobs, mut game, 0usize);
+    var visitor: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    visitor.pos = add(station.pos, mul(normal(station.vel), 1000f64));
+    visitor.vel = mul(station.vel, -1f64);
+    drop visitor;
+    var span: i32 = scheduledAdvance(read jobs, mut game, 600i32);
+    expect(
+        span > 1i32 && span < 16i32 && game.mission.nearTraffic,
+        "Guard a visitor on a collision course with the station"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 1i32,
+        "Change to physical ticks before the visitor arrives"
+    );
+}
+fn checkMissionWarp(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var i: i32 = 0i32;
+    while i < 24i32 {
+        dispatch(read jobs, mut game, press(actCourseUp));
+        var data: DesignData = encode(read game.plan, read game.catalog);
+        var plan: Design = blankDesign();
+        expect(
+            decoded(decodeData(mut plan, read game.catalog, read data)) && plan.course == game.plan.course && courseHeading(
+                plan.course as f32
+            ) == ((435i32 - 15i32 * i) % 360i32) as f32,
+            "Retain each heading through design storage"
+        );
+        i = i + 1i32;
+    }
+    expect(game.plan.course == 0i32, "Wrap after a complete turn");
+    var turn: u64 = (
+        fullCircle / worldMember(anvilWorldIndex).spinRate * tickRate as f64 + 0.5f64
+    ) as u64;
+    checkBoundaryImpact(read jobs, 0u64, 1f64, 0f64);
+    checkBoundaryImpact(read jobs, turn / 4u64, -1f64, 0f64);
+    checkBoundaryImpact(read jobs, turn / 3u64, 1f64, 0f64);
+    checkBoundaryImpact(read jobs, turn / 2u64, -1f64, 3f64);
+    checkManualStop(read jobs);
+    checkBurnResume(read jobs);
+    checkStationReference(read jobs);
+    checkStationCoast(read jobs);
+    checkStationRange(read jobs);
+    checkStationApproach(read jobs);
+}

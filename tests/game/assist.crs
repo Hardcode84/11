@@ -75,3 +75,139 @@ fn checkScriptSpinRelease(jobs: read Executor) -> unit {
         "No automatic braking when script releases steering"
     );
 }
+fn checkSasSelection(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    var view: ViewState = startViews();
+    clickFlightButton(read jobs, mut game, mut view, actPrograde);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        assist(read game.w) == 1i32 && inner(
+            game.w.target,
+            normal(navVelocity(read game.w))
+        ) > 0.999f64,
+        "Track prograde from NAV"
+    );
+    dispatch(read jobs, mut game, press(actMap));
+    clickFlightButton(read jobs, mut game, mut view, actRetrograde);
+    var pilot: PilotInput = idlePilot();
+    pilot.stick.z = 1f32;
+    applyPilotInput(mut game, pilot, 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 4i32));
+    expect(
+        game.w.command.z == 1f64 && game.w.sasMode == -1i32,
+        "Steer manually over retrograde"
+    );
+    applyPilotInput(mut game, idlePilot(), 16667u64);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        inner(game.w.target, normal(navVelocity(read game.w))) < -0.999f64,
+        "Resume retrograde when the stick returns to center"
+    );
+    dispatch(read jobs, mut game, press(actSas));
+    var files: SaveFixture = saveFixture("/assist.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inOrbit, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    expect(
+        assist(read game.w) == 0i32 && game.w.sasMode == -1i32,
+        "Remember retrograde with SAS off across reload"
+    );
+    dispatch(read jobs, mut game, press(actSas));
+    expect(assist(read game.w) == -1i32, "Restore the selected reference with T");
+    clickFlightButton(read jobs, mut game, mut view, actHold);
+    expect(
+        assist(read game.w) == stability && inner(
+            game.w.target,
+            instrumentPose(read game.w).y
+        ) > 0.999999f64,
+        "Capture the attitude from the map"
+    );
+    dispatch(read jobs, mut game, press(actPrograde));
+    atMut!(Body)(mut game.w.bodies, 0usize).vel = zero();
+    attitudeCommand(mut game.w);
+    expect(
+        assist(read game.w) == stability && mag(game.w.command) == 0f64,
+        "Hold attitude when the velocity direction is undefined"
+    );
+}
+fn checkScriptResume(jobs: read Executor) -> unit {
+    var game: Game = jetDesign(read jobs, 4i32);
+    game.plan.scripts = singleScript(scriptName("rate.crs"));
+    startTestScript(
+        read jobs,
+        mut game,
+        caption(
+            "fn f()->unit{if flight.step<=10u64{var v:Vec=make Vec{x:0f64,y:0f64,z:0.2f64};setAngularRate(&v);}else{releaseSteering();}} eachNthTick(1u32,f);"
+        )
+    );
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actHold));
+    var initial: Vec = game.w.target;
+    requireSuccess(simulate(read jobs, mut game, 5i32));
+    dispatch(read jobs, mut game, press(actSas));
+    expect(
+        !game.w.sasEnabled && game.auto.steering && game.w.pilot,
+        "Switch SAS off without interrupting script steering"
+    );
+    dispatch(read jobs, mut game, press(actSas));
+    requireSuccess(simulate(read jobs, mut game, 5i32));
+    var released: Axes = instrumentPose(read game.w);
+    expect(
+        game.auto.steering && assist(read game.w) == 0i32 && mag(sub(initial, released.y)) > 0.0001f64,
+        "Let a script override an enabled hold"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.pilot && !game.auto.steering && assist(read game.w) == stability && mag(
+            sub(released.y, game.w.target)
+        ) < 1e-8f64 && mag(sub(released.z, game.w.rollRef)) < 1e-8f64,
+        "Capture pitch, yaw and roll when the script yields steering"
+    );
+    requireSuccess(simulate(read jobs, mut game, 360i32));
+    expect(
+        mag(sub(instrumentPose(read game.w).y, released.y)) < 0.001f64,
+        "Hold attitude while the script keeps running"
+    );
+}
+fn checkHoldBias(jobs: read Executor) -> unit {
+    var game: Game = jetVehicle(read jobs, 4i32);
+    dispatch(read jobs, mut game, press(actHold));
+    var dt: f64 = 1f64 / tickRate as f64;
+    var i: i32 = 0i32;
+    var early: f64 = 0f64;
+    while i < 720i32 {
+        attitudeCommand(mut game.w);
+        actuate(mut game.w, dt);
+        var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+        var disturbance: Vec = mul(b.inertia.z, 0.024f64);
+        turnBody(
+            mut b,
+            dt,
+            add(disturbance, componentProduct(wheelLimits(), game.w.wheelCommand))
+        );
+        if i == 59i32 {
+            early = mag(sub(b.pose.y, game.w.target));
+        }
+        i = i + 1i32;
+    }
+    var end: f64 = mag(sub(instrumentPose(read game.w).y, game.w.target));
+    expect(
+        early > 0.0001f64 && end < early * 0.01f64 && length32(game.w.turnTrim) > 0f32,
+        "Remove steady pointing error under continuous external torque"
+    );
+    var prior: Vec32 = game.w.turnTrim;
+    var files: SaveFixture = saveFixture("/trim.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        length32(sub32(prior, game.w.turnTrim)) == 0f32,
+        "Restore the accumulated correction"
+    );
+    guidanceInput(mut game.w, actRetrograde);
+    expect(
+        length32(game.w.turnTrim) == 0f32,
+        "Discard the previous correction on a mode change"
+    );
+}

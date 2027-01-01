@@ -1,98 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 record Session {
+    audio: AudioOutput;
+    sound: SoundScene;
     host: InputState;
     view: ViewState;
     game: Game;
     exhaust: Exhaust;
-    smoke: bool;
-    step: i32;
-    last: u64;
+    driver: FrameDriver;
 }
-fn prepareFrame(
-    jobs: read Executor,
-    win: read Window,
-    state: mut Session,
-    lists: mut DrawLists,
-    intervalNs: u64
-) -> Result!(u32, Failure) {
-    if !state.smoke {
-        var now: u64 = clockUs();
-        var selection: ImpulseNode = selectedNode(
-            read state.game.w.nodes,
-            read state.view.tool
-        );
-        let value(updated) = update(
-            read jobs,
-            mut state.game,
-            mut state.exhaust,
-            readPilot(),
-            now - state.last,
-            now + intervalNs / 1000u64
-        ) else error(e) {
-            return err!(u32, Failure)(flightFailure(read e));
-        }
-        state.last = now;
-        followNode(read state.game.w.nodes, mut state.view.tool, selection);
-        let value(running) = pump(
-            read jobs,
-            read win,
-            mut state.host,
-            mut state.view,
-            mut state.game
-        ) else error(e) {
-            return err!(u32, Failure)(move e);
-        }
-        if state.view.missionLoaded {
-            state.view.missionLoaded = false;
-            state.exhaust.count = 0usize;
-            state.last = clockUs();
-        }
-        if !running {
-            return ok!(u32, Failure)(frameQuit);
-        }
-        if state.host.resize {
-            return ok!(u32, Failure)(frameResize);
-        }
-    }
-    moveCameras(mut state.view, read state.game, mut state.host);
-    let value(drawn) = display(
-        read jobs,
-        mut lists,
-        read state.game,
-        read state.view,
-        read state.host,
-        read state.exhaust
-    ) else error(e) {
-        return err!(u32, Failure)(move e);
-    }
-    return ok!(u32, Failure)(frameReady);
-}
-fn advanceSmoke(jobs: read Executor, state: mut Session) -> Result!(u32, Failure) {
-    state.step = state.step + 1i32;
-    if state.step == 1i32 {
-        handleKey(read jobs, mut state.game, mut state.view, read state.host, keyEnter);
-        return ok!(u32, Failure)(frameReady);
-    }
-    if state.step == 12i32 {
-        return ok!(u32, Failure)(frameQuit);
-    }
-    let value(advanced) = smokeStep(
-        read jobs,
-        mut state.game,
-        mut state.exhaust,
-        mut state.view,
-        mut state.host,
-        state.step - 1i32
-    ) else error(e) {
-        return err!(u32, Failure)(flightFailure(read e));
-    }
-    if state.step == 6i32 {
-        return ok!(u32, Failure)(frameResize);
-    }
-    return ok!(u32, Failure)(frameReady);
-}
-fn runGame(jobs: read Executor, smoke: bool, arg: Label) -> Result!(i32, Failure) {
+fn runGame(jobs: read Executor, arg: Label) -> Result!(i32, Failure) {
     let value(screen) = openDisplay(false) else error(e) {
         return err!(i32, Failure)(move e);
     }
@@ -109,22 +26,26 @@ fn runGame(jobs: read Executor, smoke: bool, arg: Label) -> Result!(i32, Failure
     let value(gfx) = openGraphics(read jobs, move screen, read book, read gpus) else error(e) {
         return err!(i32, Failure)(move e);
     }
-    var catalogue: SolarCatalogue = vesper();
-    let value(world) = makeFlightPlanet(read jobs, read catalogue) else error(e) {
+    var catalogue: SolarCatalogue = solarCatalogue();
+    let value(world) = makeFlightPlanet(read jobs, read catalogue, defaultSite()) else error(e) {
         return err!(i32, Failure)(move e);
     }
     let value(history) = revisionStore() else error(e) {
         return err!(i32, Failure)(move e);
     }
+    let value(output) = openAudio() else error(e) {
+        return err!(i32, Failure)(move e);
+    }
     var state: Session = make Session {
+        audio: move output,
+        sound: initialSound(),
         host: newInput(),
         view: viewsWithCatalogue(move gpus, move catalogue),
         game: createGame(read jobs, move book, move world, move plan, move history),
         exhaust: emptyExhaust(),
-        smoke: smoke,
-        step: 0i32,
-        last: clockUs()
+        driver: initialDriver()
     };
+    state.view.volume = initialVolume();
     return runSession(read jobs, read gfx, mut state);
 }
 fn runSession(jobs: read Executor, gfx: read Graphics, state: mut Session) -> Result!(
@@ -144,21 +65,14 @@ fn runSession(jobs: read Executor, gfx: read Graphics, state: mut Session) -> Re
         ) {
             return err!(i32, Failure)(move e);
         }
+        state.view.fullscreen = isFullscreen(read gfx.screen.window);
         if !ready {
-            let value(active) = pump(
-                read jobs,
-                read gfx.screen.window,
-                mut state.host,
-                mut state.view,
-                mut state.game
-            ) else error(e) {
+            let value(active) = pauseSession(read jobs, read gfx, mut state) else error(e) {
                 return err!(i32, Failure)(move e);
             }
             if !active {
                 break;
             }
-            state.last = clockUs();
-            pauseDisplay();
             continue;
         }
         if state.game.screen.kind == inSource {
@@ -172,4 +86,37 @@ fn runSession(jobs: read Executor, gfx: read Graphics, state: mut Session) -> Re
         }
     }
     return ok!(i32, Failure)(0i32);
+}
+fn drawSession(jobs: read Executor, state: mut Session, lists: mut DrawLists) -> Result!(
+    u32,
+    Failure
+) {
+    moveCameras(mut state.view, read state.game, mut state.host);
+    var shot: FlightCamera = frameCamera(
+        read state.game,
+        read state.view,
+        state.host.area
+    );
+    updateSound(mut state.sound, mut state.game, read shot, read state.view);
+    publishSound(mut state.audio, read state.sound.frame);
+    state.view.audioOnline = audioOnline(read state.audio);
+    let value(drawn) = displayShot(
+        read jobs,
+        mut lists,
+        read state.game,
+        read state.view,
+        read state.host,
+        read state.exhaust,
+        read shot
+    ) else error(e) {
+        return err!(u32, Failure)(move e);
+    }
+    return ok!(u32, Failure)(frameReady);
+}
+fn startGame(jobs: read Executor, arg: Label) -> i32 {
+    let value(status) = runGame(read jobs, arg) else error(problem) {
+        diagnose(read problem);
+        return 1i32;
+    }
+    return status;
 }

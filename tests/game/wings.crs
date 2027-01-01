@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkRenderedWings(lists: read DrawLists, game: read Game, moving: usize) -> unit {
+    var p: read Part = atRead!(Part)(read game.w.parts, 3usize);
+    var layer: usize = 0usize;
+    if game.screen.kind == inFlight {
+        layer = 1usize;
+    }
+    var vertical: Vec32 = zero32();
+    var i: usize = 0usize;
+    var leaves: usize = 0usize;
+    while i < layerInstances(read lists, layer) {
+        var item: Placement = layerPlacement(read lists, layer, i);
+        var tr: Transform = item.transform;
+        if item.mesh == partMeshStart + p.definition as usize {
+            vertical = vec32(tr.up[0usize], tr.up[1usize], tr.up[2usize]);
+        }
+        if item.mesh == leafMesh {
+            var across: Vec32 = vec32(
+                tr.forward[0usize],
+                tr.forward[1usize],
+                tr.forward[2usize]
+            );
+            var half: f32 = p.half as f32;
+            expect(
+                ab(dot32(across, across) - half * half) < 1e-5f32,
+                "Keep the full housing height across each rendered leaf"
+            );
+            if moving == 0usize || game.screen.kind == inAssembly {
+                expect(
+                    ab(ab(dot32(across, vertical)) - half) < 1e-5f32,
+                    "Align the folded and previewed leaf widths with the mounting rails"
+                );
+            }
+            leaves = leaves + 1usize;
+        }
+        i = i + 1usize;
+    }
+    expect(
+        leaves == meshCopies(read lists.plan, leafMesh),
+        "Check all solar leaf transforms in the vehicle layer"
+    );
+}
+fn checkWingView(jobs: read Executor, game: read Game, view: read ViewState, n: usize) -> unit {
+    var h: InputState = newInput();
+    var cloud: Exhaust = emptyExhaust();
+    var lists: DrawLists = newDrawLists();
+    let value(drawn) = display(
+        read jobs,
+        mut lists,
+        read game,
+        read view,
+        read h,
+        read cloud
+    ) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    checkGroups(read lists.plan);
+    checkRenderedWings(read lists, read game, n);
+    expect(
+        meshCopies(read lists.plan, leafMesh) == wingRows * n + (2usize - n),
+        "Draw each packed stack or its individual plates"
+    );
+}
+fn checkWingMotion(w: read World) -> unit {
+    var p: Part = tableValue!(Part)(read w.parts, 3usize);
+    var home: Vec = wedge(p.radialDir, partUp(read p));
+    var opposite: read Part = atRead!(Part)(read w.parts, 4usize);
+    expect(
+        ab(wingAngle(read p, narrow(home))) < 1e-5f32 && ab(
+            wingAngle(read opposite, narrow(home))
+        ) < 1e-5f32,
+        "Open opposite arrays toward the same face without a half turn"
+    );
+    var sun: Vec32 = narrow(wedge(p.radialDir, home));
+    var folded: WingLayout = wingLayout(read p, 0f32);
+    var radius: f32 = p.width as f32;
+    var outer: f32 = folded.root + (wingRows - 1usize) as f32 * folded.pitch + 0.5f32 * folded.gauge;
+    expect(
+        folded.pitch > folded.gauge && folded.root - 0.5f32 * folded.gauge >= -0.44f32 * radius && outer <= radius && folded.rise < 1.76f32 * radius,
+        "Fit all rigid plates inside the housing between its rails"
+    );
+    var sideGap: f32 = 0.88f32 * radius - 0.5f32 * folded.rise;
+    var emerged: WingLayout = wingLayout(read p, wingClear);
+    expect(
+        radius - outer <= sideGap + 1e-6f32 && emerged.root - 0.5f32 * emerged.gauge > radius,
+        "Seat the stack just behind the rim and clear it before rotation"
+    );
+    var previous: Vec = home;
+    var i: u32 = 0u32;
+    while i < 2u32 * p.electric.deployTicks {
+        p.unfold = i < p.electric.deployTicks;
+        moveWing(mut p, sun, 1u32);
+        var t: f32 = wingFraction(read p);
+        var layout: WingLayout = wingLayout(read p, t);
+        var frame: Axes = wingFrame(read p, sun, t);
+        expect(
+            ab(inner(frame.z, frame.z) as f32 - 1f32) < 1e-5f32 && ab(
+                norm32(layout.step, layout.rise) - folded.rise
+            ) < 1e-5f32,
+            "Keep the length and width of each plate during travel"
+        );
+        expect(
+            mag(sub(frame.y, previous)) < 0.02f64,
+            "Turn gradually in both directions"
+        );
+        if t <= wingClear {
+            expect(
+                p.hinge == 0f32 && wingSpanFraction(t) == 0f32 && absolute(
+                    inner(frame.z, partUp(read p))
+                ) > 0.99999f64,
+                "Keep the stack aligned and covered inside the housing"
+            );
+        }
+        if t == 1f32 {
+            expect(
+                mag(sub(frame.y, widen(sun))) < 1e-5f64,
+                "Face the star at full extension"
+            );
+        }
+        previous = frame.y;
+        i = i + 1u32;
+    }
+}
+fn checkWingReversal(w: read World) -> unit {
+    var p: Part = tableValue!(Part)(read w.parts, 3usize);
+    var back: Vec32 = narrow(wedge(partUp(read p), p.radialDir));
+    var side: Vec32 = mul32(cross32(narrow(p.radialDir), back), 0.01f32);
+    p.unfold = true;
+    while p.extension < p.electric.deployTicks / 2u32 {
+        moveWing(mut p, sub32(back, side), 1u32);
+    }
+    var midway: f32 = p.hinge;
+    moveWing(mut p, add32(back, side), 1u32);
+    expect(
+        midway > 1f32 && p.hinge > midway && p.hinge - midway < 0.03f32,
+        "Keep turning when the star crosses the angle boundary"
+    );
+    p.unfold = false;
+    moveWing(mut p, back, 1u32);
+    expect(ab(p.hinge - midway) < 0.001f32, "Retrace the hinge motion after a reversal");
+    p.unfold = true;
+    moveWing(mut p, add32(back, side), 1u32);
+    expect(
+        p.hinge > midway && p.hinge - midway < 0.03f32,
+        "Resume deployment from the current angle"
+    );
+}
+fn checkPadWings(jobs: read Executor) -> unit {
+    var game: Game = panelDesign(read jobs, scriptName("stock.array"), 2i32);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var cloud: Exhaust = emptyExhaust();
+    handleKey(read jobs, mut game, mut view, read h, keyP);
+    clickAt(read jobs, mut game, mut view, 1100f32, 741f32);
+    expect(
+        game.screen.kind == inFlight && game.w.phase == padReady && visibleButton(
+            actPanelSelect,
+            read game
+        ) && visibleButton(actPanels, read game),
+        "Show both array controls immediately after leaving the bay"
+    );
+    checkWingView(read jobs, read game, read view, 0usize);
+    var fuel: f32 = fuelLeft(read game.w);
+    var bus: Circuit = circuit(read game.w, 0usize);
+    var pos: Vec = atRead!(Body)(read game.w.bodies, 0usize).pos;
+    handleKey(read jobs, mut game, mut view, read h, keyNine);
+    clickFlightButton(read jobs, mut game, mut view, actPanels);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 2500000u64));
+    expect(
+        selectedWing(read game.w) == 3i32 && atRead!(Part)(read game.w.parts, 3usize).extension == 150u32 && atRead!(
+            Part
+        )(read game.w.parts, 4usize).extension == 0u32 && ab(
+            atRead!(Part)(read game.w.parts, 3usize).hinge
+        ) > 0.001f32,
+        "Move only the selected array toward the star on the pad"
+    );
+    checkWingView(read jobs, read game, read view, 1usize);
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 1000000u64));
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).extension == 150u32,
+        "Pause panel motion with the flight"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    handleKey(read jobs, mut game, mut view, read h, keyZero);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 5000000u64));
+    expect(
+        !wingsMoving(read game.w) && atRead!(Part)(read game.w.parts, 3usize).extension == 0u32,
+        "Stop at the retracted position after a long frame"
+    );
+    expect(
+        game.w.phase == padReady && game.w.ticks == 450u64 && game.mission.ticks == 450u64 && game.actual == 1f32 && circuit(
+            read game.w,
+            0usize
+        ).joules < bus.joules && fuelLeft(read game.w) == fuel && mag(
+            sub(atRead!(Body)(read game.w.bodies, 0usize).pos, pos)
+        ) < 0.001f64,
+        "Run power and pad physics while the wings move"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyZero);
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 500000u64));
+    handleKey(read jobs, mut game, mut view, read h, keySpace);
+    expect(
+        game.w.phase == padIgnited && visibleButton(actPanels, read game),
+        "Keep panel controls during ignition"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).extension == 31u32,
+        "Continue panel motion through ignition"
+    );
+}
+fn checkWingControls(jobs: read Executor) -> unit {
+    var game: Game = panelDesign(read jobs, scriptName("stock.array"), 2i32);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    checkWingMotion(read game.w);
+    checkWingReversal(read game.w);
+    checkWingView(read jobs, read game, read view, 0usize);
+    checkButton(read game, read view, wingPreviewButton(h.area));
+    handleKey(read jobs, mut game, mut view, read h, keyP);
+    checkWingView(read jobs, read game, read view, 2usize);
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    expect(
+        circuit(read game.w, 0usize).trackingW == 0f32,
+        "Leave the preview in the bay"
+    );
+    var items: [Button; 6] = paneControls(
+        fuelPane,
+        paneRect(read view.panes, read game, h.area, fuelPane)
+    );
+    var i: usize = 0usize;
+    while i < countof(items) {
+        if items[i].action == actPanelSelect || items[i].action == actPanels {
+            checkButton(read game, read view, items[i]);
+        }
+        i = i + 1usize;
+    }
+    handleKey(read jobs, mut game, mut view, read h, keyNine);
+    handleKey(read jobs, mut game, mut view, read h, keyZero);
+    expect(
+        selectedWing(read game.w) == 3i32 && scheduledAdvance(read jobs, mut game, 3000i32) == 1i32,
+        "Use individual ticks while a wing moves"
+    );
+    requireSuccess(simulate(read jobs, mut game, 149i32));
+    expect(
+        circuit(read game.w, 0usize).trackingW == 500f32,
+        "Half of one large array is exposed"
+    );
+    checkWingView(read jobs, read game, read view, 1usize);
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 30i32));
+    var hinge: f32 = atRead!(Part)(read game.w.parts, 3usize).hinge;
+    var files: SaveFixture = saveFixture("/mission.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        ab(hinge) > 0.001f32 && atRead!(Part)(read game.w.parts, 3usize).hinge == hinge,
+        "Restore the hinge angle during retraction"
+    );
+    dispatch(read jobs, mut game, press(actPause));
+    expect(
+        selectedWing(read game.w) == 3i32 && atRead!(Part)(read game.w.parts, 3usize).extension == 120u32,
+        "Restore the partially stowed wing"
+    );
+    requireSuccess(simulate(read jobs, mut game, 120i32));
+    expect(
+        circuit(read game.w, 0usize).trackingW == 0f32 && !wingsMoving(read game.w),
+        "Complete retraction after reload"
+    );
+    expect(
+        scheduledAdvance(read jobs, mut game, 3600i32) == 3600i32,
+        "Resume analytic coast when stowed"
+    );
+}
+fn checkWingScripts(jobs: read Executor) -> unit {
+    var game: Game = panelVehicle(read jobs, scriptName("stock.tracker"), 2i32);
+    var open: Label = caption(
+        "fn f()->unit{var p:PartInfo=uninit;readPart(3usize,&p);if !p.deployable || p.solarW!=320f32 || p.extension!=0f32 {trap;} setPanels(true);throttle(0.5f32);} eachNthTick(1u32,f);"
+    );
+    var close: Label = caption("fn f()->unit{setPanel(4usize,false);} eachNthTick(1u32,f);");
+    loadRevision(read jobs, mut game, scriptName("open.crs"), testSource(read open));
+    loadRevision(read jobs, mut game, scriptName("close.crs"), testSource(read close));
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.auto.slots[0usize].status == scriptConflict && game.auto.slots[1usize].status == scriptConflict && game.w.throttle == 0f32 && circuit(
+            read game.w,
+            0usize
+        ).trackingW == 0f32,
+        "Reject all commands from scripts that disagree on one array"
+    );
+}
+fn checkWingKeys(jobs: read Executor) -> unit {
+    var game: Game = panelVehicle(read jobs, scriptName("stock.tracker"), 2i32);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    checkWingMotion(read game.w);
+    var program: Label = caption("fn f()->unit{setPanel(3usize,false);} eachNthTick(1u32,f);");
+    loadRevision(read jobs, mut game, scriptName("stow.crs"), testSource(read program));
+    handleKey(read jobs, mut game, mut view, read h, keyNine);
+    handleKey(read jobs, mut game, mut view, read h, keyZero);
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).unfold && game.auto.slots[0usize].status == scriptOn,
+        "Panel shortcuts preserve the active controller"
+    );
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        !atRead!(Part)(read game.w.parts, 3usize).unfold,
+        "A later callback can retract the selected panel"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyOne);
+    handleKey(read jobs, mut game, mut view, read h, keyZero);
+    requireSuccess(simulate(read jobs, mut game, 10i32));
+    expect(
+        game.auto.slots[0usize].status == scriptOff && atRead!(Part)(
+            read game.w.parts,
+            3usize
+        ).extension == 10u32,
+        "Switch off the controller and deploy manually"
+    );
+    enterEclipse(mut game);
+    handleKey(read jobs, mut game, mut view, read h, keyZero);
+    requireSuccess(simulate(read jobs, mut game, 6i32));
+    expect(
+        game.w.blackout && atRead!(Part)(read game.w.parts, 3usize).extension == 4u32,
+        "Power fails on tick six with a moving array"
+    );
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    expect(
+        game.w.blackout && atRead!(Part)(read game.w.parts, 3usize).extension == 6u32,
+        "Release the spring when power fails during retraction"
+    );
+}
+fn checkWingHousing(w: read World) -> unit {
+    var i: usize = 3usize;
+    while i <= 4usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        var offset: f64 = inner(sub(p.pos, p.joint), p.radialDir);
+        var hull: ContactHull = designHull(read p);
+        var edge: f64 = roundMax(read hull.shape, p.radialDir) - inner(p.joint, p.radialDir);
+        expect(
+            near(offset, 0.225f64, 1e-6f64) && near(edge, 0.45f64, 1e-6f64),
+            "Fit both folded station arrays against the tank"
+        );
+        i = i + 1usize;
+    }
+}
+fn checkWingLoads(jobs: read Executor) -> unit {
+    var game: Game = panelVehicle(read jobs, scriptName("stock.station-array"), 2i32);
+    checkWingHousing(read game.w);
+    checkWingMotion(read game.w);
+    var folded: World = copyWorld(read game.w);
+    var small: f64 = axialDrag(read jobs, mut folded);
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 480i32));
+    expect(
+        circuit(read game.w, 0usize).trackingW == 6400f32,
+        "Both station arrays extend in eight seconds"
+    );
+    var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    b.panelSun = vec32(0f32, 1f32, 0f32);
+    var p: read Part = atRead!(Part)(read game.w.parts, 3usize);
+    var hull: ContactHull = contactHull(read p, read b, b.pos);
+    var reach: f64 = inner(
+        sub(hull.shape.tip, sub(p.pos, b.center)),
+        p.radialDir
+    );
+    expect(
+        near(reach, 9.825f64, 1e-5f64) && near(mag(hull.shape.u), 0.9f64, 1e-6f64) && mag(
+            hull.shape.tip
+        ) <= b.hullRadius,
+        "Include the extended tip in contact and approach tests"
+    );
+    drop b;
+    drop p;
+    var large: f64 = axialDrag(read jobs, mut game.w);
+    report("Stowed array drag area", small as f32, 3i32);
+    report("Open array drag area", large as f32, 3i32);
+    expect(large > small + 5f64, "Expose the wings to broadside air pressure");
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.w.nb > 1i32 && circuit(read game.w, 0usize).trackingW < 6400f32,
+        "Air pressure breaks the extended mounts and disconnects the cells"
+    );
+}
+fn checkWingSeparation(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    dispatch(read jobs, mut game, press(actManual));
+    quickAdd(mut game, tank);
+    var port: i32 = stockPort(read game, false);
+    quickAdd(mut game, port);
+    quickAdd(mut game, port);
+    quickAdd(mut game, longTank);
+    var name: ScriptName = scriptName("stock.tracker");
+    game.ed.count = 2i32;
+    var tracker: i32 = findPart(read game.catalog, read name);
+    quickAdd(mut game, tracker);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actPanelSelect));
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 57i32));
+    expect(
+        portOccupied(read game.w) && selectedWing(read game.w) == 5i32,
+        "Select one wing below the joined ports"
+    );
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        !game.w.hasWings && flightCount(read game.mission.others) == 1usize,
+        "Move both wings to the released vehicle"
+    );
+    requireSuccess(simulate(read jobs, mut game, 3i32));
+    dispatch(read jobs, mut game, press(actNextFlight));
+    expect(
+        game.w.hasWings && selectedWing(read game.w) == 2i32 && atRead!(Part)(
+            read game.w.parts,
+            2usize
+        ).extension == 60u32,
+        "Keep the selection and continue deployment after separation"
+    );
+}
+fn checkWingBreakup(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var first: i32 = game.w.n;
+    var tracker: ScriptName = scriptName("stock.tracker");
+    var arrayName: ScriptName = scriptName("stock.array");
+    var small: i32 = findPart(read game.catalog, read tracker);
+    var large: i32 = findPart(read game.catalog, read arrayName);
+    game.ed.selected = 2i32;
+    game.ed.count = 2i32;
+    quickAdd(mut game, small);
+    game.ed.selected = 2i32;
+    game.ed.twist = mountSlots / 4i32;
+    quickAdd(mut game, large);
+    expect(
+        game.launch.ok && game.w.n == first + 4i32,
+        "Mount two pairs of arrays on the upper tank"
+    );
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actPanels));
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 5000000u64));
+    expect(
+        circuit(read game.w, 0usize).trackingW == 2640f32,
+        "Open both pairs before ignition"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    var tickIndex: i32 = 0i32;
+    while tickIndex < 25i32 * tickRate {
+        requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 1i32));
+        var rocket: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+        var i: i32 = first;
+        while i < game.w.n {
+            var id: i32 = atRead!(Part)(read game.w.parts, i as usize).body;
+            if id != 0i32 {
+                var debris: read Body = atRead!(Body)(read game.w.bodies, id as usize);
+                expect(
+                    rollingEnergy(read debris) < 2f64 * rollingEnergy(read rocket),
+                    "Keep detached array energy bounded during powered ascent"
+                );
+            }
+            i = i + 1i32;
+        }
+        tickIndex = tickIndex + 1i32;
+    }
+    expect(
+        game.w.nb == 5i32 && nextWing(read game.w, -1i32) < 0i32 && game.w.ticks == tickIndex as u64,
+        "Continue the flight after all four arrays break away"
+    );
+}

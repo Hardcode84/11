@@ -84,6 +84,7 @@ fn drawBuild(
     h: read InputState
 ) -> unit {
     var m: Camera = bayCamera(read game, read view);
+    m.previewWings = view.previewWings;
     var target: Vec = bayCenter(read game, read view);
     var base: Vec = sub(vec(0f64, w.bottom as f64 - 0.03f64, 0f64), target);
     var pad: f32 = min(turntableRadius, 184f32 / m.scale);
@@ -107,7 +108,7 @@ fn drawBuild(
         crossSection(mut g, read w, row, member, m.highlight, view.yaw);
         g.origin = centered();
     }
-    if !h.details {
+    if !h.details || sizingPart(read game) >= 0i32 {
         return;
     }
     var tip: Vec = project(read m, sub(vec(0f64, w.top as f64, 0f64), target));
@@ -125,6 +126,15 @@ fn drawBuild(
     num(mut g, 378f32, high - 6f32, 1.55f32, paper, w.top - w.bottom, 1i32);
     text(mut g, 401f32, high - 6f32, 1.55f32, aqua, caption("M"));
 }
+fn radialHint(k: i32) -> Label {
+    if k == recovery {
+        return caption("POD TOP   /   CYLINDER SIDE   /   X COPIES   /   QE TURN");
+    }
+    if k == radialChute() {
+        return caption("POD OR CYLINDER SIDE   /   X COPIES PER HOST   /   QE TURN");
+    }
+    return caption("AIM AT A CYLINDER   /   X  COPIES   /   QE TURN   /   ESC  CANCEL");
+}
 fn placementHint(game: read Game, row: i32) -> Label {
     var k: i32 = toolFeatures(read game);
     if game.ed.duplicate {
@@ -139,8 +149,8 @@ fn placementHint(game: read Game, row: i32) -> Label {
     if k == dockingPort {
         return caption("POD TOP   /   STACK BOTTOM   /   MATCHING PORT");
     }
-    if k == recovery {
-        return caption("POD TOP   /   CYLINDER SIDE   /   X COPIES   /   QE TURN");
+    if parachute(k) {
+        return radialHint(k);
     }
     if k == noseMount {
         return caption("CLICK TO CAP MATCHING TANKS   /   ESC  CANCEL");
@@ -148,13 +158,19 @@ fn placementHint(game: read Game, row: i32) -> Label {
     if radial(k) && onBranch(read game.plan, row) {
         return caption("X COPIES PER HOST   /   QE TURN   /   CLICK TO FIT");
     }
+    return stackHint(read game.plan, row, k);
+}
+fn stackHint(plan: read Design, row: i32, k: i32) -> Label {
+    if k == launchClamp() {
+        return caption("CLAMP TO WALL   /   X COPIES   /   RELEASE BY STAGE");
+    }
     if cylindrical(k) && row > 0i32 && sideJoint(
-        tableValue!(PartKey)(read game.plan.items, row as usize).features
+        tableValue!(PartKey)(read plan.items, row as usize).features
     ) {
         return caption("CLICK TO FIT ALL MATCHING SIDE DECOUPLERS   /   ESC  CANCEL");
     }
     if directMount(k) {
-        return caption("RING  STACK   /   WALL  SIDE MOUNT   /   X  COPIES");
+        return caption("RING  STACK   /   WALL  PICK SIDE HEIGHT   /   X  COPIES");
     }
     if cylindrical(k) && row >= 0i32 {
         return caption("CLICK TO FIT AT SOCKET   /   ESC  CANCEL");
@@ -239,7 +255,7 @@ fn preview(g: mut Canvas, h: read InputState, game: read Game, view: read ViewSt
         }
         drawSockets(mut g, read game, read view, pick);
         if radial(toolFeatures(read game)) && pick.row < 0i32 {
-            hint = caption("AIM AT A CYLINDER   /   X  COPIES   /   QE TURN   /   ESC  CANCEL");
+            hint = radialHint(toolFeatures(read game));
         }
     }
     g.layer = 0.08f32;
@@ -265,10 +281,27 @@ fn preview(g: mut Canvas, h: read InputState, game: read Game, view: read ViewSt
         center(mut g, 640f32, 737f32, 1.58f32, c, hint);
     }
 }
+fn courseHeading(degrees: f32) -> f32 {
+    if degrees > 90f32 {
+        return 450f32 - degrees;
+    }
+    return 90f32 - degrees;
+}
 fn bayTools(g: mut Canvas, game: read Game) -> unit {
     g.layer = 0.07f32;
-    center(mut g, 867f32, 92f32, 1.2f32, muted, caption("INC DEG"));
-    num(mut g, 885f32, 109f32, 1.85f32, amber, game.plan.course as f32, 0i32);
+    center(mut g, 867f32, 92f32, 1.2f32, muted, caption("COURSE DEG"));
+    var course: f32 = game.plan.course as f32;
+    num(mut g, 885f32, 109f32, 1.85f32, amber, course, 0i32);
+    text(mut g, 802f32, 137f32, 1.35f32, muted, caption("HDG"));
+    num(mut g, 857f32, 137f32, 1.35f32, paper, courseHeading(course), 0i32);
+    text(mut g, 875f32, 137f32, 1.35f32, muted, caption("INC"));
+    num(mut g, 930f32, 137f32, 1.35f32, paper, ab(course), 0i32);
+}
+fn topViewCenter(p: read Part) -> Vec {
+    if p.mesh == flushAdapterMesh {
+        return stackEndPoint(read p, p.ends.top > p.ends.bottom);
+    }
+    return boundsCenter(read p);
 }
 fn crossSection(
     g: mut Canvas,
@@ -300,7 +333,7 @@ fn crossSection(
     i = 0i32;
     while i < w.n {
         var p: read Part = atRead!(Part)(read w.parts, i as usize);
-        var pos: Vec = boundsCenter(read p);
+        var pos: Vec = topViewCenter(read p);
         extent = max(extent, (norm(pos.x, pos.z) + p.width) as f32);
         i = i + 1i32;
     }
@@ -320,7 +353,7 @@ fn crossSection(
             }
             count = count + 1i32;
         }
-        var pos: Vec = boundsCenter(read p);
+        var pos: Vec = topViewCenter(read p);
         var px: f32 = x + scale * (pos.x as f32 * cos(yaw) + pos.z as f32 * sin(yaw));
         var py: f32 = y + scale * (pos.z as f32 * cos(yaw) - pos.x as f32 * sin(yaw));
         var r: f32 = scale * p.width as f32;

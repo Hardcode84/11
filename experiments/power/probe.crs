@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const panelStep: f32 = 0.5f32;
+record Probe {
+    phaseStep: f32;
+    profile: EclipseProfile;
+    host: usize;
+    neighbour: usize;
+    epoch: f64;
+    localRadius: f32;
+    otherRadius: f32;
+    starRadius: f32;
+    rated: f32;
+    axis: Vec;
+    face: Vec;
+    spin: f64;
+    inertiaRatio: f64;
+    tracking: bool;
+    surface: bool;
+    path: Conic;
+    angular: f64;
+}
+fn precessingPanel(p: read Probe) -> bool {
+    return !p.tracking && p.spin > 0f64 && p.inertiaRatio != 1f64 && p.axis.y != 0f64 && (
+        p.axis.x != 0f64 || p.axis.z != 0f64
+    );
+}
+fn asEpoch(t: f64) -> Epoch {
+    return instant((t * ticksPerSecond as f64) as u64);
+}
+fn orbitProbe(host: usize, neighbour: usize, radius: f64, phase: f64) -> Probe {
+    var body: CelestialBody = worldMember(host).body;
+    var r: Rotation = rotation(phase);
+    var speedNow: f64 = sqrt64(body.mu / radius);
+    var state: State = motionState(
+        vec(radius * r.c, radius * r.s, 0f64),
+        vec(-speedNow * r.s, speedNow * r.c, 0f64)
+    );
+    var profile: EclipseProfile = blankProfile();
+    if host == defaultSite() || host == loomWorldIndex {
+        profile = eclipseProfile(
+            body.radius,
+            radius,
+            worldMember(0usize).body.radius,
+            worldMember(defaultSite()).semimajor
+        );
+    }
+    return make Probe {
+        phaseStep: panelStep,
+        profile: profile,
+        host: host,
+        neighbour: neighbour,
+        epoch: 0f64,
+        localRadius: body.radius as f32,
+        otherRadius: worldMember(neighbour).body.radius as f32,
+        starRadius: worldMember(0usize).body.radius as f32,
+        rated: 200f32 * sq32(worldMember(defaultSite()).semimajor as f32),
+        axis: identity().z,
+        face: identity().x,
+        spin: 0f64,
+        inertiaRatio: 1f64,
+        tracking: true,
+        surface: false,
+        path: conic(body.mu, instant(0u64), state),
+        angular: speedNow / radius
+    };
+}
+fn siteProbe(polar: bool) -> Probe {
+    var p: Probe = orbitProbe(
+        anvilWorldIndex,
+        veilWorldIndex,
+        worldMember(anvilWorldIndex).body.radius + 3f64,
+        0f64
+    );
+    p.angular = surfaceRate(worldMember(p.host)).z;
+    p.spin = p.angular;
+    p.surface = true;
+    p.tracking = false;
+    if polar {
+        p.path.initial.pos = mul(identity().z, p.path.radius);
+        p.face = normal(vec(1f64, 0f64, 0.2f64));
+        p.angular = 0f64;
+    }
+    return p;
+}
+fn probePosition(p: read Probe, t: f64, reference: bool) -> Vec {
+    if reference {
+        if p.surface {
+            var axesNow: Axes = surfaceAxes(worldMember(p.host), asEpoch(t), 0f64);
+            return global(read axesNow, p.path.initial.pos);
+        }
+        var state: State = stateAtTerms(
+            read p.path,
+            coastRoot(read p.path, 0u64, t).terms
+        );
+        return state.pos;
+    }
+    var a: Rotation = rotation(p.angular * t);
+    var v: Vec = p.path.initial.pos;
+    return vec(a.c * v.x - a.s * v.y, a.s * v.x + a.c * v.y, v.z);
+}
+record LightSky {
+    star: State;
+    other: State;
+}
+fn lightSky(pool: read LiveCache, p: read Probe, t: f64) -> LightSky {
+    var at: u64 = asEpoch(p.epoch + t).ticks;
+    var centre: State = skyMotion(read pool, skyTarget(p.host, 0u32), at);
+    return make LightSky {
+        star: relativeState(centre, skyMotion(read pool, skyTarget(0usize, 0u32), at)),
+        other: relativeState(
+            centre,
+            skyMotion(read pool, skyTarget(p.neighbour, 0u32), at)
+        )
+    };
+}
+const powerWindow: f64 = 128f64;
+fn skyCurve(a: State, b: State, f: f64) -> Vec {
+    var slope: Vec = sub(mul(a.vel, 1f64 - f), mul(b.vel, f));
+    return add(
+        a.pos,
+        add(
+            mul(sub(b.pos, a.pos), f * f * (3f64 - 2f64 * f)),
+            mul(slope, powerWindow * f * (1f64 - f))
+        )
+    );
+}
+record LightSample {
+    sun: Vec32;
+    star: f32;
+    watts: f32;
+    near: Disc;
+    other: Disc;
+    speed: f32;
+}
+fn lighting(p: read Probe, pos: Vec, toStar: Vec, toOther: Vec) -> LightSample {
+    var r: Vec32 = narrow(sub(toStar, pos));
+    var sun: Vec32 = normal32(r);
+    var other: Vec32 = narrow(sub(toOther, pos));
+    return make LightSample {
+        sun: sun,
+        star: discRadius(p.starRadius, length32(r)),
+        watts: p.rated / dot32(r, r),
+        near: apparentDisc(mul32(narrow(pos), -1f32), p.localRadius, sun),
+        other: apparentDisc(other, p.otherRadius, sun),
+        speed: (3000f32 + p.angular as f32 * p.path.radius as f32) / length32(other)
+    };
+}
+fn directWatts(p: read Probe, s: read LightSample, t: f64) -> f32 {
+    var factor: f32 = 1f32;
+    if !p.tracking {
+        factor = max(0f32, dot32(narrow(probeFace(read p, t)), s.sun));
+    }
+    return s.watts * factor * sunlight(s.near, s.other, s.star, s.sun);
+}

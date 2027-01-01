@@ -7,8 +7,7 @@ See the [powered flight test](aerodynamic-flight.md) for complete tick times and
 The [pressure mesh experiment](aerodynamic-depth.md) uses Crust SIMD
 for projection, triangle preparation and rasterization. Run
 `make bench-aero`. Find "Shared mesh checks" and then "Depth blocks"
-for each pitch. For the single-worker check, run
-`./build/aero-bench --single-worker --test`.
+for each pitch.
 
 ## Data layout
 

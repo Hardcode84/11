@@ -33,10 +33,10 @@ fn contactPair(
         peer: 0usize,
         first: i,
         second: k,
-        armA: local(read a.pose, sub(at, a.pos)),
-        armB: local(read b.pose, sub(at, b.pos)),
-        axisA: local(read a.pose, mul(axis, -1f64)),
-        axisB: local(read b.pose, axis),
+        armA: toLocal(read a.pose, sub(at, a.pos)),
+        armB: toLocal(read b.pose, sub(at, b.pos)),
+        axisA: toLocal(read a.pose, mul(axis, -1f64)),
+        axisB: toLocal(read b.pose, axis),
         mass: 1f64 / (
             contactInverseMass(read a, at, axis) + contactInverseMass(read b, at, axis)
         ),
@@ -65,11 +65,11 @@ fn restingContact(
     var y: read Part = atRead!(Part)(read other.parts, k);
     var a: read Body = atRead!(Body)(read w.bodies, x.body as usize);
     var b: read Body = atRead!(Body)(read other.bodies, y.body as usize);
-    if a.localFrame != b.localFrame {
+    if a.localFrame != b.localFrame || (a.anchors > 0usize && b.anchors > 0usize) {
         return false;
     }
     var d: Vec = sub(partTravel(read a, read x), partTravel(read b, read y));
-    if inner(d, d) > sq(hullExtent(read x) + hullExtent(read y) + supportSkin) {
+    if lengthSquared(d) > sq(hullExtent(read x) + hullExtent(read y) + supportSkin) {
         return false;
     }
     var range: f64 = supportRange(read a, read b);
@@ -90,7 +90,7 @@ fn restingContact(
     }
     var at: Vec = add(a.pos, mul(patch.sum, 1f64 / patch.count));
     if approachSpeed(read a, read b, at, gap.axis) > impactSpeed {
-        if refining(read plan) && bufferValue!(VesselStep)(read plan.spans, x.body as usize).offset == plan.cursor && w.phase == flying {
+        if refining(read plan) && bufferValue!(VesselStep)(read plan.spans, x.body as usize).offset == plan.cursor {
             plan.strikeAtCursor = true;
         }
         return false;
@@ -103,7 +103,7 @@ fn restingContact(
     return true;
 }
 fn supportSpeed(b: read Body, p: read Part, arm: Vec, axis: Vec) -> f64 {
-    var velocity: Vec = add(local(read b.pose, b.vel), wedge(b.spin, arm));
+    var velocity: Vec = localPointVelocity(read b, arm);
     return inner(axis, add(velocity, surfaceVibration(read p, read b, arm)));
 }
 fn pairTarget(w: read World, other: read World, pair: read SupportPair, dt: f64) -> f64 {
@@ -168,6 +168,9 @@ fn supportLoad(w: mut World, index: usize, arm: Vec, force: Vec) -> unit {
     var b: mut Body = atMut!(Body)(mut w.bodies, p.body as usize);
     p.force = add(p.force, force);
     p.torque = add(p.torque, wedge(sub(add(arm, b.center), p.pos), force));
+    if b.anchors > 0usize {
+        return;
+    }
     b.force = add(b.force, force);
     b.torque = add(b.torque, wedge(arm, force));
 }
@@ -280,6 +283,19 @@ fn prepareSupport(
     g: mut ContactGroup,
     i: usize
 ) -> bool {
+    if atRead!(Body)(read w.bodies, i).anchors > 0usize {
+        bufferPut!(Twist)(
+            mut g.motion,
+            i,
+            make Twist {
+                flexible: false,
+                modal: zero(),
+                linear: zero(),
+                angular: zero()
+            }
+        );
+        return false;
+    }
     var hit: Contact = ground(read land, mut cache, read w, i as i32);
     var closing: f64 = -contactSpeed(atRead!(Body)(read w.bodies, i), read hit);
     var rigid: bool = hit.gap <= supportSkin as f32 && closing <= impactSpeed;
@@ -302,13 +318,23 @@ fn prepareSupport(
         make Twist {
             flexible: false,
             modal: zero(),
-            linear: add(local(read b.pose, b.vel), mul(b.force, t / b.mass)),
+            linear: add(toLocal(read b.pose, b.vel), mul(b.force, t / b.mass)),
             angular: supportSpin(read b, t)
         }
     );
     g.feet.interval = t;
     collectFeet(read land, mut cache, read w, i as i32, mut g.feet, rigid);
-    if b.compliance > 0f64 && (
+    prepareSupportFlex(mut w, read plan, mut g, i, t);
+    return false;
+}
+fn prepareSupportFlex(
+    w: mut World,
+    plan: read TickPlan,
+    g: mut ContactGroup,
+    i: usize,
+    t: f64
+) -> unit {
+    if atRead!(Body)(read w.bodies, i).compliance > 0f64 && (
         bufferValue!(usize)(read g.start, i) < g.feet.count || bufferValue!(VesselStep)(
             read plan.spans,
             i
@@ -322,7 +348,6 @@ fn prepareSupport(
     ) {
         relaxContacts(read w, mut g.feet, bufferValue!(usize)(read g.start, i), t);
     }
-    return false;
 }
 
 fn hasAttachments(w: read World, id: usize) -> bool {

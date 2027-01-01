@@ -7,21 +7,35 @@ fn stepBodies(
     w: mut World,
     plan: mut TickPlan
 ) -> Result!(bool, Label) {
-    if plan.work == 0usize && w.scratch.side > 0usize {
-        w.scratch.contacts.stats = emptyDebrisStats();
-    }
-    let value(first) = prepareInterval(read land, mut maps, read jobs, mut w, mut plan) else error(
+    var first: i32 = 0i32;
+    let value(finished) = moveBodies(read land, mut maps, read jobs, mut w, first, mut plan) else error(
         e
     ) {
         return err!(bool, Label)(move e);
     }
+    if !finished {
+        var started: u64 = startCost(read plan.cost);
+        var precise: bool = intervalSupports(read land, mut maps, mut w, first, mut plan);
+        finishLoads(read land, mut maps, mut w, first, mut plan, precise);
+        finishLoadsCost(mut plan.cost, started);
+    }
+    return ok!(bool, Label)(finished);
+}
+fn moveBodies(
+    land: read Atlas,
+    maps: mut GroundMaps,
+    jobs: read Executor,
+    w: mut World,
+    first: i32,
+    plan: mut TickPlan
+) -> Result!(bool, Label) {
     if debrisInterval(read w, read plan, first, false) {
         return moveDebris(read land, mut maps, read jobs, mut w, mut plan);
     }
     return advanceInterval(read land, mut maps, read jobs, mut w, first, mut plan);
 }
 fn debrisInterval(w: read World, plan: read TickPlan, first: i32, resuming: bool) -> bool {
-    if w.scratch.side == 0usize || first != 0i32 || refining(read plan) || w.phase != flying || w.nb < 2i32 {
+    if !debrisStart(read w, first) || refining(read plan) || w.nb < 2i32 {
         return false;
     }
     var id: usize = 0usize;
@@ -131,38 +145,19 @@ fn debrisCapacity(n: usize) -> usize {
     }
     return n * debrisSlots;
 }
-record DebrisStats {
-    tested: usize;
-    selected: usize;
-    visits: usize;
-    limited: usize;
-    dense: bool;
-}
 record DebrisQueue {
     pairs: Table!(DebrisPair);
     hits: Table!(Strike);
-    stats: DebrisStats;
-}
-fn emptyDebrisStats() -> DebrisStats {
-    return make DebrisStats {
-        tested: 0usize,
-        selected: 0usize,
-        visits: 0usize,
-        limited: 0usize,
-        dense: false
-    };
-}
-fn debrisStats(w: read World) -> DebrisStats {
-    return w.scratch.contacts.stats;
+    stats: DebrisBudget;
 }
 fn debrisQueue() -> DebrisQueue {
     return make DebrisQueue {
         pairs: emptyTable!(DebrisPair)(),
         hits: emptyTable!(Strike)(),
-        stats: emptyDebrisStats()
+        stats: emptyDebrisBudget()
     };
 }
-fn debrisAxis(spread: Vec) -> Vec {
+fn spreadAxis(spread: Vec) -> Vec {
     var axis: Vec = vec(1f64, 0f64, 0f64);
     if spread.y > spread.x {
         axis = vec(0f64, 1f64, 0f64);
@@ -172,8 +167,35 @@ fn debrisAxis(spread: Vec) -> Vec {
     }
     return axis;
 }
+fn debrisAxis(w: read World, list: read SweepList) -> Vec {
+    var wide: Vec = spreadAxis(list.spread);
+    var middleBound: read SweepBound = read list.entries[list.count / 2usize];
+    var b: read Body = read w.bodies.base[middleBound.path.body];
+    var along: Vec = global(
+        read b.pose,
+        partUp(read w.parts.base[middleBound.path.part])
+    );
+    var wideRadius: f64 = 0f64;
+    var axialRadius: f64 = 0f64;
+    var wideSpread: f64 = 0f64;
+    var axialSpread: f64 = 0f64;
+    var i: usize = 0usize;
+    while i < list.count {
+        var item: read SweepBound = read list.entries[i];
+        var delta: Vec = sub(item.position, middleBound.position);
+        wideRadius = wideRadius + projectedExtent(read w, item.path, wide);
+        axialRadius = axialRadius + projectedExtent(read w, item.path, along);
+        wideSpread = wideSpread + absolute(inner(delta, wide));
+        axialSpread = axialSpread + absolute(inner(delta, along));
+        i = i + 1usize;
+    }
+    if axialSpread * wideRadius > wideSpread * axialRadius {
+        return along;
+    }
+    return wide;
+}
 fn debrisBounds(w: read World, list: read SweepList, dt: f64) -> unit {
-    var axis: Vec = debrisAxis(list.spread);
+    var axis: Vec = debrisAxis(read w, read list);
     var middle: ShapeMotion = list.entries[list.count / 2usize].path;
     var reference: read Body = read w.bodies.base[middle.body];
     var common: f64 = inner(reference.vel, axis) * middle.motionScale;
@@ -197,7 +219,7 @@ fn debrisBounds(w: read World, list: read SweepList, dt: f64) -> unit {
 }
 fn distinctDebris(w: read World, a: ShapeMotion, b: ShapeMotion) -> bool {
     return a.body != b.body &&!(
-        w.bodies.base[a.body].grounded && w.bodies.base[b.body].grounded
+        immobile(read w.bodies.base[a.body]) && immobile(read w.bodies.base[b.body])
     );
 }
 fn sparseDebris(w: read World, list: read SweepList, dt: f64, queue: mut DebrisQueue) -> bool {
@@ -339,7 +361,7 @@ fn debrisSelect(w: read World, plan: mut TickPlan, hits: *Strike, n: usize) -> u
 fn queueDebris(jobs: read Executor, w: mut World, plan: mut TickPlan) -> Result!(usize, Label) {
     var list: SweepList = contactShapes(read w, read plan, plan.duration, false);
     var queue: mut DebrisQueue = mut w.scratch.contacts;
-    queue.stats = emptyDebrisStats();
+    queue.stats = emptyDebrisBudget();
     if list.count < 2usize {
         return ok!(usize, Label)(0usize);
     }
@@ -406,12 +428,13 @@ fn moveDebris(
     w: mut World,
     plan: mut TickPlan
 ) -> Result!(bool, Label) {
+    var started: u64 = startCost(read plan.cost);
     let value(n) = queueDebris(read jobs, mut w, mut plan) else error(e) {
         return err!(bool, Label)(move e);
     }
     var queue: mut DebrisQueue = mut w.scratch.contacts;
-    var count: usize = debrisSelect(read w, mut plan, queue.hits.base, n);
-    queue.stats.selected = count;
+    var count: usize = selectContacts(read w, mut plan, mut queue, n);
+    finishLoadsCost(mut plan.cost, started);
     let value(broken) = moveInterval(read land, mut maps, read jobs, mut w, 0i32, mut plan) else error(
         e
     ) {

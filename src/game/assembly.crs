@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const courseStep: i32 = 15i32;
-const maxCourse: i32 = 90i32;
+const maxCourse: i32 = 180i32;
 fn quickAdd(game: mut Game, k: i32) -> unit {
     var plan: Design = copyDesign(read game.plan);
-    var entry: PartKey = partKey(read game.catalog, k);
+    var entry: PartKey = newKey(read game, k);
     if portRow(read plan, game.ed.selected) && (
         isPort(entry.features) || acceptsPortChild(
             read plan,
@@ -50,7 +50,7 @@ fn quickMount(game: mut Game, plan: mut Design, entry: PartKey, selected: i32) -
     ) {
         var above: bool = upperMount(
             tableValue!(Mount)(read plan.mounts, selected as usize)
-        ) && reservoir(entry.features);
+        ) && extendsStack(entry.features);
         let value(child) = placeAxial(mut plan, -1i32, read entry, selected, above) else error(e) {
             game.notice = e;
             return;
@@ -82,27 +82,29 @@ fn hasPodCap(plan: read Design) -> bool {
 }
 fn quickRadial(game: mut Game, plan: mut Design, row: i32, selected: i32) -> unit {
     var m: Mount = autoMount(read plan, row);
-    if selected > 0i32 && cylindrical(
-        tableValue!(PartKey)(read plan.items, selected as usize).features
-    ) && (
-        !engineActions(
-            tableValue!(PartKey)(read plan.items, selected as usize).features
-        ) || onBranch(read plan, selected) || isBooster(
-            tableValue!(PartKey)(read plan.items, selected as usize).features
-        )
-    ) {
-        m.parent = selected;
+    var k: i32 = tableValue!(PartKey)(read plan.items, row as usize).features;
+    if selected >= 0i32 {
+        var host: i32 = tableValue!(PartKey)(read plan.items, selected as usize).features;
+        var child: i32 = tableValue!(PartKey)(read plan.items, row as usize).index;
+        var cooler: bool = definition(read game.catalog, child).spec.thermal.radiatorWK > 0f32;
+        if sideHost(host, k) && (!liquid(host) || onBranch(read plan, selected) || cooler) {
+            m.parent = selected;
+            if cooler && liquid(host) {
+                m.level = topLevel;
+            }
+        }
     }
-    if m.parent == 0i32 {
-        game.notice = caption("PICK A CYLINDER");
+    var parent: i32 = tableValue!(PartKey)(read plan.items, m.parent as usize).features;
+    if !sideHost(parent, k) {
+        game.notice = sideTarget(k);
         return;
     }
-    if tableValue!(PartKey)(read plan.items, row as usize).features == recovery {
+    if parachute(k) && parent != commandModule {
         m.level = topLevel;
     }
     m.count = mountCount(read game, m.parent);
     m.slot = (m.slot + game.ed.twist) % mountSlots;
-    putValue!(Mount)(mut plan.mounts, row as usize, m);
+    setMount(mut plan, row as usize, m);
     acceptGroup(mut game, read plan, row);
 }
 fn changeCourse(game: mut Game, increase: bool) -> unit {
@@ -111,10 +113,13 @@ fn changeCourse(game: mut Game, increase: bool) -> unit {
         step = courseStep;
     }
     var result: i32 = game.plan.course + step;
-    if result >= -maxCourse && result <= maxCourse {
-        remember(mut game.ed, read game.plan);
-        game.plan.course = result;
+    if result > maxCourse {
+        result = result - 360i32;
+    } else if result <= -maxCourse {
+        result = result + 360i32;
     }
+    remember(mut game.ed, read game.plan);
+    game.plan.course = result;
 }
 fn editSelection(jobs: read Executor, game: mut Game, action: u32) -> unit {
     var row: i32 = game.ed.selected;
@@ -140,12 +145,17 @@ fn editSelection(jobs: read Executor, game: mut Game, action: u32) -> unit {
     }
 }
 fn editVehicle(game: mut Game, cmd: Command) -> unit {
+    if cmd.kind == cmdMixture {
+        editMixture(mut game, cmd.mixture);
+        return;
+    }
     if cmd.kind == cmdStageItem {
         game.ed.item = cmd.item;
         return;
     }
     if cmd.kind == cmdQuickAdd {
-        quickAdd(mut game, cmd.addPart);
+        var sized: i32 = quickSize(read game, cmd.addPart);
+        quickAdd(mut game, sized);
     }
     if cmd.kind == cmdDuplicate {
         selectRow(mut game, cmd.duplicate);
@@ -171,7 +181,11 @@ fn editVehicle(game: mut Game, cmd: Command) -> unit {
     }
 }
 fn editAssembly(jobs: read Executor, game: mut Game, action: u32) -> unit {
-    if action == actPartsBack || action == actPartsNext {
+    if action >= actSizeDown && action <= actSizeProfile {
+        editSize(mut game, action);
+    } else if action >= actAllParts && action <= actEquipment {
+        selectShelf(mut game, action);
+    } else if action == actPartsBack || action == actPartsNext {
         pageCatalog(mut game, action);
     } else if action >= actStages && action <= actPrevPage {
         editStages(mut game, action);

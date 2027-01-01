@@ -84,6 +84,10 @@ fn reserveTiles(store: mut TileStore, cover: mut Cover) -> unit {
     }
 }
 fn fillTerrain(a: read Atlas, member: SolarMember, patchTile: mut TerrainTile) -> unit {
+    var illumination: Vec = vec(-0.88f64, 0.12f64, -0.46f64);
+    if member.shader.sky == airTwilight {
+        illumination = lockedSun(member);
+    }
     var key: TileKey = patchTile.key;
     var n: u32 = grid << key.level;
     var i: u32 = 0u32;
@@ -95,16 +99,17 @@ fn fillTerrain(a: read Atlas, member: SolarMember, patchTile: mut TerrainTile) -
             n
         );
         var p: GroundPoint = terrainPoint(read a, member, q);
-        if p.height > 0f32 {
-            var ray: Vec = add(p.pos, mul(vec(-0.88f64, 0.12f64, -0.46f64), 24f64));
+        if member.geo.kind == oceanLand {
+            var bed: BedSample = lookupBed(oceanMap(read a, member), q);
+            var ray: Vec = add(p.pos, mul(illumination, 1200f64));
             var pos: Vec = mul(ray, 1f64 / cubeMax(ray));
-            var h: f32 = 0f32;
-            if member.geo.kind == oceanLand {
-                h = terrainRelief(normal(pos), lookupBed(read a, pos), a.seed, 7u32).height as f32;
-            } else {
-                h = mineralRelief(member, normal(pos)).height as f32;
-            }
-            p.slope = (p.height - h) / 24f32;
+            p.slope = (
+                (bed.height - lookupBed(oceanMap(read a, member), pos).height) / 1200f64
+            ) as f32;
+        } else if p.height > 0f32 {
+            var span: f32 = member.body.radius as f32 / 256f32;
+            var ray: Vec = add(p.pos, mul(illumination, span as f64));
+            p.slope = (p.height - mineralRelief(member, normal(ray)).height as f32) / span;
         }
         patchTile.points[i as usize] = p;
         i = i + 1u32;
@@ -117,14 +122,8 @@ fn flightDetailScale(member: SolarMember, direction: Vec, agl: f64, distance: f6
     return greater64(agl * 0.16f64, greater64(flat, distance * 0.36f64)) / member.body.radius;
 }
 fn detailDistance(sight: read Sight, lateral: f64) -> f64 {
-    var beyond: f64 = lateral - sight.altitude / sight.world.body.radius;
-    if beyond > 0f64 {
-        lateral = lateral + beyond;
-    }
-    if sight.scale > lateral {
-        return sight.scale;
-    }
-    return lateral;
+    var height: f64 = sight.altitude / sight.world.body.radius;
+    return greater64(sight.scale, greater64(0.5f64 * lateral, 2f64 * lateral - height));
 }
 fn tileDistance(sight: read Sight, key: TileKey) -> f64 {
     var uv: Vec = cubeUV(key.face, sight.anchor);
@@ -144,6 +143,46 @@ fn tileDistance(sight: read Sight, key: TileKey) -> f64 {
     }
     return detailDistance(read sight, dist);
 }
+fn divideTile(sight: read Sight, key: TileKey) -> bool {
+    return key.level < surfaceLevel(sight.world) && tileDistance(read sight, key) < 6f64 / (
+        1u32 << key.level
+    ) as f64;
+}
+fn coarseNeighbour(sight: read Sight, k: TileKey, u: f64, v: f64) -> bool {
+    var width: f64 = 2f64 / (1u32 << k.level) as f64;
+    var q: Vec = cubePoint(
+        k.face,
+        (k.x as f64 + u) * width - 1f64,
+        (k.y as f64 + v) * width - 1f64
+    );
+    var face: u32 = cubeFace(q);
+    var uv: Vec = cubeUV(face, mul(q, 1f64 / cubeMax(q)));
+    var scale: f64 = 0.5f64 / width;
+    var other: TileKey = tileKey(
+        face,
+        k.level - 1u32,
+        ((uv.x + 1f64) * scale) as u32,
+        ((uv.y + 1f64) * scale) as u32
+    );
+    return !divideTile(read sight, other);
+}
+const joinLeft: u32 = 1u32;
+const joinRight: u32 = 2u32;
+const joinBottom: u32 = 4u32;
+const joinTop: u32 = 8u32;
+fn tileJoins(sight: read Sight, k: TileKey) -> u32 {
+    if k.level == 0u32 {
+        return 0u32;
+    }
+    var joins: u32 = 0u32;
+    if coarseNeighbour(read sight, k, 2f64 * (k.x % 2u32) as f64 - 0.5f64, 0.5f64) {
+        joins = joinLeft << (k.x % 2u32);
+    }
+    if coarseNeighbour(read sight, k, 0.5f64, 2f64 * (k.y % 2u32) as f64 - 0.5f64) {
+        joins = joins | (joinBottom << (k.y % 2u32));
+    }
+    return joins;
+}
 fn selectTiles(sight: read Sight, cover: mut Cover) -> bool {
     cover.count = 0usize;
     cover.misses = 0usize;
@@ -157,8 +196,7 @@ fn selectTiles(sight: read Sight, cover: mut Cover) -> bool {
     while count > 0usize {
         count = count - 1usize;
         var k: TileKey = stack[count];
-        var width: f64 = 2f64 / (1u32 << k.level) as f64;
-        if k.level < surfaceLevel(sight.world) && tileDistance(read sight, k) < 3f64 * width {
+        if divideTile(read sight, k) {
             var i: u32 = 0u32;
             while i < 4u32 {
                 stack[count] = tileKey(
@@ -187,21 +225,16 @@ fn selectTiles(sight: read Sight, cover: mut Cover) -> bool {
     }
     return true;
 }
-fn parentSample(patchTile: read TerrainTile, i: usize) -> GroundPoint {
-    var p: GroundPoint = patchTile.points[i];
-    var x: u32 = i as u32 % 9u32;
-    var y: u32 = i as u32 / 9u32;
-    if patchTile.key.level == 0u32 || ((x | y) & 1u32) == 0u32 {
-        return p;
+fn parentStep(k: TileKey, i: usize) -> usize {
+    if k.level == 0u32 {
+        return 0usize;
     }
-    var step: usize = ((x & 1u32) + 9u32 * (y & 1u32)) as usize;
-    var a: GroundPoint = patchTile.points[i - step];
-    var b: GroundPoint = patchTile.points[i + step];
-    p.pos = mul(add(a.pos, b.pos), 0.5f64);
-    p.height = (a.height + b.height) * 0.5f32;
-    p.water = (a.water + b.water) * 0.5f32;
-    p.slope = (a.slope + b.slope) * 0.5f32;
-    p.grit = (a.grit + b.grit) * 0.5f32;
-    p.flow = (a.flow + b.flow) * 0.5f32;
-    return p;
+    return i % 9usize % 2usize + 9usize * (i / 9usize % 2usize);
+}
+fn parentPosition(patchTile: read TerrainTile, i: usize) -> Vec {
+    var step: usize = parentStep(patchTile.key, i);
+    return mul(
+        add(patchTile.points[i - step].pos, patchTile.points[i + step].pos),
+        0.5f64
+    );
 }

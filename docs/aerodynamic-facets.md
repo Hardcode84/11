@@ -3,7 +3,7 @@
 # Direct pressure on part meshes
 
 Use `make bench-aero`. Find "Mesh preparation" and "Mesh complete".
-Use `./build/aero-bench --single-worker --test` for one worker.
+
 The [experiment](../experiments/aero/mesh_tests.crs) uses one assembled
 vehicle and a uniform flow direction. See the
 [flight model](aerodynamic-flight.md) for the calculation in the game.

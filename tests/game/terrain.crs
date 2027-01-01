@@ -24,7 +24,7 @@ fn checkRidge(jobs: read Executor) -> unit {
     checkEdges(read land);
     checkLaunchCeiling(read land);
     var basis: Axes = horizontalFrame(vec(-0.34713f64, 0.934f64, 0f64));
-    var home: Vec = surfaceHit(read land, worldMember(homeBody), basis.y).point;
+    var home: Vec = surfaceHit(read land, worldMember(defaultSite()), basis.y).point;
     var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
     b.pose = basis;
     b.spin = zero();
@@ -48,6 +48,7 @@ fn checkRidge(jobs: read Executor) -> unit {
         read game.w,
         0i32
     );
+    beginGroundTick(groundMaps(mut game.planet.maps));
     checkReturnAcrossRidge(
         read land,
         bodyCache(mut game.planet.maps, 0usize),
@@ -56,6 +57,7 @@ fn checkRidge(jobs: read Executor) -> unit {
     );
     putValue!(Body)(mut game.w.bodies, 0usize, start);
     expect(left.gap > 0f32 && right.gap > 0f32, "Both endpoints clear the ridge");
+    beginGroundTick(groundMaps(mut game.planet.maps));
     var time: f64 = contactTime(
         read land,
         bodyCache(mut game.planet.maps, 0usize),
@@ -82,8 +84,16 @@ fn checkRidge(jobs: read Executor) -> unit {
         "Track the leading rim on the uphill triangle"
     );
     var atStrike: World = copyWorld(read game.w);
+    var measured: MotionCost = motionCost(false);
     requireSuccess(
-        tick(read land, groundMaps(mut game.planet.maps), read jobs, mut atStrike, dt)
+        tick(
+            read land,
+            groundMaps(mut game.planet.maps),
+            read jobs,
+            mut atStrike,
+            dt,
+            mut measured
+        )
     );
     expect(
         atStrike.crashed && atStrike.failureTime == game.w.elapsed && near(
@@ -120,7 +130,7 @@ fn checkSlope(jobs: read Executor) -> unit {
     var basis: Axes = horizontalFrame(vec(300f64, worldRadius(), 0f64));
     var home: Vec = surfaceHit(
         planetData(read game.planet.atlas),
-        worldMember(homeBody),
+        worldMember(defaultSite()),
         basis.y
     ).point;
     var b: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
@@ -166,7 +176,7 @@ fn checkSlope(jobs: read Executor) -> unit {
             p.legLoad > 0f64 && absolute(
                 aboveTerrain(
                     planetData(read game.planet.atlas),
-                    worldMember(homeBody),
+                    worldMember(defaultSite()),
                     pos
                 )
             ) < 0.0001f64,
@@ -189,12 +199,17 @@ fn checkLaunchCeiling(land: read Atlas) -> unit {
         var range: f64 = 0f64;
         while range <= launchBlendRadius + 400f64 {
             var pos: Vec = add(vec(0f64, radius, 0f64), mul(axis, range));
-            var top: f64 = groundCeiling(read land, pos, 200f64);
+            var top: f64 = groundCeiling(
+                read land,
+                worldMember(defaultSite()),
+                pos,
+                200f64
+            );
             var j: i32 = -2i32;
             while j <= 2i32 {
                 var samplePos: Vec = add(pos, mul(axis, j as f64 * 100f64));
                 var height: f64 = mag(
-                    surfaceHit(read land, worldMember(homeBody), samplePos).point
+                    surfaceHit(read land, worldMember(defaultSite()), samplePos).point
                 ) - radius;
                 expect(height <= top + 1e-8f64, "Bound the terrain across the launch area");
                 j = j + 1i32;
@@ -204,7 +219,12 @@ fn checkLaunchCeiling(land: read Atlas) -> unit {
         i = i + 1usize;
     }
     expect(
-        groundCeiling(read land, vec(310f64, radius + 1000f64, 310f64), 2f64) < 1000f64,
+        groundCeiling(
+            read land,
+            worldMember(defaultSite()),
+            vec(310f64, radius + 1000f64, 310f64),
+            2f64
+        ) < 1000f64,
         "Exclude high debris above the launch area"
     );
 }
@@ -223,13 +243,18 @@ fn checkEdges(land: read Atlas) -> unit {
                 normal(cubePoint(face, edge, i as f64 / 16f64 - 1f64)),
                 worldRadius()
             );
-            var upper: f64 = groundCeiling(read land, pos, 20f64);
+            var upper: f64 = groundCeiling(
+                read land,
+                worldMember(defaultSite()),
+                pos,
+                20f64
+            );
             var basis: Axes = horizontalFrame(pos);
             var j: i32 = -2i32;
             while j <= 2i32 {
                 var query: Vec = add(pos, mul(basis.x, j as f64 * 9f64));
                 var height: f64 = mag(
-                    surfaceHit(read land, worldMember(homeBody), query).point
+                    surfaceHit(read land, worldMember(defaultSite()), query).point
                 ) - worldRadius();
                 expect(
                     height <= upper + 1e-8f64,
@@ -246,23 +271,20 @@ fn checkEdges(land: read Atlas) -> unit {
     expect(wet && dry, "Distinguish ocean and high ground at cube edges");
 }
 
-fn releaseMotor(w: mut World) -> unit {
+fn releaseMotor(w: mut World, broken: bool) -> unit {
     var i: usize = 1usize;
     while i < w.n as usize && !isBooster(atRead!(Part)(read w.parts, i).features) {
         i = i + 1usize;
     }
     expect(i < w.n as usize, "The launch vehicle includes a radial motor");
-    atMut!(Part)(mut w.parts, i).fuel = 0f64;
-    var footPart: mut Part = atMut!(Part)(mut w.parts, i);
-    footPart.mass = footPart.dryMass as f64;
-    drop footPart;
+    setStores(atMut!(Part)(mut w.parts, i), 0f64, 0f64);
     atMut!(Part)(mut w.parts, i).fail = true;
-    release(mut w, false);
+    openMounts(mut w, false, broken);
     w.phase = flying;
 }
 // Empty motor from the six-booster recovery at tick 28,918.
-fn slidingMotor(w: mut World) -> unit {
-    releaseMotor(mut w);
+fn slidingMotor(w: mut World, broken: bool) -> unit {
+    releaseMotor(mut w, broken);
     var b: mut Body = atMut!(Body)(mut w.bodies, 1usize);
     b.pos = mul(
         vec(0.8418532881276144f64, 0.2548968072866654f64, 0.4757211987117966f64),
@@ -277,8 +299,12 @@ fn slidingMotor(w: mut World) -> unit {
     b.spin = vec(-0.123468759479f64, -3.005448256138f64, -0.064617701811f64);
 }
 fn checkSlidingMotor(jobs: read Executor) -> unit {
+    checkMotorDrag(read jobs, false, 1.90281f32);
+    checkMotorDrag(read jobs, true, 1.89817f32);
+}
+fn checkMotorDrag(jobs: read Executor, broken: bool, expectedSpeed: f32) -> unit {
     var game: Game = newGame(read jobs);
-    slidingMotor(mut game.w);
+    slidingMotor(mut game.w, broken);
     var land: read Atlas = planetData(read game.planet.atlas);
     var start: Contact = ground(
         read land,
@@ -313,13 +339,24 @@ fn checkSlidingMotor(jobs: read Executor) -> unit {
     var controlBody: mut Body = atMut!(Body)(mut controlRun.bodies, 1usize);
     controlBody.pos.y = controlBody.pos.y + 100f64;
     drop controlBody;
+    var measured: MotionCost = motionCost(false);
     requireSuccess(
         integrateTick(
             read land,
             groundMaps(mut game.planet.maps),
             read jobs,
             mut controlRun,
-            dt
+            dt,
+            mut measured
+        )
+    );
+    requireSuccess(
+        prepareTickMotion(
+            read land,
+            groundMaps(mut game.planet.maps),
+            read jobs,
+            mut game.w,
+            mut plan
         )
     );
     while true {
@@ -347,12 +384,14 @@ fn checkSlidingMotor(jobs: read Executor) -> unit {
             "Retain independent support until the end of the tick"
         );
     }
+    finishFuel(mut game.w, plan.duration);
     report("Sliding motor steps", passes as f32, 0i32);
     sameCoast(
         atRead!(Body)(read controlRun.bodies, 0usize),
         atRead!(Body)(read game.w.bodies, 0usize)
     );
     var motorBody: Body = tableValue!(Body)(read game.w.bodies, 1usize);
+    report("Sliding motor speed", speed(read motorBody), 7i32);
     var hit: Contact = ground(
         read land,
         bodyCache(mut game.planet.maps, 1usize),
@@ -363,7 +402,7 @@ fn checkSlidingMotor(jobs: read Executor) -> unit {
         passes > 1usize && !game.w.crashed && !motorBody.grounded && bufferValue!(VesselStep)(
             read plan.spans,
             1usize
-        ).offset == dt && ab(speed(read motorBody) - 1.90281f32) < 0.001f32,
+        ).offset == dt && ab(speed(read motorBody) - expectedSpeed) < 0.001f32,
         "Continue the roll through the full tick"
     );
     report("Sliding motor clearance in metres", hit.gap, 7i32);
@@ -371,4 +410,97 @@ fn checkSlidingMotor(jobs: read Executor) -> unit {
         hit.gap >= -restDepth as f32 && hit.gap <= supportSkin as f32,
         "Keep the motor on its terrain patch"
     );
+}
+fn checkTerrainBudget(jobs: read Executor) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var land: read Atlas = planetData(read game.planet.atlas);
+    var basis: Axes = horizontalFrame(vec(-0.34713f64, 0.934f64, 0f64));
+    var home: Vec = surfaceHit(read land, worldMember(defaultSite()), basis.y).point;
+    var b: Body = tableValue!(Body)(read game.w.bodies, 0usize);
+    b.pose = basis;
+    b.spin = zero();
+    b.torque = zero();
+    b.force = zero();
+    var bottom: f64 = b.center.y - game.w.bottom as f64;
+    var dt: f64 = 1f64 / tickRate as f64;
+    var index: usize = game.w.engine as usize;
+    var p: read Part = atRead!(Part)(read game.w.parts, index);
+    var maps: mut GroundMaps = groundMaps(mut game.planet.maps);
+    beginGroundTick(mut maps);
+    var fresh: mut FloorCache = mut maps.blocks[0usize];
+    b.pos = add(home, mul(basis.y, bottom - 10f64));
+    var buried: GroundTrace = terrainTrace(read p, read b, index, 0f64, false);
+    scanGround(read land, mut fresh, read b, mut buried);
+    expect(
+        buried.closest.gap < -5f32 && inner(
+            global(read b.pose, buried.closest.axis),
+            basis.y
+        ) > 0.5f64,
+        "Recover an engine below the terrain with an outward contact"
+    );
+    drop fresh;
+    beginGroundTick(mut maps);
+    var cache: mut FloorCache = mut maps.blocks[0usize];
+    b.pos = add(home, mul(basis.y, bottom + 10f64));
+    b.vel = global(read basis, vec(12000f64, -1800f64, 12000f64));
+    var fast: GroundTrace = terrainTrace(read p, read b, index, dt, false);
+    scanGround(read land, mut cache, read b, mut fast);
+    expect(
+        cache.spent == 0usize && near(fast.time, 0.00338784f64, 0.0001f64),
+        "Find the diagonal impact within 0.1 ms without walking the swept rectangle"
+    );
+    b.vel = mul(basis.y, -100f64 * worldRadius() / dt);
+    var crossing: GroundTrace = terrainTrace(read p, read b, index, dt, false);
+    scanGround(read land, mut cache, read b, mut crossing);
+    expect(
+        cache.spent == 0usize && crossing.time > 0f64 && crossing.time < dt * 0.01f64,
+        "Detect a passage through a planet between two surface samples"
+    );
+    b.pos = add(home, mul(basis.y, bottom + 0.36f64));
+    b.vel = mul(basis.x, 780f64);
+    var ridge: GroundTrace = terrainTrace(read p, read b, index, dt, false);
+    scanGround(read land, mut cache, read b, mut ridge);
+    var cost: usize = cache.spent;
+    expect(
+        cost > 0usize && cost <= traceBlockLimit && near(ridge.time, 0.00212199f64, 1e-7f64),
+        "Keep detailed contact after an oversized query"
+    );
+    var i: usize = 0usize;
+    while i < laneBlockLimit / cost {
+        var next: GroundTrace = terrainTrace(read p, read b, index, dt, false);
+        scanGround(read land, mut cache, read b, mut next);
+        expect(
+            next.time > 0f64 && next.time < dt,
+            "Detect the ridge between clear endpoints under load"
+        );
+        i = i + 1usize;
+    }
+    expect(
+        cache.spent == laneBlockLimit / cost * cost,
+        "Charge only complete traces to the terrain lane"
+    );
+    b.pos = add(home, mul(basis.y, bottom - 0.1f64));
+    var spent: usize = cache.spent;
+    var repeat: GroundTrace = terrainTrace(read p, read b, index, 0f64, false);
+    i = 0usize;
+    while i <= cost {
+        spent = cache.spent;
+        repeat = terrainTrace(read p, read b, index, 0f64, false);
+        scanGround(read land, mut cache, read b, mut repeat);
+        if spent == cache.spent {
+            break;
+        }
+        i = i + 1usize;
+    }
+    report("Exhausted lane static gap", repeat.closest.gap, 6i32);
+    expect(
+        cache.spent == spent && spent <= laneBlockLimit && repeat.closest.gap < 0f32 && repeat.points[
+            0usize
+        ].gap < 0f32,
+        "Keep static support and penetration contacts after the lane runs out of blocks"
+    );
+    drop cache;
+    var measured: MotionCost = motionCost(false);
+    requireSuccess(tick(read land, mut maps, read jobs, mut game.w, dt, mut measured));
+    expect(maps.blocks[0usize].spent < cost, "Reset terrain work at the next flight tick");
 }

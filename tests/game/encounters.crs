@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn checkPassMap(jobs: read Executor, game: read Game) -> unit {
+fn checkPassMap(jobs: read Executor, game: mut Game) -> unit {
     var lists: DrawLists = newDrawLists();
     var h: InputState = newInput();
     var view: ViewState = startViews();
+    handleKey(read jobs, mut game, mut view, read h, keyF4);
     renderMap(read jobs, mut lists, read game, read view, read h);
     var w: read World = read game.w;
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
@@ -43,9 +44,18 @@ fn separationMeters(w: read World) -> f64 {
         )
     );
 }
+fn checkPassSample(sample: read SimSample) -> unit {
+    expect(
+        sample.coastExit && !sample.deadline && sample.limits[0usize].step.reason == spanApproach && sample.limits[
+            0usize
+        ].peer == 1u64,
+        "Identify the approaching stages at coast exit"
+    );
+}
 fn checkPassClock(jobs: read Executor, game: mut Game) -> unit {
     var cloud: Exhaust = emptyExhaust();
     selectFastWarp(read jobs, mut game);
+    requireSuccess(openDiagnostics(mut game.diagnostics));
     requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
     expect(
         game.w.ticks == 60743u64 && game.limited && game.warp == maxWarpIndex && !fastCoast(
@@ -53,6 +63,7 @@ fn checkPassClock(jobs: read Executor, game: mut Game) -> unit {
         ),
         "Stop a million-fold frame before entry"
     );
+    checkPassSample(read game.diagnostics.selected);
     expect(separationMeters(read game.w) > 25f64, "Outside at the guard tick");
     var before: World = copyWorld(read game.w);
     while game.w.ticks < 62070u64 && game.w.collision.count == 0u64 {
@@ -148,7 +159,7 @@ fn checkStageReturn(jobs: read Executor) -> unit {
         ),
         "Resolve the minimum between ticks"
     );
-    checkPassMap(read jobs, read game);
+    checkPassMap(read jobs, mut game);
     checkPassClock(read jobs, mut game);
     replaceWorld(mut game.w, copyWorld(read released));
     dispatch(read jobs, mut game, press(actResetWarp));
@@ -210,12 +221,16 @@ fn checkStagePairs(jobs: read Executor, game: mut Game) -> unit {
         !atRead!(Body)(read game.w.bodies, 0usize).vibrating,
         "Let flex from the ascent decay before coasting"
     );
+    var powered: World = copyWorld(read game.w);
     expect(
-        scheduledAdvance(read jobs, mut game, ninetyDayTicks) == ninetyDayTicks && !hasApproach(
+        coastThroughOutage(read jobs, mut game, ninetyDayTicks) == ninetyDayTicks && !hasApproach(
             read game.w
         ),
-        "Coast three disjoint orbits for 90 days in one batch"
+        "Coast three disjoint orbits for 90 days with only the battery stop"
     );
+    checkParkedStages(read jobs, mut game);
+    replaceWorld(mut game.w, move powered);
+    game.mission.ticks = game.w.launchTick + game.w.ticks;
     var r: f64 = 690000f64;
     circularStage(atMut!(Body)(mut game.w.bodies, 1usize), r);
     circularStage(atMut!(Body)(mut game.w.bodies, 2usize), -r);
@@ -276,6 +291,14 @@ fn checkFastStrike(jobs: read Executor, game: mut Game, r: f64) -> unit {
         "Both failed attachments record impulse overload"
     );
     report("Fast collision tick us", (clockUs() - started) as f32, 0i32);
+    var hit: ImpactReport = game.w.collision;
+    expect(
+        atRead!(Part)(read game.w.parts, hit.first).damage == partDamage && atRead!(Part)(
+            read game.w.parts,
+            hit.second
+        ).damage == partDamage && atRead!(Part)(read game.w.parts, 0usize).damage == 0u8,
+        "Mark both colliding parts and keep the distant pod clean"
+    );
     var primary: Body = tableValue!(Body)(read game.w.bodies, 0usize);
     replaceWorld(mut game.w, copyWorld(read initial));
     atMut!(Body)(mut game.w.bodies, 2usize).pos.z = 15f64;
@@ -284,6 +307,7 @@ fn checkFastStrike(jobs: read Executor, game: mut Game, r: f64) -> unit {
         game.w.nb == 3i32 && game.w.collision.count == 0u64 && fastCoast(read game),
         "A sub-tick near miss leaves both stages intact and resumes warp"
     );
+    checkPartFinish(read game.w, false);
     sameCoast(atRead!(Body)(read game.w.bodies, 0usize), read primary);
     replaceWorld(mut game.w, copyWorld(read initial));
     checkIndependentBurn(read jobs, mut game);

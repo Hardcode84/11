@@ -13,9 +13,12 @@ record Game {
     w: World;
     screen: Screen;
     warp: i32;
+    goal: WarpGoal;
     tickFraction: u64;
     actual: f32;
     limited: bool;
+    loadTrace: LoadTrace;
+    diagnostics: Diagnostics;
 }
 fn createGame(
     jobs: read Executor,
@@ -26,22 +29,26 @@ fn createGame(
 ) -> Game {
     var world: World = blankWorld();
     var launch: Result!(bool, Label) = assemble(mut world, read plan, read book);
+    var editor: Editor = startEditor(move history, read book);
     return make Game {
         mission: newMission(),
         planet: move worldData,
         catalog: move book,
         picker: closedPicker(),
         auto: newAutopilot(read jobs, read plan.scripts),
-        ed: startEditor(move history),
+        ed: move editor,
         launch: move launch,
         plan: move plan,
         notice: caption(""),
         w: move world,
         screen: mainMenu(inAssembly),
         warp: 0i32,
+        goal: noWarpGoal(),
         tickFraction: 0u64,
         actual: 0f32,
-        limited: false
+        limited: false,
+        diagnostics: closedDiagnostics(),
+        loadTrace: emptyLoadTrace()
     };
 }
 
@@ -54,19 +61,25 @@ fn enterPad(jobs: read Executor, game: mut Game) -> unit {
         return;
     }
     if game.launch.ok {
+        var origin: usize = game.mission.current.site;
+        if flightCount(read game.mission.others) != 0usize {
+            origin = cacheOrigin(read game.planet.ephemeris);
+        }
         let value(padReadyNow) = prepareLaunchSite(
             mut game.w,
             game.mission.current.site,
+            origin,
             game.mission.ticks
         ) else error(e) {
             game.notice = e;
             return;
         }
-        if padBlocked(
-            read game.mission.others,
-            atRead!(Body)(read game.w.bodies, 0usize)
-        ) {
+        if padBlocked(read game.mission.others, read game.w) {
             game.notice = caption("PAD OCCUPIED   F  FLIGHTS");
+            return;
+        }
+        let value(ready) = setEphemeris(mut game.planet.ephemeris, origin) else error(e) {
+            game.notice = e;
             return;
         }
         reloadPrograms(read jobs, mut game.auto, read game.plan.scripts);
@@ -90,16 +103,22 @@ fn startOnPad(jobs: read Executor, game: mut Game) -> unit {
 fn beginFlight(jobs: read Executor, game: mut Game) -> unit {
     game.w.launchTick = game.mission.ticks;
     resetTool(mut game.ed);
-    game.w.course = game.mission.current.plan.course as f32 * pi / 180f32;
+    game.w.course = radians32(game.mission.current.plan.course as f32);
     game.screen = playScreen(inFlight);
     resetFlightClock(mut game);
+    if game.w.hasWings {
+        trackFleetWings(mut game);
+    }
     startScripts(read jobs, mut game);
 }
 fn resetFlightClock(game: mut Game) -> unit {
+    clearDiagnostics(mut game.diagnostics);
+    game.loadTrace = emptyLoadTrace();
     game.notice = caption("");
     game.actual = 0f32;
     game.limited = false;
     game.warp = 0i32;
+    game.goal = noWarpGoal();
     game.tickFraction = 0u64;
 }
 fn nextLaunchSite(index: usize) -> usize {
@@ -109,11 +128,25 @@ fn nextLaunchSite(index: usize) -> usize {
     }
     return index;
 }
-fn prepareLaunchSite(w: mut World, siteIndex: usize, now: u64) -> Result!(bool, Label) {
+fn padPosition(b: read Body, member: SolarMember) -> Vec {
+    var pos: Vec = b.pos;
+    pos.y = pos.y - groundWorld(read b).body.radius + member.body.radius;
+    return pos;
+}
+fn padGravity(b: read Body, member: SolarMember) -> f64 {
+    var pos: Vec = padPosition(read b, member);
+    return -inner(normal(pos), localGravity(member, pos, zero()));
+}
+fn prepareLaunchSite(w: mut World, siteIndex: usize, origin: usize, now: u64) -> Result!(
+    bool,
+    Label
+) {
     var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
-    b.pos.y = b.pos.y - groundWorld(read b).body.radius + worldMember(siteIndex).body.radius;
+    b.pos = padPosition(read b, worldMember(siteIndex));
+    resetLiveCache(mut w.solar, origin);
+    b.track.origin = origin;
     b.localFrame = 0usize;
-    if siteIndex != homeBody {
+    if siteIndex != origin || worldMember(siteIndex).spinRate != 0f64 {
         b.localFrame = siteIndex + 1usize;
     }
     drop b;

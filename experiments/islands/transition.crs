@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record CorePool {
+    capacity: f32;
+    level: f32;
+}
+
+fn corePool(w: read World, id: usize) -> CorePool {
+    var pool: CorePool = make CorePool {
+        capacity: 0f32,
+        level: 0f32
+    };
+    var rows: MemberRange = atRead!(Body)(read w.bodies, id).members;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read w.members, mut rows);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        var c: f32 = p.dryMass * 752f32;
+        pool.capacity = pool.capacity + c;
+        pool.level = pool.level + (p.heat.core - pool.level) * (c / pool.capacity);
+    }
+    return pool;
+}
+
+fn storedHeat(w: read World) -> f32 {
+    var joules: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        var mean: f32 = p.heat.skin;
+        if p.skin.count > 0usize {
+            mean = 0f32;
+            var j: usize = 0usize;
+            while j < p.skin.count {
+                var cell: read SkinCell = atRead!(SkinCell)(
+                    read w.regions,
+                    p.skin.first + j
+                );
+                mean = mean + cell.surface.share * cell.temperature;
+                j = j + 1usize;
+            }
+            expect(
+                ab(mean - p.heat.mean) < 0.001f32,
+                "Match the regional energy and the stored mean"
+            );
+        }
+        joules = joules + (
+            752f32 * p.dryMass * p.heat.core + skinCapacity(read p) * mean
+        );
+        i = i + 1usize;
+    }
+    return joules;
+}
+
+fn missionHeat(game: read Game) -> f32 {
+    var sum: f32 = storedHeat(read game.w);
+    var i: usize = 0usize;
+    while i < flightCount(read game.mission.others) {
+        sum = sum + storedHeat(read storedFlight(read game.mission.others, i).w);
+        i = i + 1usize;
+    }
+    return sum;
+}
+
+fn errorPpm(actual: f32, expected: f32) -> f32 {
+    return 1e6f32 * ab(actual - expected) / expected;
+}
+
+fn publishPool(w: mut World, id: usize, level: f32, base: StellarHeat) -> unit {
+    var b: mut Body = atMut!(Body)(mut w.bodies, id);
+    b.sunlight = base;
+    b.lightPlan = base;
+    var rows: MemberRange = b.members;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read w.members, mut rows);
+        atMut!(Part)(mut w.parts, i).heat.core = level;
+    }
+}
+
+fn poolMembers(w: mut World) -> unit {
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        var pool: CorePool = corePool(read w, id);
+        var base: StellarHeat = atRead!(Body)(read w.bodies, id).sunlight;
+        publishPool(mut w, id, pool.level, base);
+        id = id + 1usize;
+    }
+}
+
+fn stageHeat(jobs: read Executor) -> unit {
+    trialName("Hot booster separation");
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actManual));
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 5i32 * tickRate));
+    var total: f32 = storedHeat(read game.w);
+    expect(total > 0f32 && game.w.nb == 1i32, "Heat the assembled stack before staging");
+    poolMembers(mut game.w);
+    var mixed: f32 = storedHeat(read game.w);
+    var prior: CorePool = corePool(read game.w, 0usize);
+    dispatch(read jobs, mut game, press(actStage));
+    expect(game.w.nb == 3i32, "Detach both hot booster assemblies");
+    poolMembers(mut game.w);
+    var errPpm: f32 = errorPpm(storedHeat(read game.w), total);
+    report("Burn MJ", total * 1e-6f32, 4i32);
+    report("Split error ppm", errPpm, 4i32);
+    expect(
+        errorPpm(mixed, total) < 2f32 && errPpm < 2f32,
+        "Keep stored heat through pooling and separation"
+    );
+    var id: usize = 0usize;
+    while id < game.w.nb as usize {
+        var partPool: CorePool = corePool(read game.w, id);
+        expect(
+            ab(partPool.level - prior.level) < 0.001f32,
+            "Give each fragment the original reservoir temperature"
+        );
+        id = id + 1usize;
+    }
+    var retained: CorePool = corePool(read game.w, 0usize);
+    var repeatIndex: i32 = 0i32;
+    while repeatIndex < 1000i32 {
+        poolMembers(mut game.w);
+        repeatIndex = repeatIndex + 1i32;
+    }
+    expect(
+        firstCore(read game.w) == retained.level,
+        "Keep uniform temperature exact after 1000 rebuilds"
+    );
+    var detached: CorePool = corePool(read game.w, 1usize);
+    var rows: MemberRange = atRead!(Body)(read game.w.bodies, 1usize).members;
+    var hot: usize = nextMember(read game.w.members, mut rows);
+    var part: mut Part = atMut!(Part)(mut game.w.parts, hot);
+    part.heat.core = part.heat.core + 50f32;
+    drop part;
+    poolMembers(mut game.w);
+    expect(
+        corePool(read game.w, 0usize).level == retained.level && corePool(read game.w, 1usize).level > detached.level,
+        "Keep new heat on the detached branch"
+    );
+}
+
+fn lightSoak(w: mut World, rise: f32) -> unit {
+    atMut!(Body)(mut w.bodies, 0usize).lightPlan = make StellarHeat {
+        rise: rise,
+        residual: 0f32
+    };
+    coolBody(mut w, 0usize, 60f32, 60u64 * tickRate as u64);
+}
+
+fn darkCoast(w: mut World, ticks: i32) -> unit {
+    var b: mut Body = atMut!(Body)(mut w.bodies, 0usize);
+    b.lightPlan = stellarStep(b.sunlight, 0f32, ticks);
+    drop b;
+    coolBody(mut w, 0usize, ticks as f32 / tickRate as f32, ticks as u64);
+}
+
+fn sectionHeat(jobs: read Executor) -> unit {
+    trialName("Hot section release and reload");
+    var game: Game = jetDesign(read jobs, 4i32);
+    game.ed.count = 1i32;
+    game.ed.selected = 2i32;
+    var port: i32 = stockPort(read game, true);
+    quickAdd(mut game, port);
+    quickAdd(mut game, port);
+    quickAdd(mut game, tank);
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    var p: mut Part = atMut!(Part)(mut game.w.parts, game.w.n as usize - 1usize);
+    p.heat.core = 180f32;
+    drop p;
+    lightSoak(mut game.w, 40f32);
+    poolMembers(mut game.w);
+    var total: f32 = missionHeat(read game);
+    var level: f32 = atRead!(Part)(read game.w.parts, 0usize).heat.core;
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        flightCount(read game.mission.others) == 1usize && errorPpm(
+            missionHeat(read game),
+            total
+        ) < 2f32,
+        "Move hot parts into a separate flight"
+    );
+    var files: SaveFixture = saveFixture("/islands.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, true));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    var stored: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var peer: read World = read stored.w;
+    var restored: f32 = errorPpm(missionHeat(read game), total);
+    report("Reload error ppm", restored, 4i32);
+    expect(
+        restored < 2f32 && atRead!(Part)(read peer.parts, 0usize).heat.core == level && atRead!(
+            Body
+        )(read peer.bodies, 0usize).sunlight.rise == 40f32,
+        "Restore core and stellar heat in both flights"
+    );
+}
+
+fn transitionTrials(jobs: read Executor) -> unit {
+    stageHeat(read jobs);
+    sectionHeat(read jobs);
+    dockHeat(read jobs);
+}

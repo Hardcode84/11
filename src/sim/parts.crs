@@ -1,10 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
+const bladeHalfThickness: f64 = 0.03f64;
+
 fn axial(features: i32) -> bool {
     return (features & (sideMount | recovery | dockingPort | noseMount)) == 0i32;
 }
 fn radial(features: i32) -> bool {
     return (features & sideMount) != 0i32;
+}
+fn parachute(features: i32) -> bool {
+    return (features & recovery) != 0i32;
+}
+fn radialChute() -> i32 {
+    return sideMount | recovery;
+}
+fn sideHost(host: i32, features: i32) -> bool {
+    return cylindrical(host) || (host == commandModule && features == radialChute());
 }
 fn liquid(features: i32) -> bool {
     return (features & liquidDrive) != 0i32;
@@ -25,7 +36,7 @@ fn sideJoint(features: i32) -> bool {
     return features == (sideMount | separates);
 }
 fn directMount(features: i32) -> bool {
-    return reservoir(features) || isBooster(features);
+    return extendsStack(features) || engineActions(features);
 }
 fn cylindrical(features: i32) -> bool {
     return axial(features) && features != commandModule;
@@ -34,14 +45,131 @@ fn partReach(p: read Part, origin: Vec) -> f64 {
     return mag(sub(flexCenter(read p), origin)) + hullExtent(read p);
 }
 fn hullExtent(p: read Part) -> f64 {
+    if p.extension > 0u32 {
+        var layout: WingLayout = wingLayout(read p, wingFraction(read p));
+        var spread: f64 = norm(
+            wingReach(read p, layout),
+            greater64(p.half, wingThickness(layout))
+        );
+        return greater64(spread, norm(p.half, p.width));
+    }
     if (p.features & landingGear) != 0i32 {
         return norm(
             p.leg.dropM as f64,
             p.leg.reachM as f64 + greater64(p.width, 1.08f64 * p.wheel.radiusM as f64)
         );
     }
+    if p.mountShift != 0f32 {
+        return norm(p.half, p.width + ab(p.mountShift) as f64);
+    }
+    if p.mesh == flushAdapterMesh {
+        return norm(
+            p.half,
+            p.width + 0.5f64 * absolute(topRadius(read p) - bottomRadius(read p))
+        );
+    }
     return norm(p.half, p.width);
 }
 fn podTop(k: i32) -> bool {
     return k == recovery || k == dockingPort;
+}
+fn extendsStack(features: i32) -> bool {
+    return reservoir(features) || (features & openStack) != 0i32;
+}
+fn bottomRadius(p: read Part) -> f64 {
+    if taperedMesh(p.mesh) {
+        return p.ends.bottom as f64;
+    }
+    return p.width;
+}
+fn topRadius(p: read Part) -> f64 {
+    if taperedMesh(p.mesh) {
+        return p.ends.top as f64;
+    }
+    return p.width;
+}
+fn profileDirection(dir: Vec) -> Vec {
+    if dir.x == 0f64 && dir.z == 0f64 {
+        return vec(1f64, 0f64, 0f64);
+    }
+    return dir;
+}
+fn halfShift(mesh: i32, ends: AdapterRadii, dir: Vec) -> Vec {
+    if mesh == flushAdapterMesh {
+        return mul(
+            profileDirection(dir),
+            0.5f64 * (ends.top as f64 - ends.bottom as f64)
+        );
+    }
+    return zero();
+}
+fn wallUp(axis: Vec) -> Vec {
+    var up: Vec = vec(0f64, 1f64, 0f64);
+    if axis.y == 0f64 {
+        return up;
+    }
+    return normal(projectOnPlane(up, axis));
+}
+fn mountAxis(p: read Part) -> Vec {
+    if p.inverted {
+        return vec(0f64, -1f64, 0f64);
+    }
+    if p.features == radialPort() {
+        return p.radialDir;
+    }
+    return wallUp(p.radialDir);
+}
+fn bladeFrame(p: read Part) -> Axes {
+    var up: Vec = mountAxis(read p);
+    return axes(p.radialDir, up, wedge(p.radialDir, up));
+}
+fn tiltedAxis(p: read Part) -> bool {
+    return p.features == radialPort() || p.radialDir.y != 0f64;
+}
+fn mountedFrame(frame: read Axes, p: read Part) -> Axes {
+    if p.inverted {
+        return axes(frame.x, mul(frame.y, -1f64), mul(frame.z, -1f64));
+    }
+    if !tiltedAxis(read p) {
+        return frame;
+    }
+    var axis: Vec = global(read frame, p.radialDir);
+    var up: Vec = global(read frame, wallUp(p.radialDir));
+    var tangent: Vec = wedge(axis, up);
+    if p.features == radialPort() {
+        return axes(tangent, axis, up);
+    }
+    return axes(axis, up, tangent);
+}
+fn stackHalf(p: read Part) -> Vec {
+    var v: Vec = halfShift(p.mesh, p.ends, p.radialDir);
+    if p.mountShift != 0f32 {
+        v = mul(p.radialDir, p.mountShift as f64);
+    }
+    v.y = p.half;
+    return v;
+}
+fn stackEndPoint(p: read Part, above: bool) -> Vec {
+    var base: Axes = identity();
+    var pose: Axes = mountedFrame(read base, read p);
+    var half: Vec = global(read pose, stackHalf(read p));
+    if above {
+        return add(p.pos, half);
+    }
+    return sub(p.pos, half);
+}
+fn capVector(p: read Part, up: Vec) -> Vec {
+    if p.mesh == flushAdapterMesh || p.mountShift != 0f32 {
+        return flexAxis(read p, stackHalf(read p));
+    }
+    return mul(up, p.half);
+}
+fn orientedProfile(p: read Part) -> bool {
+    return (radial(p.features) && !tiltedAxis(read p)) || p.mesh == flushMesh || p.mesh == flushAdapterMesh;
+}
+fn profileFrame(frame: mut Axes, p: read Part) -> unit {
+    if orientedProfile(read p) {
+        frame.x = global(read frame, profileDirection(p.radialDir));
+        frame.z = wedge(frame.x, frame.y);
+    }
 }

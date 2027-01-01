@@ -2,11 +2,15 @@
 
 # Planetary terrain
 
-The flight view and the contact solver use the same surface on each solid body. The [catalogue](../src/solar/catalogue.crs) specifies the radius, terrain type, seed and maximum relief of each body. The launch site selection has no effect on the terrain.
+The flight view and the contact solver use the same surface on each solid body. The [catalogue](../planets) specifies the radius, terrain type, seed and maximum relief of each body. The launch site selection has no effect on the terrain.
 
 The [surface generator](../src/terrain/worlds.crs) uses the drainage atlas for Lyra. For the other solid bodies, it samples noise in three dimensions along the radial unit vector. The terrain type selects a profile for crater rims, ice ridges, volcanic plateaus or dunes. The profile changes gradually to a level surface around the launch pad. The grid level decreases on small bodies to keep the size of the contact triangles in the same range. The terrain caches use the seed to distinguish the surfaces.
 
-Veld and Vesper have no solid surface. Use the atmospheric properties of Veld for drag down to its reference radius.
+Veld, Veil and Vesper have no solid surface. For Veld and Veil, apply drag down to the reference radius. Anvil has a metallic equatorial ridge. Use the same rotating coordinates for its terrain, pad and contact points.
+
+Cinder rotates once per orbit. Its spin axis is perpendicular to its circular orbit. Use the orbital phase at time zero to find the direction to Vesper in surface coordinates. The day side has plains and dark cracks. The night side has crater rims. At the reference radius the band of partial sunlight is approximately 55 km wide. The star has an angular diameter of 20.85°. Terrain can hide part of the disc in the flight view. The power and heat calculations use the reference sphere for the shadow.
+
+See the [surface colour audit](terrain-audit.md) for measurements of changes in detail on all bodies.
 
 ## Lyra terrain viewer
 
@@ -43,19 +47,37 @@ The [surface function](../src/terrain/surface.crs) adds ridges and small rocks t
 
 Each [tile](../src/render/tiles.crs) contains 8 by 8 cells. A diagonal divides each cell into two triangles. Each division of a tile produces four smaller tiles. At the centre of a face, the approximate width of a cell at the finest level is `2 × radius / (grid × 2^groundLevel)`. The surface model sets `grid` and `groundLevel`.
 
-The viewer selects tiles from the position and height of the camera. It moves each new vertex from the midpoint of a parent edge or diagonal to the calculated surface. At a boundary with a larger tile, the intermediate vertices stay on the edge of that tile.
+The viewer selects tiles from the position and height of the camera. It moves each new vertex from the midpoint of a parent edge or diagonal to the calculated surface. At the midpoint, use the mean of the two endpoint colours and the mean of their material values. Change the colour and material value at the same rate as the position. If you calculate the colour from the mean soil properties, the colour can change suddenly when the tile divides.
+
+Where a small tile touches a large tile, use only the shared vertices along the edge. This keeps both sides of the edge on the same line after the GPU rounds the screen coordinates.
 
 In the flight view, the distance from the camera to the vehicle sets a lower limit on cell size. As you move the camera closer, the renderer uses smaller cells. On the flat launch area, the renderer can use larger cells. This extra allowance decreases to zero at the edge of the area. The contact query always uses the full resolution.
 
-For each tile, measure the lateral distance from the focus on the cube. Count the part of this distance that exceeds the height above ground twice. Use the same distance rule for tile division and vertex movement. Divide a tile when the adjusted distance is less than three tile widths. Across one tile, the adjusted distance can increase by up to two widths. Thus, the parent vertices must stay at their surface positions up to five widths. Move the intermediate vertices to the parent edges between five and six widths.
+For each tile, measure the lateral distance `d` from the focus on the unit cube. Divide the camera height above ground by the body radius to get `h`. Use the largest of the camera detail limit, `d / 2` and `2 × d − h`. This keeps more small tiles near the focus. Use the same distance rule for tile division and vertex movement. Divide a tile when the adjusted distance is less than three tile widths. Across one tile, the adjusted distance can increase by up to two widths. Thus, the parent vertices must stay at their surface positions up to five widths. Move the intermediate vertices to the parent edges between five and six widths.
 
 The [contact query](../src/terrain/physical.crs) takes a nonzero direction from the centre of the body. It finds the cell at the physical grid level, selects the triangle and calculates the intersection with the radial line. The result includes the position and the outward normal. The query works before the viewer loads the tile. The finest mesh near the camera uses the same triangle. At a distance, the viewer uses an approximation.
 
+## Surface colour
+
+The [fragment shader](../shaders/solid.crs) uses the signed elevation at each pixel to locate the shore. On Lyra, the drainage map supplies the moisture, flow and slope for the ground colour. Steep slopes show more rock and less snow. The shader calculates light and haze at each pixel.
+
+The fourth colour component contains the signed elevation on ocean worlds. On metal worlds it contains a signed value that crosses zero at the centre of a vein. Three layers of relief noise add bends to the broad vein pattern. Interpolate this value before calculating the brightness of the vein. The shader reduces the contrast when the pixel width approaches the width of the vein. Other mineral surfaces use a constant value outside the vein range.
+
+On mineral worlds, measure the slope over an offset of 1/256 of the body radius. This reduces the effect of small rocks on the colour of large triangles. Only the fragment shader adds fine grain.
+
+The surface pattern uses the seed of the body and coordinates fixed to the body. The [vertex shader](../shaders/land.crs) separates the position into an origin and a local offset. The origin moves in steps of 96 m. This keeps the local coordinates small near the ground. Each step is a multiple of three so that the sum of the three origin coordinates divided by three is an integer.
+
+The [surface pattern](../shaders/strata.crs) has eight layers. The largest grid spacing is 4,096 m. Each subsequent layer has one quarter of the grid spacing and 91% of the amplitude of the preceding layer. The smallest spacing is 0.25 m.
+
+The shader estimates the ground width of a pixel from the camera lens, screen resolution, range and view angle. A layer starts to appear when this width decreases to 29% of its grid spacing. It reaches full amplitude at 9%. As the camera gets closer, the shader adds the finer layers. Each fully visible layer keeps its position, scale and amplitude. The surface pattern affects only the image. The contact query uses the same physical triangles at all view angles and resolutions.
+
+Run `make test-terrain` to check the amplitude of each layer, the surface pattern across a change of origin and the colour change at level 10 on all solid bodies.
+
 ## Terrain buffer
 
-The [device buffer](../src/native/terrain_buffer.crs) holds 4,096 tiles and their index data. It requires 36.375 MiB. Each tile has 81 vertices. Each vertex contains the surface position, the displacement to the parent surface, the cube coordinates and the colours at both levels. The [vertex shader](../shaders/land.crs) subtracts the camera position in two parts to keep small differences near the ground.
+The [device buffer](../src/native/terrain_buffer.crs) holds 4,096 tiles and their index data. It requires 36.375 MiB. Each tile has 81 vertices. Each vertex contains the surface position, the displacement to the parent surface, the cube coordinates, and the colour and material value at both levels. The [vertex shader](../shaders/land.crs) subtracts the camera position in two parts to keep small differences near the ground.
 
-The CPU checks four blocks of 4 by 4 cells in each tile. A block can move out of view and return without a new vertex transfer. When a different tile takes its slot, load its vertices before the first draw. Keep the visible blocks together in one index range. Fill gaps with new blocks or with blocks from the end of the range. Each change to a block requires 96 indices.
+The CPU checks four blocks of 4 by 4 cells in each tile. A block can move out of view and return without a new vertex transfer. When a different tile takes its slot, load its vertices before the first draw. Keep the visible blocks together in one index range. Fill gaps with new blocks or with blocks from the end of the range. When the level of a neighbour changes, update the indices of the blocks along the shared edge. Each change to a block requires 96 indices.
 
 Both frame slots use the same device buffer. Before a transfer, wait for the previous vertex and index reads. Complete the transfer before the next draw reads the buffer. A frame with the same visible geometry requires only 96 bytes of camera data for terrain. The map and the editor retain the cache. A new swapchain starts with an empty cache.
 
@@ -69,9 +91,15 @@ The [triangle tests](../src/sim/facets.crs) use face normals and the cross produ
 
 For a rigid part on a body with ground support, check for sliding contact within 0.5 mm of the surface. Clip the triangle to the part. Use the maximum approach speed at the vertices of the contact area. Limit the approach speed to 0.3 m/s. Allow a temporary overlap of up to 10 mm. For a thin part, reduce the limit to 10% of the smaller of its diameter and height. For a faster approach or a landing foot, use the time of first contact.
 
+If the mesh gives no contact at the current position, check the centre of the rigid part. A part fully below the surface can miss all the triangles. If its centre is below the local triangle, use the plane of that triangle to calculate the penetration depth and the outward reaction.
+
 For a supported body, calculate an upper bound on the speed of each rigid part. Include acceleration and rotation. If the bound is at most 0.3 m/s and the travel plus 2 mm fits within the overlap limit, check the end position directly. Keep the separate sweep for each extended foot.
 
-Each body has a separate [cache](../src/sim/terrain_cache.crs) of terrain blocks. Each block contains 4 by 4 cells. Its key includes the cube face and both grid coordinates. The motion tasks share the planet data. Each task can write only to the cache of its own body. The display has a separate tile cache.
+The solver has eight [terrain caches](../src/sim/terrain_cache.crs), one for each lane of the ground tasks. Each block contains 4 by 4 cells. Its key includes the cube face and both grid coordinates. The motion tasks share the planet data. The display has a separate tile cache.
+
+Before a search, count the blocks in the search area on all cube faces. The limit is 256 blocks per search and 2,048 blocks per lane per physics tick. Include blocks that are already in the cache. All vehicles in the same tick share these limits.
+
+If the search exceeds either limit, use [surface samples](../src/sim/terrain_probe.crs) for the entire search. At each sample, find the triangle below the centre of the part or the foot. Check the hull or foot against the plane of this triangle. For a stationary check, use the points on the rim to find the support area. For a sweep, divide the path into 24 time intervals. At the first change from clearance to contact, divide the interval in half 20 times to find the impact time. A narrow ridge between samples can escape detection. A change in slope across a part can also change the impact time. The block limit bounds the work on the terrain mesh. The number of sample checks still depends on the number of parts and motion steps.
 
 For a body in free flight, project the motion of the centre of each part onto the cube face. Visit the rows and columns of blocks in the direction of travel. An early strike reduces the time available for contact in the remaining cells. Keep the same set of blocks and the same order of cells in each block. Keep the grid order for a check at a single instant or for a body with ground support. For a check at a single instant, project the hull only once on each axis. Both ends of the interval have the same position and attitude.
 
@@ -91,15 +119,15 @@ For a roof landing, include rim points within 0.5 mm of the panel. Keep up to fo
 
 ## Verification
 
-Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket moves 13 m in one tick. Both ends of the step are clear of a ridge. Check that the engine rim hits the uphill slope before the tick ends. Repeat with the vehicle at the point of impact. Then start at the far end of the step. Reverse the velocity and add a sideways speed of 25 m/s and a roll rate of 2.87 rad/s. Check that the engine rim hits the other side of the ridge at 5.331 ms with a normal approach speed of 349.86 m/s. For a landing on a slope, check the load and position of each foot. Advance ten minutes and check that the vehicle stays at rest.
+Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket moves 13 m in one tick. Both ends of the step are clear of a ridge. Check that the engine rim hits the uphill slope before the tick ends. Repeat with the vehicle at the point of impact. Then start at the far end of the step. Reverse the velocity and add a sideways speed of 25 m/s and a roll rate of 2.87 rad/s. Check that the engine rim hits the other side of the ridge at 10.310 ms with a normal approach speed of 296.17 m/s. For a landing on a slope, check the load and position of each foot. Advance ten minutes and check that the vehicle stays at rest.
 
 The [launch site tests](../tests/game/site.crs) move a rocket through the tower at 900 m/s. Check that the first impact breaks a mount before the end of the tick. Check a strike on the beacon and a pass beside the mast. Slide the rocket into a barrier. Start 0.3 mm from the barrier at 20 m/s. Check that the impact occurs after 15 microseconds. Check that a detached motor rebounds from the tower. Hit a hangar wall with one extended foot. Check that the other legs stay down. Land on the hangar roof with the engine and then with four legs. Check that the vehicle stays at rest and that the load on each leg is equal.
 
-The sliding test starts an empty motor on the terrain with the velocity from the recovery at tick 28,918. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
+The sliding test starts an empty motor on the terrain with the velocity from the recovery at tick 28,918. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Repeat with a damaged motor. The extra rolling resistance must decrease the final speed from 1.903 m/s to 1.898 m/s, with a tolerance of 0.001 m/s. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
 
 The [recovery test](../tests/game/landing.crs) starts a vehicle with its engine 8 mm below the pad. Check the depth after each of six ticks. The load must stay within 0.01% of the vehicle weight. The speed at the rim must stay below 0.1 mm/s. Check that the vehicle goes to sleep.
 
-Run `make test-terrain` to test the default task pool and one worker. Run `./build/lyra --smoke` after the viewer build to test Vulkan presentation on a display. The smoke test opens all three views and exits.
+Run `make test-terrain` to test the terrain with the default task pool. Run `./build/terrain-viewer --smoke` after the viewer build to test Vulkan presentation on a display. The smoke test opens all three views and exits.
 
 The [geometry checks](../experiments/terrain/boundaries.crs) compare both sides of each tile boundary over a mountain site and near a cube corner. They cover all 12 cube edges. They also compare all four child grids with the parent surface at a change of level. The contact checks use the centres of both triangles in a cell. The position tolerance is 0.00000001 m in body coordinates before projection.
 
@@ -126,7 +154,7 @@ One run on an AMD Ryzen Threadripper PRO 7995WX gave these results at 1280 by 80
 | Mean for repeated frames | 0.277 ms | 0.595 ms |
 | New tiles per second during the route | 140,749 | 26,563 |
 
-The original route generated 7,602 tiles. At most 1,212 tiles were active at one time. The planet grid, the 4,096 cache slots and the active tile list used 31,531,240 bytes. With the [current data types](precision.md), `make test-terrain` reports 22,536,324 bytes. Drainage uses a further 3,235,888 bytes during generation. These counts exclude the draw lists, display buffers and task pool. The host also reserves 30.375 MiB for terrain vertex transfers and separate storage for the block lists. The game also reserves 1,024 blocks for each of the 48 body slots. The physical caches use 30.75 MiB in total.
+The original route generated 7,602 tiles. At most 1,212 tiles were active at one time. The planet grid, the 4,096 cache slots and the active tile list used 31,531,240 bytes. With the [current data types](precision.md), `make test-terrain` reports 22,536,324 bytes. Drainage uses a further 3,235,888 bytes during generation. These counts exclude the draw lists, display buffers and task pool. The host also reserves 30.375 MiB for terrain vertex transfers and separate storage for the block lists. The game also reserves 1,024 blocks for each of the eight ground task lanes.
 
 With one worker, a large change of site can exceed the 16.67 ms available at 60 frames per second. The viewer waits for all required tiles. The table gives the times for the viewer. A flight frame also includes vehicle simulation, drawing and presentation.
 
@@ -215,3 +243,11 @@ Run the [two-booster flight](../tests/game/orbit.crs) with each build separately
 For a comparison from the same state, save the flight at tick 86,000. The empty tank took 15,923 more ticks to rest with the 10 mm limit. It took 15,926 ticks with the [moving contact point](flight-design.md#ground-contact-and-relaunch) and 15,898 ticks with a 2.5 mm limit.
 
 In the first ten seconds of this replay, the step count fell from 55,031 to 13,932. With a 2.5 mm limit, the cosine of the tank tilt angle at ten seconds was 0.39133. With the larger steps and a fixed contact point it was 0.39842. With the moving point it was 0.38996.
+
+## Debris after launch from Anvil
+
+Launch the [stock rocket](../tests/game/rolling.crs) from Anvil with the default scripts. Select 200× and open the [diagnostic panel](player-guide.md#diagnose-slow-time-warp). After the last booster comes to rest, check that the simulation can advance many ticks in one batch.
+
+For a comparison with revision `42a035f`, run the flight update at 50 ms per frame with eight workers. Use idle controls and keep diagnostics on. Omit the frame deadline and rendering. Stop at 2,190 s of flight time.
+
+On a Ryzen Threadripper PRO 7995WX, the original run took 84.70 s. The last rolling part kept detailed physics active until approximately 2,155 s of flight time. With the new ground response, three runs took 1.56 to 1.58 s. All seven fragments were at rest by 600 s. At 690 s the update advanced 600 ticks in one batch.

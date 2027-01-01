@@ -58,6 +58,7 @@ fn checkLegTravel(jobs: read Executor) -> unit {
 }
 fn checkLegWarp(jobs: read Executor) -> unit {
     var game: Game = startLegTravel(read jobs);
+    var started: f64 = game.w.elapsed;
     circularStage(atMut!(Body)(mut game.w.bodies, 0usize), 690000f64);
     expect(
         scheduledAdvance(read jobs, mut game, 45i32) == 45i32 && atRead!(Part)(
@@ -69,6 +70,13 @@ fn checkLegWarp(jobs: read Executor) -> unit {
     expect(
         scheduledAdvance(read jobs, mut game, 36000i32) == 36000i32 && legStatus(read game.w) == gearDown,
         "Finish deployment across a long orbital batch"
+    );
+    var deployed: LogEntry = game.w.history.entries[
+        ((game.w.history.total - 1u64) % logCapacity) as usize
+    ];
+    expect(
+        deployed.kind == evLegsDown && near(deployed.time, started + 1.5f64, 0.0001f64),
+        "Log deployment at full extension during warp"
     );
     dispatch(read jobs, mut game, press(actLegs));
     expect(
@@ -113,5 +121,34 @@ fn checkLegApproach(jobs: read Executor) -> unit {
     expect(
         legStatus(read game.w) == gearDown && atRead!(Body)(read game.w.bodies, 0usize).grounded && game.w.nb == 1i32,
         "Complete extension and settle after early contact"
+    );
+}
+fn checkLegScripts(jobs: read Executor) -> unit {
+    var game: Game = startLegTravel(read jobs);
+    var sample: Flight = controllerSample(read game.planet, read game.w, game.w.ticks);
+    expect(
+        sample.radar > 0f32 && !sample.grounded && !sample.legsDown,
+        "Measure clearance while extending"
+    );
+    var down: Label = caption(
+        "fn f()->unit{if flight.radar>0f32 {setLegs(true);logMessage(\"EXTEND\");throttle(0.5f32);}} eachNthTick(1u32,f);"
+    );
+    var up: Label = caption("fn f()->unit{setLegs(false);} eachNthTick(1u32,f);");
+    loadRevision(read jobs, mut game, scriptName("extend.crs"), testSource(read down));
+    loadRevision(read jobs, mut game, scriptName("stow.crs"), testSource(read up));
+    requireSuccess(simulate(read jobs, mut game, 5i32));
+    expect(
+        game.auto.count == 2usize && game.auto.slots[0usize].status == scriptConflict && game.auto.slots[
+            1usize
+        ].status == scriptConflict && game.w.throttle == 0f32 && legStatus(read game.w) == gearExtending,
+        "Discard both scripts when leg commands conflict"
+    );
+    loadRevision(read jobs, mut game, scriptName("stow.crs"), testSource(read up));
+    requireSuccess(simulate(read jobs, mut game, 6i32));
+    expect(legStatus(read game.w) == gearUp, "Repeated stow commands finish retraction");
+    circularStage(atMut!(Body)(mut game.w.bodies, 0usize), 690000f64);
+    expect(
+        controllerSample(read game.planet, read game.w, game.w.ticks).radar < 0f32,
+        "Mark radar out of range in high orbit"
     );
 }

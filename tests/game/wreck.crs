@@ -28,6 +28,17 @@ fn checkFractureEnergy(land: read Atlas, cache: mut FloorCache, w: World) -> uni
         "Limit separation energy to the rebound share of impact losses"
     );
 }
+fn checkPartFinish(w: read World, damaged: bool) -> unit {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        expect(
+            (p.damage != 0u8) == damaged && (partMaterial(read p) < 0f32) == damaged,
+            "Match the part finish to its damage state"
+        );
+        i = i + 1usize;
+    }
+}
 fn checkGroundBreak(jobs: read Executor) -> unit {
     var game: Game = newGame(read jobs);
     enterPad(read jobs, mut game);
@@ -41,7 +52,8 @@ fn checkGroundBreak(jobs: read Executor) -> unit {
         bodyCache(mut game.planet.maps, 0usize),
         copyWorld(read game.w)
     );
-    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 1i32));
     expect(
         game.w.crashed && game.w.event == evCrashed && game.w.nb > 1i32,
         "A hard surface strike breaks mounts"
@@ -51,6 +63,15 @@ fn checkGroundBreak(jobs: read Executor) -> unit {
         "Report impact damage on touchdown"
     );
     checkBreakLog(read game.w);
+    checkPartFinish(read game.w, true);
+    checkBurstFrame(read jobs, read game, read cloud);
+    var sound: SoundScene = initialSound();
+    var view: ViewState = startViews();
+    sampleFlight(mut sound, mut game, read view);
+    expect(
+        sound.frame.levels[crashSound].serial == 1u64 && sound.frame.levels[fractureSound].serial == 1u64,
+        "Mix one crash and one fracture for a multi-part impact"
+    );
     var dt: f64 = 1f64 / tickRate as f64;
     expect(
         game.w.failureTime > 0f64 && game.w.failureTime < dt && near(
@@ -61,7 +82,6 @@ fn checkGroundBreak(jobs: read Executor) -> unit {
         "Complete the tick after recording the contact time"
     );
     var pos: Vec = atRead!(Body)(read game.w.bodies, 1usize).pos;
-    var cloud: Exhaust = emptyExhaust();
     var input: PilotInput = idlePilot();
     input.throttle = 1f32;
     input.stick = vec32(1f32, 0f32, 0f32);
@@ -99,6 +119,7 @@ fn checkMovingWreck(jobs: read Executor, game: mut Game) -> unit {
         "Load the wreck paused with guidance off"
     );
     checkBreakLog(read game.w);
+    checkPartFinish(read game.w, true);
     sameCoast(read part, atRead!(Body)(read game.w.bodies, 1usize));
     dispatch(read jobs, mut game, press(actPause));
     dispatch(read jobs, mut game, press(actFaster));
@@ -179,6 +200,7 @@ fn checkCrashLanding(jobs: read Executor) -> unit {
         "Skip ten minutes after the wreck settles"
     );
     dispatch(read jobs, mut game, press(actRetry));
+    checkPartFinish(read game.w, false);
     expect(
         !game.w.crashed && game.w.nb == 1i32 && game.w.phase == padReady,
         "Retry with the assembled rocket"
@@ -189,4 +211,13 @@ fn checkCrashLanding(jobs: read Executor) -> unit {
         game.w.phase == flying && game.w.throttle == 1f32,
         "Restore control on the next launch"
     );
+}
+
+fn checkWreckSleep(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    startPadDrop(read jobs, mut game);
+    atMut!(Body)(mut game.w.bodies, 0usize).vel.y = -40f64;
+    requireSuccess(simulate(read jobs, mut game, 60i32 * tickRate));
+    expect(game.w.crashed && game.w.nb > 1i32, "Break up the rocket on the pad");
+    expect(fastCoast(read game), "Resume analytical warp after the last fragment settles");
 }

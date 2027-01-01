@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const skyHook: u32 = 1u32;
+const landHook: u32 = 2u32;
+const ringHook: u32 = 3u32;
+
+extern fn comparePrefix(a: *u8, b: *u8, size: usize) -> i32 = "strncmp";
+fn hook(d: *CrustDecl) -> u32 {
+    var name: *u8 = d -> name -> text;
+    if comparePrefix(name, "sky", 3usize) == 0i32 {
+        return skyHook;
+    }
+    if comparePrefix(name, "land", 4usize) == 0i32 {
+        return landHook;
+    }
+    if comparePrefix(name, "rings", 5usize) == 0i32 {
+        return ringHook;
+    }
+    return 0u32;
+}
+fn writeFunction(d: *CrustDecl) -> bool {
+    var source: *CrustSource = d -> loc.source;
+    var start: usize = d -> loc.offset;
+    var end: usize = source -> size;
+    if d -> next != null(*CrustDecl) {
+        end = d -> next -> loc.offset;
+    }
+    return crust0_host_write_stream(1u32, &source -> bytes[start], end - start) == 0i32 && emitText(
+        "\n"
+    );
+}
+fn selectMaterials(run: *CrustRun, slot: *OrbitSlot, style: usize, mode: *u8) -> bool {
+    var d: *CrustDecl = slot -> factory -> next;
+    var selected: u32 = 0u32;
+    while d != null(*CrustDecl) {
+        if d -> kind != CRUST_D_FUNCTION {
+            return slotError(run, slot, "Expected a shader function");
+        }
+        var kind: u32 = hook(d);
+        if kind == 0u32 || (selected & (1u32 << kind)) != 0u32 {
+            return slotError(
+                run,
+                slot,
+                "Expected one function per shader stage with prefix sky, land or rings"
+            );
+        }
+        selected = selected | (1u32 << kind);
+        if (kind == landHook && buildCompare(mode, "land") == 0i32) || (
+            kind != landHook && buildCompare(mode, "sky") == 0i32
+        ) {
+            if !writeFunction(d) {
+                return false;
+            }
+        }
+        d = d -> next;
+    }
+    slot -> style = 0usize;
+    if selected != 0u32 {
+        if style > 63usize {
+            return slotError(run, slot, "Sky vertex has six bits for custom shader programs");
+        }
+        slot -> style = style;
+    }
+    return true;
+}
+fn emitDispatch(
+    list: *OrbitSlot,
+    n: usize,
+    kind: u32,
+    signature: *u8,
+    args: *u8,
+    otherwise: *u8
+) -> unit {
+    line(signature);
+    var i: usize = 0usize;
+    while i < n {
+        var d: *CrustDecl = list[i].factory -> next;
+        while d != null(*CrustDecl) {
+            if hook(d) == kind {
+                writeGraph("if style == ");
+                number(list[i].style);
+                writeGraph("u32 { return ");
+                writeGraph(d -> name -> text);
+                line(args);
+            }
+            d = d -> next;
+        }
+        i = i + 1usize;
+    }
+    line(otherwise);
+}
+fn emitMaterials(list: *OrbitSlot, n: usize, mode: *u8) -> unit {
+    if buildCompare(mode, "land") == 0i32 {
+        emitDispatch(
+            list,
+            n,
+            landHook,
+            "fn planetLand(style: u32, channel: u32, base: f32, field: f32, span: f32, scale: f32, gain: f32, stone: f32) -> f32 {",
+            "(channel, base, field, span, scale, gain, stone); }",
+            "return base; }"
+        );
+    } else {
+        emitDispatch(
+            list,
+            n,
+            ringHook,
+            "fn planetRings(style: u32, radius: f32) -> f32 {",
+            "(radius); }",
+            "return 0f32; }"
+        );
+        emitDispatch(
+            list,
+            n,
+            skyHook,
+            "fn planetSky(style: u32, channel: u32, base: f32, x: f32, z: f32, t: f32, cover: f32, vapour: f32, detail: f32, sun: f32, cloud: f32, starRadius: f32, tint: f32) -> f32 {",
+            "(channel, base, x, z, t, cover, vapour, detail, sun, cloud, starRadius, tint); }",
+            "return base; }"
+        );
+    }
+}

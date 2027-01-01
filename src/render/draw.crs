@@ -17,10 +17,16 @@ record Vertex {
     opacityOrY: f32;
     auxZ: f32;
 }
-fn sky(g: mut Canvas, scene: u32, m: read Camera, observer: Vec) -> unit {
-    worldSky(mut g, scene, read m, observer, worldMember(homeBody));
+fn menuSky(g: mut Canvas, m: read Camera) -> unit {
+    g.n = 0usize;
+    skyTriangle(mut g, read m, m.view, zero(), 0f64, 1u32);
 }
 fn skySettings(scene: u32, member: SolarMember) -> u32 {
+    var kind: u32 = member.shader.sky;
+    if kind == airTwilight {
+        var radius: f32 = stellarDiscSine(member);
+        return scene | (2u32 << 2u32) | (((radius * 131071f32 + 0.5f32) as u32) << 5u32);
+    }
     var depth: u32 = (airOpacity(member.body) * 15f32 + 0.5f32) as u32;
     var height: u32 = (
         saturate(member.body.scaleHeight * 48f32 / member.body.radius as f32) * 15f32 + 0.5f32
@@ -29,9 +35,17 @@ fn skySettings(scene: u32, member: SolarMember) -> u32 {
     var colour: u32 = ((tint >> 21u32) << 6u32) | (((tint >> 13u32) & 7u32) << 3u32) | (
         (tint >> 5u32) & 7u32
     );
-    return scene | (member.geo.kind << 2u32) | (depth << 5u32) | (height << 9u32) | (
-        colour << 13u32
-    );
+    return scene | (kind << 2u32) | (depth << 5u32) | (height << 9u32) | (colour << 13u32);
+}
+fn sunFrame(sun: Vec) -> Axes {
+    return axes(sun, vec(-sun.y, sun.x, 0f64), vec(0f64, 0f64, 1f64));
+}
+fn mapSky(g: mut Canvas, lens: Camera, member: SolarMember, group: Vec) -> unit {
+    if member.shader.sky == airTwilight {
+        var basis: Axes = sunFrame(normal(mul(group, -1f64)));
+        lens.view = relative(read basis, read lens.view);
+    }
+    worldSky(mut g, 3u32, read lens, lens.view.z, member);
 }
 fn worldSky(
     g: mut Canvas,
@@ -40,15 +54,60 @@ fn worldSky(
     observer: Vec,
     member: SolarMember
 ) -> unit {
-    g.skyCount = 3usize;
     g.n = 0usize;
-    g.layer = 0.9f32;
+    appendSky(mut g, scene, read m, observer, member, false);
+}
+fn ringAxes(ringTilt: f64) -> Axes {
+    var a: Rotation = rotation(ringTilt);
+    return axes(
+        vec(1f64, 0f64, 0f64),
+        vec(0f64, a.c, a.s),
+        vec(0f64, -a.s, a.c)
+    );
+}
+fn appendSky(
+    g: mut Canvas,
+    scene: u32,
+    m: read Camera,
+    observer: Vec,
+    member: SolarMember,
+    overlay: bool
+) -> unit {
     var eye: Vec = observer;
     var mapUnitsPerPixel: f64 = 0f64;
     if scene == 3u32 {
         mapUnitsPerPixel = 1f64 / (member.body.radius as f32 * m.scale) as f64;
         eye = mul(observer, focal as f64 * mapUnitsPerPixel);
     }
+    var settings: u32 = skySettings(scene, member) | (member.shader.program << 24u32);
+    var view: Axes = m.view;
+    if member.shader.sky == airTwilight && scene == 2u32 {
+        var lightFrame: Axes = sunFrame(lockedSun(member));
+        eye = toLocal(read lightFrame, eye);
+        view = relative(read lightFrame, read view);
+    }
+    if member.ringed {
+        settings = settings | 4194304u32;
+        var basis: Axes = ringAxes(member.ringTilt);
+        eye = toLocal(read basis, eye);
+        view = relative(read basis, read view);
+    }
+    if overlay {
+        settings = settings | 8388608u32;
+    }
+    skyTriangle(mut g, read m, view, eye, mapUnitsPerPixel, settings);
+}
+fn skyTriangle(
+    g: mut Canvas,
+    m: read Camera,
+    view: Axes,
+    eye: Vec,
+    mapUnitsPerPixel: f64,
+    settings: u32
+) -> unit {
+    g.skyCount = g.n + 3usize;
+    g.layer = 0.9f32;
+    var scene: u32 = settings & 3u32;
     var i: u32 = 0u32;
     while i < 3u32 {
         var x: f64 = -640f64 - g.area.extraX as f64;
@@ -62,13 +121,13 @@ fn worldSky(
         var ray: Vec = vec(x, y, 0f64);
         if scene == 2u32 {
             ray = global(
-                read m.view,
+                read view,
                 vec(x / focal as f64, (y - 8f64) / focal as f64, -1f64)
             );
         }
         if scene == 3u32 {
             ray = vec(x + 640f64 - m.x as f64, y - 400f64 + m.y as f64, 0f64);
-            ray = global(read m.view, mul(ray, mapUnitsPerPixel));
+            ray = global(read view, mul(ray, mapUnitsPerPixel));
         }
         vertex(
             mut g,
@@ -76,7 +135,7 @@ fn worldSky(
                 x: ray.x as f32,
                 y: ray.y as f32,
                 z: ray.z as f32,
-                color: (skySettings(scene, member) << 2u32) | i,
+                color: (settings << 2u32) | i,
                 light: eye.x as f32,
                 opacityOrY: eye.y as f32,
                 auxZ: eye.z as f32
@@ -98,7 +157,7 @@ fn box(g: mut Canvas, x: f32, y: f32, w: f32, h: f32, c: u32) -> unit {
 fn line(g: mut Canvas, x: f32, y: f32, u: f32, v: f32, t: f32, c: u32) -> unit {
     var a: f32 = u - x;
     var b: f32 = v - y;
-    var l: f32 = 0.5f32 * t / max(0.001f32, sqrt(a * a + b * b));
+    var l: f32 = 0.5f32 * t / max(0.001f32, norm32(a, b));
     a = a * l;
     b = b * l;
     tri(mut g, x - b, y + a, x + b, y - a, u - b, v + a, c);

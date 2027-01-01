@@ -4,7 +4,7 @@ fn autoMount(plan: read Design, row: i32) -> Mount {
     var parent: i32 = row - 1i32;
     while parent > 0i32 {
         var k: i32 = tableValue!(PartKey)(read plan.items, parent as usize).features;
-        if reservoir(k) && !onBranch(read plan, parent) {
+        if extendsStack(k) && !isBooster(k) && !onBranch(read plan, parent) {
             break;
         }
         parent = parent - 1i32;
@@ -34,6 +34,10 @@ fn mountHeight(spec: read Blueprint) -> f64 {
 }
 fn radialHeight(p: read Part, height: f64, level: i32) -> f64 {
     var margin: f64 = height * 0.5f64;
+    if level >= firstWallLevel {
+        level = level - firstWallLevel;
+        margin = p.half / (topLevel + 1i32) as f64;
+    }
     if p.half <= margin {
         return p.pos.y;
     }
@@ -121,11 +125,24 @@ fn sectionAt(p: read Part, y: f64) -> Section {
         };
     }
     var width: f64 = p.width;
+    var middle: Vec = p.pos;
+    if taperedMesh(p.mesh) {
+        middle = add(
+            middle,
+            mul(
+                halfShift(p.mesh, p.ends, p.radialDir),
+                (y - p.pos.y) / p.half
+            )
+        );
+        width = bottomRadius(read p) + (topRadius(read p) - bottomRadius(read p)) * (
+            (y - p.pos.y) / p.half + 1f64
+        ) * 0.5f64;
+    }
     if (p.features & stabilizer) != 0i32 {
         width = 0.12f64;
     }
     return make Section {
-        center: p.pos,
+        center: middle,
         radiusM: width
     };
 }
@@ -135,18 +152,18 @@ fn columnBase(w: read World, index: usize) -> usize {
     }
     return index;
 }
-fn fixedTo(w: read World, base: usize, host: usize) -> bool {
+fn sharesMount(w: read World, base: usize, host: usize) -> bool {
     var p: read Part = atRead!(Part)(read w.parts, base);
-    if !p.sideLink || !directMount(p.features) {
+    if !p.sideLink || (!directMount(p.features) && !sideJoint(p.features)) {
         return false;
     }
     var parent: usize = p.parent as usize;
-    return !sideJoint(atRead!(Part)(read w.parts, parent).features) && columnBase(read w, parent) == host;
+    return columnBase(read w, parent) == host;
 }
 fn mountGap(w: read World, i: usize, j: usize) -> f64 {
     var a: usize = columnBase(read w, i);
     var b: usize = columnBase(read w, j);
-    if fixedTo(read w, a, b) || fixedTo(read w, b, a) {
+    if sharesMount(read w, a, b) || sharesMount(read w, b, a) {
         return 0f64;
     }
     var gap: f64 = 0f64;
@@ -159,8 +176,9 @@ fn mountGap(w: read World, i: usize, j: usize) -> f64 {
     return gap;
 }
 fn mountedHalf(p: read Part) -> f64 {
-    if p.features == radialPort() {
-        return p.width;
+    if tiltedAxis(read p) {
+        var axis: Vec = mountAxis(read p);
+        return absolute(axis.y) * p.half + norm(axis.x, axis.z) * p.width;
     }
     return p.half;
 }
@@ -173,13 +191,135 @@ fn designHull(p: read Part) -> ContactHull {
     var shape: RoundShape = mountedShape(read p, boundsCenter(read p), read base, width);
     return ringHull(read shape);
 }
-fn portOverlap(a: read Part, b: read Part, gap: f64) -> bool {
-    if mag(sub(a.pos, b.pos)) > hullExtent(read a) + hullExtent(read b) + gap {
+fn hullOverlap(a: read Part, b: read Part, gap: f64) -> bool {
+    if mag(sub(boundsCenter(read a), boundsCenter(read b))) > hullExtent(read a) + hullExtent(
+        read b
+    ) + gap {
         return false;
     }
     var x: ContactHull = designHull(read a);
     var y: ContactHull = designHull(read b);
     return hullGap(read x, read y, gap).meters < gap - 1e-10f64;
+}
+fn sideDepth(spec: read Blueprint, dy: f64) -> f64 {
+    if spec.features == radialPort() {
+        return spec.heightM * 0.5f64;
+    }
+    if spec.mesh == flushAdapterMesh {
+        return 0.5f64 * (spec.ends.bottom as f64 + spec.ends.top as f64);
+    }
+    if spec.mesh != adapterMesh {
+        return mountRadius(read spec);
+    }
+    return spec.ends.bottom as f64 + (spec.ends.top as f64 - spec.ends.bottom as f64) * (
+        0.5f64 + dy / spec.heightM
+    );
+}
+fn sideReach(p: read Part, spec: read Blueprint, dir: Vec, centerY: f64, y: f64) -> f64 {
+    var section: Section = sectionAt(read p, y);
+    return inner(sub(section.center, p.pos), dir) + section.radiusM + sideDepth(
+        read spec,
+        y - centerY
+    );
+}
+fn wallNormal(p: read Part, dir: Vec) -> Vec {
+    if !taperedMesh(p.mesh) {
+        return dir;
+    }
+    var shift: Vec = halfShift(p.mesh, p.ends, p.radialDir);
+    var rise: f64 = 0.5f64 * (topRadius(read p) - bottomRadius(read p)) + inner(shift, dir);
+    return normal(vec(dir.x, -rise / p.half, dir.z));
+}
+fn seatHardware(
+    p: read Part,
+    spec: read Blueprint,
+    pos: mut Vec,
+    dir: mut Vec,
+    shift: mut f32
+) -> Vec {
+    var y: f64 = pos.y;
+    var section: Section = sectionAt(read p, y);
+    var offset: f64 = sideDepth(read spec, 0f64);
+    if p.mesh == capsuleMesh {
+        section.radiusM = capsuleRadius(read p, y);
+        var half: f64 = spec.heightM * 0.5f64;
+        var low: f64 = capsuleRadius(read p, greater64(y - half, p.pos.y - p.half));
+        var high: f64 = capsuleRadius(read p, lesser64(y + half, p.pos.y + p.half));
+        shift = (0.5f64 * (high - low)) as f32;
+    }
+    if spec.features == radialChute() && spec.mesh == canopyMesh {
+        offset = offset * 0.66f64;
+    }
+    var joint: Vec = add(section.center, mul(dir, section.radiusM));
+    joint.y = y;
+    if spec.features == launchClamp() {
+        shift = 0f32;
+        offset = spec.radiusM * clampReach;
+    } else {
+        dir = wallNormal(read p, dir);
+    }
+    pos = add(joint, mul(dir, offset));
+    return joint;
+}
+fn wallAnchor(spec: read Blueprint) -> f64 {
+    if spec.mesh == reactorMesh {
+        return 0.28f64 * spec.heightM;
+    }
+    if spec.mesh == bellMesh {
+        return 0.5f64 * spec.heightM - 0.065f64 * lesser64(1f64, spec.heightM);
+    }
+    return 0f64;
+}
+fn sideContact(p: read Part, spec: read Blueprint, pos: mut Vec, dir: Vec) -> Vec {
+    var y: f64 = pos.y;
+    pos.y = pos.y - wallAnchor(read spec);
+    if taperedMesh(p.mesh) || taperedMesh(spec.mesh) {
+        var half: f64 = mountHeight(read spec) * 0.5f64;
+        var low: f64 = greater64(p.pos.y - p.half, pos.y - half);
+        var high: f64 = lesser64(p.pos.y + p.half, pos.y + half);
+        var bottom: f64 = sideReach(read p, read spec, dir, pos.y, low);
+        var top: f64 = sideReach(read p, read spec, dir, pos.y, high);
+        if bottom > top {
+            y = low;
+        }
+        if top > bottom {
+            y = high;
+        }
+    }
+    var section: Section = sectionAt(read p, y);
+    var joint: Vec = add(section.center, mul(dir, section.radiusM));
+    joint.y = y;
+    var offset: f64 = sideDepth(read spec, y - pos.y);
+    pos.x = joint.x + dir.x * offset;
+    pos.z = joint.z + dir.z * offset;
+    return joint;
+}
+fn horizontalDirection(axis: Vec) -> Vec {
+    if axis.y == 0f64 {
+        return axis;
+    }
+    return normal(vec(axis.x, 0f64, axis.z));
+}
+fn seatOuterStack(spec: read Blueprint, face: Vec, axis: Vec, radius: f64, pos: mut Vec) -> Vec {
+    var dir: Vec = horizontalDirection(axis);
+    var up: Vec = wallUp(axis);
+    var anchor: f64 = wallAnchor(read spec);
+    var low: Vec = mul(up, lesser64(radius, (spec.heightM * 0.5f64 + anchor) / up.y));
+    var high: Vec = mul(up, lesser64(radius, (spec.heightM * 0.5f64 - anchor) / up.y));
+    var bottom: f64 = sideDepth(read spec, anchor - low.y) - inner(low, dir);
+    var top: f64 = sideDepth(read spec, anchor + high.y) + inner(high, dir);
+    pos = add(face, mul(dir, greater64(bottom, top)));
+    pos.y = pos.y - anchor;
+    if bottom > top {
+        return sub(face, low);
+    }
+    if top > bottom {
+        return add(face, high);
+    }
+    return face;
+}
+fn detailedMount(p: read Part) -> bool {
+    return p.mesh == bladeMesh || tiltedAxis(read p) || taperedMesh(p.mesh) || p.mountShift != 0f32;
 }
 fn overlaps(w: read World, index: usize) -> bool {
     var child: read Part = atRead!(Part)(read w.parts, index);
@@ -194,8 +334,8 @@ fn overlaps(w: read World, index: usize) -> bool {
         ) as f32 {
             continue;
         }
-        if child.features == radialPort() || p.features == radialPort() {
-            if portOverlap(read child, read p, mountGap(read w, index, i - 1usize)) {
+        if detailedMount(read child) || detailedMount(read p) {
+            if hullOverlap(read child, read p, mountGap(read w, index, i - 1usize)) {
                 return true;
             }
             continue;
@@ -216,6 +356,27 @@ fn overlaps(w: read World, index: usize) -> bool {
         }
     }
     return false;
+}
+fn railLeverage(w: read World, rail: read Part, spec: read Blueprint) -> f32 {
+    var host: read Part = atRead!(Part)(read w.parts, rail.parent as usize);
+    var span: f32 = (rail.half * wallUp(rail.radialDir).y) as f32;
+    span = min(span, min(host.half as f32, 0.5f32 * spec.heightM as f32));
+    return max(1f32, span / spec.radiusM as f32);
+}
+fn railShear(p: mut Part, hostHalf: f64) -> unit {
+    var scale: f32 = p.braceRatio;
+    if sideJoint(p.features) {
+        var span: f64 = wallUp(p.radialDir).y * p.half;
+        scale = lesser64(1f64, hostHalf / span) as f32;
+    }
+    if scale == 1f32 {
+        return;
+    }
+    p.strength.shear = min(p.strength.shear * scale, 3.40282346e38f32);
+    p.shock.shear = min(p.shock.shear * scale, 3.40282346e38f32);
+    if p.beam.shear > 0f32 {
+        p.strength.shear = min(p.strength.shear, p.beam.shear * 0.1f32);
+    }
 }
 fn mountCopy(w: mut World, entry: read PartSpec, parent: i32, m: Mount, member: i32) -> unit {
     if m.count == 0i32 && (
@@ -254,25 +415,39 @@ fn mountCopy(w: mut World, entry: read PartSpec, parent: i32, m: Mount, member: 
         }
         pos.y = radialHeight(read p, mountHeight(read entry.spec), m.level);
     }
+    var shift: f32 = 0f32;
+    var leverage: f32 = 1f32;
+    var hostHalf: f64 = p.half;
     var lateral: bool = m.count > 0i32 || sideJoint(p.features);
-    if lateral {
-        joint = add(pos, mul(dir, p.width));
-        var depth: f64 = entry.spec.radiusM;
-        if entry.spec.features == radialPort() {
-            depth = entry.spec.heightM * 0.5f64;
-        }
-        pos = add(joint, mul(dir, depth));
+    if lateral && !axial(entry.spec.features) {
+        joint = seatHardware(read p, read entry.spec, mut pos, mut dir, mut shift);
+    } else if sideJoint(p.features) {
+        var face: Vec = add(p.pos, mul(dir, p.width));
+        joint = seatOuterStack(read entry.spec, face, dir, p.half, mut pos);
+        leverage = railLeverage(read w, read p, read entry.spec);
+        dir = horizontalDirection(dir);
+    } else if lateral {
+        joint = sideContact(read p, read entry.spec, mut pos, dir);
     } else {
         var sign: f64 = -1f64;
         if upperMount(m) {
             sign = 1f64;
         }
-        joint.y = joint.y + sign * p.half;
+        joint = stackEndPoint(read p, upperMount(m));
+        pos = add(
+            joint,
+            mul(halfShift(entry.spec.mesh, entry.spec.ends, dir), sign)
+        );
         pos.y = joint.y + sign * entry.spec.heightM / 2f64;
     }
     createPart(mut w, read entry, parent, pos, joint);
-    atMut!(Part)(mut w.parts, (w.n - 1i32) as usize).radialDir = dir;
-    atMut!(Part)(mut w.parts, (w.n - 1i32) as usize).sideLink = lateral;
+    var mountedPart: mut Part = atMut!(Part)(mut w.parts, (w.n - 1i32) as usize);
+    mountedPart.mountShift = shift;
+    mountedPart.braceRatio = leverage;
+    mountedPart.radialDir = dir;
+    railShear(mut mountedPart, hostHalf);
+    mountedPart.sideLink = lateral;
+    mountedPart.mountCopies = m.count as u8;
 }
 fn addBranch(w: mut World, entry: read PartSpec, m: Mount) -> unit {
     var end: i32 = w.n;

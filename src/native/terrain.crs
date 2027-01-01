@@ -8,12 +8,14 @@ fn tileStack() -> [TileKey; 64] {
 record GroundCache {
     store: TileStore;
     cover: Cover;
-    seed: u32;
+    worldKey: u32;
     sight: Sight;
 }
 record TerrainStream {
     resident: [bool; 4096];
     masks: [u32; 4096];
+    joins: [u32; 4096];
+    changed: [u32; 4096];
     order: [usize; 16384];
     rank: [usize; 16384];
     count: usize;
@@ -50,19 +52,19 @@ fn landLane(data: *u8, lane: usize) -> unit {
             batch -> horizon
         );
         stream -> masks[id] = mask;
+        if mask != 0u32 {
+            var joins: u32 = tileJoins(read batch -> sight[0usize], page.key);
+            stream -> changed[id] = joins ^ stream -> joins[id];
+            stream -> joins[id] = joins;
+        }
         if mask != 0u32 && !stream -> resident[id] {
-            var j: usize = 0usize;
-            while j < 81usize {
-                stream -> meshes[id][j] = terrainSample(
-                    read patchTile,
-                    j,
-                    batch -> sight -> world
-                );
-                j = j + 1usize;
-            }
+            terrainMesh(read patchTile, batch -> sight -> world, mut stream -> meshes[id]);
         }
         i = i + drawLanes;
     }
+}
+fn blockEdges(id: usize) -> u32 {
+    return (joinLeft << (id % 2usize) as u32) | (joinBottom << (id / 2usize % 2usize) as u32);
 }
 fn blockVisible(stream: read TerrainStream, id: usize) -> bool {
     return (stream.masks[id / 4usize] & (1u32 << (id % 4usize) as u32)) != 0u32;
@@ -72,6 +74,18 @@ fn trackBlock(stream: mut TerrainStream, plan: mut FramePlan, index: usize, id: 
     stream.rank[id] = index + 1usize;
     stream.blocks[plan.terrainBlocks] = index;
     plan.terrainBlocks = plan.terrainBlocks + 1usize;
+}
+fn refreshBlocks(stream: mut TerrainStream, plan: mut FramePlan, n: usize) -> unit {
+    var i: usize = 0usize;
+    while i < stream.count {
+        var old: usize = stream.order[i];
+        if i >= n || !blockVisible(read stream, old) {
+            stream.rank[old] = 0usize;
+        } else if (stream.changed[old / 4usize] & blockEdges(old)) != 0u32 {
+            trackBlock(mut stream, mut plan, i, old);
+        }
+        i = i + 1usize;
+    }
 }
 fn packTerrain(stream: mut TerrainStream, plan: mut FramePlan, cover: read Cover) -> unit {
     plan.terrainUploads = 0usize;
@@ -96,14 +110,7 @@ fn packTerrain(stream: mut TerrainStream, plan: mut FramePlan, cover: read Cover
         }
         i = i + 1usize;
     }
-    i = 0usize;
-    while i < stream.count {
-        var old: usize = stream.order[i];
-        if i >= n || !blockVisible(read stream, old) {
-            stream.rank[old] = 0usize;
-        }
-        i = i + 1usize;
-    }
+    refreshBlocks(mut stream, mut plan, n);
     var hole: usize = 0usize;
     i = 0usize;
     while i < cover.count {
@@ -152,7 +159,7 @@ fn drawSurface(
         stream: stream,
         sight: &sight,
         horizon: core - sqrt64(
-            (inner(sight.eye, sight.eye) - core) * (
+            (lengthSquared(sight.eye) - core) * (
                 sq(sight.world.body.radius + sight.world.geo.relief as f64) - core
             )
         )
@@ -169,7 +176,7 @@ fn samePosition(a: Vec, b: Vec) -> bool {
     return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 fn sameSight(a: read Sight, b: read Sight) -> bool {
-    var projection: bool = a.lens == b.lens && a.shift == b.shift && a.cut == b.cut && a.area.invHalfWidth == b.area.invHalfWidth && a.area.invHalfHeight == b.area.invHalfHeight;
+    var projection: bool = a.lens == b.lens && a.shift == b.shift && a.cut == b.cut && a.area.scale == b.area.scale && a.area.invHalfWidth == b.area.invHalfWidth && a.area.invHalfHeight == b.area.invHalfHeight;
     var detail: bool = a.altitude == b.altitude && a.scale == b.scale && samePosition(
         a.anchor,
         b.anchor
@@ -190,13 +197,13 @@ fn flightTerrain(
             return err!(bool, Failure)(move e);
         }
         var fresh: *GroundCache = data.ptr as *GroundCache;
-        fresh -> seed = sight.world.geo.seed;
+        fresh -> worldKey = sight.world.geo.key;
         lists.tiles = move data;
     }
     var cache: *GroundCache = lists.tiles.ptr as *GroundCache;
-    if cache -> seed != sight.world.geo.seed {
+    if cache -> worldKey != sight.world.geo.key {
         clear(&cache -> store as *u8, sizeof(TileStore));
-        cache -> seed = sight.world.geo.seed;
+        cache -> worldKey = sight.world.geo.key;
     } else if lists.plan.terrainCount > 0usize && sameSight(read cache -> sight, read sight) {
         lists.plan.terrainUploads = 0usize;
         lists.plan.terrainBlocks = 0usize;

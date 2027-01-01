@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record FrameDriver {
+    last: u64;
+}
+fn initialDriver() -> FrameDriver {
+    return make FrameDriver {
+        last: clockUs()
+    };
+}
+fn framePresented(jobs: read Executor, state: mut Session) -> Result!(u32, Failure) {
+    frameShown(mut state.view.rate, clockUs());
+    return ok!(u32, Failure)(frameReady);
+}
+fn pauseSession(jobs: read Executor, gfx: read Graphics, state: mut Session) -> Result!(
+    bool,
+    Failure
+) {
+    let value(active) = pump(
+        read jobs,
+        read gfx.screen.window,
+        mut state.host,
+        mut state.view,
+        mut state.game
+    ) else error(e) {
+        return err!(bool, Failure)(move e);
+    }
+    if !active {
+        return ok!(bool, Failure)(false);
+    }
+    state.driver.last = clockUs();
+    state.sound.frame.world = 0f32;
+    publishSound(mut state.audio, read state.sound.frame);
+    state.view.audioOnline = audioOnline(read state.audio);
+    pauseDisplay();
+    return ok!(bool, Failure)(true);
+}
+fn prepareFrame(
+    jobs: read Executor,
+    win: read Window,
+    state: mut Session,
+    lists: mut DrawLists,
+    intervalNs: u64
+) -> Result!(u32, Failure) {
+    var now: u64 = clockUs();
+    var selection: ImpulseNode = selectedNode(
+        read state.game.w.nodes,
+        read state.view.tool
+    );
+    let value(updated) = update(
+        read jobs,
+        mut state.game,
+        mut state.exhaust,
+        readPilot(),
+        now - state.driver.last,
+        now + intervalNs / 1000u64
+    ) else error(e) {
+        return err!(u32, Failure)(flightFailure(read e));
+    }
+    state.driver.last = now;
+    followNode(read state.game.w.nodes, mut state.view.tool, selection);
+    let value(running) = pump(
+        read jobs,
+        read win,
+        mut state.host,
+        mut state.view,
+        mut state.game
+    ) else error(e) {
+        return err!(u32, Failure)(move e);
+    }
+    if state.view.missionLoaded {
+        state.view.missionLoaded = false;
+        resetSound(mut state.sound, read state.game);
+        state.exhaust.count = 0usize;
+        state.driver.last = clockUs();
+    }
+    if !running {
+        return ok!(u32, Failure)(frameQuit);
+    }
+    if state.host.resize {
+        return ok!(u32, Failure)(frameResize);
+    }
+    return drawSession(read jobs, mut state, mut lists);
+}

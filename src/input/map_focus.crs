@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
+fn clearMapFrame(view: mut ViewState) -> unit {
+    if view.mapFrame != mapInertial && view.follow.flight != 0u64 {
+        view.route.active = false;
+    }
+    view.mapFrame = mapInertial;
+}
 fn focusOnMap(game: read Game, view: mut ViewState, focus: MapFocus) -> unit {
     var m: Camera = editCamera(read game, read view);
+    clearMapFrame(mut view);
     view.follow = focus;
     view.mapScale = min(m.scale, mapZoomLimit(read game, read view));
     view.tool.handle = 0usize;
 }
 fn bodyPick(game: read Game, view: read ViewState, h: read InputState, m: read Camera) -> usize {
     var plot: SolarPlot = movingMarkers(read game);
+    var best: f64 = 1e24f64;
+    var hit: usize = noBody;
+    var labelHit: usize = noBody;
     var i: usize = markerCount(read plot);
     while i > 0usize {
         i = i - 1usize;
@@ -16,17 +26,25 @@ fn bodyPick(game: read Game, view: read ViewState, h: read InputState, m: read C
             var r: f32 = mapBodySize(read view.solar.data, read m, i);
             var x: f32 = h.mx - p.x as f32;
             var y: f32 = h.my - p.y as f32;
-            if norm(x as f64, y as f64) <= max(11f32, r) as f64 || (
-                ab(x) < 28f32 && ab(h.my - liveLabelY(read plot, read m, i, p, r) - 6f32) < 10f32
-            ) {
-                return i;
+            var d: f64 = norm(x as f64, y as f64);
+            if d <= max(11f32, r) as f64 && d < best {
+                hit = i;
+                best = d;
+            }
+            if labelHit == noBody && ab(x) < 28f32 && ab(
+                h.my - liveLabelY(read plot, read m, i, p, r) - 6f32
+            ) < 10f32 {
+                labelHit = i;
             }
         }
     }
-    return noBody;
+    if hit != noBody {
+        return hit;
+    }
+    return labelHit;
 }
 fn mapTargetClick(game: mut Game, view: read ViewState, h: read InputState, cmd: Command) -> bool {
-    if game.screen.kind != inOrbit || view.logView.open || cmd.kind != cmdAction || cmd.action != actNone {
+    if game.screen.kind != inOrbit || cmd.kind != cmdAction || cmd.action != actNone {
         return false;
     }
     var m: Camera = editCamera(read game, read view);
@@ -53,7 +71,7 @@ fn focusClick(
     cmd: Command,
     middle: bool
 ) -> bool {
-    if game.screen.kind != inOrbit || view.logView.open || (h.alt && !middle) {
+    if game.screen.kind != inOrbit || (h.alt && !middle) {
         return false;
     }
     var focus: MapFocus = autoFocus();
@@ -67,7 +85,10 @@ fn focusClick(
         } else {
             focus.body = bodyPick(read game, read view, read h, read m);
             if focus.body == noBody || (
-                focus.body == homeBody && !middle && !wideMap(read game, read view)
+                focus.body == cacheOrigin(read game.w.solar) && !middle && !wideMap(
+                    read game,
+                    read view
+                )
             ) {
                 return false;
             }
@@ -80,7 +101,7 @@ fn focusClick(
 }
 
 fn followMarker(game: read Game, view: mut ViewState, h: read InputState) -> unit {
-    if game.screen.kind != inOrbit || view.logView.open {
+    if game.screen.kind != inOrbit {
         return;
     }
     var m: Camera = editCamera(read game, read view);
@@ -102,4 +123,106 @@ fn followMarker(game: read Game, view: mut ViewState, h: read InputState) -> uni
     pointer.alt = false;
     var cmd: Command = mapFlightHit(read game, read view, read pointer);
     focusClick(read game, mut view, read pointer, cmd, true);
+}
+
+fn followTarget(game: read Game, view: mut ViewState, mode: u32) -> unit {
+    var focus: MapFocus = autoFocus();
+    focus.flight = game.w.tracking.id;
+    focus.body = game.w.tracking.sky.member;
+    focus.point = game.w.tracking.sky.point;
+    focusOnMap(read game, mut view, focus);
+    view.mapFrame = mode;
+}
+fn nextMapFrame(game: read Game, view: mut ViewState) -> unit {
+    var member: usize = game.w.tracking.sky.member;
+    if view.mapFrame == mapInertial {
+        followTarget(read game, mut view, mapRelative);
+    } else if view.mapFrame == mapRelative && member != 0usize && member != noBody {
+        followTarget(read game, mut view, mapRotating);
+    } else {
+        clearMapFrame(mut view);
+        view.mapScale = min(view.mapScale, mapZoomLimit(read game, read view));
+    }
+}
+fn localEncounter(game: read Game) -> Result!(Rendezvous, Label) {
+    var trace: BurnTrace = blankTrace();
+    var peer: read StoredFlight = storedFlight(
+        read game.mission.others,
+        game.w.tracking.slot
+    );
+    let value(other) = conicPreview(missionDomain(read game.w), read peer.w, 0usize) else error(e) {
+        return err!(Rendezvous, Label)(encounterError(read e));
+    }
+    let value(own) = conicPreview(missionDomain(read game.w), read game.w, 0usize) else error(e) {
+        return err!(Rendezvous, Label)(encounterError(read e));
+    }
+    if !other.visible || !own.visible {
+        return ok!(Rendezvous, Label)(trace.search);
+    }
+    trace.search = beginRendezvous(read game.w, read other.data.path);
+    var leg: PlanLeg = planLeg(
+        read game.planet.ephemeris,
+        read game.w,
+        read own.data.path,
+        mut trace
+    );
+    while leg.next && leg.burn.status == BURN_READY {
+        let value(next) = afterNode(
+            read game.planet.ephemeris,
+            read game.w,
+            read leg,
+            mut trace
+        ) else error(e) {
+            return err!(Rendezvous, Label)(move e);
+        }
+        leg = next;
+    }
+    trace.search.active = leg.index == game.w.nodes.count;
+    return ok!(Rendezvous, Label)(trace.search);
+}
+fn encounterClick(game: mut Game, view: mut ViewState, h: read InputState) -> bool {
+    if !frameControl(read game, read h) || h.alt {
+        return false;
+    }
+    var hit: Intercept = uninit;
+    if view.route.active {
+        if length(read view.route.issue) > 0f32 || !samePassTarget(
+            read view.route.aim,
+            read game
+        ) {
+            return false;
+        }
+        var pass: RoutePass = plannedPassOnRoute(read view.route, liveEpoch(read game.w));
+        if pass.kind == noPass {
+            return false;
+        }
+        hit = passIntercept(read game, read view, read pass);
+    } else {
+        if game.w.tracking.id == 0u64 || wideMap(read game, read view) {
+            return false;
+        }
+        let value(search) = localEncounter(read game) else error(e) {
+            game.notice = e;
+            return true;
+        }
+        if !search.active {
+            return false;
+        }
+        hit = search.best;
+    }
+    var m: Camera = editCamera(read game, read view);
+    var p: Vec = mapPoint(read m, hit.position);
+    if distanceSquaredXY(p, vec(h.mx as f64, h.my as f64, 0f64)) > 100f64 {
+        return false;
+    }
+    var mode: u32 = view.mapFrame;
+    if mode == mapInertial {
+        mode = mapRelative;
+    }
+    followTarget(read game, mut view, mode);
+    view.mapScale = min(
+        mapZoomLimit(read game, read view),
+        220f32 / max(1f32, mag(hit.delta.pos) as f32)
+    );
+    return true;
 }

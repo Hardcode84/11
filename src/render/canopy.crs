@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const skirtHeight: f32 = 8.6f32;
+const skirtRadius: f32 = 5f32;
+const canopyGores: i32 = 16i32;
+const goreSteps: i32 = 6i32;
+const domeSteps: i32 = 10i32;
+
+fn chuteHousing(g: mut MeshBuilder, m: read Axes) -> unit {
+    cuboid(
+        mut g,
+        read m,
+        vec(-0.94f64, 0.04f64, -0.65f64),
+        vec(0.71f64, 0.82f64, 1.3f64),
+        dark
+    );
+    band(mut g, read m, 0f32, 0f32, 0.65f32, 0f32, steel);
+    band(mut g, read m, 0f32, 0.12f32, 0.65f32, 0.96f32, dark);
+    stripe(mut g, read m, 0.12f32, 0.1f32, 0.96f32, orange);
+    stripe(mut g, read m, 0.22f32, 0.45f32, 0.96f32, shell);
+    stripe(mut g, read m, 0.67f32, 0.06f32, 0.96f32, dark);
+    band(mut g, read m, 0.73f32, 0.19f32, 0.96f32, 0.72f32, orange);
+    band(mut g, read m, 0.92f32, 0.08f32, 0.72f32, 0.4f32, shell);
+    band(mut g, read m, 1f32, 0f32, 0.4f32, 0f32, steel);
+}
+fn visibleCanopy(p: read Part) -> bool {
+    return p.chute == chuteOpen && p.inflation > 0u8;
+}
+fn linePayout(p: read Part) -> f32 {
+    return smooth32(p.inflation as f32 / (0.9f32 * tickRate as f32));
+}
+fn canopyFraming(w: read World, members: MemberRange) -> f32 {
+    var reach: f32 = 0f32;
+    while members.begin < members.end && reach < 1f32 {
+        var i: usize = nextMember(read w.members, mut members);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if visibleCanopy(read p) {
+            reach = max(reach, linePayout(read p));
+        }
+    }
+    return reach;
+}
+fn canopyAxes(b: read Body, p: read Part, velocity: Vec32, splay: f32) -> Axes {
+    var level: Axes = horizontalFrame(b.pos);
+    var flow: Vec32 = narrow(
+        toLocal(read level, global(read b.pose, widen(mul32(velocity, -1f32))))
+    );
+    // Keep the lines above the pack through the apex.
+    flow.y = max(1f32, flow.y);
+    var axis: Vec32 = normal32(flow);
+    if offAxis(read p) {
+        var outward: Vec32 = narrow(
+            toLocal(read level, global(read b.pose, p.radialDir))
+        );
+        var side: Vec32 = projectOnPlane32(outward, axis);
+        axis = normal32(add32(axis, mul32(side, splay)));
+    }
+    // Rotate the horizontal basis onto the line without rolling the gores.
+    var right: Vec32 = sub32(
+        vec32(1f32, 0f32, 0f32),
+        mul32(add32(axis, vec32(0f32, 1f32, 0f32)), axis.x / (1f32 + axis.y))
+    );
+    var tilt: Axes = axes(widen(right), widen(axis), widen(cross32(right, axis)));
+    return compose(read level, read tilt);
+}
+fn canopy(g: mut Canvas, m: read Camera, b: read Body, p: read Part, anchor: Vec) -> unit {
+    var arm: Vec32 = airRelative(partCenter(read p), b.center);
+    var velocity: Vec32 = mountVelocity(
+        read p,
+        narrow(toLocal(read b.pose, b.vel)),
+        narrow(b.spin),
+        arm
+    );
+    var payout: f32 = linePayout(read p);
+    var radius: f32 = max(
+        0.045f32 * payout,
+        sqrt(canopyDragArea(read p, length32(velocity)) / fullCanopyArea)
+    );
+    var height: f32 = sqrt(1f32 + sq32(skirtRadius / skirtHeight) * (1f32 - sq32(radius)));
+    var splay: f32 = 0.55f32 + 0.68f32 * radius;
+    if p.mountCopies > 2u8 {
+        var spacing: f32 = 1.06f32 * skirtRadius * radius / sin(pi / p.mountCopies as f32);
+        splay = max(splay, 1.4f32 * spacing / skirtHeight);
+        height = max(height, spacing * sqrt(1f32 + sq32(splay)) / (splay * skirtHeight));
+    }
+    var frame: Axes = canopyAxes(read b, read p, velocity, splay);
+    var rig: Camera = m;
+    rig.origin = toLocal(read m.view, anchor);
+    rig.pose = relative(read m.view, read frame);
+    rig.pose.y = mul(rig.pose.y, (height * payout) as f64);
+    rig.material = 0f32;
+    placeScaledMesh(mut g, read rig, openCanopyMesh, radius);
+}
+
+record ClothPoint {
+    pos: Vec32;
+    normal: Vec32;
+    light: f32;
+}
+fn canopyPoint(gore: i32, step: i32, row: i32) -> ClothPoint {
+    var column: i32 = gore * goreSteps + step;
+    var theta: f32 = 2f32 * pi * (column % (canopyGores * goreSteps)) as f32 / (
+        canopyGores * goreSteps
+    ) as f32;
+    var u: f32 = step as f32 / goreSteps as f32;
+    var arch: f32 = 4f32 * u * (1f32 - u);
+    var angle: f32 = 1.48f32 * row as f32 / domeSteps as f32;
+    var r: f32 = cos(angle);
+    var h: f32 = sin(angle);
+    var bulge: f32 = arch * r;
+    var width: f32 = skirtRadius * r * (1f32 + 0.05f32 * bulge);
+    var height: f32 = skirtHeight + 2.85f32 * h + bulge * (0.22f32 + 0.16f32 * h);
+    var facing: f32 = theta + 0.47f32 * (2f32 * u - 1f32);
+    return make ClothPoint {
+        pos: vec32(width * sin(theta), height, width * cos(theta)),
+        normal: vec32(0.74f32 * r * sin(facing), 0f32, 0.74f32 * r * cos(facing)),
+        light: 0.59f32 + 0.32f32 * h + 0.17f32 * bulge
+    };
+}
+fn clothVertex(g: mut MeshBuilder, m: read Axes, v: ClothPoint, color: u32) -> unit {
+    g.normal = widen(v.normal);
+    point(mut g, read m, v.pos.x, v.pos.y, v.pos.z, color, v.light);
+}
+fn goreColor(gore: i32, row: i32) -> u32 {
+    if row == domeSteps - 1i32 {
+        return 0xd33918u32;
+    }
+    if (gore % 4i32 < 2i32) == (row < 7i32) {
+        return 0xff571fu32;
+    }
+    return 0xfff6dfu32;
+}
+fn buildGore(g: mut MeshBuilder, m: read Axes, gore: i32) -> unit {
+    var col: i32 = 0i32;
+    while col < goreSteps {
+        var a: ClothPoint = canopyPoint(gore, col, 0i32);
+        var b: ClothPoint = canopyPoint(gore, col + 1i32, 0i32);
+        var row: i32 = 0i32;
+        while row < domeSteps {
+            var c: ClothPoint = canopyPoint(gore, col + 1i32, row + 1i32);
+            var d: ClothPoint = canopyPoint(gore, col, row + 1i32);
+            var color: u32 = goreColor(gore, row);
+            clothVertex(mut g, read m, a, color);
+            clothVertex(mut g, read m, b, color);
+            clothVertex(mut g, read m, c, color);
+            clothVertex(mut g, read m, a, color);
+            clothVertex(mut g, read m, c, color);
+            clothVertex(mut g, read m, d, color);
+            a = d;
+            b = c;
+            row = row + 1i32;
+        }
+        col = col + 1i32;
+    }
+    g.normal = zero();
+}
+fn cordVertex(g: mut MeshBuilder, m: read Axes, p: Vec32, edgeOffset: Vec32, color: u32) -> unit {
+    g.fixed = widen(edgeOffset);
+    point(mut g, read m, p.x + edgeOffset.x, p.y, p.z + edgeOffset.z, color, 1f32);
+}
+fn suspensionLine(
+    g: mut MeshBuilder,
+    m: read Axes,
+    a: Vec32,
+    b: Vec32,
+    cordRadius: f32,
+    color: u32
+) -> unit {
+    var x: Vec32 = vec32(cordRadius, 0f32, 0f32);
+    var i: i32 = 0i32;
+    while i < 4i32 {
+        var z: Vec32 = vec32(-x.z, 0f32, x.x);
+        cordVertex(mut g, read m, a, x, color);
+        cordVertex(mut g, read m, b, x, color);
+        cordVertex(mut g, read m, b, z, color);
+        cordVertex(mut g, read m, a, x, color);
+        cordVertex(mut g, read m, b, z, color);
+        cordVertex(mut g, read m, a, z, color);
+        x = z;
+        i = i + 1i32;
+    }
+    g.fixed = zero();
+}
+fn buildCanopy(g: mut MeshBuilder, m: read Axes) -> unit {
+    var gore: i32 = 0i32;
+    var riser: Vec32 = zero32();
+    while gore < canopyGores {
+        if gore % 4i32 == 0i32 {
+            var angle: f32 = (gore as f32 + 1.5f32) * 2f32 * pi / canopyGores as f32;
+            riser = vec32(0.6f32 * sin(angle), 1.65f32, 0.6f32 * cos(angle));
+            suspensionLine(mut g, read m, zero32(), riser, 0.064f32, 0x4c4845u32);
+        }
+        var end: Vec32 = canopyPoint(gore, 0i32, 0i32).pos;
+        suspensionLine(mut g, read m, riser, end, 0.036f32, 0xe7d9bfu32);
+        buildGore(mut g, read m, gore);
+        gore = gore + 1i32;
+    }
+}

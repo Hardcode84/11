@@ -1,22 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 fn toneMix(a: Vec32, b: Vec32, t: f32) -> Vec32 {
-    return add32(a, mul32(sub32(b, a), saturate(t)));
+    return lerpVec32(a, b, saturate(t));
 }
 fn tonePixel(c: Vec32) -> u32 {
     return ((saturate(c.x) * 255f32) as u32 << 16u32) | (
         (saturate(c.y) * 255f32) as u32 << 8u32
     ) | (saturate(c.z) * 255f32) as u32;
 }
-fn material(p: GroundPoint) -> Vec32 {
-    if p.height < 0f32 {
-        return toneMix(
-            vec32(0.026f32, 0.12f32, 0.23f32),
-            vec32(0.055f32, 0.58f32, 0.61f32),
-            exp32(p.height / 240f32)
-        );
-    }
-    var wet: f32 = saturate(p.water * 0.94f32 + 0.07f32 * sqrt(p.flow));
+fn material(p: GroundPoint, radius: f64) -> Vec32 {
+    var river: f32 = smooth32((sqrt(p.flow) - 1f32) * 0.43f32);
+    var wet: f32 = saturate(p.pattern * 0.94f32 + 0.16f32 * river);
     var soil: Vec32 = toneMix(
         vec32(0.84f32, 0.61f32, 0.36f32),
         vec32(0.085f32, 0.38f32, 0.21f32),
@@ -27,17 +21,48 @@ fn material(p: GroundPoint) -> Vec32 {
         vec32(0.29f32, 0.34f32, 0.32f32),
         wet
     );
-    soil = toneMix(soil, high, smooth32((p.height - 650f32) / 1530f32));
-    soil = toneMix(vec32(0.87f32, 0.81f32, 0.57f32), soil, smooth32(p.height / 58f32));
+    var rock: f32 = smooth32(ab(p.slope) * 2.1f32);
+    soil = toneMix(soil, high, max(rock, smooth32((p.height - 650f32) / 1530f32)));
+    soil = mul32(soil, 1f32 - 0.23f32 * river);
+
     var snow: f32 = smooth32(
-        (p.height + 1500f32 * sq32(p.pos.z as f32 / worldRadius() as f32) - 2350f32) / 720f32
+        (p.height + 1500f32 * sq32(p.pos.z as f32 / radius as f32) - 2350f32) / 720f32
     );
-    return toneMix(soil, vec32(0.86f32, 0.9f32, 0.97f32), snow);
+    return toneMix(soil, vec32(0.86f32, 0.9f32, 0.97f32), snow * (1f32 - 0.8f32 * rock));
+}
+fn twilightColour(p: GroundPoint, member: SolarMember) -> Vec32 {
+    var light: f32 = dot32(normal32(narrow(p.pos)), narrow(lockedSun(member)));
+    var horizon: f32 = stellarDiscSine(member);
+    var day: f32 = smooth32(0.5f32 + 0.5f32 * light / horizon);
+    var frost: f32 = smooth32((0.52f32 - p.height / member.geo.relief) * 6f32);
+    var night: Vec32 = toneMix(
+        vec32(0.14f32, 0.18f32, 0.26f32),
+        vec32(0.42f32, 0.57f32, 0.68f32),
+        frost
+    );
+    var fault: f32 = smooth32(1f32 - 14f32 * ab(p.pattern));
+    var hot: Vec32 = toneMix(
+        vec32(0.51f32, 0.27f32, 0.18f32),
+        vec32(0.18f32, 0.09f32, 0.07f32),
+        fault
+    );
+    var base: Vec32 = toneMix(
+        mul32(night, 0.36f32),
+        mul32(hot, 0.74f32 + 0.58f32 * saturate(light)),
+        day
+    );
+    return add32(
+        base,
+        mul32(vec32(0.46f32, 0.16f32, 0.04f32), 4f32 * day * (1f32 - day))
+    );
 }
 fn groundColour(p: GroundPoint, member: SolarMember) -> Vec32 {
     var geo: Geography = member.geo;
     if geo.kind == oceanLand {
-        return material(p);
+        return material(p, member.body.radius);
+    }
+    if geo.kind == twilightLand {
+        return twilightColour(p, member);
     }
     var tint: u32 = member.tint;
     var rock: Vec32 = mul32(
@@ -49,11 +74,14 @@ fn groundColour(p: GroundPoint, member: SolarMember) -> Vec32 {
         1f32 / 255f32
     );
     var h: f32 = p.height / geo.relief;
+    if geo.kind == metalLand {
+        return mul32(rock, 0.23f32 + h * 0.47f32);
+    }
     if geo.kind == iceLand {
         var ice: Vec32 = toneMix(
             mul32(rock, 0.28f32),
             rock,
-            smooth32(ab(p.water) * 11f32)
+            smooth32(ab(p.pattern) * 11f32)
         );
         return toneMix(
             ice,
@@ -69,14 +97,17 @@ fn groundColour(p: GroundPoint, member: SolarMember) -> Vec32 {
         );
         return toneMix(lava, mul32(rock, 0.77f32), h);
     }
-    return toneMix(mul32(rock, 0.32f32), rock, h + 0.14f32 * p.water);
+    return toneMix(mul32(rock, 0.32f32), rock, h + 0.14f32 * p.pattern);
 }
 fn airOpacity(body: CelestialBody) -> f32 {
     return saturate(sqrt(body.density as f32 / 1.2f32));
 }
-fn terrainAir(s: read Sight) -> f32 {
-    if s.world.body.atmosphere == 0f32 {
-        return saturate(s.altitude as f32 / (s.world.body.radius as f32 * 0.1f32));
+fn inverseLightHeight(member: SolarMember) -> f32 {
+    if member.shader.sky == airTwilight {
+        return 0f32;
     }
-    return saturate(s.altitude as f32 / s.world.body.atmosphere);
+    if member.body.atmosphere == 0f32 {
+        return 10f32 / member.body.radius as f32;
+    }
+    return 1f32 / member.body.atmosphere;
 }

@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record SkinCell {
+    surface: SkinSurface;
+    temperature: f32;
+    watts: f32;
+    remaining: f32;
+}
+fn summarizeSkin(p: mut Part, regions: read Table!(SkinCell)) -> unit {
+    var peak: f32 = -1f32;
+    var mean: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < p.skin.count {
+        var cell: read SkinCell = atRead!(SkinCell)(read regions, p.skin.first + i);
+        mean = mean + cell.temperature * cell.surface.share;
+        if cell.temperature > peak {
+            peak = cell.temperature;
+            p.heat.hottest = i;
+        }
+        i = i + 1usize;
+    }
+    p.heat.skin = peak;
+    p.heat.mean = mean;
+}
+fn absorbHeat(cell: mut SkinCell, input: f32, capacity: f32) -> f32 {
+    var coatSpec: Coating = cell.surface.coating;
+    var neededK: f32 = max(0f32, coatSpec.onset - ambientK - cell.temperature);
+    var excess: f32 = max(0f32, input - neededK * capacity);
+    var available: f32 = cell.remaining * coatSpec.joulesKg;
+    if excess >= available {
+        cell.remaining = 0f32;
+        return input - available;
+    }
+    cell.remaining = cell.remaining - excess / coatSpec.joulesKg;
+    return input - excess;
+}
+fn heatSurface(p: mut Part, regions: mut Table!(SkinCell), seconds: f32) -> unit {
+    var capacity: f32 = skinCapacity(read p);
+    if p.skin.count == 0usize {
+        p.heat.skin = p.heat.skin + p.heat.watts * seconds / capacity;
+        return;
+    }
+    var kg: f32 = 0f32;
+    var i: usize = p.skin.first;
+    while i < p.skin.first + p.skin.count {
+        var cell: mut SkinCell = atMut!(SkinCell)(mut regions, i);
+        var c: f32 = capacity * cell.surface.share;
+        var input: f32 = cell.watts * seconds;
+        if cell.remaining > 0f32 {
+            input = absorbHeat(mut cell, input, c);
+            kg = kg + cell.remaining;
+        }
+        cell.temperature = cell.temperature + input / c;
+        i = i + 1usize;
+    }
+    p.heat.remaining = kg;
+    summarizeSkin(mut p, read regions);
+}
+const lateralSeconds: f32 = 10f32;
+fn coolRegions(
+    p: read Part,
+    regions: mut Table!(SkinCell),
+    start: PartTemperatures,
+    end: PartTemperatures,
+    floorK: f32,
+    rise: f32
+) -> unit {
+    var i: usize = p.skin.first;
+    while i < p.skin.first + p.skin.count {
+        var cell: mut SkinCell = atMut!(SkinCell)(mut regions, i);
+        var initial: f32 = max(0f32, cell.temperature - floorK);
+        cell.temperature = max(rise, end.mean + (initial - start.mean) * end.blend);
+        if max(end.skin, end.core) < 1e-20f32 {
+            cell.temperature = 0f32;
+        }
+        i = i + 1usize;
+    }
+}
+fn clampRegions(p: mut Part, regions: mut Table!(SkinCell)) -> unit {
+    if p.skin.count == 0usize {
+        return;
+    }
+    var i: usize = p.skin.first;
+    while i < p.skin.first + p.skin.count {
+        var cell: mut SkinCell = atMut!(SkinCell)(mut regions, i);
+        cell.temperature = min(cell.temperature, thermalMargin(read p));
+        i = i + 1usize;
+    }
+    summarizeSkin(mut p, read regions);
+}

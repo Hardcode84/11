@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 record Planet {
-    atlas: Bytes;
+    atlas: Atlas;
 }
 opaque;
 record SeedJob {
-    land: *Atlas;
+    land: *OceanMap;
 }
 opaque;
 fn seedFace(data: *u8, lane: usize) -> unit {
-    var a: *Atlas = (data as *SeedJob) -> land;
+    var a: *OceanMap = (data as *SeedJob) -> land;
     var k: u32 = lane as u32 * atlasCount / 24u32;
     while k < (lane as u32 + 1u32) * atlasCount / 24u32 {
         var q: Vec = gridPosition(
@@ -22,32 +22,63 @@ fn seedFace(data: *u8, lane: usize) -> unit {
         k = k + 1u32;
     }
 }
-fn makePlanet(jobs: read Executor, seed: u32) -> Result!(Planet, Failure) {
-    let value(atlas) = array(1u32, sizeof(Atlas)) else error(e) {
-        return err!(Planet, Failure)(move e);
-    }
+fn seedOcean(jobs: read Executor, land: mut OceanMap, seed: u32) -> Result!(bool, Failure) {
     let value(rivers) = array(1u32, sizeof(Basin)) else error(e) {
-        return err!(Planet, Failure)(move e);
+        return err!(bool, Failure)(move e);
     }
     var batch: SeedJob = make SeedJob {
-        land: atlas.ptr as *Atlas
+        land: &land
     };
-    batch.land -> seed = seed;
+    land.seed = seed;
     var status: usize = runBatch(read jobs, 24usize, &batch as *u8, seedFace);
     if status != TASK_OK {
-        return err!(Planet, Failure)(failure("Planet generation", status as i32));
+        return err!(bool, Failure)(failure("Planet generation", status as i32));
     }
     var basin: *Basin = rivers.ptr as *Basin;
-    drainPlanet(mut batch.land[0usize], mut basin[0usize]);
+    drainPlanet(mut land, mut basin[0usize]);
+    return ok!(bool, Failure)(true);
+}
+fn makePlanet(jobs: read Executor, data: read SolarCatalogue) -> Result!(Planet, Failure) {
+    var indices: Table!(usize) = emptyTable!(usize)();
+    var maps: Table!(u8) = emptyTable!(u8)();
+    let value(ready) = growTable!(usize)(mut indices, catalogueSize(read data)) else error(e) {
+        return err!(Planet, Failure)(failure(e.text, 0i32));
+    }
+    var n: usize = 0usize;
+    var i: usize = 0usize;
+    while i < catalogueSize(read data) {
+        if solarMember(read data, i).geo.kind == oceanLand {
+            putValue!(usize)(mut indices, i, n);
+            n = n + 1usize;
+        }
+        i = i + 1usize;
+    }
+    let value(allocated) = growTable!(u8)(mut maps, n * sizeof(OceanMap)) else error(e) {
+        return err!(Planet, Failure)(failure(e.text, 0i32));
+    }
+    i = 0usize;
+    while i < catalogueSize(read data) {
+        var member: SolarMember = solarMember(read data, i);
+        if member.geo.kind == oceanLand {
+            var index: usize = tableValue!(usize)(read indices, i);
+            var p: *OceanMap = maps.base as *OceanMap;
+            let value(seeded) = seedOcean(read jobs, mut p[index], member.geo.seed) else error(e) {
+                return err!(Planet, Failure)(move e);
+            }
+        }
+        i = i + 1usize;
+    }
     return ok!(Planet, Failure)(
         make Planet {
-            atlas: move atlas
+            atlas: make Atlas {
+                indices: move indices,
+                maps: move maps
+            }
         }
     );
 }
 fn planetData(t: read Planet) -> read Atlas from t {
-    var p: *Atlas = t.atlas.ptr as *Atlas;
-    return read p[0usize];
+    return read t.atlas;
 }
 record PhysicsStorage {
     data: Bytes;
@@ -64,28 +95,37 @@ fn conicDomain(member: SolarMember) -> ConicDomain {
     };
 }
 record FlightPlanet {
-    origin: ConicDomain;
+    light: Table!(SunKey);
     ephemeris: LiveCache;
     members: usize;
     atlas: Planet;
     maps: PhysicsStorage;
 }
-fn makeFlightPlanet(jobs: read Executor, data: read SolarCatalogue) -> Result!(
+fn makeFlightPlanet(jobs: read Executor, data: read SolarCatalogue, origin: usize) -> Result!(
     FlightPlanet,
     Failure
 ) {
-    let value(atlas) = makePlanet(read jobs, worldSeed) else error(e) {
+    if origin >= catalogueSize(read data) || !hasGround(solarMember(read data, origin).geo) {
+        return err!(FlightPlanet, Failure)(failure("Expected a solid launch site", 0i32));
+    }
+    var star: SolarMember = solarMember(read data, 0usize);
+    if star.geo.kind != stellarFire ||!(star.fluxDistance > 0f32) {
+        return err!(FlightPlanet, Failure)(
+            failure("Expected a star with a positive flux distance", 0i32)
+        );
+    }
+    let value(atlas) = makePlanet(read jobs, read data) else error(e) {
         return err!(FlightPlanet, Failure)(move e);
     }
     let value(storage) = array(1u32, sizeof(GroundMaps)) else error(e) {
         return err!(FlightPlanet, Failure)(move e);
     }
-    let value(ephemeris) = openEphemeris(read data) else error(e) {
+    let value(ephemeris) = openEphemeris(read data, origin) else error(e) {
         return err!(FlightPlanet, Failure)(failure(e.text, 0i32));
     }
     return ok!(FlightPlanet, Failure)(
         make FlightPlanet {
-            origin: conicDomain(solarMember(read data, homeBody)),
+            light: emptyTable!(SunKey)(),
             atlas: move atlas,
             ephemeris: move ephemeris,
             members: catalogueSize(read data),
@@ -98,8 +138,4 @@ fn makeFlightPlanet(jobs: read Executor, data: read SolarCatalogue) -> Result!(
 fn groundMaps(maps: mut PhysicsStorage) -> mut GroundMaps from maps {
     var p: *GroundMaps = maps.data.ptr as *GroundMaps;
     return mut p[0usize];
-}
-fn bodyCache(maps: mut PhysicsStorage, index: usize) -> mut FloorCache from maps {
-    var m: mut GroundMaps = groundMaps(mut maps);
-    return mut m.blocks[index % groundLanes];
 }

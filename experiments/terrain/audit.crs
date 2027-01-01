@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record SurfaceChanges {
+    changed: u32;
+    samples: u32;
+    bright: u32;
+}
+fn changePercent(stats: SurfaceChanges) -> f32 {
+    return 100f32 * stats.changed as f32 / stats.samples as f32;
+}
+fn measureMidpoint(
+    stats: mut SurfaceChanges,
+    packed: read TerrainVertex,
+    member: SolarMember
+) -> unit {
+    stats.samples = stats.samples + 1u32;
+    if member.geo.kind != oceanLand {
+        var fine: f32 = veinCoverage(packed.fine[3usize], 0f32);
+        var coarse: f32 = veinCoverage(packed.coarse[3usize], 0f32);
+        if fine > 0.5f32 {
+            stats.bright = stats.bright + 1u32;
+        }
+        if ab(fine - coarse) > 0.05f32 {
+            stats.changed = stats.changed + 1u32;
+            return;
+        }
+    }
+    var j: usize = 0usize;
+    while j < 3usize {
+        if ab(packed.fine[j] - packed.coarse[j]) > 0.05f32 {
+            stats.changed = stats.changed + 1u32;
+            return;
+        }
+        j = j + 1usize;
+    }
+}
+fn measureTile(stats: mut SurfaceChanges, a: read Atlas, member: SolarMember, key: TileKey) -> unit {
+    var patchTile: TerrainTile = uninit;
+    patchTile.key = key;
+    fillTerrain(read a, member, mut patchTile);
+    var mesh: [TerrainVertex; 81] = uninit;
+    terrainMesh(read patchTile, member, mut mesh);
+    var i: usize = 0usize;
+    while i < countof(mesh) {
+        if parentStep(key, i) != 0usize {
+            measureMidpoint(mut stats, read mesh[i], member);
+        }
+        i = i + 1usize;
+    }
+}
+fn auditLevel(a: read Atlas, member: SolarMember, level: u32) -> SurfaceChanges {
+    var sitesPerAxis: u32 = 8u32;
+    var sitesPerFace: u32 = sitesPerAxis * sitesPerAxis;
+    var stats: SurfaceChanges = make SurfaceChanges {
+        changed: 0u32,
+        samples: 0u32,
+        bright: 0u32
+    };
+    var rng: Rng = seededRng(5743u32);
+    var width: u32 = (1u32 << level) / sitesPerAxis;
+    var sampleId: u32 = 0u32;
+    while sampleId < 6u32 * sitesPerFace {
+        var x: u32 = sampleId % sitesPerAxis * width + (uniform(mut rng) * width as f32) as u32;
+        var y: u32 = sampleId / sitesPerAxis % sitesPerAxis * width + (
+            uniform(mut rng) * width as f32
+        ) as u32;
+        measureTile(
+            mut stats,
+            read a,
+            member,
+            tileKey(sampleId / sitesPerFace, level, x, y)
+        );
+        sampleId = sampleId + 1u32;
+    }
+    return stats;
+}
+fn auditTerrain(jobs: read Executor) -> i32 {
+    let value(land) = makeTerrain(read jobs) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    puts("Percentage of new vertices with a colour or vein coverage change above 0.05");
+    var id: usize = 0usize;
+    while id < stockBodyCount {
+        var member: SolarMember = worldMember(id);
+        puts(member.name.text);
+        if hasGround(member.geo) {
+            var level: u32 = 7u32;
+            var deepest: u32 = surfaceLevel(member);
+            while level <= deepest {
+                report("Level", level as f32, 0i32);
+                var stats: SurfaceChanges = auditLevel(geology(read land), member, level);
+                report("Changed (%)", changePercent(stats), 2i32);
+                if member.geo.kind == metalLand {
+                    report(
+                        "Bright veins (%)",
+                        100f32 * stats.bright as f32 / stats.samples as f32,
+                        2i32
+                    );
+                }
+                if level == deepest {
+                    break;
+                }
+                level = level + 3u32;
+                if level > deepest {
+                    level = deepest;
+                }
+            }
+        } else {
+            puts("No solid surface");
+        }
+        id = id + 1usize;
+    }
+    return 0i32;
+}

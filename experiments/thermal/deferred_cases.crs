@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn timeDeferred(
+    jobs: read Executor,
+    game: mut Game,
+    debt: mut CoastHeat,
+    queries: usize,
+    hot: usize
+) -> unit {
+    var samples: Table!(u64) = sizedTable!(u64)(20usize);
+    var n: usize = 0usize;
+    var pending: usize = 0usize;
+    while n < 22usize {
+        var begin: u64 = clockUs();
+        pending = screenFleet(read jobs, mut game, mut debt);
+        var winner: usize = fleetHeatEvent(read debt.tracks);
+        if winner != noEdge {
+            debt.request.commit = atRead!(HeatTrack)(read debt.tracks, winner).event.first;
+            recoverRange(read jobs, mut game, mut debt, winner, 1usize);
+        }
+        if queries > 0usize {
+            recoverRange(read jobs, mut game, mut debt, 0usize, queries);
+        }
+        var cost: u64 = clockUs() - begin;
+        debt.request.commit = debt.request.ticks;
+        expect(winner == hot, "Find the first hot vehicle");
+        if n >= 2usize {
+            recordHeatTime(mut samples, n - 2usize, cost);
+        }
+        n = n + 1usize;
+    }
+    report("Searches", pending as f32, 0i32);
+    report("Queries", queries as f32, 0i32);
+    report("Deferred median us", tableValue!(u64)(read samples, 9usize) as f32, 0i32);
+    report("Deferred P95 us", tableValue!(u64)(read samples, 18usize) as f32, 0i32);
+}
+fn checkReadings(
+    debt: read CoastHeat,
+    index: usize,
+    nodes: read Table!(HeatNode),
+    ports: read Table!(ThermalPort)
+) -> unit {
+    var track: read HeatTrack = atRead!(HeatTrack)(read debt.tracks, index);
+    var endError: f32 = 0f32;
+    var highError: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatNode)(read nodes) {
+        var reading: read HeatReading = atRead!(HeatReading)(
+            read debt.output,
+            track.offset + i
+        );
+        var port: read ThermalPort = atRead!(ThermalPort)(read ports, i);
+        expect(
+            reading.peak <= track.bound && port.peak <= track.bound,
+            "Keep the thermal envelope above each node"
+        );
+        endError = max(endError, ab(reading.temperature - kelvin(read nodes, i)));
+        highError = max(highError, ab(reading.peak - port.peak));
+        i = i + 1usize;
+    }
+    report("Deferred end error K", endError, 5i32);
+    report("Deferred peak error K", highError, 5i32);
+    expect(
+        endError < 0.25f32 && highError < 0.25f32,
+        "Recover core and skin temperatures from the original orbit"
+    );
+}
+fn coldRecovery(jobs: read Executor) -> unit {
+    var game: Game = rotatingFleet(read jobs);
+    var request: ThermalWindow = treeWindow(1000000i32, contactHeat, 355f32);
+    var debt: CoastHeat = thermalStorage(read game, noEdge, request);
+    var count: usize = tableCapacity!(HeatTrack)(read debt.tracks);
+    heatPrint("Cold fleet");
+    timeLightOnly(read jobs, mut game, request.ticks);
+    timeDeferred(read jobs, mut game, mut debt, 0usize, noEdge);
+    timeDeferred(read jobs, mut game, mut debt, 1usize, noEdge);
+    heatPrint("Coarse recovery");
+    debt.request.mode = recoverHeat;
+    timeDeferred(read jobs, mut game, mut debt, 1usize, noEdge);
+    timeDeferred(read jobs, mut game, mut debt, 8usize, noEdge);
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    expect(
+        screenFleet(read jobs, mut game, mut debt) == 0usize,
+        "Exclude the full cold fleet"
+    );
+    report("Retained array bytes", storedHeatBytes(read debt) as f32, 0i32);
+    report(
+        "Cold ceiling K",
+        atRead!(HeatTrack)(read debt.tracks, 0usize).bound,
+        4i32
+    );
+    requireSuccess(prepareLight(read jobs, mut game, request.ticks));
+    var nodes: Table!(HeatNode) = initialTree(read game.w, false);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+    report(
+        "Test thermal stride s",
+        treeStride(
+            read nodes,
+            read ports,
+            atRead!(HeatTrack)(read debt.tracks, 0usize).fluxLimit
+        ) as f32 / tickRate as f32,
+        3i32
+    );
+    var direct: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut nodes,
+        mut ports,
+        treeWindow(request.ticks, tickHeat, request.limit)
+    );
+    expect(direct.first < 0i32, "Coast below the limit for the full request");
+    expect(
+        scheduledAdvance(read jobs, mut game, request.ticks) == request.ticks,
+        "Advance the cold fleet through the full warp"
+    );
+    requireSuccess(prepareLight(read jobs, mut game, request.ticks));
+    recoverRange(read jobs, mut game, mut debt, 0usize, 1usize);
+    checkReadings(read debt, 0usize, read nodes, read ports);
+    heatPrint("Rotation window at flight rate");
+    debt.request.mode = spinMeanHeat;
+    recoverRange(read jobs, mut game, mut debt, 0usize, 1usize);
+    checkReadings(read debt, 0usize, read nodes, read ports);
+    heatPrint("Contact recovery at flight rate");
+    debt.request.mode = slotHeat;
+    recoverRange(read jobs, mut game, mut debt, 0usize, 1usize);
+    checkReadings(read debt, 0usize, read nodes, read ports);
+    heatPrint("Aligned recovery at flight rate");
+    debt.request.mode = phaseHeat;
+    recoverRange(read jobs, mut game, mut debt, 0usize, 1usize);
+    checkReadings(read debt, 0usize, read nodes, read ports);
+    debt.request.mode = recoverHeat;
+    compareRecoveredFleet(read jobs, mut game, mut debt);
+}
+fn mixedRecovery(jobs: read Executor, mode: u32) -> unit {
+    var game: Game = rotatingFleet(read jobs);
+    var hot: usize = 37usize;
+    var request: ThermalWindow = treeWindow(1000000i32, mode, 355f32);
+    var debt: CoastHeat = thermalStorage(read game, hot, request);
+    heatPrint("One hot motor");
+    report("Recovery mode", mode as f32, 0i32);
+    timeDeferred(read jobs, mut game, mut debt, 1usize, hot);
+    expect(screenFleet(read jobs, mut game, mut debt) == 1usize, "Search only the hot tree");
+    var event: TreePeak = atRead!(HeatTrack)(read debt.tracks, hot).event;
+    report("Mixed first tick", event.first as f32, 0i32);
+    report("Mixed first node", event.node as f32, 0i32);
+    var peer: read StoredFlight = storedFlight(read game.mission.others, hot - 1usize);
+    var w: World = copyWorld(read peer.w);
+    drop peer;
+    requireSuccess(prepareLight(read jobs, mut game, request.ticks));
+    var nodes: Table!(HeatNode) = initialTree(read w, true);
+    var ports: Table!(ThermalPort) = treePorts(read w, read nodes);
+    var direct: TreePeak = treeForecast(
+        read game.planet,
+        mut w,
+        mut nodes,
+        mut ports,
+        treeWindow(event.first + tickRate, tickHeat, request.limit)
+    );
+    report("Mixed direct tick", direct.first as f32, 0i32);
+    expect(
+        direct.node == event.node && ab((direct.first - event.first) as f32) < tickRate as f32,
+        "Match the first hot motor and its crossing time"
+    );
+    debt.request.commit = event.first - 1i32;
+    recoverRange(read jobs, mut game, mut debt, hot, 1usize);
+    var index: usize = atRead!(HeatTrack)(read debt.tracks, hot).offset + event.node;
+    expect(
+        atRead!(HeatReading)(read debt.output, index).temperature < request.limit,
+        "Stop before the hot motor reaches the limit"
+    );
+    debt.request.commit = scheduledAdvance(read jobs, mut game, event.first);
+    recoverRange(read jobs, mut game, mut debt, hot, 1usize);
+    expect(
+        debt.request.commit == event.first && atRead!(HeatReading)(read debt.output, index).temperature >= request.limit,
+        "Replay the motor stop after flight advancement"
+    );
+}
+fn deferredTrials(jobs: read Executor) -> unit {
+    coldRecovery(read jobs);
+    mixedRecovery(read jobs, recoverHeat);
+    mixedRecovery(read jobs, spinMeanHeat);
+    mixedRecovery(read jobs, slotHeat);
+    mixedRecovery(read jobs, phaseHeat);
+    mixedRecovery(read jobs, sampledHeat);
+}
+fn timeLightOnly(jobs: read Executor, game: mut Game, ticks: i32) -> unit {
+    var samples: Table!(u64) = sizedTable!(u64)(20usize);
+    var n: usize = 0usize;
+    while n < 22usize {
+        var begin: u64 = clockUs();
+        requireSuccess(prepareLight(read jobs, mut game, ticks));
+        if n >= 2usize {
+            recordHeatTime(mut samples, n - 2usize, clockUs() - begin);
+        }
+        n = n + 1usize;
+    }
+    report("Light keys median us", tableValue!(u64)(read samples, 9usize) as f32, 0i32);
+    report("Light keys P95 us", tableValue!(u64)(read samples, 18usize) as f32, 0i32);
+}
+fn compareRecoveredFleet(jobs: read Executor, game: mut Game, debt: mut CoastHeat) -> unit {
+    var count: usize = tableCapacity!(HeatTrack)(read debt.tracks);
+    recoverRange(read jobs, mut game, mut debt, 0usize, count);
+    var coarse: Table!(HeatReading) = copyTable!(HeatReading)(read debt.output);
+    debt.request.mode = resolvedHeat;
+    recoverRange(read jobs, mut game, mut debt, 0usize, count);
+    expect(
+        compareHeatAnswers(read coarse, read debt.output) == 0usize,
+        "Recover the first coast across all vehicles"
+    );
+    var reference: CoastHeat = thermalStorage(read game, noEdge, debt.request);
+    carryHeat(mut reference.seeds, read debt.output);
+    carryHeat(mut debt.seeds, read coarse);
+    debt.request.mode = recoverHeat;
+    expect(
+        screenFleet(read jobs, mut game, mut debt) == 0usize && screenFleet(
+            read jobs,
+            mut game,
+            mut reference
+        ) == 0usize,
+        "Start another coast with the recovered heat"
+    );
+    var used: i32 = scheduledAdvance(read jobs, mut game, debt.request.ticks);
+    report("Next coast ticks", used as f32, 0i32);
+    expect(
+        used > 1i32 && used < debt.request.ticks && game.w.blackout,
+        "End the second coast at battery depletion"
+    );
+    debt.request.commit = used;
+    reference.request.commit = used;
+    recoverRange(read jobs, mut game, mut debt, 0usize, count);
+    recoverRange(read jobs, mut game, mut reference, 0usize, count);
+    expect(
+        compareHeatAnswers(read debt.output, read reference.output) == 0usize,
+        "Recover all vehicles at battery depletion"
+    );
+}
+fn carryHeat(seeds: mut Table!(HeatSeed), output: read Table!(HeatReading)) -> unit {
+    var i: usize = 0usize;
+    while i < tableCapacity!(HeatReading)(read output) {
+        var node: read HeatReading = atRead!(HeatReading)(read output, i);
+        putValue!(HeatSeed)(
+            mut seeds,
+            i,
+            make HeatSeed {
+                temperature: node.temperature,
+                remainder: node.remainder
+            }
+        );
+        i = i + 1usize;
+    }
+}
+fn compareHeatAnswers(
+    coarse: read Table!(HeatReading),
+    reference: read Table!(HeatReading)
+) -> usize {
+    var missed: usize = 0usize;
+    var worst: usize = 0usize;
+    var i: usize = 0usize;
+    var endError: f32 = 0f32;
+    var highError: f32 = 0f32;
+    while i < tableCapacity!(HeatReading)(read coarse) {
+        var a: read HeatReading = atRead!(HeatReading)(read coarse, i);
+        var b: read HeatReading = atRead!(HeatReading)(read reference, i);
+        var finalK: f32 = ab(a.temperature - b.temperature);
+        var peakK: f32 = ab(a.peak - b.peak);
+        if peakK > highError {
+            worst = i;
+        }
+        if finalK >= 0.25f32 || peakK >= 0.25f32 {
+            missed = missed + 1usize;
+        }
+        endError = max(endError, finalK);
+        highError = max(highError, peakK);
+        i = i + 1usize;
+    }
+    report("All recovered end error K", endError, 5i32);
+    report("All recovered peak error K", highError, 5i32);
+    report("Largest peak error index", worst as f32, 0i32);
+    report(
+        "Peak bias K",
+        atRead!(HeatReading)(read coarse, worst).peak - atRead!(HeatReading)(
+            read reference,
+            worst
+        ).peak,
+        5i32
+    );
+    report("Nodes outside tolerance", missed as f32, 0i32);
+    return missed;
+}

@@ -9,25 +9,16 @@ fn bodyTarget(w: read World) -> usize {
 
 fn showTargetPlane(
     g: mut Canvas,
-    game: read Game,
     data: read SolarCatalogue,
-    member: usize,
     parent: usize,
-    at: Epoch,
-    y: State
+    angle: f64,
+    r: Rect
 ) -> unit {
-    var angle: f64 = targetInclination(read game.planet.ephemeris, member, parent, at, y);
     if angle >= 0f64 {
-        g.origin = bottomLeft(g.area);
+        g.origin = passOrigin(r);
         var centre: SolarMember = solarMember(read data, parent);
         text(mut g, 136f32, 329f32, 1.35f32, centre.tint, chartLabel(centre.name));
-        targetReading(
-            mut g,
-            329f32,
-            caption("REL INC DEG"),
-            angle * 360f64 / fullCircle,
-            2i32
-        );
+        targetReading(mut g, 329f32, caption("REL INC DEG"), degrees64(angle), 2i32);
         g.origin = centered();
     }
 }
@@ -36,94 +27,143 @@ fn localTargetPlane(
     g: mut Canvas,
     game: read Game,
     view: read ViewState,
-    leg: read PlanLeg
+    leg: read PlanLeg,
+    r: Rect
 ) -> unit {
     var member: usize = bodyTarget(read game.w);
     var ref: usize = referenceId(atRead!(Body)(read game.w.bodies, 0usize));
-    if !view.logView.open && member != noBody && orbitalParent(read view.solar.data, member) == ref {
-        showTargetPlane(
-            mut g,
-            read game,
-            read view.solar.data,
+    if member != noBody && orbitalParent(read view.solar.data, member) == ref {
+        var angle: f64 = targetInclination(
+            read game.planet.ephemeris,
             member,
             ref,
             burnEpoch(read game.w, leg.start),
             leg.path.arc.initial
         );
+        showTargetPlane(mut g, read view.solar.data, ref, angle, r);
     }
 }
 
-fn passReadings(g: mut Canvas, pass: read BodyPass, radius: f64, now: Epoch) -> unit {
-    var dt: f64 = (pass.time.ticks - now.ticks) as f64 / ticksPerSecond as f64;
-    var heading: Label = caption("CA IN S");
+fn drawIntercept(g: mut Canvas, m: read Camera, p: read Intercept, kind: u32) -> unit {
+    var a: Vec = mapPoint(read m, p.position);
+    var b: Vec = mapPoint(read m, add(p.position, p.delta.pos));
+    var name: Label = caption("CA");
+    if kind == targetContact {
+        name = caption("ENTRY");
+    } else if kind == pathEnd {
+        name = caption("END");
+    }
+    var x: f32 = a.x as f32;
+    var y: f32 = a.y as f32;
+    if ringVisible(g.area, a, b) {
+        line(mut g, x, y, b.x as f32, b.y as f32, 1.1f32, targetTint);
+    }
+    if ringVisible(g.area, b, b) {
+        targetSymbol(mut g, b.x as f32, b.y as f32, 7f32, true);
+    }
+    if ringVisible(g.area, a, a) {
+        oval(mut g, x, y, 7f32, 7f32, 2f32, targetTint);
+        text(mut g, x + 10f32, y + 9f32, 1.5f32, targetTint, name);
+    }
+}
+fn interceptData(g: mut Canvas, p: read Intercept, kind: u32, radius: f64) -> unit {
+    var heading: Label = caption("CA IN");
     var speedTitle: Label = caption("CA M/S");
-    if pass.kind == targetContact {
-        heading = caption("ENTRY IN S");
+    if kind == targetContact {
+        heading = caption("ENTRY IN");
         speedTitle = caption("ENTRY M/S");
+    } else if kind == pathEnd {
+        heading = caption("END IN");
+        speedTitle = caption("END M/S");
     }
-    if dt >= 86400f64 {
-        dt = dt / 86400f64;
-        heading = caption("CA IN D");
-        if pass.kind == targetContact {
-            heading = caption("ENTRY IN D");
-        }
-    }
-    var distance: f64 = mag(pass.offset.pos);
-    targetReading(mut g, 347f32, heading, dt, 2i32);
-    targetReading(mut g, 364f32, caption("DIST KM"), distance / 1000f64, 2i32);
-    targetReading(mut g, 381f32, caption("ALT KM"), (distance - radius) / 1000f64, 2i32);
-    targetReading(mut g, 398f32, speedTitle, mag(pass.offset.vel), 2i32);
-}
 
-fn drawBodyPass(g: mut Canvas, game: read Game, view: read ViewState, m: read Camera) -> unit {
-    var member: usize = bodyTarget(read game.w);
-    if member == noBody {
+    var d: f64 = mag(p.delta.pos);
+    if radius > 0f64 {
+        targetReading(mut g, 347f32, caption("ALT KM"), (d - radius) / 1000f64, 2i32);
+    }
+    text(mut g, 30f32, 364f32, 1.45f32, paper, heading);
+    clockReading(mut g, 265f32, 364f32, 155f32, 1.55f32, targetTint, p.seconds, 2usize);
+    targetDistance(mut g, 381f32, d, true);
+    targetReading(mut g, 398f32, speedTitle, mag(p.delta.vel), 2i32);
+    g.origin = centered();
+}
+fn passIntercept(game: read Game, view: read ViewState, pass: read RoutePass) -> Intercept {
+    var position: Vec = add(routeOrigin(read game, pass.reference), pass.position);
+    var frame: PlotFrame = plotFrame(read game, read view);
+    var offset: State = frameOffset(
+        read game.planet.ephemeris,
+        read frame,
+        pass.time,
+        pass.offset
+    );
+    if frame.mode != mapInertial {
+        position = add(frame.origin, offset.pos);
+    }
+    return make Intercept {
+        seconds: (pass.time.ticks - liveEpoch(read game.w).ticks) as f64 / ticksPerSecond as f64,
+        position: position,
+        delta: motionState(mul(offset.pos, -1f64), mul(pass.offset.vel, -1f64))
+    };
+}
+fn passPlane(g: mut Canvas, view: read ViewState, pass: read RoutePass, r: Rect) -> unit {
+    if pass.planeIndex == noBody {
         return;
     }
-    var parent: usize = orbitalParent(read view.solar.data, member);
+    var i: usize = pass.planeIndex;
+    var p: read RoutePoint = atRead!(RoutePoint)(read view.route.points, i);
+    var angle: f64 = atRead!(PassSample)(read view.route.aim.offsets, i).plane.inclination as f64;
+    showTargetPlane(mut g, read view.solar.data, p.reference, angle, r);
+}
+fn drawRoutePass(g: mut Canvas, game: read Game, view: read ViewState, m: read Camera) -> unit {
+    if hasTarget(read game.w) && samePassTarget(read view.route.aim, read game) {
+        var pass: RoutePass = plannedPassOnRoute(read view.route, liveEpoch(read game.w));
+        if pass.kind != noPass {
+            var hit: Intercept = passIntercept(read game, read view, read pass);
+            drawIntercept(mut g, read m, read hit, pass.kind);
+        }
+    }
+}
+fn routePassData(g: mut Canvas, game: read Game, view: read ViewState, r: Rect) -> unit {
+    var route: read FlightRoute = read view.route;
+    if !hasTarget(read game.w) || !samePassTarget(read route.aim, read game) {
+        return;
+    }
     var now: Epoch = liveEpoch(read game.w);
-    var pass: BodyPass = plannedBodyPass(read view.route, member, parent, now);
-    if pass.planeIndex != noBody {
-        var p: read RoutePoint = atRead!(RoutePoint)(
-            read view.route.points,
-            pass.planeIndex
-        );
-        showTargetPlane(
+    var pass: RoutePass = plannedPassOnRoute(read route, now);
+    passPlane(mut g, read view, read pass, r);
+    if pass.entry.ticks != forever {
+        g.origin = passOrigin(r);
+        text(mut g, 30f32, 312f32, 1.45f32, paper, caption("SOI IN"));
+        clockReading(
             mut g,
-            read game,
-            read view.solar.data,
-            member,
-            parent,
-            p.time,
-            motionState(p.pos, widen(p.velocity))
+            265f32,
+            312f32,
+            155f32,
+            1.55f32,
+            targetTint,
+            (pass.entry.ticks - now.ticks) as f64 / ticksPerSecond as f64,
+            1usize
         );
+        g.origin = centered();
     }
-    if pass.kind == closestTarget {
-        var spot: Vec = mapPoint(
-            read m,
-            add(routeOrigin(read game, member), pass.offset.pos)
-        );
-        if ringVisible(g.area, spot, spot) {
-            var x: f32 = spot.x as f32;
-            var y: f32 = spot.y as f32;
-            oval(mut g, x, y, 7f32, 7f32, 2f32, targetTint);
-            text(mut g, x - 26f32, y - 22f32, 1.5f32, targetTint, caption("CA"));
+    if pass.kind == noPass {
+        if route.progress.complete {
+            g.origin = passOrigin(r);
+            var msg: Label = caption("CA BLOCKED BY PLAN");
+            if route.aim.until.ticks == 0u64 {
+                msg = caption("CA REQUIRES TWO VACUUM PATHS");
+            }
+            text(mut g, 30f32, 398f32, 1.35f32, muted, msg);
+            g.origin = centered();
         }
+        return;
     }
-    g.origin = bottomLeft(g.area);
-    if pass.kind == targetContact || pass.kind == closestTarget {
-        passReadings(
-            mut g,
-            read pass,
-            solarMember(read view.solar.data, member).body.radius,
-            now
-        );
-    } else if view.route.progress.complete && view.route.progress.index == view.route.progress.count {
-        var message: Label = caption("NO SOI ENTRY");
-        if pass.kind == insideTarget {
-            message = caption("NO CA IN PATH");
-        }
-        text(mut g, 30f32, 398f32, 1.45f32, muted, message);
+    var radius: f64 = 0f64;
+    var member: usize = bodyTarget(read game.w);
+    if member != noBody {
+        radius = solarMember(read view.solar.data, member).body.radius;
     }
-    g.origin = centered();
+    var hit: Intercept = passIntercept(read game, read view, read pass);
+    g.origin = passOrigin(r);
+    interceptData(mut g, read hit, pass.kind, radius);
 }

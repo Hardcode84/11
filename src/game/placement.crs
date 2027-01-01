@@ -12,15 +12,20 @@ record Pick {
 fn snapMount(game: read Game, pick: Pick) -> Mount {
     var ed: read Editor = read game.ed;
     var p: read Part = atRead!(Part)(read game.w.parts, pick.part as usize);
-    var delta: Vec = sub(pick.spot, p.pos);
+    var delta: Vec = sub(pick.spot, sectionAt(read p, pick.spot.y).center);
     var angle: f64 = atan2_64(delta.z, delta.x);
     if onBranch(read game.plan, pick.row) {
         angle = angle - atan2_64(p.radialDir.z, p.radialDir.x);
     }
     var slot: i32 = (angle * mountSlots as f64 / fullCircle + 2f64 * mountSlots as f64 + 0.5f64) as i32;
     var spec: PartSpec = definition(read game.catalog, ed.tool);
-    var low: f64 = radialHeight(read p, mountHeight(read spec.spec), 0i32);
-    var span: f64 = radialHeight(read p, mountHeight(read spec.spec), topLevel) - low;
+    var first: i32 = 0i32;
+    if directMount(spec.spec.features) {
+        first = firstWallLevel;
+    }
+    var height: f64 = mountHeight(read spec.spec);
+    var low: f64 = radialHeight(read p, height, first);
+    var span: f64 = radialHeight(read p, height, first + topLevel) - low;
     var level: i32 = 0i32;
     if span > 0f64 {
         level = clamp(
@@ -33,7 +38,7 @@ fn snapMount(game: read Game, pick: Pick) -> Mount {
         parent: pick.row,
         count: mountCount(read game, pick.row),
         slot: (slot + ed.twist) % mountSlots,
-        level: level
+        level: first + level
     };
 }
 fn appendRow(plan: mut Design, k: PartKey) -> unit {
@@ -103,7 +108,7 @@ fn insertStack(plan: mut Design, row: i32, child: i32, above: bool, entry: PartK
         setMount(mut plan, end as usize, back);
     }
     if above {
-        end = tankTop(read plan, row);
+        end = stackTop(read plan, row);
         if end < 0i32 {
             return err!(i32, Label)(caption("TOP SOCKET OCCUPIED"));
         }
@@ -111,10 +116,12 @@ fn insertStack(plan: mut Design, row: i32, child: i32, above: bool, entry: PartK
     spliceStack(mut plan, row, child, end);
     return ok!(i32, Label)(child);
 }
-fn tankTop(plan: read Design, row: i32) -> i32 {
+fn stackTop(plan: read Design, row: i32) -> i32 {
     var next: i32 = socketOccupant(read plan, row, true);
     while next >= 0i32 {
-        if !reservoir(tableValue!(PartKey)(read plan.items, next as usize).features) {
+        if !extendsStack(
+            tableValue!(PartKey)(read plan.items, next as usize).features
+        ) {
             return -1i32;
         }
         row = next;
@@ -141,8 +148,8 @@ fn attachNose(plan: mut Design, entry: PartKey, selected: i32, parent: i32, turn
     i32,
     Label
 ) {
-    if !exposedTank(read plan, parent) {
-        return err!(i32, Label)(caption("PICK A TANK WITH AN OPEN TOP"));
+    if !exposedStack(read plan, parent) {
+        return err!(i32, Label)(caption("PICK AN OPEN STACK TOP"));
     }
     var m: Mount = socket(parent);
     if selected > 0i32 {
@@ -156,7 +163,10 @@ fn propose(game: read Game, pick: Pick, plan: mut Design) -> Result!(i32, Label)
     if ed.selected <= 0i32 && plan.n == 2147483647i32 {
         return err!(i32, Label)(caption("PART INDEX OVERFLOW"));
     }
-    var entry: PartKey = partKey(read game.catalog, ed.tool);
+    var entry: PartKey = newKey(read game, placementSize(read game, pick));
+    if ed.selected > 0i32 {
+        entry = tableValue!(PartKey)(read plan.items, ed.selected as usize);
+    }
     var target: i32 = pick.row;
     var row: i32 = ed.selected;
     if row > 0i32 {
@@ -199,6 +209,12 @@ fn podSocket(k: i32, target: i32, face: i32) -> bool {
     }
     return target < 0i32 || (target == 0i32 && face != faceBottom);
 }
+fn sideTarget(k: i32) -> Label {
+    if k == radialChute() {
+        return caption("PICK A POD OR CYLINDER");
+    }
+    return caption("PICK A CYLINDER");
+}
 fn mountBody(
     game: read Game,
     plan: mut Design,
@@ -214,16 +230,17 @@ fn mountBody(
         tableValue!(PartKey)(read plan.items, target as usize).features
     );
     if wall || radial(entry.features) || (entry.features == recovery && target > 0i32) {
-        if target <= 0i32 || !cylindrical(
-            tableValue!(PartKey)(read plan.items, target as usize).features
+        if target < 0i32 || !sideHost(
+            tableValue!(PartKey)(read plan.items, target as usize).features,
+            entry.features
         ) {
-            return err!(i32, Label)(caption("PICK A CYLINDER"));
+            return err!(i32, Label)(sideTarget(entry.features));
         }
         var m: Mount = snapMount(read game, pick);
         m.parent = target;
         return attach(mut plan, entry, row, m);
     }
-    var above: bool = pick.face == faceTop && reservoir(entry.features) && exposedTank(
+    var above: bool = pick.face == faceTop && extendsStack(entry.features) && exposedStack(
         read plan,
         target
     );
@@ -264,6 +281,14 @@ fn setMount(plan: mut Design, row: usize, m: Mount) -> unit {
         return;
     }
     var count: i32 = rowCopies(read plan, row);
+    if before.count == 0i32 && tableValue!(PartKey)(read plan.items, row).features == launchClamp() {
+        var member: usize = 0usize;
+        while member < count as usize {
+            setGroup(mut plan.schedule, row, member, 1u32);
+            member = member + 1usize;
+        }
+        return;
+    }
     if old == count {
         return;
     }

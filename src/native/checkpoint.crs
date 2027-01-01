@@ -1,32 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn growArchive(data: *u8, size: usize) -> *u8 {
-    return resizeBytes(data, size);
-}
-record ArchiveAllocator {
-    grow: fn(*u8, usize) -> *u8;
-}
-opaque;
-record Archive {
-    allocator: ArchiveAllocator;
-    bytes: Bytes;
-    pos: usize;
-    loading: bool;
-    failed: bool;
-    reason: Label;
-}
-fn archive(bytes: Bytes, loading: bool) -> Archive {
-    return make Archive {
-        allocator: make ArchiveAllocator {
-            grow: growArchive
-        },
-        bytes: move bytes,
-        pos: 0usize,
-        loading: loading,
-        failed: false,
-        reason: caption("")
-    };
-}
 fn rejectSave(io: mut Archive, reason: Label) -> unit {
     if !io.failed {
         io.failed = true;
@@ -51,7 +24,7 @@ fn reserveSave(io: mut Archive, n: usize) -> bool {
     if size < io.bytes.size * 2usize {
         size = io.bytes.size * 2usize;
     }
-    var data: *u8 = io.allocator.grow(io.bytes.ptr, size);
+    var data: *u8 = growArchive(read io, size);
     if data == null(*u8) {
         rejectSave(mut io, caption("MISSION ALLOCATION FAILED"));
         return false;
@@ -148,7 +121,7 @@ fn saveSkyMember(io: mut Archive, member: mut usize) -> unit {
         }
         i = i + 1usize;
     }
-    rejectSave(mut io, caption("UNKNOWN TARGET BODY"));
+    rejectSave(mut io, caption("UNKNOWN CELESTIAL BODY"));
 }
 fn matchSave(io: mut Archive, expected: *u8, n: usize, msg: Label) -> unit {
     if !io.loading {
@@ -254,8 +227,23 @@ fn saveDiagnostic(io: mut Archive, slot: mut ScriptState) -> unit {
         slot.problem[n] = 0u8;
     }
 }
-fn checkBlueprint(io: mut Archive, part: read Blueprint) -> unit {
+fn checkBlueprint(io: mut Archive, book: read Catalog, part: read Blueprint) -> unit {
     var reason: Label = caption("PART DEFINITION CHANGED");
+    matchSave(mut io, &part.skin.count as *u8, sizeof(usize), reason);
+    matchSave(mut io, &part.skin.limitK as *u8, sizeof(f32), reason);
+    matchSave(mut io, &part.skin.capacityJK as *u8, sizeof(f32), reason);
+    var z: usize = 0usize;
+    while z < part.skin.count {
+        matchSave(
+            mut io,
+            &book.regions[part.skin.first + z].surface as *u8,
+            sizeof(SkinSurface),
+            reason
+        );
+        z = z + 1usize;
+    }
+    matchSave(mut io, &part.thermal as *u8, sizeof(ThermalSpec), reason);
+    matchSave(mut io, &part.electric as *u8, sizeof(Electrical), reason);
     matchSave(mut io, &part.leg as *u8, sizeof(LegSpec), reason);
     matchSave(mut io, &part.wheel as *u8, sizeof(WheelSpec), reason);
     matchSave(mut io, &part.beam as *u8, sizeof(Beam), reason);
@@ -265,15 +253,21 @@ fn checkBlueprint(io: mut Archive, part: read Blueprint) -> unit {
     matchSave(mut io, &part.propellantKg as *u8, sizeof(f32), reason);
     matchSave(mut io, &part.heightM as *u8, sizeof(f64), reason);
     matchSave(mut io, &part.radiusM as *u8, sizeof(f64), reason);
+    matchSave(mut io, &part.engine.fuelPercent as *u8, sizeof(u32), reason);
     matchSave(mut io, &part.engine.thrust as *u8, sizeof(f32), reason);
     matchSave(mut io, &part.engine.exhaust as *u8, sizeof(f32), reason);
+    matchSave(mut io, &part.engine.heatFactor as *u8, sizeof(f32), reason);
     matchSave(mut io, &part.engine.gimbal as *u8, sizeof(f64), reason);
     matchSave(mut io, &part.engine.slewRate as *u8, sizeof(f32), reason);
     matchSave(mut io, &part.features as *u8, 4usize, reason);
-    matchSave(mut io, &part.mesh as *u8, 4usize, reason);
+    var savedModel: i32 = part.mesh | (part.fixedBase as i32 << 16i32);
+    matchSave(mut io, &savedModel as *u8, 4usize, reason);
+    if taperedMesh(part.mesh) {
+        matchSave(mut io, &part.ends as *u8, sizeof(AdapterRadii), reason);
+    }
 }
 fn missionHeader(io: mut Archive) -> unit {
-    matchSave(mut io, "APSMIS13", 8usize, caption("UNSUPPORTED MISSION VERSION"));
+    matchSave(mut io, "APSMIS29", 8usize, caption("UNSUPPORTED MISSION VERSION"));
 }
 fn writeMissionFile(path: read Bytes, io: mut Archive, replace: bool) -> Result!(bool, Label) {
     if io.failed {
@@ -293,61 +287,8 @@ fn writeMissionFile(path: read Bytes, io: mut Archive, replace: bool) -> Result!
     }
     return ok!(bool, Label)(true);
 }
-extern fn readFd(fd: i32, data: *u8, n: usize) -> isize = "read";
-extern fn fileStatus(fd: i32, info: *FileStatus) -> i32 = "fstat";
-resource MissionFile {
-    fd: i32;
-}
-opaque drop closeMission;
-fn closeMission(file: mut MissionFile) -> unit {
-    if closeFd(file.fd) != 0i32 {
-        cleanupError("Close mission");
-    }
-}
-fn readPrivateMission(file: read MissionFile) -> Result!(Bytes, Label) {
-    var info: FileStatus = uninit;
-    if fileStatus(file.fd, &info) != 0i32 {
-        cleanupError("Inspect mission");
-        return err!(Bytes, Label)(caption("CANNOT INSPECT MISSION"));
-    }
-    if !privateSave(read info) || info.length < 0isize {
-        return err!(Bytes, Label)(caption("MISSION FILE MUST BE PRIVATE"));
-    }
-    let value(data) = array(1u32, info.length as usize) else error(e) {
-        diagnose(read e);
-        return err!(Bytes, Label)(caption("MISSION ALLOCATION FAILED"));
-    }
-    var pos: usize = 0usize;
-    while pos < data.size {
-        var count: isize = readFd(file.fd, &data.ptr[pos], data.size - pos);
-        if count == 0isize {
-            return err!(Bytes, Label)(caption("INCOMPLETE MISSION FILE"));
-        }
-        if count < 0isize {
-            if *currentError() != interrupted {
-                cleanupError("Read mission");
-                return err!(Bytes, Label)(caption("CANNOT READ MISSION"));
-            }
-        } else {
-            pos = pos + count as usize;
-        }
-    }
-    return ok!(Bytes, Label)(move data);
-}
-const readNoFollowNonblocking: i32 = 0xa0800i32;
 fn readMissionFile(path: read Bytes) -> Result!(Bytes, Label) {
-    var fd: i32 = openAt(currentDirectory, path.ptr, readNoFollowNonblocking, 0u32);
-    if fd < 0i32 {
-        if *currentError() == noEntry {
-            return err!(Bytes, Label)(caption("NO SAVED MISSION"));
-        }
-        cleanupError("Open mission");
-        return err!(Bytes, Label)(caption("CANNOT ACCESS MISSION"));
-    }
-    var input: MissionFile = make MissionFile {
-        fd: fd
-    };
-    let value(file) = readPrivateMission(read input) else error(e) {
+    let value(file) = missionBytes(read path) else error(e) {
         return err!(Bytes, Label)(move e);
     }
     if file.size < 12usize {

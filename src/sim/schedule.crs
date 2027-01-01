@@ -2,7 +2,7 @@
 
 fn actionStride(k: i32) -> usize {
     var n: usize = 0usize;
-    if engineActions(k) || k == recovery {
+    if engineActions(k) || parachute(k) {
         n = 1usize;
     }
     if (k & separates) != 0i32 {
@@ -17,7 +17,7 @@ fn actionCount(plan: read Design, row: usize) -> usize {
     ) as usize;
 }
 fn actionKind(k: i32, slot: usize) -> u32 {
-    if k == recovery {
+    if parachute(k) {
         return actionDeploy;
     }
     if engineActions(k) && slot % actionStride(k) == 0usize {
@@ -33,7 +33,10 @@ fn stagePlan(plan: read Design) -> Schedule {
     var group: u32 = scheduleStack(read plan, mut s, 0i32, 1u32);
     var i: usize = 0usize;
     while i < plan.n as usize {
-        if tableValue!(PartKey)(read plan.items, i).features == recovery {
+        var k: i32 = tableValue!(PartKey)(read plan.items, i).features;
+        if k == launchClamp() {
+            scheduleRow(read plan, mut s, i, 1u32, 1u32);
+        } else if parachute(k) {
             scheduleRow(read plan, mut s, i, group + 1u32, group);
         }
         i = i + 1usize;
@@ -82,7 +85,7 @@ fn scheduleBranches(plan: read Design, s: mut Schedule, i: usize, ignition: u32)
         var m: Mount = tableValue!(Mount)(read plan.mounts, child);
         var k: i32 = tableValue!(PartKey)(read plan.items, child).features;
         if m.parent == i as i32 && (m.count > 0i32 || upperMount(m)) && (
-            sideJoint(k) || directMount(k) || isPort(k)
+            sideJoint(k) || cylindrical(k) || isPort(k)
         ) {
             var end: u32 = scheduleStack(read plan, mut s, child as i32, ignition);
             if sideJoint(k) {
@@ -110,13 +113,16 @@ fn scheduleRow(plan: read Design, s: mut Schedule, i: usize, ignition: u32, drop
     }
 }
 fn assignStage(p: mut Part, s: read Schedule, row: usize, slot: usize) -> unit {
-    if engineActions(p.features) || p.features == recovery {
+    if engineActions(p.features) || parachute(p.features) {
         p.activate = groupAt(read s, row, slot);
         slot = slot + 1usize;
     }
     if (p.features & separates) != 0i32 {
         p.detach = groupAt(read s, row, slot);
     }
+}
+fn branchFeed(p: read Part) -> bool {
+    return p.sideLink && !liquid(p.features) && !sideJoint(p.features);
 }
 fn linkEngines(w: mut World) -> unit {
     var i: i32 = w.n;
@@ -126,12 +132,34 @@ fn linkEngines(w: mut World) -> unit {
         if liquid(p.features) {
             p.consumer = i;
         }
-        if p.parent >= 0i32 && !p.sideLink && !separator(p.features) && !isBooster(p.features) && p.consumer >= 0i32 {
-            var dst: usize = p.parent as usize;
-            var consumer: i32 = p.consumer;
+        if p.parent < 0i32 || p.consumer < 0i32 || separator(p.features) || isBooster(
+            p.features
+        ) {
+            continue;
+        }
+        if branchFeed(read p) {
+            continue;
+        }
+        var dst: usize = p.parent as usize;
+        var consumer: i32 = p.consumer;
+        drop p;
+        var other: i32 = atRead!(Part)(read w.parts, dst).consumer;
+        if other < 0i32 || atRead!(Part)(read w.parts, other as usize).sideLink {
             atMut!(Part)(mut w.parts, dst).consumer = consumer;
         }
     }
+}
+fn inheritsFeed(w: read World, p: read Part) -> bool {
+    if separator(p.features) {
+        return false;
+    }
+    if p.consumer < 0i32 {
+        return true;
+    }
+    if branchFeed(read p) {
+        return false;
+    }
+    return atRead!(Part)(read w.parts, p.consumer as usize).sideLink;
 }
 fn connectSources(w: mut World) -> unit {
     linkEngines(mut w);
@@ -141,11 +169,12 @@ fn connectSources(w: mut World) -> unit {
         if parent >= 0i32 {
             var inherited: u32 = atRead!(Part)(read w.parts, parent as usize).releaseStage;
             atMut!(Part)(mut w.parts, i as usize).releaseStage = inherited;
-            if atRead!(Part)(read w.parts, i as usize).consumer < 0i32 && !separator(
-                atRead!(Part)(read w.parts, i as usize).features
+            var source: i32 = atRead!(Part)(read w.parts, parent as usize).consumer;
+            if source >= 0i32 && inheritsFeed(
+                read w,
+                atRead!(Part)(read w.parts, i as usize)
             ) {
-                var sourceTank: i32 = atRead!(Part)(read w.parts, parent as usize).consumer;
-                atMut!(Part)(mut w.parts, i as usize).consumer = sourceTank;
+                atMut!(Part)(mut w.parts, i as usize).consumer = source;
             }
         }
         var part: mut Part = atMut!(Part)(mut w.parts, i as usize);

@@ -15,7 +15,6 @@ stack exceeded the [1 ms target for a complete physics tick](vehicle-physics.md#
 
 Run `make bench-aero`. Find "Remove shared caps" and "Keep all caps".
 The number after "Sides" is zero for the original display geometry.
-Use `./build/aero-bench --single-worker --test` for one worker.
 
 - Use the complete display mesh at a 512² pixel budget as the control.
   Fit each candidate to the same budget. The [resolution test](aerodynamic-facets.md#mesh-checks)

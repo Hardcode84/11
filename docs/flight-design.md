@@ -273,11 +273,11 @@ Use the same field for prediction, thrust and warp. For the nominal flight, the 
 
 #### Stellar L1 and L2
 
-The game and the `--vesper` forecast use the [catalogue](../src/solar/catalogue.crs). For each planet, include all its moons in the mass and use the centre of mass of the group. Calculate the [two collinear roots](../src/forecast/stellar_pair.crs) with the mass fraction `f = μgroup / (μstar + μgroup)`. Subtract `1 − f` from each root to get the signed offset `k` from the group. Let `U` be the vector from the star to the group. The target position and velocity relative to the group are `k U` and `k U′`. Use the full velocity on an ellipse.
+The game and the `--system` forecast use the [catalogue](../planets). For each planet, include all its moons in the mass and use the centre of mass of the group. Calculate the [two collinear roots](../src/forecast/stellar_pair.crs) with the mass fraction `f = μgroup / (μstar + μgroup)`. Subtract `1 − f` from each root to get the signed offset `k` from the group. Let `U` be the vector from the star to the group. The target position and velocity relative to the group are `k U` and `k U′`. Use the full velocity on an ellipse.
 
 1. Find the minimum distance to L1 at periapsis and the maximum distance to L2 at apoapsis. Call these distances A and B. Let D be the outer limit of the local field.
 2. Require `A > 1.5 D`. Keep the local field through D. End the inner transition at `0.8 A`. Start the outer transition at `1.1 B`. Use the larger of the configured radius and `1.35 B` for the region boundary.
-3. Divide each free radial gap equally between its two neighbours. Calculate all gaps before changing any region. Keep clearance from the stellar surface. If either check fails, keep the configured region and its single transition. Omit both stellar targets for that group.
+3. Reserve half of each free radial gap for each neighbour. If one neighbour needs less space, let the other use the balance. Calculate all gaps before changing any region. Keep clearance from the stellar surface. If either check fails, keep the configured region and its single transition. Omit both stellar targets for that group.
 
 In the interval between the transitions, let `g` be the stellar acceleration and `p` the vessel position relative to the group. Use the following relative acceleration.
 
@@ -297,13 +297,15 @@ outer = −w′ f T
 
 Tmax is the maximum of T at radius r. The radial correction from Tmax prevents an outward force peak on the line towards the star. Limit the step by the distance to both transitions. Outside the inner transition, a coast step can exceed 600 s if it stays clear of the inner transition. Limit this step to `0.02 / jerkRate` in simulation time units. Keep the 600 s limit during thrust.
 
-Run the [stellar tests](../tests/forecast/stellar_pair.crs). Check both transitions at eight orbital phases. Require less than 1 mm of position error after one day at each point. Repeat with a 1 m error. Require more than 10 m of drift after 0.4 orbital periods. Check the [chart and controller](../tests/game/lagrange.crs) against the same target.
+Run the [stellar tests](../tests/forecast/stellar_pair.crs). Check both transitions at eight orbital phases. Integrate each vessel through one day or 0.4 orbital periods, whichever comes first. Require less than 1 mm of position error and less than 0.1 µm/s of velocity error. Repeat with a 1 m error. Require more than 10 m of drift after 0.4 orbital periods.
+
+On Cinder one day exceeds a full orbit. Initial errors grow rapidly over this interval. In a separate one-day test, require less than 10 m of drift from a centred start and more than 1 km from a 1 mm radial displacement with the corresponding velocity change. The measured distances at L1 were 1.81 m and 28.27 km. At L2 they were 3.54 m and 25.24 km. Check the [chart and controller](../tests/game/lagrange.crs) against the same target.
 
 L4 and L5 lie one orbital separation from the group. L3 is on the opposite side of the star. These locations are outside the group region. The stellar conic there has no restoring force towards a selected orbital longitude. A model for these points must also specify where a vessel leaves the stellar conic and how it returns to that conic.
 
 #### Continuous flight from ignition
 
-Use [the transfer command](forecast.md#fly-between-planets). The [study configuration](../src/forecast/study.crs) defines the star, the planetary orbits and the orientation of each system. Each system uses the same moon catalogue. The outermost orbit sets the scale of the stellar transition.
+Use [the transfer command](forecast.md#fly-between-planets). The [study configuration](../tools/study.crs) defines the star, the planetary orbits and the orientation of each system. Each system uses the same moon catalogue. The outermost orbit sets the scale of the stellar transition.
 
 Call `studyMap`, `studyStart` and `studyBurn` to set the example data. Use the single-vessel forecast API above. Start in a circular orbit about the first planet. Apply tangential thrust. End the last powered step at cutoff. At each region crossing, keep position and velocity continuous in stellar axes.
 
@@ -354,7 +356,7 @@ With cutoff at 84 s, the vessel leaves the inner sphere at 776.874214 s. Both ev
 
 #### Fleet experiment
 
-Run `make bench-forecast`. The [Crust experiment](../benchmarks/fleet/run.crs) uses the standalone forecast. It measures CPU time for one worker. The tables in this section record the control at revision `cda9b38`. They give medians for seven runs on one logical CPU of a Threadripper PRO 7995WX. Discard one initial run. Use the same binary for each comparison. The measurements exclude fixture generation, rendering and game physics.
+Run `make bench-forecast`. The [Crust experiment](../benchmarks/fleet/run.crs) uses the standalone forecast. It measures process CPU time. The tables in this section record the control at revision `cda9b38`. They give medians for seven runs on one logical CPU of a Threadripper PRO 7995WX. Discard one initial run. Use the same binary for each comparison. The measurements exclude fixture generation, rendering and game physics.
 
 **Test condition.** Increase the number of craft at a fixed deadline. Compare the extra time for the encounter search with the time for independent flights. Check the same ratio when the deadline increases. If the ratio increases with fleet size, find which count increases faster than the number of flight intervals.
 
@@ -432,7 +434,7 @@ Run `make bench-forecast` and read the `complete` rows. The table gives one sing
 
 #### Maneuver planning over days and months
 
-Run `make bench-planning`. Use one day of 86,400 s. Extend each forecast to days 1, 7, 30 and 90. Compare the time and type of each event with one request to day 90. Use the same CPU and measurement procedure as in the fleet experiment. The [planning experiment](../benchmarks/fleet/planning.crs) uses one worker.
+Run `make bench-planning`. Use one day of 86,400 s. Extend each forecast to days 1, 7, 30 and 90. Compare the time and type of each event with one request to day 90. Use the same CPU and measurement procedure as in the fleet experiment. The [planning experiment](../benchmarks/fleet/planning.crs) used one worker for the measurements below.
 
 **One planned flight.** Use the 84 s burn. At 150,000 s, add 1 m/s along the stellar z axis. Check that the direct and extended forecasts give identical final positions, velocities and force evaluation counts at each deadline.
 
@@ -470,7 +472,7 @@ For a maneuver preview, calculate the active flight and the requested target enc
 
 1. Start at home exit. Check all moving regions, the star, alarms and commands. Exclude a region only if radial bounds or bounds on the swept path prove clearance. Check for a tangent and for two crossings between clear endpoints. Keep the home region eligible for reentry. Ignore the outward crossing already processed. Change the order of the body records and the number of workers. Require the same first event.
 2. At entry, propagate a point mass through the encounter. Search the full interval of each accepted integration step. End the affected path at the first atmosphere or surface limit. For the study, use spherical surfaces without atmospheres. At outward exit, start a new stellar conic from the actual state. Test an unbound exit and a near-parabolic path. Use the single-vessel cursor for unbound motion. The two-ellipse preview requires bound states.
-3. Use the [departure orbit and burn](../src/forecast/study.crs) for the home planet. Repeat the five cutoffs. Require the five results above. Compare each final crossing with a finer numerical control for the same field. Use trial limits of 1 m and 1 ms. Repeat with an inclined trajectory and a correction during cruise. Check that changing the correction preserves the path before the command.
+3. Use the [departure orbit and burn](../tools/study.crs) for the home planet. Repeat the five cutoffs. Require the five results above. Compare each final crossing with a finer numerical control for the same field. Use trial limits of 1 m and 1 ms. Repeat with an inclined trajectory and a correction during cruise. Check that changing the correction preserves the path before the command.
 4. After the single flight passes, run independent vessel forecasts in Crust tasks. Search for close approaches over the common intervals of completed paths. Report entry and exit without applying impulses. Compare one worker with the default pool. Measure force evaluations, trajectory samples, CPU time and peak storage for 512 vessels. Use different orbit shapes. The shared shape in the study permits a special search.
 
 ### Flight between stars
@@ -650,11 +652,19 @@ Start the path in cyan on the live map and the solar chart. Use the next colour 
 
 Set the sample interval from the distance, relative speed and gravitational acceleration at the vehicle. In a region with several gravity sources, use the shortest interval for all the bodies in that region. Use the positions and velocities at the ends of each interval to make a [cubic Hermite curve](../src/ui/map_curve.crs). Limit the difference between the curve and each straight segment to 0.1 logical pixels. Measure each dash along the projected path.
 
-For a [target body](../src/game/body_pass.crs), search the future path in the reference frame of that body. Find intervals where the radial velocity changes from negative to positive. Skip breaks in the path. Find zero radial velocity on the three-dimensional Hermite curve. Select the smallest distance and use the velocity at the same time. If the forecast ends at the atmosphere or terrain limit of the target, show the entry state.
+For a [selected target](../src/game/body_pass.crs), compare positions and velocities at the same mission time. Use the ephemeris for a body or a Lagrange point. For another vehicle, use its coast for up to two hours or until it enters local flight. Include planned burns of the active vehicle. Limit the sample interval for the motion of the target and its companions.
 
-Measure relative inclination at the last sample in the parent frame before the encounter. If there is no encounter, use the last available sample in that frame. For a local orbit, use the start of the final planned coast. Calculate both angular momentum vectors at the same time about the same parent. Show the angle between the vectors only if both define an orbital plane.
+Search each continuous interval for a change from negative to positive radial velocity. Find zero radial velocity on the three-dimensional Hermite curve. Select the smallest distance and use the velocity at the same time. Report SOI entry separately. If the forecast ends at the atmosphere or terrain limit of the target, show the entry state. Identify a forecast endpoint separately from a complete pass.
 
-Use the same projected segments for drawing and for node selection. Draw a repeating orbit once per coast. Continue to search for encounters on subsequent revolutions. In a stable parking orbit, skip repeated complete revolutions before a distant node. Leave a break between samples across the skipped time. Apply the automatic time limit only to the coast after the last node. End this coast after one revolution around the same planet or moon, or after 365 days, whichever occurs first.
+Measure relative inclination at the last available sample in the parent frame before the encounter. Compare the vehicle plane with the orbital plane of the other vehicle or the plane of the selected pair. Show the angle only when both planes have a common reference. For a local ship encounter, use the two local orbits.
+
+Mark the [plane crossings](../src/game/plane_nodes.crs) on each visible coast. For a local conic, find the two directions along the intersection of the planes. Use only directions that the vehicle reaches before the end of the coast. For a system path, calculate the signed distance and normal velocity relative to the target plane at each sample. When the sign changes, find the zero of the cubic Hermite curve for the distance. Omit crossings during thrust, across a break in the path or between coincident planes.
+
+Use **AN** for an increase in signed distance and **DN** for a decrease. Use the crossing time to position the [marker](../src/ui/plane_nodes.crs) on the displayed curve. Use the same time for a maneuver when the player selects the marker or its label.
+
+In the target frame, subtract the target state at each sample. In the rotating frame, use the pair axes at each sample and subtract the velocity from rotation of the axes. Use these velocities for the tangents of the displayed path. Keep the physical relative speed for the approach reading. Use the same frame for the path, node handles, pointer tests and time adjustments.
+
+Use the same projected segments for drawing and for node selection. Draw a repeating orbit once per coast. Continue to search for encounters on subsequent revolutions. In a stable parking orbit, skip repeated complete revolutions before a distant node. Leave a break between samples across the skipped time. Apply the automatic time limit only to the coast after the last node. End this coast after one revolution around the same planet or moon, or after 730 days, whichever occurs first.
 
 During a [node time drag](../src/input/node_drag.crs), keep the incoming coast available while the map calculates the new forecast. For a later time, continue the coast from the state before the selected burn. Search adjacent segments from the last position of the node. Stop when the distance to the pointer starts to increase or the path has a break. Keep the offset between the pointer and the node centre. On a closed local orbit, keep the revolution count when the node passes the start of the plotted orbit.
 
@@ -666,7 +676,7 @@ Run the [map transfer checks](../tests/game/route.crs). Compare the time of entr
 
 Run the [target checks](../tests/game/body_pass.crs). Compare a planetary flyby with a separate flight forecast at closest approach. Require less than 1 m of distance error and less than 0.01 m/s of speed error. Check that the radial speed is less than 0.01 m/s. Check the map marker after a burn change and a target change.
 
-Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs). Check both worker settings.
+Run `make test` to repeat the [stock flight](../tests/game/trajectory.crs) with the default pool.
 
 | Check | Pass condition |
 | --- | --- |
@@ -682,15 +692,17 @@ To compare the map with the command line client, use the first position and velo
 
 The solar chart stores up to 257 positions. Use shorter time intervals near a body. Keep the two end points and each change of domain. When the line is full, remove the other point nearest to the straight line between its neighbours. If all points are necessary, the chart requests a shorter interval. For a parking orbit, show the last revolution in the local view. In the system view, sample the full interval. Stop the forecast at contact. Limit each update to 64 forecast calls. Check the count of force evaluations after each call. At 2,048 evaluations, continue in the next update.
 
-Use the mission clock for all body positions. Add the launch tick to the vehicle tick to get the mission tick. Use nonrotating axes. Use Lyra as the origin of the mission coordinates for all launch sites. Use the [active reference body](../src/forecast/live.crs) for the solar chart and the flight display.
+Use the mission clock for all body positions. Add the launch tick to the vehicle tick to get the mission tick. Use nonrotating axes. Use the centre of the first launch body as the mission origin. Keep this origin for all vehicles, including vehicles from other launch sites. When the fleet is empty, the next launch sets a new origin. Use the [active reference body](../src/forecast/live.crs) for the solar chart and the flight display.
 
-Use the local conic for a coast that stays inside the inner region of Lyra until entry into air. For other coasts, start a [solar forecast](../src/sim/solar.crs) at cutoff. Keep one cursor for each vehicle or released stage. Stop at a change of gravity region or the requested time. Round the change up to a flight tick. Use the shortest approved interval for all flights. Sample each path again if another flight requires an earlier stop.
+Use the local conic for a coast that stays inside the inner region of the first launch body until it reaches the atmosphere or the terrain limit. For other coasts, start a [solar forecast](../src/sim/solar.crs) at cutoff. Keep one cursor for each vehicle or released stage. Stop at a change of gravity region or the requested time. Round the change up to a flight tick. Use the shortest approved interval for all flights. Sample each path again if another flight requires an earlier stop.
 
-During thrust outside local flight, calculate the acceleration of the vehicle relative to Lyra. Include the motion of the centre of each system and the motion of Lyra about its system centre. Start a new coast after cutoff. For a close pass on a solar path, use the current relative speed and an upper limit on acceleration to bound the time to possible contact. Check again at the end of that interval. Use single steps during the approach.
+During thrust outside local flight, calculate the acceleration of the vehicle relative to the mission origin. Include the motion of each system centre and the motion of the first launch body about its system centre. Start a new coast after cutoff. For a close pass on a solar path, use the current relative speed and an upper limit on acceleration to bound the time to possible contact. Check again at the end of that interval. Use single steps during the approach.
 
 At the outer limit of the atmosphere or terrain, change to a frame with its origin at the centre of the body. Subtract the position and velocity of the body at the crossing time. Use local gravity, density and terrain for the remaining part of the step. Keep the local coordinates of a vehicle at rest. Calculate its mission coordinates at the new time after each advance. On departure, add the current position and velocity of the body. Each detached stage can change frames independently.
 
-Run the [surface flight tests](../tests/game/worlds.crs). Check launch and retry at each site. Check the change to physical time steps at Reed, drag in dense air, loss of control at Veld and a landing on Pip. Save the landed vehicle, load the mission, advance the clock and launch again.
+For a [rotating surface](../src/sim/surface_frame.crs), use the mission clock to calculate the angle about the local positive Z axis. Subtract the surface velocity Ω × r and the frame angular velocity at entry. In the rotating frame add the accelerations −2Ω × v and −Ω × (Ω × r). At exit, restore the inertial position, velocity, attitude and angular velocity. A vehicle at rest keeps its surface coordinates through time warp. Calculate its inertial state at the end of the interval.
+
+Run the [surface flight tests](../tests/game/worlds.crs). Check launch and retry at each site. Check the change to physical time steps at Reed, drag in dense air, loss of control at Veld and landings on Pip and Anvil. Save the landed vehicle, load the mission, advance the clock and launch again.
 
 Run the [live transfer tests](../tests/game/live_solar.crs). Compare the position at Loom with a script forecast. Compare the position, velocity and gravity region at each stop with a control flight at normal speed. Save the flight during the transfer and repeat the approach after a load. Check the change to local flight before terrain contact. Check the motion of fragments after impact. Fly through the Reed system and check the map, the engine acceleration and the return to stellar space.
 
@@ -702,11 +714,23 @@ Calculate the first inward crossing of the air boundary for each body. Advance i
 
 Keep a separate epoch for free rotation. For rotation about a principal axis, the angular velocity is constant. For a vehicle with equal transverse moments, calculate the rotation about the fixed angular momentum and the rotation about the vehicle axis. Use individual steps for general rotation, control torque or structural loads. The center can stay on the same orbit during these steps.
 
+Small errors in the spin after engine cutoff or separation can prevent a coast. For a vehicle with three different principal moments, keep residual spin constant up to 10⁻⁸ rad/s. At this rate, the vehicle turns less than 0.05 degrees per day. At higher rates, allow a small error only near a stable principal axis. The sine of the angle between angular velocity and angular momentum must be at most 10⁻⁸. Also check the distance from the other principal moments. Use the following test for angular velocity ω and inertia tensor I.
+
+1. Calculate the moment m = (ω · Iω) / |ω|². Subtract m from each diagonal entry of I.
+2. Let P be the sum of the three principal minors of order two of this new matrix. On a principal axis, P is the product of the differences between the other two moments and m. A negative product identifies the unstable intermediate axis.
+3. Require P > 0 and |ω × Iω| / |ω|² ≤ 10⁻⁷ P / trace(I). This reduces the tolerance when two moments are close. Use individual steps if either test fails.
+
+Zero spin and exact principal rotation need no tolerance. The structural load checks still apply.
+
 The [controller scheduler](../src/game/controller.crs) checks the periods of all active scripts. A callback for step K limits the current coast to step K − 1. Collect and apply commands before step K. Pending fuel events require delivery on the next step. After each callback, check the new conditions before continuing.
 
 The [interactive clock](../src/game/time.crs) uses the time between frame starts and the selected multiplier. At 2×, request 120 ticks per second. Keep the fraction of a tick in millionths. If any body needs detailed physics, advance one tick at a time. Keep the tick duration at 1/60 s. A body on a free coast keeps its orbit during these ticks.
 
 Give the [flight update](../src/app/flight.crs) one display interval. Check the host clock after each complete batch, including the exhaust update. A single tick can take more than this interval. At 1,000× and above, also end the update when a free coast changes to detailed flight. If the update ends early, discard the unprocessed whole ticks. Keep the fraction of a tick and the selected multiplier. Show the rate achieved in red. Use the selected rate again on the next frame.
+
+For [automatic warp](../src/game/warp.crs), convert the selected flight time to a mission tick. Round down to a whole tick. Select the lowest warp rate that can reach the tick in six seconds. Use the maximum rate for longer intervals. Limit each frame request to the remaining ticks. Keep the usual limits for scripts, contacts and manual burn warnings. For a selected burn, replace only its warning with the selected time before ignition.
+
+Run the [destination tests](../tests/game/warp_to.crs). Check the first tick after arrival. Verify the stop at a change of reference body after a flight of several weeks. Check that a script can delete the selected burn during an update. Check that a warning on a second flight interrupts the warp even if both nodes have the same number.
 
 Run the [physical warp tests](../tests/game/physical_warp.crs). Alternate 7 ms and 18 ms frames for one second at 2×. Compare the motion and fuel with 120 individual ticks. Use a deadline at the start of the next update. Check that the first tick completes and that the multiplier is red. Give the next update sufficient time. Check the normal color and the tick count.
 
@@ -720,7 +744,7 @@ For the entry test, set the periapsis at the top of the atmosphere before separa
 
 For a scheduled burn, request callbacks at steps 200,000, 400,000 and 600,000. Apply thrust on the third call and cut the engine on step 600,001. Check the fuel, the selected rate and the new orbit epoch. Require the next frame to reach the selected rate after cutoff. In the retrograde flight, compare normal and accelerated entry on the same tick.
 
-### Close passes above Lyra
+### Close passes in local orbits
 
 The [flight forecast](../src/sim/encounters.crs) uses the retained orbits of the active vehicle and all released stages. Include a body under pure torque. Exclude a body during thrust or flight in air. These conditions already require individual physics steps. Start a new search after separation or a change to the set of orbits.
 
@@ -780,7 +804,9 @@ To measure the cost of a return to the pad, use the standard rocket. Switch off 
 
 Check each part against the [terrain of the local body](terrain.md#vehicle-contact) and the [launch site structures](terrain.md#launch-site). Use a plane for the level pad and a local tangent plane for open water. Divide the flight step at the first strike. Identify the part and calculate the speed of the contact point along the normal. At a closing speed of 11 m/s or more along the normal, disable control of the main vehicle if it takes the strike. Stop its guidance, steering and throttle commands. Complete the rest of the tick for each body. Continue to check contacts between launches and between parts from the same launch.
 
-If the strike breaks mounts, use up to 4% of the kinetic energy lost to the surface for separation. Let `E` be the positive energy loss, `M` the mass of the body before separation and `R` its hull radius. For each fragment, let `d` be the vector from the old center of mass to the center of mass of the fragment. Add `d * sqrt(2 * 0.04 * E / M) / R` to its velocity. The mass-weighted offsets sum to zero. The change in velocity is parallel to each offset. Thus separation preserves linear and angular momentum. The distance to each fragment center is at most `R`, which limits the energy increase.
+If a strike at 11 m/s or more breaks mounts, use up to 4% of the kinetic energy lost to the surface for separation. Let `E` be the positive energy loss, `M` the mass of the body before separation and `R` its hull radius. For each fragment, let `d` be the vector from the old center of mass to the center of mass of the fragment. Add `d * sqrt(2 * 0.04 * E / M) / R` to its velocity. The mass-weighted offsets sum to zero. The change in velocity is parallel to each offset. Thus separation preserves linear and angular momentum. The distance to each fragment center is at most `R`, which limits the energy increase.
+
+For a [hard strike](../src/sim/contact.crs) on natural terrain, calculate the mount loads before you limit the rebound. Use the same rule for all vehicles and fragments. Add the speed of the centre of mass, the speed from spin at the hull radius and the separation speed at that radius. If the sum exceeds 8 m/s, multiply all three rates by 8 m/s divided by the sum. This represents energy loss when the hull digs into the ground. Apply the limit only at impact. Keep the full contact response on the pad, on structures and on water.
 
 Use four directions in the local horizontal plane to select the outer [support points](../src/sim/support.crs) of each rigid part. Include the deepest contact if all four points have a larger gap. Use the normal at each point. Solve the normal reaction and the two components of friction in the tangent plane. Apply the impulse at each point to the part that touches the surface. Sum the impulses before the check of the mount limits. For a sustained load, divide the support impulse by the active physics interval. Include the force and its moment in the continuous load calculation.
 
@@ -792,7 +818,8 @@ Use four directions in the local horizontal plane to select the outer [support p
 | Overlap correction per flight tick | 30% |
 | Coefficient of static friction | 0.75 |
 | Coefficient of sliding friction | 0.55 |
-| Rolling resistance moment arm | 20 mm |
+| Rolling resistance moment arm on damaged hulls on terrain | 25% of the part radius or 20 mm, whichever is greater |
+| Rolling resistance moment arm for other contacts | 20 mm |
 | Coefficient of restitution above 1 m/s | 0.12 |
 
 If both bodies have ground support, estimate the relative travel of their surfaces in one tick. Include the rotation of both bodies. If the travel and the gap are each at most 0.5 mm, include the pair in the support calculation. For a gap greater than 1 µm, allow the surfaces to close the gap during the step. Apply a reaction only when the predicted motion would cause overlap.
@@ -801,9 +828,9 @@ For parts that stay in contact near the ground, [calculate the normal reactions]
 
 For each [connected group](../src/native/supports.crs), use the shortest step of its members. Apply equal and opposite forces at the contact point. Include the force and moment on each part in the load check for its mounts. If a mount breaks, find the groups again before the next advance. Keep the flight identity of each part.
 
-For ground contact, apply rolling resistance in the tangent plane of each contact. Limit the moment to the normal force multiplied by 20 mm.
+For ground contact, apply rolling resistance in the tangent plane of each contact. Multiply the normal force by the applicable moment arm to get the moment limit. A damaged hull digs into rough ground. Use the standard arm on the pad, on structures and on water.
 
-If the rotation across the ground moves the hull by at most 0.5 mm per tick, also resist spin about the contact normal. Limit this moment to the static friction limit multiplied by 20 mm. This lets a fragment that turns about one contact come to rest.
+If the rotation across the ground moves the hull by at most 0.5 mm per tick, also resist spin about the contact normal. Multiply the static friction limit by the same moment arm to get the spin limit. This lets a fragment that turns about one contact come to rest.
 
 For a turn of more than 0.12 rad in one interval, calculate the support impulse in the initial body frame. For a body with ground support, apply the angular impulse before the free rotation. This prevents a large linear estimate of gyroscopic acceleration from adding energy to a fast fragment.
 
@@ -821,25 +848,31 @@ Use the swept search for new strikes. For angular travel above 0.12 rad, use the
 
 Near the vertical position, use the change in tilt to limit the motion of the end cap. Use this rule when the sine of the tilt is at most 0.05. Limit the displacement from tilt at the bounding radius to 0.5 mm. If only one point on the cap touches the plane, use the midpoint correction below for low slip.
 
-For other orientations, when a tilted rim turns about the surface normal, limit the travel due to this rotation to 10 mm per step. Allow 40 mm if the lowest point is on a cylindrical rim and all these conditions apply.
+For other orientations, limit the travel from precession at the bounding radius to 20 mm per step during refinement. Allow 80 mm if the lowest point is on a cylindrical rim and all these conditions apply.
 
 - The absolute cosine of the angle between the vehicle axis and the ground normal is less than 0.99.
 - The gap is at most 0.5 mm. The speed at the contact point is at most 0.3 m/s.
 - The speed of the centre of mass is at most the angular speed multiplied by the 20 mm rolling resistance moment arm.
 
-For each such rim, account for the change of contact point during the step. In body coordinates, let `n` be the ground normal and `s` its unit projection onto the plane of the rim. The tangent `a` is perpendicular to `s` in this plane. For radius `R`, angular velocity `ω` and initial arm `r`, the velocity of the contact location relative to the centre is
+For a rim in contact with the plane at low slip, estimate the change in the contact point during the step. In body coordinates, let `n` be the ground normal and `s` its unit projection onto the plane of the rim. The tangent `a` is perpendicular to `s` in this plane. For radius `R`, angular velocity `ω` and initial arm `r`, the velocity of the contact location relative to the centre is
 
 ```text
 u = ω × r − R a (a · (n × ω)) / (n · s)
 ```
 
-Apply the reaction at the estimated midpoint `r + u Δt / 2`. Calculate the effective mass at that point. Include the remaining change in surface velocity, `ω × (u Δt / 2)`, in the normal and friction constraints. For an instantaneous impact, use the initial arm.
+Use the midpoint correction for the rims above. Also use it if the estimated shift `u Δt / 2` exceeds the 20 mm rolling resistance arm, even if the centre of mass moves faster. When the solver reaches its work limit, the last step can be long. A reaction at the initial point can then keep a tilted separator in motion.
+
+Limit the length of the shift `d` to one rim radius. Apply the reaction at `r + d` and calculate the effective mass there. Include `ω × d` in the normal and friction constraints. For an instantaneous impact, use the initial arm.
 
 For an impact, allow 48 passes to balance the impulses. If rotation moves the rim by at most 0.5 mm per tick, allow up to 512 passes. Check that a vertical impact on the pad keeps the spin of each fragment below 0.00005 rad/s.
 
 In the two-booster recovery, compare each step from the same initial state. At tick 73,354 the airborne engine took 2 advances instead of 467. At tick 87,416 the separator took 7 advances instead of 446. These counts apply to the selected fragment. A complete flight with different step sizes can reach other contact positions at these times.
 
 Run the [rolling tank test](../tests/game/rolling.crs) from the pose at tick 86,000 of the two-booster flight. Over ten seconds, check that mechanical energy decreases at each tick. Keep the rim within 0.5 mm of the surface. Compare the energy loss, angular speed and tilt with a reference run that limits rim travel to 2.5 mm. Check that the recovered parts in the complete flight go to sleep.
+
+Replay the [separator motion](../tests/game/rolling.crs) from 20 s after a pad impact. Check that the energy decreases each second and that the separator comes to rest within 15 s of the start of the replay. Allow up to three steps per tick in this test. For the [complete crash](../tests/game/wreck.crs), drop the stock rocket from 1 m above the pad at 40 m/s. Check that the flight can use analytical time warp within 60 s.
+
+Launch the stock rocket from Anvil with its flight scripts. At 650 s, check that the main vehicle is in flight and that the [discarded parts](../tests/game/rolling.crs) are at rest on the surface. Advance the next 36,000 ticks in one batch.
 
 Start the rest timer when the overlap is at most 2 mm. Put a body to sleep after 0.4 s of continuous support with no thrust or steering input. An upward reaction from another part can support a body above the ground. Use the shortest rest time of all members of a connected group. Put the members to sleep together. If a member moves, wake the bodies that are still in contact with it. The maximum speed is 0.002 m/s. The maximum angular speed is 0.00005 rad/s for the main vehicle and 0.002 rad/s for a released stage. Attitude hold can stay on if the magnitude of the correction command is at most 0.00015. This limit equals the damping command at the angular speed limit of the main vehicle.
 

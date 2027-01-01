@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn recoveryLoad(jobs: read Executor, w: mut World) -> Body {
+    var plan: TickPlan = beginStep(read w, 1f64 / tickRate as f64);
+    requireSuccess(applyForces(read jobs, mut w, 0i32, mut plan));
+    totalForces(mut w, 0i32);
+    return tableValue!(Body)(read w.bodies, 0usize);
+}
+fn checkCanopyImage(
+    jobs: read Executor,
+    game: read Game,
+    force: Vec,
+    arm: Vec,
+    area: f32
+) -> unit {
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var cloud: Exhaust = emptyExhaust();
+    var lists: DrawLists = newDrawLists();
+    var shot: FlightCamera = flightCamera(read game, read view, h.area);
+    let value(drawn) = displayShot(
+        read jobs,
+        mut lists,
+        read game,
+        read view,
+        read h,
+        read cloud,
+        read shot
+    ) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    expect(
+        meshCopies(read lists.plan, openCanopyMesh) == 1usize,
+        "Draw one deployed canopy"
+    );
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var anchor: Vec = toLocal(
+        read shot.lens.view,
+        add(sub(b.pos, shot.focus), global(read b.pose, arm))
+    );
+    var drag: Vec = toLocal(read shot.lens.view, global(read b.pose, force));
+    var i: usize = 0usize;
+    while i < layerInstances(read lists, 1usize) {
+        var item: Placement = layerPlacement(read lists, 1usize, i);
+        if item.mesh == openCanopyMesh {
+            var tr: Transform = item.transform;
+            var root: Vec32 = vec32(
+                tr.right[3usize],
+                tr.up[3usize],
+                tr.forward[3usize]
+            );
+            var axis: Vec32 = vec32(tr.up[0usize], tr.up[1usize], tr.up[2usize]);
+            expect(
+                length32(sub32(root, narrow(anchor))) < 1e-4f32,
+                "Keep the risers on the flexible mount"
+            );
+            expect(
+                dot32(normal32(axis), narrow(normal(drag))) > 0.99999f32,
+                "Trail the pod canopy along the local drag force"
+            );
+            expect(
+                ab(sq32(tr.lens[3usize]) * 1200f32 - area) < 0.01f32,
+                "Match the visible spread to the effective area"
+            );
+            return;
+        }
+        i = i + 1usize;
+    }
+    expect(false, "Find the canopy on the active flight layer");
+}
+fn checkCanopyFlight(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, chute);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    dispatch(read jobs, mut game, press(actCut));
+    var body: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    body.vel = vec(8f64, -10f64, 0f64);
+    body.spin = vec(0f64, 0f64, 0.4f64);
+    drop body;
+    var packed: Body = recoveryLoad(read jobs, mut game.w);
+    dispatch(read jobs, mut game, press(actStage));
+    expect(
+        canopyFraming(read game.w, packed.members) == 0f32,
+        "Keep the camera steady at release"
+    );
+    advanceDeployments(mut game.w, 27u32);
+    expect(
+        near(canopyFraming(read game.w, packed.members) as f64, 0.5f64, 1e-6f64),
+        "Ease the camera out with the lines"
+    );
+    advanceDeployments(mut game.w, 63u32);
+    var halfOpen: Body = recoveryLoad(read jobs, mut game.w);
+    advanceDeployments(mut game.w, 90u32);
+    var deployed: Body = recoveryLoad(read jobs, mut game.w);
+    var p: read Part = atRead!(Part)(read game.w.parts, 1usize);
+    var arm: Vec = sub(partCenter(read p), deployed.center);
+    var v: Vec = add(
+        toLocal(read deployed.pose, deployed.vel),
+        add(wedge(deployed.spin, arm), p.vibration.shift)
+    );
+    var area: f64 = 1200f64 / (1f64 + sq(mag(v) / 14f64));
+    var density: f64 = forceField(read game.w, 0i32).rho as f64;
+    var drag: Vec = mul(v, -0.5f64 * density * mag(v) * area);
+    expect(
+        mag(sub(sub(halfOpen.force, packed.force), mul(drag, 0.25f64))) < 0.1f64,
+        "Apply a quarter of full drag at half spread"
+    );
+    expect(
+        mag(sub(sub(deployed.force, packed.force), drag)) < 0.1f64,
+        "Apply canopy drag once outside the pressure raster"
+    );
+    expect(
+        mag(sub(sub(deployed.torque, packed.torque), wedge(arm, drag))) < 0.5f64,
+        "Apply the parachute load at its mount"
+    );
+    checkCanopyImage(read jobs, read game, drag, arm, area as f32);
+}

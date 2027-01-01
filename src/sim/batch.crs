@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const spanClear: u32 = 0u32;
+const spanStation: u32 = 1u32;
+const spanControl: u32 = 2u32;
+const spanApproach: u32 = 3u32;
+const spanPanel: u32 = 4u32;
+const spanLocal: u32 = 5u32;
+const spanTorque: u32 = 6u32;
+const spanWatch: u32 = 7u32;
+const spanEntry: u32 = 8u32;
+const spanOrbit: u32 = 9u32;
+
+record BatchStep {
+    ticks: i32;
+    reason: u32;
+    body: i32;
+}
+fn stepLimit(ticks: i32, reason: u32, body: i32) -> BatchStep {
+    return make BatchStep {
+        ticks: ticks,
+        reason: reason,
+        body: body
+    };
+}
+fn coastWindow(w: read World, n: i32) -> BatchStep {
+    if joined(read w) {
+        if passiveStation(read w) {
+            return stepLimit(n, spanClear, -1i32);
+        }
+        return stepLimit(0i32, spanStation, 0i32);
+    }
+    if underControl(read w) {
+        return stepLimit(0i32, spanControl, 0i32);
+    }
+    if closeFlight(read w) {
+        return stepLimit(0i32, spanApproach, w.watch.pass.first as i32);
+    }
+    if wingsMoving(read w) {
+        return stepLimit(0i32, spanPanel, -1i32);
+    }
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        var b: read Body = atRead!(Body)(read w.bodies, id);
+        if !b.grounded && b.track.mode != freeOrbit {
+            if b.track.mode == orbitWithTorque {
+                return stepLimit(0i32, spanTorque, id as i32);
+            }
+            return stepLimit(0i32, spanLocal, id as i32);
+        }
+        id = id + 1usize;
+    }
+    return stepLimit(n, spanClear, -1i32);
+}
+fn jumpWindow(w: read World, n: i32) -> BatchStep {
+    var window: BatchStep = coastWindow(read w, n);
+    if window.ticks == 0i32 {
+        return window;
+    }
+    var watch: i32 = encounterSpan(read w, n);
+    if watch < n {
+        window = stepLimit(watch, spanWatch, -1i32);
+        if hasApproach(read w) && guardTick(read w.watch) <= w.watch.through {
+            window = stepLimit(watch, spanApproach, w.watch.pass.first as i32);
+        }
+    }
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        var orbitBody: read Body = atRead!(Body)(read w.bodies, id);
+        var c: read FlightCoast = read orbitBody.track;
+        if c.mode != localMotion && c.airStep >= 0f64 {
+            var remaining: f64 = c.airStep - (w.ticks - c.epoch) as f64;
+            if remaining <= window.ticks as f64 {
+                window = stepLimit(ceiling(remaining) as i32 - 1i32, spanEntry, id as i32);
+            }
+        }
+        id = id + 1usize;
+    }
+    return window;
+}

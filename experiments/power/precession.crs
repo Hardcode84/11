@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn topMotion(p: read Probe) -> TopMotion {
+    return arrayMotion(mul(p.axis, p.spin), p.inertiaRatio);
+}
+record TopLight {
+    axial: Vec32;
+    lateral: Vec32;
+    tangent: Vec32;
+    face: Vec32;
+}
+fn topLight(top: TopMotion, face: Vec32, star: Vec32) -> TopLight {
+    var along: Vec32 = mul32(top.axis, dot32(top.axis, star));
+    return make TopLight {
+        axial: along,
+        lateral: sub32(star, along),
+        tangent: cross32(star, top.axis),
+        face: face
+    };
+}
+fn topProjection(basis: read TopLight, angle: TopPhase) -> f32 {
+    var face: Vec32 = vec32(
+        basis.face.x * angle.roll.c + basis.face.z * angle.roll.s,
+        basis.face.y,
+        basis.face.z * angle.roll.c - basis.face.x * angle.roll.s
+    );
+    var sun: Vec32 = add32(
+        basis.axial,
+        add32(
+            mul32(basis.lateral, angle.sweep.c),
+            mul32(basis.tangent, angle.sweep.s)
+        )
+    );
+    return dot32(face, sun);
+}
+
+// Preserve the signed integral of the five samples when the panel stays lit.
+fn correctedArc(
+    cell: mut Battery,
+    q: PanelArc,
+    lo: f64,
+    hi: f64,
+    before: f32,
+    after: f32
+) -> unit {
+    var fourth: f32 = (0.5f32 * (after + before) - q.value - 4f32 * q.curve) / 12f32;
+    var spread: f32 = ab(q.slope) + ab(q.curve);
+    if ab(q.value) > spread && ab(q.value - cell.demand as f32) > spread {
+        q.value = q.value - fourth * 0.2f32;
+        q.curve = q.curve + fourth * 0.2f32;
+        storeArc(mut cell, read q, lo, hi);
+        return;
+    }
+    var third: f32 = (after - before - 4f32 * q.slope) / 12f32;
+    var middle: f32 = q.value + 0.25f32 * q.curve - 0.2f32 * fourth;
+    var slope: f32 = 0.5f32 * q.slope - 0.375f32 * third;
+    var half: PanelArc = make PanelArc {
+        scale: q.scale * 0.5f64,
+        at: q.at - 0.5f64 * q.scale,
+        value: middle - slope,
+        slope: 0.5f32 * (q.slope - q.curve),
+        curve: 0.25f32 * q.curve + 0.2f32 * fourth - 0.375f32 * third
+    };
+    if lo < 0f64 {
+        storeArc(mut cell, read half, lo * 2f64 + 1f64, lesser64(1f64, hi * 2f64 + 1f64));
+    }
+    if hi > 0f64 {
+        half.at = q.at + 0.5f64 * q.scale;
+        half.value = middle + slope;
+        half.slope = 0.5f32 * (q.slope + q.curve);
+        half.curve = 0.25f32 * q.curve + 0.2f32 * fourth + 0.375f32 * third;
+        storeArc(
+            mut cell,
+            read half,
+            greater64(-1f64, lo * 2f64 - 1f64),
+            hi * 2f64 - 1f64
+        );
+    }
+}
+fn topInterval(
+    p: read Probe,
+    w: read SkyWindow,
+    r: mut PowerRun,
+    a: f64,
+    b: f64,
+    sun: Vec32,
+    watts: f32,
+    lightCurve: CoverageCurve
+) -> unit {
+    var top: TopMotion = topMotion(read p);
+    var light: TopLight = topLight(top, narrow(p.face), mul32(sun, watts));
+    var fullSun: bool = lightCurve.centerValue == 1f32 && lightCurve.curve == 0f32 && lightCurve.slope == 0f32;
+    var limit: f32 = p.phaseStep;
+    if !fullSun {
+        limit = min(limit, 0.16f32);
+    }
+    var count: f64 = ceiling((b - a) * (top.rate + absolute(top.roll)) / limit as f64);
+    var h: f64 = (b - a) / count;
+    var stride: TopPhase = topPhase(top, h * 0.5f64);
+    var first: usize = (greater64(0f64, w.start - a) / h) as usize;
+    var i: usize = first - first % 32usize;
+    var begin: usize = i;
+    var turn: TopPhase = topPhase(top, a + i as f64 * h);
+    var back: TopPhase = stride;
+    back.sweep.s = -back.sweep.s;
+    back.roll.s = -back.roll.s;
+    var before: f32 = topProjection(read light, nextPhase(turn, back));
+    var halfTurn: TopPhase = nextPhase(turn, stride);
+    var following: f32 = topProjection(read light, halfTurn);
+    var left: f32 = topProjection(read light, turn) * fractionAt(
+        lightCurve,
+        2f32 * i as f32 / count as f32 - 1f32
+    );
+    while i < count as usize && a + i as f64 * h < w.end {
+        var t: f64 = a + (i as f64 + 0.5f64) * h;
+        var projectedMid: f32 = following;
+        var mid: f32 = projectedMid * fractionAt(
+            lightCurve,
+            (2f32 * i as f32 + 1f32) / count as f32 - 1f32
+        );
+        if (i + 1usize) % 32usize == 0usize {
+            turn = topPhase(top, a + (i + 1usize) as f64 * h);
+        } else {
+            turn = nextPhase(halfTurn, stride);
+        }
+        var right: f32 = topProjection(read light, turn) * fractionAt(
+            lightCurve,
+            2f32 * (i as f32 + 1f32) / count as f32 - 1f32
+        );
+        halfTurn = nextPhase(turn, stride);
+        following = topProjection(read light, halfTurn);
+        var q: PanelArc = fitPanel(t, h, left, mid, right);
+        var lo: f64 = greater64(-1f64, (w.start - t) / q.scale);
+        var hi: f64 = lesser64(1f64, (w.end - t) / q.scale);
+        if hi > lo {
+            if count > 1f64 && fullSun {
+                correctedArc(mut r.battery, q, lo, hi, before, following);
+            } else {
+                storeArc(mut r.battery, read q, lo, hi);
+            }
+        }
+        before = projectedMid;
+        if (i + 1usize) % 32usize == 0usize {
+            before = topProjection(read light, nextPhase(turn, back));
+        }
+        left = right;
+        i = i + 1usize;
+    }
+    r.samples = r.samples + (i - begin) as u64 * 2u64 + 3u64 + ((i - begin) / 32usize) as u64;
+}

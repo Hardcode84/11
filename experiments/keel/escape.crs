@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record StellarWindow {
+    target: usize;
+    start: f64;
+    finish: f64;
+    excess: Vec;
+}
+fn chooseWindow(cache: read LiveCache, w: read World, target: usize) -> StellarWindow {
+    var data: SolarCatalogue = solarCatalogue();
+    var parent: usize = orbitalParent(read data, target);
+    var before: u64 = clockUs();
+    var wideSearch: LegCost = auditLeg(read cache, target, parent, 0usize, false, true);
+    report("Full window us", (clockUs() - before) as f32, 0i32);
+    var leg: LegCost = nearbyDurations(read cache, target, parent);
+    expect(
+        leg.days == wideSearch.days && leg.wait == wideSearch.wait,
+        "Recover the scale audit window"
+    );
+    report("Day", leg.wait as f32, 0i32);
+    report("Days", leg.days as f32, 0i32);
+    report("Estimate m/s", (leg.out + leg.into) as f32, 2i32);
+    var source: ApproachSample = arrivalSample(
+        read cache,
+        defaultSite(),
+        defaultSite(),
+        leg.wait
+    );
+    var dest: ApproachSample = arrivalSample(
+        read cache,
+        target,
+        parent,
+        leg.wait + leg.days
+    );
+    var arc: ArcSpeeds = lambertArc(
+        source.group.pos,
+        dest.group.pos,
+        leg.days as f64 * auditDay
+    );
+    source.localVelocity = mul(source.localVelocity, -1f64);
+    var excess: Vec = mul(
+        excessAtBody(read source, sub(source.group.vel, arc.start)),
+        -1f64
+    );
+    var start: f64 = leg.wait as f64 * auditDay - w.launchTick as f64 / tickRate as f64;
+    return make StellarWindow {
+        target: target,
+        start: start,
+        finish: start + leg.days as f64 * auditDay,
+        excess: excess
+    };
+}
+record CourseBurn {
+    at: f64;
+    delta: Vec;
+}
+fn componentsAt(s: State, d: Vec) -> Vec {
+    var along: Vec = normal(s.vel);
+    var pole: Vec = normal(wedge(s.pos, s.vel));
+    return vec(inner(along, d), inner(pole, d), inner(wedge(along, pole), d));
+}
+fn escapeBurn(w: read World, window: StellarWindow) -> CourseBurn {
+    var gm: f64 = worldMember(defaultSite()).body.mu;
+    var seed: RouteStart = routeSeed(read w);
+    var c: Conic = conic(gm, seed.time, seed.initial);
+    var pole: Vec = normal(wedge(c.initial.pos, c.initial.vel));
+    var axis: Vec = normal(window.excess);
+    var inPlane: Vec = sub(axis, mul(pole, inner(pole, axis)));
+    var along: Vec = normal(inPlane);
+    var turn: f64 = periodAt(c.radius / c.alpha, gm);
+    var t: f64 = window.start;
+    var i: usize = 0usize;
+    while i < 10usize {
+        var dt: f64 = t - flightSeconds(read w);
+        var s: State = universalSample(
+            read c,
+            (dt - (dt / turn) as u64 as f64 * turn) * c.speed / c.radius
+        );
+        var e: f64 = 1f64 + mag(s.pos) * inner(window.excess, window.excess) / gm;
+        var x: f64 = -1f64 / (e * mag(inPlane));
+        expect(x > -1f64, "Reach the escape direction from this orbit");
+        var ray: Vec = sub(
+            mul(along, x),
+            mul(wedge(pole, along), sqrt64(1f64 - sq(x)))
+        );
+        var angle: f64 = atan2_64(
+            inner(pole, wedge(s.pos, ray)),
+            inner(s.pos, ray)
+        );
+        if absolute(angle) < 1e-8f64 {
+            var v: f64 = sqrt64(
+                2f64 * gm / mag(s.pos) + inner(window.excess, window.excess)
+            );
+            var tangent: Vec = normal(add(axis, mul(ray, 1f64 / e)));
+            return make CourseBurn {
+                at: t,
+                delta: componentsAt(s, sub(mul(tangent, v), s.vel))
+            };
+        }
+        t = t + angle * turn / fullCircle;
+        i = i + 1usize;
+    }
+    expect(false, "Converge on an escape direction");
+    trap;
+}
+fn planCourse(w: mut World, b: CourseBurn) -> unit {
+    var index: usize = w.nodes.count;
+    var now: f64 = flightSeconds(read w);
+    requireSuccess(insertNode(mut w.nodes, index, b.at, now));
+    reviseNode(mut w.nodes, index, b.at, b.delta);
+}
+fn afterCourse(cache: read LiveCache, w: read World) -> FlightRoute {
+    var route: FlightRoute = emptyRoute();
+    requireSuccess(
+        startRoute(read cache, read w, mut route, routeSeed(read w), forecastLimit)
+    );
+    while !route.progress.complete && route.progress.index < w.nodes.count {
+        requireSuccess(advanceLeg(read cache, read w, mut route, false));
+    }
+    if route.progress.index != w.nodes.count {
+        var issue: Label = burnStatus(
+            atRead!(RouteNode)(read route.nodes, route.progress.index).burn.status
+        );
+        logController(read issue);
+        trap;
+    }
+    return move route;
+}
+fn courseSample(cache: read LiveCache, w: read World, route: read FlightRoute, t: f64) -> LiveFix {
+    let value(fix) = sampleRoute(read cache, read route.cursor, burnEpoch(read w, t)) else error(
+        e
+    ) {
+        logController(read e);
+        trap;
+    }
+    expect(
+        fix.live.contact == 0usize && fix.live.time.ticks == burnEpoch(read w, t).ticks,
+        "Reach the sample time without hitting a body"
+    );
+    return fix.live;
+}
+fn relativeTo(cache: read LiveCache, fix: LiveFix, target: usize) -> State {
+    return relativeState(
+        skyMotion(read cache, skyTarget(target, 0u32), fix.time.ticks),
+        fix.motion
+    );
+}
+fn velocityGap(
+    cache: read LiveCache,
+    w: read World,
+    window: StellarWindow,
+    fix: LiveFix,
+    t: f64
+) -> Vec {
+    expect(fix.reference == 0usize, "Leave the launch system before course correction");
+    var ship: State = relativeTo(read cache, fix, 0usize);
+    var at: u64 = burnEpoch(read w, window.finish).ticks;
+    var dest: Vec = sub(
+        skyMotion(read cache, skyTarget(window.target, 0u32), at).pos,
+        skyMotion(read cache, skyTarget(0usize, 0u32), at).pos
+    );
+    var arc: ArcSpeeds = lambertArc(ship.pos, dest, window.finish - t);
+    return sub(arc.start, ship.vel);
+}

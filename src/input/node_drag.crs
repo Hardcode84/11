@@ -21,10 +21,14 @@ fn emptyDrag() -> DragPath {
 fn dragSample(d: read DragPath, i: usize) -> RoutePoint {
     return tableValue!(RoutePoint)(read d.points, i);
 }
-fn addDragSample(cache: read LiveCache, d: mut DragPath, fix: read RouteFix, ref: usize) -> Result!(
-    bool,
-    Label
-) {
+fn addDragSample(
+    cache: read LiveCache,
+    frame: read PlotFrame,
+    track: read PassTrack,
+    d: mut DragPath,
+    fix: read RouteFix,
+    ref: usize
+) -> Result!(bool, Label) {
     if d.count == tableCapacity!(RoutePoint)(read d.points) {
         let value(grown) = growTable!(RoutePoint)(mut d.points, 2usize * d.count + 32usize) else error(
             e
@@ -33,37 +37,60 @@ fn addDragSample(cache: read LiveCache, d: mut DragPath, fix: read RouteFix, ref
         }
     }
     var y: State = plotOffset(read cache, read fix.live, ref);
-    putValue!(RoutePoint)(
-        mut d.points,
-        d.count,
-        make RoutePoint {
-            pos: y.pos,
-            velocity: narrow(y.vel),
-            leg: 0usize,
-            reference: ref,
-            time: fix.live.time,
-            powered: false,
-            section: 0u32,
-            crossing: false,
-            gap: false,
-            period: 0f32
+    var p: RoutePoint = make RoutePoint {
+        pos: y.pos,
+        velocity: narrow(y.vel),
+        leg: 0usize,
+        reference: ref,
+        time: fix.live.time,
+        powered: false,
+        section: 0u32,
+        crossing: false,
+        gap: false,
+        period: 0f32
+    };
+    if frame.mode != mapInertial {
+        let value(offset) = encounterOffset(
+            read cache,
+            read track,
+            fix.live.time,
+            fix.live.motion
+        ) else error(e) {
+            return err!(bool, Label)(move e);
         }
-    );
+        p = framedPoint(p, frameOffset(read cache, read frame, p.time, offset.offset));
+        p.reference = ref;
+    }
+    putValue!(RoutePoint)(mut d.points, d.count, p);
     d.count = d.count + 1usize;
     d.step = fix.step;
+    if frame.mode != mapInertial {
+        if d.step > track.step {
+            d.step = track.step;
+        }
+        if d.step > track.until.ticks - p.time.ticks {
+            d.step = track.until.ticks - p.time.ticks;
+        }
+    }
     if fix.live.reference != ref || fix.live.contact != 0usize || fix.live.time.ticks >= forever - 1u64 {
         d.step = 0u64;
     }
     return ok!(bool, Label)(true);
 }
-fn copyIncoming(route: read FlightRoute, pick: NodePick, at: Epoch, d: mut DragPath) -> Result!(
-    bool,
-    Label
-) {
+fn copyIncoming(
+    frame: read PlotFrame,
+    route: read FlightRoute,
+    pick: NodePick,
+    at: Epoch,
+    d: mut DragPath
+) -> Result!(bool, Label) {
     var first: usize = 0usize;
     var limit: usize = 0usize;
     while limit < route.count {
         var p: read RoutePoint = atRead!(RoutePoint)(read route.points, limit);
+        if frame.mode != mapInertial && p.time.ticks > route.aim.until.ticks {
+            break;
+        }
         if p.leg > pick.index || (p.leg == pick.index && p.powered) {
             break;
         }
@@ -81,6 +108,11 @@ fn copyIncoming(route: read FlightRoute, pick: NodePick, at: Epoch, d: mut DragP
     var i: usize = first;
     while i < limit {
         var p: RoutePoint = tableValue!(RoutePoint)(read route.points, i);
+        if frame.mode != mapInertial {
+            var ref: usize = p.reference;
+            p = sampleOnMap(read frame, read route.aim, i, p);
+            p.reference = ref;
+        }
         putValue!(RoutePoint)(mut d.points, d.count, p);
         d.count = d.count + 1usize;
         i = i + 1usize;
@@ -88,12 +120,15 @@ fn copyIncoming(route: read FlightRoute, pick: NodePick, at: Epoch, d: mut DragP
     return ok!(bool, Label)(true);
 }
 // Keep the incoming coast available when a time edit invalidates the displayed forecast.
-fn grabCoast(game: read Game, route: read FlightRoute, pick: NodePick, d: mut DragPath) -> Result!(
-    bool,
-    Label
-) {
+fn grabCoast(
+    game: read Game,
+    frame: read PlotFrame,
+    route: read FlightRoute,
+    pick: NodePick,
+    d: mut DragPath
+) -> Result!(bool, Label) {
     var at: Epoch = burnEpoch(read game.w, pick.epoch);
-    let value(copied) = copyIncoming(read route, pick, at, mut d) else error(e) {
+    let value(copied) = copyIncoming(read frame, read route, pick, at, mut d) else error(e) {
         return err!(bool, Label)(move e);
     }
     d.marker = pick.position;
@@ -115,6 +150,8 @@ fn grabCoast(game: read Game, route: read FlightRoute, pick: NodePick, d: mut Dr
         }
         let value(added) = addDragSample(
             read game.planet.ephemeris,
+            read frame,
+            read route.aim,
             mut d,
             read fix,
             n.reference
@@ -128,7 +165,12 @@ fn grabCoast(game: read Game, route: read FlightRoute, pick: NodePick, d: mut Dr
     }
     return ok!(bool, Label)(true);
 }
-fn extendDrag(cache: read LiveCache, d: mut DragPath) -> Result!(bool, Label) {
+fn extendDrag(
+    cache: read LiveCache,
+    frame: read PlotFrame,
+    track: read PassTrack,
+    d: mut DragPath
+) -> Result!(bool, Label) {
     var p: RoutePoint = dragSample(read d, d.count - 1usize);
     var remaining: u64 = forever - 1u64 - p.time.ticks;
     var step: u64 = d.step;
@@ -148,7 +190,7 @@ fn extendDrag(cache: read LiveCache, d: mut DragPath) -> Result!(bool, Label) {
         }
         return ok!(bool, Label)(false);
     }
-    return addDragSample(read cache, mut d, read fix, p.reference);
+    return addDragSample(read cache, read frame, read track, mut d, read fix, p.reference);
 }
 fn dragSegment(
     game: read Game,
@@ -171,25 +213,30 @@ fn dragSegment(
         velocity: mapVelocity(read m, widen(a.velocity))
     };
     var curve: MapCurve = trackCurve(read game, read m, mut pen, read b);
-    var before: f64 = best.distance;
-    pickCurve(
+    return pickCurve(
         mut best,
         cursorPos,
         read curve,
         a.time.ticks,
         read b,
         game.w.launchTick * unitsPerTick()
-    );
-    return best.distance < before;
+    ) >= 0f64;
 }
 const dragStepLimit: usize = 128usize;
-fn slideCoast(game: read Game, m: read Camera, d: mut DragPath, cursorPos: Vec) -> Result!(
-    NodePick,
-    Label
-) {
+fn slideCoast(
+    game: read Game,
+    m: read Camera,
+    frame: read PlotFrame,
+    track: read PassTrack,
+    d: mut DragPath,
+    cursorPos: Vec
+) -> Result!(NodePick, Label) {
     var best: NodePick = emptyNodePick();
     best.distance = 1e30f64;
     var origin: Vec = routeOrigin(read game, dragSample(read d, 0usize).reference);
+    if frame.mode != mapInertial {
+        origin = frame.origin;
+    }
     var i: usize = d.slot;
     if i < d.count {
         dragSegment(read game, read m, read d, i, origin, cursorPos, mut best);
@@ -216,7 +263,12 @@ fn slideCoast(game: read Game, m: read Camera, d: mut DragPath, cursorPos: Vec) 
             if d.step == 0u64 || calls == dragStepLimit {
                 break;
             }
-            let value(extended) = extendDrag(read game.planet.ephemeris, mut d) else error(e) {
+            let value(extended) = extendDrag(
+                read game.planet.ephemeris,
+                read frame,
+                read track,
+                mut d
+            ) else error(e) {
                 return err!(NodePick, Label)(move e);
             }
             calls = calls + 1usize;
@@ -259,8 +311,8 @@ fn walkArc(m: read Camera, leg: read PlanLeg, cursorPos: Vec, direction: i32) ->
         }
         var a: Vec = arcPoint(read m, read leg.path, 1f64, segment as usize);
         var b: Vec = arcPoint(read m, read leg.path, 1f64, segment as usize + 1usize);
-        var f: f64 = closestFraction(a, b, cursorPos);
-        var dist: f64 = mapDistance(cursorPos, add(a, mul(sub(b, a), f)));
+        var f: f64 = segmentFractionXY(a, b, cursorPos);
+        var dist: f64 = distanceSquaredXY(cursorPos, lerpVec(a, b, f));
         if dist >= hit.distance {
             break;
         }

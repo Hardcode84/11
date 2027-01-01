@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn oxidizerKg(p: read Part) -> f64 {
+    return p.propellantKg - p.fuel;
+}
+fn setStores(p: mut Part, fuel: f64, oxidizer: f64) -> unit {
+    p.fuel = fuel;
+    p.propellantKg = fuel + oxidizer;
+    updateMass(mut p);
+}
+fn fuelShare(kg: f64, percent: u32) -> f64 {
+    if percent == 100u32 {
+        return kg;
+    }
+    return kg * percent as f64 / 100f64;
+}
+fn fillTanks(w: mut World, plan: read Design) -> unit {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if (p.features & storesFuel) != 0i32 {
+            var setting: u32 = tableValue!(PartKey)(read plan.items, p.row as usize).mixture;
+            var percent: u32 = standardFuelPercent;
+            if setting != 0u32 {
+                percent = setting - 1u32;
+            } else if p.consumer >= 0i32 {
+                percent = automaticMixture(read w, p.consumer);
+            }
+            drop p;
+            var tankPart: mut Part = atMut!(Part)(mut w.parts, i);
+            tankPart.fuelPercent = percent;
+            tankPart.fuel = tankCapacity(read tankPart).fuel;
+        }
+        i = i + 1usize;
+    }
+}
+record Mixture {
+    fuel: f64;
+    oxidizer: f64;
+}
+fn tankCapacity(p: read Part) -> Mixture {
+    var kg: f64 = p.capacityKg as f64;
+    var fuel: f64 = kg;
+    if (p.features & storesFuel) != 0i32 {
+        fuel = fuelShare(kg, p.fuelPercent);
+    }
+    return make Mixture {
+        fuel: fuel,
+        oxidizer: kg - fuel
+    };
+}
+record FeedBudget {
+    stock: Mixture;
+    rate: Mixture;
+    pure: f64;
+}
+const feedDesign: u32 = 0u32;
+const feedStage: u32 = 1u32;
+const feedFlight: u32 = 2u32;
+
+fn engineFlow(spec: EngineSpec) -> f64 {
+    return spec.thrust as f64 / spec.exhaust as f64;
+}
+fn feedThrottle(w: read World, p: read Part, mode: u32) -> f64 {
+    if mode == feedDesign {
+        return 1f64;
+    }
+    if mode == feedStage && activeEngine(read w, read p) {
+        return 1f64;
+    }
+    if mode == feedFlight && p.lit {
+        return drivePower(read p, w.throttle) as f64;
+    }
+    return 0f64;
+}
+fn feedBudget(w: read World, group: i32, mode: u32) -> FeedBudget {
+    var empty: Mixture = make Mixture {
+        fuel: 0f64,
+        oxidizer: 0f64
+    };
+    var budget: FeedBudget = make FeedBudget {
+        stock: empty,
+        rate: empty,
+        pure: 0f64
+    };
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = atRead!(Part)(read w.parts, i as usize);
+        i = i + 1i32;
+        if p.body != 0i32 || p.consumer != group {
+            continue;
+        }
+        budget.stock.fuel = budget.stock.fuel + p.fuel;
+        budget.stock.oxidizer = budget.stock.oxidizer + oxidizerKg(read p);
+        if liquid(p.features) {
+            var flow: f64 = feedThrottle(read w, read p, mode) * engineFlow(p.engine);
+            var fuel: f64 = fuelShare(flow, p.engine.fuelPercent);
+            budget.rate.fuel = budget.rate.fuel + fuel;
+            budget.rate.oxidizer = budget.rate.oxidizer + (flow - fuel);
+            if p.engine.fuelPercent == 100u32 {
+                budget.pure = budget.pure + flow;
+            }
+        }
+    }
+    return budget;
+}
+fn automaticMixture(w: read World, group: i32) -> u32 {
+    var budget: FeedBudget = feedBudget(read w, group, feedDesign);
+    var rate: Mixture = budget.rate;
+    if rate.oxidizer == 0f64 {
+        return 100u32;
+    }
+    var percent: f64 = 100f64 * rate.fuel / (rate.fuel + rate.oxidizer);
+    if budget.pure > 0f64 {
+        return lesser64(99f64, ceiling(percent)) as u32;
+    }
+    return (percent + 0.5f64) as u32;
+}
+fn feedCutoff(budget: FeedBudget, pure: bool) -> f64 {
+    var time: f64 = budget.stock.fuel / budget.rate.fuel;
+    if budget.rate.oxidizer > 0f64 {
+        var empty: f64 = budget.stock.oxidizer / budget.rate.oxidizer;
+        if empty < time {
+            time = empty;
+            if pure {
+                time = time + (budget.stock.fuel - empty * budget.rate.fuel) / budget.pure;
+            }
+        }
+    }
+    return time;
+}
+fn engineFuel(w: read World, engine: i32) -> f64 {
+    var p: read Part = atRead!(Part)(read w.parts, engine as usize);
+    var budget: FeedBudget = feedBudget(read w, p.consumer, feedStage);
+    return feedCutoff(budget, p.engine.fuelPercent == 100u32) * engineFlow(p.engine);
+}

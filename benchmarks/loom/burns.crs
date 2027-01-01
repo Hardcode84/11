@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkLoomReserve(w: read World) -> unit {
+    var bus: Circuit = circuit(read w, 0usize);
+    expect(
+        !w.blackout && bus.joules >= bus.loadW as f64 * 3600f64,
+        "Retain an hour of control power"
+    );
+}
+fn coastTo(jobs: read Executor, game: mut Game, seconds: u64) -> unit {
+    var end: u64 = seconds * tickRate as u64;
+    expect(game.w.ticks <= end, "Reach each check in time order");
+    while game.w.ticks < end {
+        var left: i32 = (end - game.w.ticks) as i32;
+        var count: i32 = scheduledAdvance(read jobs, mut game, left);
+        checkLoomReserve(read game.w);
+        expect(count > 0i32 && count <= left && !game.w.crashed, "Advance an intact flight");
+    }
+}
+record LoomForecast {
+    plan: BurnPlan;
+    apsides: Orbit;
+    incoming: f32;
+}
+fn plannedBurn(game: read Game, index: usize) -> LoomForecast {
+    var route: FlightRoute = emptyRoute();
+    requireSuccess(
+        startRoute(
+            read game.planet.ephemeris,
+            read game.w,
+            mut route,
+            routeSeed(read game.w),
+            forecastLimit
+        )
+    );
+    expect(
+        route.progress.index == index && route.progress.count == index + 1usize,
+        "Plan one new maneuver"
+    );
+    while !route.progress.complete && route.progress.index == index {
+        requireSuccess(
+            advanceLeg(read game.planet.ephemeris, read game.w, mut route, false)
+        );
+    }
+    var n: RouteNode = tableValue!(RouteNode)(read route.nodes, index);
+    if n.burn.status != BURN_READY {
+        var reason: Label = burnStatus(n.burn.status);
+        logController(read reason);
+    }
+    expect(
+        n.visible && n.burn.status == BURN_READY && route.progress.index > index,
+        "Forecast the complete finite burn"
+    );
+    var state: LiveFix = route.progress.current.live;
+    var incoming: f32 = 0f32;
+    if index == 0usize {
+        expect(
+            n.burn.supply == solarRequired,
+            "Identify the need for sunlight before departure"
+        );
+        let value(arrival) = sampleRoute(
+            read game.planet.ephemeris,
+            read route.cursor,
+            burnEpoch(read game.w, 105000f64)
+        ) else error(e) {
+            logController(read e);
+            trap;
+        }
+        expect(arrival.live.reference == loomWorldIndex, "Predict the encounter with Loom");
+        var approach: Orbit = elementsAround(
+            arrival.live.relative,
+            worldMember(arrival.live.reference).body
+        );
+        incoming = approach.peri;
+        report("Predicted incoming periapsis m", approach.peri, 1i32);
+    }
+    return make LoomForecast {
+        plan: n.burn,
+        incoming: incoming,
+        apsides: elementsAround(state.relative, worldMember(state.reference).body)
+    };
+}
+fn flyNode(jobs: read Executor, game: mut Game, index: usize) -> unit {
+    var prediction: LoomForecast = plannedBurn(read game, index);
+    var plan: BurnPlan = prediction.plan;
+    var fuel: f32 = fuelLeft(read game.w);
+    var lit: f64 = -1f64;
+    var limit: u64 = ((plan.cutoff + 2f64) * tickRate as f64) as u64;
+    while game.w.ticks < limit {
+        var before: f64 = flightSeconds(read game.w);
+        var left: i32 = (limit - game.w.ticks) as i32;
+        var count: i32 = scheduledAdvance(read jobs, mut game, left);
+        checkLoomReserve(read game.w);
+        expect(count > 0i32 && !game.w.crashed, "Reach the next burn event");
+        if game.w.throttle > 0f32 {
+            if lit < 0f64 {
+                lit = before;
+            }
+        } else if lit >= 0f64 {
+            var errorKg: f64 = (fuel - fuelLeft(read game.w)) as f64 - plan.fuel;
+            var orbit: Orbit = elements(atRead!(Body)(read game.w.bodies, 0usize));
+            report("Predicted periapsis m", prediction.apsides.peri, 1i32);
+            report("Periapsis error m", orbit.peri - prediction.apsides.peri, 1i32);
+            report("Predicted apoapsis m", prediction.apsides.apo, 1i32);
+            report("Apoapsis error m", orbit.apo - prediction.apsides.apo, 1i32);
+            report("Ignition tick", (lit * tickRate as f64) as f32, 0i32);
+            report("Cutoff tick", (before * tickRate as f64) as f32, 0i32);
+            report("Ignition error ms", ((lit - plan.ignition) * 1000f64) as f32, 2i32);
+            report("Cutoff error ms", ((before - plan.cutoff) * 1000f64) as f32, 2i32);
+            report("Predicted fuel kg", plan.fuel as f32, 3i32);
+            report("Fuel error kg", errorKg as f32, 4i32);
+            report("Fuel remaining kg", fuelLeft(read game.w), 2i32);
+            expect(
+                near(lit, plan.ignition, 0.017f64) && near(before, plan.cutoff, 0.034f64) && absolute(
+                    errorKg
+                ) < 0.1f64,
+                "Match ignition, cutoff and fuel"
+            );
+            expect(
+                near(orbit.peri as f64, prediction.apsides.peri as f64, 100f64) && near(
+                    orbit.apo as f64,
+                    prediction.apsides.apo as f64,
+                    1000f64
+                ),
+                "Match the predicted orbit at cutoff"
+            );
+            if index == 0usize {
+                checkApproachToLoom(read jobs, mut game, prediction.incoming);
+            }
+            return;
+        }
+    }
+    expect(false, "Ignite and finish the planned maneuver");
+}
+
+fn checkApproachToLoom(jobs: read Executor, game: mut Game, incoming: f32) -> unit {
+    coastTo(read jobs, mut game, 105000u64);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var approach: Orbit = elements(read b);
+    report("Actual incoming periapsis m", approach.peri, 1i32);
+    expect(
+        referenceId(read b) == loomWorldIndex && near(
+            approach.peri as f64,
+            incoming as f64,
+            1000f64
+        ),
+        "Predict the incoming Loom periapsis within 1 km before departure"
+    );
+}

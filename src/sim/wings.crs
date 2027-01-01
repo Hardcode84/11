@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn mountRadius(spec: read Blueprint) -> f64 {
+    if spec.mesh == wingMesh {
+        var leafRadius: f32 = wingRowLength(spec.electric.spanM) / 1.6f32;
+        return greater64(spec.radiusM * 0.25f64, leafRadius as f64);
+    }
+    return spec.radiusM;
+}
+fn usableWing(p: read Part) -> bool {
+    return p.electric.deployTicks != 0u32 && p.body == 0i32 && p.damage != partDamage;
+}
+fn wingFraction(p: read Part) -> f32 {
+    if p.electric.deployTicks == 0u32 {
+        return 0f32;
+    }
+    return p.extension as f32 / p.electric.deployTicks as f32;
+}
+fn radiatorCooling(p: read Part) -> f32 {
+    if p.electric.deployTicks != 0u32 {
+        return p.thermal.radiatorWK * wingSpanFraction(wingFraction(read p));
+    }
+    return p.thermal.radiatorWK;
+}
+fn wingMoving(p: read Part) -> bool {
+    if p.electric.deployTicks == 0u32 || p.damage == partDamage {
+        return false;
+    }
+    if p.unfold {
+        return p.extension < p.electric.deployTicks;
+    }
+    return p.extension > 0u32;
+}
+fn wingsMoving(w: read World) -> bool {
+    return movingWing(read w) >= 0i32;
+}
+fn movingWing(w: read World) -> i32 {
+    if !w.hasWings {
+        return -1i32;
+    }
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        if wingMoving(atRead!(Part)(read w.parts, i)) {
+            return i as i32;
+        }
+        i = i + 1usize;
+    }
+    return -1i32;
+}
+fn setWing(w: mut World, index: usize, extend: bool) -> unit {
+    var p: mut Part = atMut!(Part)(mut w.parts, index);
+    if usableWing(read p) && (extend || !w.blackout) {
+        p.unfold = extend;
+    }
+}
+fn releaseRetractingWings(w: mut World) -> unit {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        if p.extension > 0u32 && usableWing(read p) {
+            p.unfold = true;
+        }
+        i = i + 1usize;
+    }
+}
+fn wingShape(p: read Part, sun: Vec32, pos: Vec, pose: read Axes) -> RoundShape {
+    var t: f32 = wingFraction(read p);
+    var frame: Axes = wingFrame(read p, sun, t);
+    var basis: Axes = compose(read pose, read frame);
+    var layout: WingLayout = wingLayout(read p, t);
+    var base: Vec = sub(pos, mul(basis.x, p.width));
+    var tip: Vec = add(pos, mul(basis.x, wingReach(read p, layout)));
+    return make RoundShape {
+        center: mul(add(base, tip), 0.5f64),
+        axis: basis.x,
+        base: base,
+        tip: tip,
+        u: mul(basis.z, p.half),
+        v: mul(basis.y, wingThickness(layout)),
+        endScale: 1f64
+    };
+}
+fn wingContact(p: read Part, b: read Body, axis: Vec) -> Vec {
+    var pose: Axes = identity();
+    var shape: RoundShape = wingShape(
+        read p,
+        b.panelSun,
+        sub(flexCenter(read p), b.center),
+        read pose
+    );
+    return lowRimPoint(read shape, axis);
+}
+fn advanceWings(w: mut World, ticks: u32) -> unit {
+    var id: usize = 0usize;
+    while id < w.nb as usize {
+        var rows: MemberRange = atRead!(Body)(read w.bodies, id).members;
+        var sun: Vec32 = atRead!(Body)(read w.bodies, id).panelSun;
+        var moved: bool = false;
+        while rows.begin < rows.end {
+            var i: usize = nextMember(read w.members, mut rows);
+            var p: mut Part = atMut!(Part)(mut w.parts, i);
+            if wingMoving(read p) {
+                moveWing(mut p, sun, ticks);
+                moved = true;
+            }
+        }
+        if moved {
+            measureHull(mut w, id as i32);
+            var b: mut Body = atMut!(Body)(mut w.bodies, id);
+            b.quiet = 0f64;
+            if b.grounded {
+                wakeBody(mut b);
+            }
+            w.watch.through = 0u64;
+        }
+        id = id + 1usize;
+    }
+}

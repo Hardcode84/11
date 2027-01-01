@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+extern fn SDL_SetMainReady() -> unit = "SDL_SetMainReady";
 extern fn SDL_Init(flags: u32) -> bool = "SDL_Init";
+extern fn SDL_GetPlatform() -> *u8 = "SDL_GetPlatform";
 extern fn SDL_getenv(name: *u8) -> *u8 = "SDL_getenv";
 extern fn SDL_GetHint(name: *u8) -> *u8 = "SDL_GetHint";
 extern fn SDL_SetHint(name: *u8, value: *u8) -> bool = "SDL_SetHint";
@@ -9,6 +11,7 @@ extern fn SDL_CreateWindow(title: *u8, w: i32, h: i32, flags: u64) -> *u8 = "SDL
 extern fn SDL_GetWindowSize(win: *u8, w: *i32, h: *i32) -> bool = "SDL_GetWindowSize";
 extern fn SDL_GetWindowFlags(win: *u8) -> u64 = "SDL_GetWindowFlags";
 extern fn SDL_SetWindowFullscreen(win: *u8, enabled: bool) -> bool = "SDL_SetWindowFullscreen";
+extern fn SDL_SyncWindow(win: *u8) -> bool = "SDL_SyncWindow";
 extern fn SDL_DestroyWindow(win: *u8) -> unit = "SDL_DestroyWindow";
 extern fn SDL_Vulkan_GetInstanceExtensions(n: *u32) -> **u8 = "SDL_Vulkan_GetInstanceExtensions";
 extern fn SDL_Vulkan_CreateSurface(
@@ -20,6 +23,7 @@ extern fn SDL_Vulkan_CreateSurface(
 extern fn SDL_GetWindowSizeInPixels(win: *u8, w: *i32, h: *i32) -> bool = "SDL_GetWindowSizeInPixels";
 const displayModeChanged: u32 = 0x156u32;
 const windowDisplayChanged: u32 = 0x213u32;
+const windowFocusLost: u32 = 0x20fu32;
 const windowResized: u32 = 0x206u32;
 const pixelSizeChanged: u32 = 0x207u32;
 extern fn SDL_PumpEvents() -> unit = "SDL_PumpEvents";
@@ -38,7 +42,9 @@ fn stopPlatform(v: mut Platform) -> unit {
 }
 fn startVideo() -> Result!(Platform, Failure) {
     // XWayland without DRI3 can hide hardware GPUs that work on native Wayland.
-    if SDL_getenv("WAYLAND_DISPLAY") != null(*u8) && SDL_GetHint("SDL_VIDEO_DRIVER") == null(*u8) {
+    if compareNames(SDL_GetPlatform(), "Linux") == 0i32 && SDL_getenv("WAYLAND_DISPLAY") != null(
+        *u8
+    ) && SDL_GetHint("SDL_VIDEO_DRIVER") == null(*u8) {
         if !SDL_SetHint("SDL_VIDEO_DRIVER", "wayland,x11") {
             return err!(Platform, Failure)(sdlFailure("Set video driver preference"));
         }
@@ -46,6 +52,7 @@ fn startVideo() -> Result!(Platform, Failure) {
     return startPlatform(32u32);
 }
 fn startPlatform(flags: u32) -> Result!(Platform, Failure) {
+    SDL_SetMainReady();
     var sdl: Platform = make Platform {
         flags: flags
     };
@@ -61,10 +68,24 @@ opaque drop dropWindow;
 fn dropWindow(win: mut Window) -> unit {
     SDL_DestroyWindow(win.ptr);
 }
+const windowFullscreen: u64 = 1u64;
+fn initialFullscreen() -> bool {
+    let value(path) = preferencePath("fullscreen.bin") else error(e) {
+        diagnose(read e);
+        return false;
+    }
+    let value(enabled) = loadFullscreen(read path) else error(e) {
+        diagnose(read e);
+        return false;
+    }
+    return enabled;
+}
 fn newWindow(sdl: read Platform, hidden: bool) -> Result!(Window, Failure) {
     var flags: u64 = 0x10002020u64;
     if hidden {
         flags = flags | 8u64;
+    } else if initialFullscreen() {
+        flags = flags | windowFullscreen;
     }
     var window: *u8 = SDL_CreateWindow(
         "Apsides | Flight Works",
@@ -84,10 +105,18 @@ fn newWindow(sdl: read Platform, hidden: bool) -> Result!(Window, Failure) {
 fn pauseDisplay() -> unit {
     SDL_Delay(16u32);
 }
-fn toggleFullscreen(win: read Window) -> Result!(bool, Failure) {
-    var enabled: bool = (SDL_GetWindowFlags(win.ptr) & 1u64) == 0u64;
+fn isFullscreen(win: read Window) -> bool {
+    return (SDL_GetWindowFlags(win.ptr) & windowFullscreen) != 0u64;
+}
+fn setFullscreen(win: read Window, enabled: bool) -> Result!(bool, Failure) {
     if !SDL_SetWindowFullscreen(win.ptr, enabled) {
         return err!(bool, Failure)(sdlFailure("SDL_SetWindowFullscreen"));
+    }
+    if !SDL_SyncWindow(win.ptr) {
+        return err!(bool, Failure)(sdlFailure("SDL_SyncWindow"));
+    }
+    if isFullscreen(read win) != enabled {
+        return err!(bool, Failure)(failure("Window mode change was not confirmed", 0i32));
     }
     return ok!(bool, Failure)(true);
 }
@@ -136,24 +165,36 @@ fn mouseEvent(h: mut InputState, event: *PlatformEvent) -> u32 {
         return idleEvent;
     }
     setPointer(mut h, pos[0usize], pos[1usize]);
-    if kind == 0x401u32 && (event -> state & 255u32) == 2u32 {
-        return middleEvent;
+    if kind != 0x400u32 {
+        return mouseButton(mut h, kind, event -> state & 255u32);
     }
-    if kind == 0x401u32 && (event -> state & 255u32) == 1u32 {
+    if (event -> state & 2u32) != 0u32 {
+        h.pan = h.pan + pos[3usize] * h.unitsY;
+    }
+    if (event -> state & 4u32) != 0u32 {
+        dragRight(mut h, pos[2usize] * h.unitsX, pos[3usize] * h.unitsY);
+    }
+    return idleEvent;
+}
+fn mouseButton(h: mut InputState, kind: u32, button: u32) -> u32 {
+    if kind == 0x402u32 {
+        if button == 3u32 {
+            return releaseRight(mut h);
+        }
+        if button == 1u32 {
+            return releaseEvent;
+        }
+        return idleEvent;
+    }
+    if button == 3u32 {
+        pressRight(mut h);
+    } else if button == 2u32 {
+        return middleEvent;
+    } else if button == 1u32 {
         h.shift = false;
         h.ctrl = false;
         h.alt = held(0x400000e2i32) || held(0x400000e6i32);
         return clickEvent;
-    }
-    if kind == 0x402u32 && (event -> state & 255u32) == 1u32 {
-        return releaseEvent;
-    }
-    if kind == 0x400u32 && (event -> state & 2u32) != 0u32 {
-        h.pan = h.pan + pos[3usize] * h.unitsY;
-    }
-    if kind == 0x400u32 && (event -> state & 4u32) != 0u32 {
-        h.drag = h.drag + pos[2usize] * h.unitsX;
-        h.lift = h.lift + pos[3usize] * h.unitsY;
     }
     return idleEvent;
 }
@@ -161,6 +202,11 @@ fn isMouseEvent(kind: u32) -> bool {
     return kind == 0x402u32 || kind == 0x401u32 || kind == 0x400u32 || kind == 0x403u32;
 }
 fn pointerEvent(action: u32) -> InputEvent {
+    if action == rightEvent {
+        return make InputEvent {
+            kind: rightEvent
+        };
+    }
     if action == middleEvent {
         return make InputEvent {
             kind: middleEvent
@@ -183,6 +229,10 @@ fn poll(h: mut InputState, source: mut ScriptEditor) -> InputEvent {
             return make InputEvent {
                 kind: quitEvent
             };
+        }
+        if kind == windowFocusLost {
+            h.rightClick = false;
+            return pointerEvent(releaseEvent);
         }
         if kind == displayModeChanged || kind == windowDisplayChanged {
             h.displayChanged = true;
@@ -207,10 +257,8 @@ fn poll(h: mut InputState, source: mut ScriptEditor) -> InputEvent {
                 var mods: u8 = event.payload[4usize];
                 h.shift = (mods & 3u8) != 0u8;
                 h.ctrl = (mods & 0xc0u8) != 0u8;
-                return make InputEvent {
-                    kind: keyEvent,
-                    key: key
-                };
+                h.alt = (event.payload[5usize] & 3u8) != 0u8;
+                return keyPress(key, h.alt, event.payload[9usize] != 0u8);
             }
         }
         if isMouseEvent(kind) {
@@ -228,17 +276,6 @@ fn flightFailure(reason: read Label) -> Failure {
     return failure(reason.text, 0i32);
 }
 
-extern fn cpuCount() -> i32 = "SDL_GetNumLogicalCPUCores";
-fn taskPoolWidth() -> u32 {
-    var count: i32 = cpuCount();
-    if count < 1i32 {
-        return 1u32;
-    }
-    if count > 8i32 {
-        return 8u32;
-    }
-    return count as u32;
-}
 extern fn startText(win: *u8) -> bool = "SDL_StartTextInput";
 extern fn stopText(win: *u8) -> bool = "SDL_StopTextInput";
 extern fn getClipboard() -> *u8 = "SDL_GetClipboardText";

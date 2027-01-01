@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record FrameDriver {
+    step: i32;
+    since: u64;
+    physics: u64;
+    drawing: u64;
+}
+fn initialDriver() -> FrameDriver {
+    return make FrameDriver {
+        step: 0i32,
+        since: 0u64,
+        physics: 0u64,
+        drawing: 0u64
+    };
+}
+fn pauseSession(jobs: read Executor, gfx: read Graphics, state: mut Session) -> Result!(
+    bool,
+    Failure
+) {
+    return err!(bool, Failure)(failure("Benchmark window unavailable", 0i32));
+}
+fn prepareFrame(
+    jobs: read Executor,
+    win: read Window,
+    state: mut Session,
+    lists: mut DrawLists,
+    intervalNs: u64
+) -> Result!(u32, Failure) {
+    state.driver.since = clockUs();
+    if state.driver.step >= 8i32 {
+        let value(ticks) = runFlight(
+            read jobs,
+            mut state.game,
+            mut state.exhaust,
+            1i32,
+            clockUs() + 16667u64
+        ) else error(e) {
+            return err!(u32, Failure)(flightFailure(read e));
+        }
+        expect(ticks == 1i32, "Advance one flight tick per frame");
+    }
+    var now: u64 = clockUs();
+    state.driver.physics = now - state.driver.since;
+    var result: Result!(u32, Failure) = drawSession(read jobs, mut state, mut lists);
+    state.driver.drawing = clockUs() - now;
+    return move result;
+}
+fn framePresented(jobs: read Executor, state: mut Session) -> Result!(u32, Failure) {
+    var elapsed: u64 = clockUs() - state.driver.since;
+    var sample: i32 = state.driver.step - 7i32;
+    if sample > 0i32 {
+        report("Flight us", state.driver.physics as f32, 0i32);
+        report("Draw lists us", state.driver.drawing as f32, 0i32);
+        report("Frame us", elapsed as f32, 0i32);
+    }
+    if sample == 64i32 {
+        expect(state.game.w.collision.count > 0u64, "Render the crossing");
+        return ok!(u32, Failure)(frameQuit);
+    }
+    state.driver.step = state.driver.step + 1i32;
+    return ok!(u32, Failure)(frameReady);
+}
+fn tests(jobs: read Executor) -> i32 {
+    let value(status) = renderCrossing(read jobs) else error(e) {
+        diagnose(read e);
+        return 1i32;
+    }
+    return status;
+}
+fn renderCrossing(jobs: read Executor) -> Result!(i32, Failure) {
+    var game: Game = contactCloud(read jobs, 1000i32, true);
+    let value(screen) = openDisplay(false) else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    let value(gpus) = configureGpus(
+        read screen.instance,
+        read screen.surface,
+        caption("")
+    ) else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    let value(gfx) = openGraphics(read jobs, move screen, read game.catalog, read gpus) else error(
+        e
+    ) {
+        return err!(i32, Failure)(move e);
+    }
+    var catalogue: SolarCatalogue = solarCatalogue();
+    let value(output) = openAudio() else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    var state: Session = make Session {
+        audio: move output,
+        sound: initialSound(),
+        host: newInput(),
+        view: viewsWithCatalogue(move gpus, move catalogue),
+        game: move game,
+        exhaust: emptyExhaust(),
+        driver: initialDriver()
+    };
+    state.view.volume = initialVolume();
+    let value(size) = measure(
+        read gfx.screen.window,
+        read gfx.dev,
+        read gfx.screen.surface
+    ) else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    let value(ready) = windowLayout(read gfx.screen.window, mut state.host, read size) else error(
+        e
+    ) {
+        return err!(i32, Failure)(move e);
+    }
+    expect(ready, "Measure benchmark window");
+    report("Width", screenWidth(state.host.area) * state.host.area.scale, 0i32);
+    report("Height", screenHeight(state.host.area) * state.host.area.scale, 0i32);
+    let value(frames) = configure(read jobs, read gfx, read size) else error(e) {
+        return err!(i32, Failure)(move e);
+    }
+    frames.pacer.interval = 0u64;
+    state.host.resize = false;
+    state.host.displayChanged = false;
+    state.view.rate = startFrameRate(clockUs());
+    var outcome: Result!(bool, Failure) = play(read jobs, read gfx, mut frames, mut state);
+    let value(idle) = waitIdle(read gfx.dev) else error(e) {
+        if !outcome.ok {
+            diagnose(read outcome.data.error);
+        }
+        return err!(i32, Failure)(move e);
+    }
+    if !outcome.ok {
+        return err!(i32, Failure)(move outcome.data.error);
+    }
+    expect(!outcome.data.value, "Complete the replay without a resize");
+    return ok!(i32, Failure)(0i32);
+}

@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn captureRoute(cache: read LiveCache, w: read World, moon: usize) -> FlightRoute {
+    var route: FlightRoute = emptyRoute();
+    requireSuccess(
+        startRoute(read cache, read w, mut route, routeSeed(read w), forecastLimit)
+    );
+    while !route.progress.complete && route.progress.index < 2usize {
+        requireSuccess(advanceLeg(read cache, read w, mut route, false));
+    }
+    var fix: LiveFix = route.progress.current.live;
+    expect(
+        route.progress.index == 2usize && fix.reference == moon,
+        "Predict both finite burns at the target"
+    );
+    return move route;
+}
+fn predictTransferBurns(game: read Game, moon: usize, p: OptionPair) -> Orbit {
+    var route: FlightRoute = captureRoute(read game.planet.ephemeris, read game.w, moon);
+    var fix: LiveFix = route.progress.current.live;
+    var kg: f64 = atRead!(RouteNode)(read route.nodes, 0usize).burn.fuel + atRead!(RouteNode)(
+        read route.nodes,
+        1usize
+    ).burn.fuel;
+    expect(near(kg, p.kg, 0.001f64), "Account for propellant across burns");
+    var orbit: Orbit = elementsAround(fix.relative, worldMember(moon).body);
+    report("Planned peri m", orbit.peri, 1i32);
+    report("Planned apo m", orbit.apo, 1i32);
+    return orbit;
+}
+// Select the finite burn with the smallest predicted difference between apsides.
+fn refineCapture(game: mut Game, moon: usize, actual: Arrival) -> unit {
+    var w: World = copyWorld(read game.w);
+    var spread: f32 = 1e30f32;
+    var best: ImpulseNode = nodeAt(read w.nodes, 1usize);
+    var delayTicks: i32 = -4i32;
+    while delayTicks <= 4i32 {
+        var t: f64 = actual.at + delayTicks as f64 / tickRate as f64;
+        var step: i32 = -6i32;
+        while step <= 6i32 {
+            var brake: f64 = actual.brake + step as f64 * 0.005f64;
+            reviseNode(mut w.nodes, 1usize, t, vec(-brake, 0f64, 0f64));
+            var route: FlightRoute = captureRoute(read game.planet.ephemeris, read w, moon);
+            var orbit: Orbit = elementsAround(
+                route.progress.current.live.relative,
+                worldMember(moon).body
+            );
+            if orbit.apo >= orbit.peri && orbit.apo - orbit.peri < spread {
+                spread = orbit.apo - orbit.peri;
+                best = nodeAt(read w.nodes, 1usize);
+            }
+            step = step + 1i32;
+        }
+        delayTicks = delayTicks + 1i32;
+    }
+    expect(spread < 150f32, "Predict a near-circular capture");
+    reviseNode(mut game.w.nodes, 1usize, best.epoch, best.delta);
+}
+fn flyTransferBurns(jobs: read Executor, game: mut Game, moon: usize, p: OptionPair) -> unit {
+    var initialFuel: f32 = fuelLeft(read game.w);
+    expect(game.w.nodes.count == 0usize, "Keep speculative burns out of the flight");
+    addTransferNode(mut game.w, p.start, p.injection);
+    addTransferNode(mut game.w, p.arrival.at, -p.arrival.brake);
+    var planned: Orbit = predictTransferBurns(read game, moon, p);
+    expect(
+        planned.peri > 15000f32 && planned.apo > planned.peri && planned.apo < 19000f32,
+        "Forecast a low capture orbit"
+    );
+    coastTo(read jobs, mut game, (p.arrival.at - 300f64) as u64);
+    var actual: Arrival = liveApproach(read game, moon);
+    report("Live incoming peri m", actual.altitude, 1i32);
+    report("Peri error m", actual.altitude - p.arrival.altitude, 1i32);
+    report("Time error s", (actual.at - p.arrival.at) as f32, 3i32);
+    report("Capture error m/s", (actual.brake - p.arrival.brake) as f32, 3i32);
+    expect(
+        ab(actual.altitude - p.arrival.altitude) < 2000f32 && ab(actual.altitude - 17000f32) < 3000f32,
+        "Reach the requested approach within 3 km"
+    );
+    var files: SaveFixture = saveFixture("/approach.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    var original: Orbit = checkCaptureOrbit(
+        read jobs,
+        mut game,
+        moon,
+        actual.at,
+        initialFuel
+    );
+    expect(
+        near((initialFuel - fuelLeft(read game.w)) as f64, p.kg, 0.1f64),
+        "Fly the two burns within the planned fuel budget"
+    );
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    refineCapture(mut game, moon, actual);
+    var revised: Orbit = checkCaptureOrbit(
+        read jobs,
+        mut game,
+        moon,
+        actual.at,
+        initialFuel
+    );
+    expect(
+        revised.apo - revised.peri < 150f32 && revised.apo - revised.peri < original.apo - original.peri,
+        "Reduce the spread of apsides by editing the capture node"
+    );
+}
+fn liveApproach(game: read Game, moon: usize) -> Arrival {
+    var cursor: RouteCursor = idleRoute();
+    let value(fix) = openRoute(
+        read game.planet.ephemeris,
+        mut cursor,
+        routeSeed(read game.w)
+    ) else error(e) {
+        logController(read e);
+        trap;
+    }
+    let value(actual) = inboundAt(read game.w, fix.live, moon) else error(hit) {
+        expect(false, "Reach the incoming branch");
+        trap;
+    }
+    return actual;
+}
+fn checkCaptureOrbit(
+    jobs: read Executor,
+    game: mut Game,
+    moon: usize,
+    at: f64,
+    initialFuel: f32
+) -> Orbit {
+    coastTo(read jobs, mut game, (at + 300f64) as u64);
+    var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+    var orbit: Orbit = elements(read b);
+    report("Live peri m", orbit.peri, 1i32);
+    report("Live apo m", orbit.apo, 1i32);
+    report("Fuel spent kg", initialFuel - fuelLeft(read game.w), 3i32);
+    report("Remaining kg", fuelLeft(read game.w), 3i32);
+    expect(
+        referenceId(read b) == moon && orbit.peri > orbitFloor(read b) && orbit.apo > orbit.peri && orbit.apo < 30000f32,
+        "Capture in low orbit"
+    );
+    expect(
+        game.w.throttle == 0f32 && game.auto.slots[1usize].status == scriptOn,
+        "Complete the maneuver script without errors"
+    );
+    return orbit;
+}
+fn fixedPlan(jobs: read Executor, game: mut Game, moon: usize, baseline: bool) -> unit {
+    var w: World = copyWorld(read game.w);
+    var search: WindowScan = scanForMoon(read w, moon);
+    var route: FlightRoute = emptyRoute();
+    addTransferNode(mut w, 82689.75f64, 762.6453f64);
+    beginShot(read game.planet.ephemeris, mut w, mut route, 82689.75f64, 762.6453f64);
+    while !shotStep(read game.planet.ephemeris, read w, mut route, read search) {}
+    expect(!route.progress.complete, "Have fuel for the fixed departure");
+    let value(a) = inboundAt(read w, route.progress.current.live, moon) else error(hit) {
+        expect(!baseline && !hit, "The fixed node must reach Loom at the stock launch date");
+        report("Fixed node missed", 1f32, 0i32);
+        return;
+    }
+    report("Fixed node peri m", a.altitude, 1i32);
+    if !baseline {
+        expect(
+            ab(a.altitude - 17000f32) > 3000f32,
+            "Distinguish the fixed plan from the new window"
+        );
+        return;
+    }
+    expect(near(a.altitude as f64, 16940f64, 10f64), "Reproduce the stock approach");
+    let value(pair) = costOfPair(read w, read route, a) else error(status) {
+        var reason: Label = burnStatus(status);
+        logController(read reason);
+        trap;
+    }
+    showPair(pair);
+    replayPair(read jobs, mut game, moon, pair);
+}
+fn replayPair(jobs: read Executor, game: mut Game, moon: usize, pair: OptionPair) -> unit {
+    var files: SaveFixture = saveFixture("/park.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    flyTransferBurns(read jobs, mut game, moon, pair);
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+}

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn assemblyJoules(w: read World) -> f32 {
+    var total: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        var pair: PartTemperatures = localHeat(read p, 0f32);
+        total = total + pair.mean * skinCapacity(read p) + pair.core * 752f32 * p.dryMass;
+        i = i + 1usize;
+    }
+    return total;
+}
+fn checkSkinCooling(w: read World, p: read Part) -> unit {
+    var first: World = copyWorld(read w);
+    var second: World = copyWorld(read w);
+    coolFlight(mut first, 10f32, 600u64);
+    coolFlight(mut second, 5f32, 300u64);
+    coolFlight(mut second, 5f32, 300u64);
+    var i: usize = p.skin.first;
+    while i < p.skin.first + p.skin.count {
+        var once: f32 = atRead!(SkinCell)(read first.regions, i).temperature;
+        var twice: f32 = atRead!(SkinCell)(read second.regions, i).temperature;
+        expect(
+            ab(once - twice) < 0.001f32,
+            "Keep regional temperatures across coast boundaries"
+        );
+        i = i + 1usize;
+    }
+    var end: PartHeat = atRead!(Part)(read first.parts, 1usize).heat;
+    var energy: f32 = assemblyJoules(read w);
+    var remaining: f32 = assemblyJoules(read first);
+    var dt: Cooling = coolingOver(10f32);
+    expect(
+        ab(energy * dt.loss - remaining) < energy * 0.00001f32 && end.skin < p.heat.skin && end.core > p.heat.core && atRead!(
+            SkinCell
+        )(read first.regions, p.skin.first + 2usize).temperature > 0f32,
+        "Exchange heat between regions and the core with only passive loss"
+    );
+}
+fn checkPodSkin(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    enterPad(read jobs, mut game);
+    axialDrag(read jobs, mut game.w);
+
+    expect(
+        atRead!(SkinCell)(read game.w.regions, 1usize).watts > 0f32 && atRead!(SkinCell)(
+            read game.w.regions,
+            0usize
+        ).watts == 0f32,
+        "Expose the nose and shield the base during nose-first flight"
+    );
+}
+fn checkSurfaceHeat(jobs: read Executor) -> unit {
+    checkPodSkin(read jobs);
+    var game: Game = partsGame(read jobs);
+    var key: ScriptName = scriptName("demo.medium");
+    var index: i32 = findPart(read game.catalog, read key);
+    quickAdd(mut game, index);
+    setScripts(read jobs, mut game, blankScripts());
+    enterPad(read jobs, mut game);
+    game.w.phase = flying;
+    var body: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    body.pose = identity();
+    body.pos = vec(0f64, worldRadius() + 25000f64, 0f64);
+    body.vel = vec(0f64, 0f64, 2800f64);
+    body.grounded = false;
+    body.track.mode = localMotion;
+    drop body;
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var part: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    var z: usize = part.skin.first;
+    var a: f32 = atRead!(SkinCell)(read game.w.regions, z).watts;
+    var b: f32 = atRead!(SkinCell)(read game.w.regions, z + 1usize).watts;
+    var c: f32 = atRead!(SkinCell)(read game.w.regions, z + 2usize).watts;
+    var d: f32 = atRead!(SkinCell)(read game.w.regions, z + 3usize).watts;
+    var total: f32 = a + b + c + d;
+    expect(
+        a > 0f32 && b > 0f32 && c == 0f32 && d > a && d > b,
+        "Heat the visible regions of the tank from the side"
+    );
+    var gain: f32 = skinCapacity(read part) * part.heat.mean + part.dryMass * 752f32 * part.heat.core;
+    expect(
+        ab(gain * tickRate as f32 - total) < 0.001f32 * total,
+        "Retain the incident energy in the four regions"
+    );
+    checkMountedSkin(read game.w, part);
+    checkRegionSpan(read game.w, read part);
+    checkSkinCooling(read game.w, read part);
+    var name: Label = temperatureSource(read game.catalog, read part);
+    var front: Label = caption("FRONT");
+    expect(
+        hasReason(read name, read front),
+        "Show the custom region name in the temperature gauge"
+    );
+    var hot: mut Part = atMut!(Part)(mut game.w.parts, 1usize);
+    atMut!(SkinCell)(mut game.w.regions, z + 3usize).temperature = thermalMargin(read hot);
+    summarizeSkin(mut hot, read game.w.regions);
+    drop hot;
+    expect(
+        resolveHeat(mut game.w) && game.w.nb == 2i32 && atRead!(Part)(
+            read game.w.parts,
+            1usize
+        ).heat.ruined,
+        "Release a tank when only the last region fails"
+    );
+}

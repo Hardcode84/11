@@ -23,7 +23,7 @@ fn savePlan(io: mut Archive, book: read Catalog, name: mut ShipName, plan: mut D
             read book,
             tableValue!(PartKey)(read plan.items, i).index
         );
-        checkBlueprint(mut io, read entry.spec);
+        checkBlueprint(mut io, read book, read entry.spec);
         i = i + 1usize;
     }
 }
@@ -51,6 +51,7 @@ fn writeOther(io: mut Archive, book: read Catalog, craft: mut StoredFlight) -> u
     saveLaunch(mut io, read book, mut craft.info, mut craft.w, mut craft.auto);
 }
 record MissionHeader {
+    origin: usize;
     scene: i32;
     ticks: u64;
     serial: u64;
@@ -61,6 +62,7 @@ record MissionHeader {
 }
 fn saveHeader(io: mut Archive, head: mut MissionHeader) -> unit {
     missionHeader(mut io);
+    saveSite(mut io, mut head.origin);
     saveI32(mut io, mut head.scene);
     saveU64(mut io, mut head.ticks);
     saveU64(mut io, mut head.serial);
@@ -80,6 +82,7 @@ fn saveMission(game: mut Game, path: read Bytes, scene: i32, replace: bool) -> R
 ) {
     var io: Archive = archive(noBytes(), false);
     var head: MissionHeader = make MissionHeader {
+        origin: cacheOrigin(read game.planet.ephemeris),
         scene: scene,
         ticks: game.mission.ticks,
         serial: game.mission.serial,
@@ -88,6 +91,10 @@ fn saveMission(game: mut Game, path: read Bytes, scene: i32, replace: bool) -> R
         nearTraffic: game.mission.nearTraffic,
         count: flightCount(read game.mission.others)
     };
+    if game.goal.destination != 0u64 || burnPaused(game.screen) {
+        head.warp = 0i32;
+        head.fraction = 0u64;
+    }
     saveHeader(mut io, mut head);
     if scene == inAssembly {
         saveSite(mut io, mut game.mission.current.site);
@@ -127,10 +134,11 @@ fn readLaunch(
     io: mut Archive,
     book: read Catalog,
     mission: mut MissionState,
+    origin: usize,
     focus: bool
 ) -> unit {
     var info: Launch = make Launch {
-        site: homeBody,
+        site: defaultSite(),
         id: 0u64,
         name: shipName(""),
         plan: blankDesign()
@@ -150,7 +158,8 @@ fn readLaunch(
         rejectSave(mut io, e);
         return;
     }
-    w.course = info.plan.course as f32 * pi / 180f32;
+    resetLiveCache(mut w.solar, origin);
+    w.course = radians32(info.plan.course as f32);
     saveFlightState(mut io, mut w, vehicleSize(read info.plan));
     if io.failed {
         return;
@@ -213,6 +222,7 @@ fn installMission(
 ) -> unit {
     replaceMission(mut game.mission, move mission);
     resetEditor(mut game.ed, draft.name);
+    selectShelf(mut game, actAllParts);
     replaceDesign(mut game.plan, copyDesign(read draft.plan));
     resetFlightClock(mut game);
     if head.scene == inAssembly {
@@ -233,6 +243,7 @@ fn installMission(
         game.tickFraction = head.fraction;
         game.screen = pauseMenu(head.scene);
     }
+    trackFleetWings(mut game);
     refreshAssemblies(mut game);
     refreshTargets(mut game);
 }
@@ -242,6 +253,7 @@ fn loadMission(jobs: read Executor, game: mut Game, path: read Bytes) -> Result!
     }
     var io: Archive = archive(move file, true);
     var head: MissionHeader = make MissionHeader {
+        origin: defaultSite(),
         scene: inAssembly,
         ticks: 0u64,
         serial: 0u64,
@@ -265,11 +277,11 @@ fn loadMission(jobs: read Executor, game: mut Game, path: read Bytes) -> Result!
     mission.nearTraffic = head.nearTraffic;
     var i: usize = 0usize;
     while i < head.count && !io.failed {
-        readLaunch(read jobs, mut io, read game.catalog, mut mission, false);
+        readLaunch(read jobs, mut io, read game.catalog, mut mission, head.origin, false);
         i = i + 1usize;
     }
     if head.scene != inAssembly && !io.failed {
-        readLaunch(read jobs, mut io, read game.catalog, mut mission, true);
+        readLaunch(read jobs, mut io, read game.catalog, mut mission, head.origin, true);
     }
     if io.failed {
         return err!(bool, Label)(io.reason);
@@ -280,6 +292,9 @@ fn loadMission(jobs: read Executor, game: mut Game, path: read Bytes) -> Result!
     var plot: SolarPlot = movingMarkers(read game);
     if !validTargets(read mission.others, read plot) {
         return err!(bool, Label)(caption("INVALID FLIGHT TARGET"));
+    }
+    let value(ready) = setEphemeris(mut game.planet.ephemeris, head.origin) else error(e) {
+        return err!(bool, Label)(move e);
     }
     installMission(read jobs, mut game, move mission, head, read draft);
     return ok!(bool, Label)(true);
@@ -350,7 +365,7 @@ fn validJoint(store: read FlightStore, craft: read StoredFlight, index: i32, mat
     ) < 1e-6f64;
 }
 fn saveSite(io: mut Archive, siteIndex: mut usize) -> unit {
-    saveSize(mut io, mut siteIndex, stockBodyCount - 1usize);
+    saveSkyMember(mut io, mut siteIndex);
     if !io.failed && !hasGround(worldMember(siteIndex).geo) {
         rejectSave(mut io, caption("INVALID LAUNCH SITE"));
     }

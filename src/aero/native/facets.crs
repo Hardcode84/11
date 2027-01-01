@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn faceUnpitch(a: Vec32, t: AirTurn) -> Vec32 {
+fn faceUnpitch(a: Vec32, t: Rotation32) -> Vec32 {
     return vec32(a.x * t.c + a.y * t.s, a.y * t.c - a.x * t.s, a.z);
 }
 fn faceOrder(a: mut Vec32, b: mut Vec32) -> unit {
@@ -10,14 +10,14 @@ fn faceOrder(a: mut Vec32, b: mut Vec32) -> unit {
         b = tmp;
     }
 }
-fn airFace(a: Vec32, b: Vec32, c: Vec32, t: AirTurn, part: usize) -> AirFace {
+fn airFace(a: Vec32, b: Vec32, c: Vec32, t: Rotation32, part: usize) -> AirFace {
     faceOrder(mut a, mut b);
     faceOrder(mut b, mut c);
     faceOrder(mut a, mut b);
     var n: Vec32 = cross32(sub32(b, a), sub32(c, a));
     var push: Vec32 = zero32();
     if n.y != 0f32 {
-        push = faceUnpitch(mul32(n, -2f32 * n.y / dot32(n, n)), t);
+        push = faceUnpitch(mul32(n, -2f32 * n.y / lengthSquared32(n)), t);
     } else {
         c.z = a.z;
     }
@@ -48,6 +48,9 @@ record FaceRow {
 }
 opaque;
 record FaceDraw {
+    zones: usize;
+    heat: *f32;
+    planes: WorkBuffer!(SkinCut);
     winds: *PartWind;
     raster: AirGrid;
     bins: *AirBin;
@@ -70,7 +73,7 @@ fn faceEdge(a: Vec32, b: Vec32, z: f32) -> Vec32 {
         return b;
     }
     var t: f32 = (z - a.z) / (b.z - a.z);
-    return vec32(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, z);
+    return vec32(lerp32(a.x, b.x, t), lerp32(a.y, b.y, t), z);
 }
 extern fn rasterSpan(
     columns: *f32,
@@ -172,6 +175,13 @@ fn faceLoad(work: read FaceDraw, bin: AirBin, s: read FaceSet, row: usize) -> un
     var g: read AirGrid = read work.raster;
     var z: f32 = g.extent.bottom + (row as f32 + 0.5f32) * g.dz;
     var pixels: FaceRow = faceRow(read work, row);
+    var current: WorkBuffer!(f32) = make WorkBuffer!(f32) {
+        base: work.heat,
+        capacity: work.zones
+    };
+    if work.zones != 0usize {
+        current.base = &work.heat[(bin.base / work.parts) * work.zones];
+    }
     var k: usize = bin.first;
     while k < bin.last {
         var id: u32 = pixels.ids[k];
@@ -188,7 +198,24 @@ fn faceLoad(work: read FaceDraw, bin: AirBin, s: read FaceSet, row: usize) -> un
             var sitePoint: Vec32 = faceUnpitch(vec32(u, d, z), g.pitch);
             var push: Vec32 = hit.push;
             if work.winds != null(*PartWind) {
-                push = localPressure(read work.winds[hit.part], sitePoint, push);
+                var wind: read PartWind = read work.winds[hit.part];
+                var half: Vec32 = zero32();
+                if wind.count > 1usize && end - k > 1usize {
+                    var dx: f32 = (end - k - 1usize) as f32 * g.du;
+                    var dy: f32 = pixels.depths[end - 1usize] - pixels.depths[k];
+                    half = faceUnpitch(vec32(dx * 0.5f32, dy * 0.5f32, 0f32), g.pitch);
+                }
+                push = spanPressure(
+                    mut load,
+                    mut current,
+                    read work.planes,
+                    read wind,
+                    sitePoint,
+                    half,
+                    end - k,
+                    push,
+                    area
+                );
             }
             var force: Vec32 = mul32(push, area);
             load.area = load.area + area;
@@ -235,6 +262,9 @@ fn faceTile(data: *u8, index: usize) -> unit {
     };
     work.bins[index] = bin;
     clearFaces(read work, bin);
+    if work.zones != 0usize {
+        clear(&work.heat[index * work.zones] as *u8, work.zones * sizeof(f32));
+    }
     var i: usize = 0usize;
     var bottom: f32 = g.extent.bottom + (bin.low as f32 + 0.5f32) * g.dz;
     var top: f32 = g.extent.bottom + ((bin.high - 1usize) as f32 + 0.5f32) * g.dz;
@@ -278,51 +308,47 @@ fn faceRaster(
     g: AirGrid,
     parallel: bool,
     p: read FaceSet
-) -> Result!(SectionStats, Label) {
+) -> Result!(bool, Label) {
     var count: usize = g.across * g.down;
     var n: usize = airCount(read store);
     if count > (~0usize) / n || g.rows > (~0usize) / g.width {
-        return err!(SectionStats, Label)(caption("AIR IMAGE SIZE OVERFLOW"));
+        return err!(bool, Label)(caption("AIR IMAGE SIZE OVERFLOW"));
     }
     let value(binsReady) = growTable!(AirBin)(mut store.bins, count) else error(e) {
-        return err!(SectionStats, Label)(move e);
+        return err!(bool, Label)(move e);
     }
     let value(cellsReady) = growTable!(AirCell)(mut store.cells, n * count) else error(e) {
-        return err!(SectionStats, Label)(move e);
+        return err!(bool, Label)(move e);
     }
     let value(depthsReady) = growTable!(f32)(mut store.depths, g.width * g.rows) else error(e) {
-        return err!(SectionStats, Label)(move e);
+        return err!(bool, Label)(move e);
     }
     let value(trianglesReady) = growTable!(u32)(mut store.triangles, g.width * g.rows) else error(
         e
     ) {
-        return err!(SectionStats, Label)(move e);
+        return err!(bool, Label)(move e);
     }
     let value(columnsReady) = growTable!(f32)(mut store.columns, g.width) else error(e) {
-        return err!(SectionStats, Label)(move e);
+        return err!(bool, Label)(move e);
     }
     var k: usize = 0usize;
     while k < g.width {
         store.columns.base[k] = g.extent.lo + (k as f32 + 0.5f32) * g.du;
         k = k + 1usize;
     }
-    var work: AirWork = make AirWork {
-        raster: g,
-        bins: store.bins.base,
-        shapes: null(*AirCylinder),
-        starts: null(*AirStart),
-        cells: store.cells.base,
-        chords: null(*AirChord),
-        edges: null(*f32),
-        edgeCount: 0usize,
-        pixels: null(*AirPixel),
-        spans: false,
-        parallel: parallel,
-        parts: n,
-        entries: n * count,
-        loads: store.loads.base
-    };
+    if store.zones > (~0usize) / count {
+        return err!(bool, Label)(caption("AIR REGION SIZE OVERFLOW"));
+    }
+    let value(heatReady) = growTable!(f32)(mut store.heat, count * store.zones) else error(e) {
+        return err!(bool, Label)(move e);
+    }
     var batch: FaceDraw = make FaceDraw {
+        heat: store.heat.base,
+        zones: store.zones,
+        planes: make WorkBuffer!(SkinCut) {
+            base: store.planes.base,
+            capacity: store.zones
+        },
         winds: store.winds.base,
         raster: g,
         parts: n,
@@ -339,18 +365,5 @@ fn faceRaster(
         data: &batch as *u8,
         run: faceTile
     };
-    var ready: u64 = clockUs();
-    let value(airDrawPassReady) = airDrawPass(read jobs, mut work, mut store, airFan, draw) else error(
-        e
-    ) {
-        return err!(SectionStats, Label)(move e);
-    }
-    return ok!(SectionStats, Label)(
-        make SectionStats {
-            ready: ready,
-            tiles: count,
-            groups: p.ranges[p.count - 1usize].end,
-            pixels: g.width * g.rows
-        }
-    );
+    return drawFaces(read jobs, mut store, g, parallel, read p, draw);
 }

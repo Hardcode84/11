@@ -1,22 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn diagonal(a: Vec, b: Vec) -> Vec {
-    return vec(a.x * b.x, a.y * b.y, a.z * b.z);
-}
 fn inertiaProduct(p: read Part, v: Vec) -> Vec {
-    if p.features == radialPort() {
+    if p.mesh == bladeMesh {
+        var blade: Axes = bladeFrame(read p);
+        return global(read blade, componentProduct(p.unitI, toLocal(read blade, v)));
+    }
+    if tiltedAxis(read p) {
+        var axis: Vec = mountAxis(read p);
         return add(
             mul(v, p.unitI.x),
-            mul(p.radialDir, (p.unitI.y - p.unitI.x) * inner(p.radialDir, v))
+            mul(axis, (p.unitI.y - p.unitI.x) * inner(axis, v))
         );
     }
-    var result: Vec = diagonal(p.unitI, v);
+    var result: Vec = componentProduct(p.unitI, v);
+    if p.mesh == flushAdapterMesh {
+        var axis: Vec = sectionAxis(read p);
+        var delta: Vec = sub(wedge(axis, wedge(v, axis)), vec(v.x, 0f64, v.z));
+        result = add(result, mul(delta, heightVariance(p.unitI)));
+    }
     if p.features == noseMount {
         var axis: Vec = coneAxis(read p);
         result = add(result, mul(wedge(axis, wedge(v, axis)), coneVariance));
     }
     return result;
 }
+const tensionFailure: u32 = 1u32;
+const compressionFailure: u32 = 5u32;
 record MountFailure {
     component: u32;
     impact: bool;
@@ -31,7 +40,7 @@ fn overload(f: mut MountFailure, component: u32, load: f64, limit: f32) -> unit 
     }
 }
 record MountDemand {
-    axial: f64;
+    compression: f64;
     shear: f64;
     bending: f64;
     torsion: f64;
@@ -41,7 +50,7 @@ fn mountDemand(axis: Vec, reaction: Vec, bend: Vec, elasticMoment: f64) -> Mount
     var shear: f64 = mag(sub(reaction, mul(axis, along)));
     var twist: f64 = inner(axis, bend);
     return make MountDemand {
-        axial: absolute(along),
+        compression: along,
         shear: shear,
         bending: greater64(mag(sub(bend, mul(axis, twist))), elasticMoment),
         torsion: absolute(twist)
@@ -54,7 +63,8 @@ fn mountFailure(demand: MountDemand, limits: MountLimits, impact: bool) -> Mount
         load: 0f64,
         limit: 1f32
     };
-    overload(mut overstress, 1u32, demand.axial, limits.axial);
+    overload(mut overstress, tensionFailure, -demand.compression, limits.tension);
+    overload(mut overstress, compressionFailure, demand.compression, limits.compression);
     overload(mut overstress, 2u32, demand.shear, limits.shear);
     overload(mut overstress, 3u32, demand.bending, limits.bending);
     overload(mut overstress, 4u32, demand.torsion, limits.torsion);
@@ -65,11 +75,20 @@ fn checkMount(p: mut Part, axis: Vec, bend: Vec, impact: bool, elasticMoment: f6
     if impact {
         limits = p.shock;
     }
+    if inner(axis, sub(p.pos, p.joint)) < 0f64 {
+        axis = mul(axis, -1f64);
+    }
     var reaction: Vec = p.residual;
     var demand: MountDemand = mountDemand(axis, reaction, bend, elasticMoment);
     var overstress: MountFailure = mountFailure(demand, limits, impact);
     if !impact {
-        p.load = max(demand.axial as f32, demand.shear as f32);
+        var axialN: f32 = absolute(demand.compression) as f32;
+        var rating: f32 = limits.compression;
+        if demand.compression < 0f64 {
+            rating = limits.tension;
+        }
+        p.load = max(axialN, demand.shear as f32);
+        p.loadRatio = max(axialN / rating, demand.shear as f32 / limits.shear);
     }
     if overstress.component == 0u32 {
         return false;
@@ -84,7 +103,7 @@ fn residuals(w: mut World, id: i32, a: Vec, alpha: Vec, spin: Vec) -> unit {
     while remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
         var p: mut Part = atMut!(Part)(mut w.parts, i);
-        var arm: Vec = sub(p.pos, centerOfMass);
+        var arm: Vec = sub(massPoint(read p), centerOfMass);
         var accel: Vec = add(
             add(a, wedge(alpha, arm)),
             wedge(spin, wedge(spin, arm))
@@ -94,8 +113,12 @@ fn residuals(w: mut World, id: i32, a: Vec, alpha: Vec, spin: Vec) -> unit {
             inertiaProduct(read p, alpha),
             wedge(spin, inertiaProduct(read p, spin))
         );
+        var moment: Vec = p.torque;
+        if p.massShift != 0f64 {
+            moment = sub(moment, wedge(sectionOffset(read p, p.massShift), p.force));
+        }
         p.moment = add(
-            sub(mul(intrinsic, p.mass), p.torque),
+            sub(mul(intrinsic, p.mass), moment),
             wedge(arm, p.residual)
         );
     }
@@ -127,8 +150,8 @@ fn impulseResiduals(w: mut World, id: i32, dv: Vec, dw: Vec) -> unit {
     while remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
         var p: mut Part = atMut!(Part)(mut w.parts, i);
-        var arm: Vec = sub(p.pos, cg);
-        p.residual = mul(add(dv, wedge(dw, arm)), p.mass);
+        var arm: Vec = sub(massPoint(read p), cg);
+        p.residual = mul(velocityAtOffset(dv, dw, arm), p.mass);
         p.moment = add(
             mul(inertiaProduct(read p, dw), p.mass),
             wedge(arm, p.residual)
@@ -144,19 +167,20 @@ fn bendingMoment(w: read World, i: usize, axis: Vec, impact: bool) -> f64 {
         p.flex.turn,
         atRead!(Part)(read w.parts, p.parent as usize).flex.turn
     );
-    return p.beam.bending as f64 * mag(wedge(axis, angle));
+    var scaled: Vec = railBend(angle, axis, sq(p.braceRatio as f64));
+    return p.beam.bending as f64 * mag(wedge(axis, scaled));
 }
 fn mountReactions(w: mut World, id: i32, impact: bool) -> bool {
-    return sumReactions(mut w, id, impact, true);
-}
-fn sumReactions(w: mut World, id: i32, impact: bool, check: bool) -> bool {
+    if atRead!(Body)(read w.bodies, id as usize).anchors > 0usize {
+        anchorReactions(mut w, id);
+    }
     var failed: bool = false;
     var remaining: MemberRange = atRead!(Body)(read w.bodies, id as usize).members;
     while remaining.begin < remaining.end {
         remaining.end = remaining.end - 1usize;
         var i: usize = tableValue!(usize)(read w.members, remaining.end);
         if atRead!(Part)(read w.parts, i).parent >= 0i32 {
-            if check && checkReaction(mut w, id, i, impact) {
+            if checkReaction(mut w, id, i, impact) {
                 failed = true;
             }
             var p: read Part = atRead!(Part)(read w.parts, i);
@@ -191,7 +215,7 @@ fn checkReaction(w: mut World, id: i32, i: usize, impact: bool) -> bool {
 // A free rotation can skip load checks while all possible mount reactions stay below their limits.
 fn safeRotation(w: read World, id: usize) -> bool {
     var b: read Body = atRead!(Body)(read w.bodies, id);
-    var rate: f64 = inner(b.spin, b.spin);
+    var rate: f64 = lengthSquared(b.spin);
     if rate == 0f64 {
         return true;
     }
@@ -209,7 +233,13 @@ fn safeRotation(w: read World, id: usize) -> bool {
             extent = reach;
         }
         if p.parent >= 0i32 {
-            limit = min(limit, min(p.strength.axial, p.strength.shear));
+            limit = min(
+                limit,
+                min(
+                    min(p.strength.tension, p.strength.compression),
+                    p.strength.shear
+                )
+            );
             moment = min(moment, min(p.strength.bending, p.strength.torsion));
         }
     }

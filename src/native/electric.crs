@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record SystemsLane {
+    window: BatchStep;
+    problem: Label;
+}
+record SystemsBatch {
+    planet: *FlightPlanet;
+    active: *World;
+    stored: *StoredFlight;
+    span: i32;
+    lanes: *SystemsLane;
+}
+opaque;
+fn forecastSystems(batch: read SystemsBatch, index: usize) -> Result!(BatchStep, Label) {
+    if index == 0usize {
+        return planSystems(
+            read batch.planet[0usize],
+            mut batch.active[0usize],
+            batch.span
+        );
+    }
+    return planSystems(
+        read batch.planet[0usize],
+        mut batch.stored[index - 1usize].w,
+        batch.span
+    );
+}
+fn forecastLane(raw: *u8, index: usize) -> unit {
+    var batch: read SystemsBatch = read(raw as *SystemsBatch)[0usize];
+    let value(span) = forecastSystems(read batch, index) else error(e) {
+        batch.lanes[index].window = stepLimit(0i32, spanClear, -1i32);
+        batch.lanes[index].problem = e;
+        return;
+    }
+    batch.lanes[index].window = span;
+}
+fn planDockHeat(w: read World, store: read FlightStore, ticks: i32, requested: i32) -> bool {
+    if ticks == 1i32 || ticks != requested {
+        return false;
+    }
+    if joined(read w) {
+        return true;
+    }
+    var i: usize = 0usize;
+    while i < store.count {
+        if joined(read store.items[i].w) {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}
+fn fleetSystems(
+    jobs: read Executor,
+    planet: read FlightPlanet,
+    w: mut World,
+    store: mut FlightStore,
+    span: i32,
+    flight: u64,
+    meter: mut SimMeter
+) -> Result!(i32, Label) {
+    if store.count == 0usize {
+        let value(window) = planSystems(read planet, mut w, span) else error(e) {
+            return err!(i32, Label)(move e);
+        }
+        recordLimit(mut meter, flight, 0u64, window);
+        return ok!(i32, Label)(window.ticks);
+    }
+    var batch: SystemsBatch = make SystemsBatch {
+        planet: &planet,
+        active: &w,
+        stored: store.items,
+        span: span,
+        lanes: store.traffic.ptr as *SystemsLane
+    };
+    var i: usize = 0usize;
+    var n: usize = store.count + 1usize;
+    if span > 1i32 {
+        if runBatch(read jobs, n, &batch as *u8, forecastLane) != TASK_OK {
+            return err!(i32, Label)(caption("FLIGHT SYSTEMS TASK FAILED"));
+        }
+    } else {
+        while i < n {
+            forecastLane(&batch as *u8, i);
+            i = i + 1usize;
+        }
+    }
+    i = 0usize;
+    while i < n {
+        var window: BatchStep = batch.lanes[i].window;
+        var limit: i32 = window.ticks;
+        if limit == 0i32 {
+            return err!(i32, Label)(batch.lanes[i].problem);
+        }
+        if meter.active && window.reason != spanClear {
+            var owner: u64 = flight;
+            if i > 0usize {
+                owner = store.items[i - 1usize].info.id;
+            }
+            recordLimit(mut meter, owner, 0u64, window);
+        }
+        if limit < span {
+            span = limit;
+        }
+        i = i + 1usize;
+    }
+    if planDockHeat(read w, read store, span, batch.span) {
+        var lanes: *TrafficLane = store.traffic.ptr as *TrafficLane;
+        var count: usize = gatherLanes(lanes, &w, null(*Autopilot), flight, &store);
+        connectLanes(lanes, count);
+        var shared: i32 = dockHeatSpan(lanes, count, span);
+        if shared < span {
+            recordLimit(mut meter, flight, 0u64, stepLimit(shared, spanThermal, 0i32));
+        }
+        span = shared;
+    }
+    return ok!(i32, Label)(span);
+}
+
+record SunBatch {
+    start: u64;
+    ephemeris: *LiveCache;
+    keys: *SunKey;
+    count: usize;
+}
+opaque;
+fn sunLane(raw: *u8, j: usize) -> unit {
+    var batch: read SunBatch = read(raw as *SunBatch)[0usize];
+    var t: u64 = batch.start + j as u64 * sunInterval * ticksPerSecond;
+    var i: usize = 0usize;
+    while i < batch.count {
+        var key: SunKey = make SunKey {
+            state: skyMotion(read batch.ephemeris[0usize], skyTarget(i, 0u32), t),
+            radius: worldMember(i).body.radius as f32
+        };
+        batch.keys[j * batch.count + i] = key;
+        i = i + 1usize;
+    }
+}
+fn fillSunKeys(
+    jobs: read Executor,
+    ephemeris: read LiveCache,
+    keys: mut Table!(SunKey),
+    members: usize,
+    epoch: Epoch,
+    count: usize
+) -> Result!(bool, Label) {
+    var batch: SunBatch = make SunBatch {
+        start: epoch.ticks,
+        ephemeris: &ephemeris,
+        keys: keys.base,
+        count: members
+    };
+    if count == 1usize {
+        sunLane(&batch as *u8, 0usize);
+    } else if runBatch(read jobs, count, &batch as *u8, sunLane) != TASK_OK {
+        return err!(bool, Label)(caption("SOLAR EPHEMERIS TASK FAILED"));
+    }
+    return ok!(bool, Label)(true);
+}

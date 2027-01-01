@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record ThermalRig {
+    edge: i32;
+    implicit: bool;
+    net: HeatNetwork;
+    watch: usize;
+    peak: f32;
+    steps: i32;
+}
+fn blankRig() -> ThermalRig {
+    return make ThermalRig {
+        edge: 0i32,
+        implicit: false,
+        net: emptyNetwork(),
+        watch: 0usize,
+        peak: 0f32,
+        steps: 0i32
+    };
+}
+fn resetRig(r: mut ThermalRig) -> unit {
+    var i: usize = 0usize;
+    while i < r.net.count {
+        var row: mut Sink = atMut!(Sink)(mut r.net.rows, i);
+        if row.limit == 1e30f32 {
+            row.limit = heatAlert * (1100f32 - ambientK);
+        }
+        i = i + 1usize;
+    }
+    resetNetwork(mut r.net);
+    r.edge = 0i32;
+    r.steps = 0i32;
+    r.peak = atRead!(Sink)(read r.net.rows, r.watch).start;
+}
+fn probeRig(r: mut ThermalRig, count: usize, cap: f32, radiator: f32, stock: bool) -> unit {
+    var podC: f32 = 230f32 * 752f32;
+    var root: usize = sinkRow(
+        mut r.net,
+        0usize,
+        podC,
+        podC / 240f32 + radiator,
+        0f32,
+        1e30f32
+    );
+    var face: usize = surfaceRow(mut r.net, root, podC, 48f32 * 330f32 * 0.78f32 * 1.15f32);
+    var i: usize = 0usize;
+    while i < count {
+        var c: f32 = 15f32 * 752f32;
+        var cooling: f32 = 0.25f32;
+        if stock {
+            cooling = c / 240f32;
+        }
+        var pack: usize = sinkRow(mut r.net, root, c, cooling, 5f32, cap);
+        atMut!(Sink)(mut r.net.rows, pack).watts = 500f32;
+        var housing: usize = surfaceRow(mut r.net, pack, c, 2000f32);
+        if !stock {
+            atMut!(Sink)(mut r.net.rows, housing).cooling = 0f32;
+            var housingRow: mut Sink = atMut!(Sink)(mut r.net.rows, housing);
+            housingRow.loss = housingRow.link;
+            drop housingRow;
+        }
+        i = i + 1usize;
+    }
+    r.watch = 2usize;
+    resetRig(mut r);
+}
+
+fn stackRig(r: mut ThermalRig, w: read World, cap: f32, radiator: f32) -> unit {
+    var root: usize = sinkRow(mut r.net, 0usize, 0f32, radiator, 0f32, 1e30f32);
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        var c: f32 = 752f32 * p.dryMass;
+        var core: usize = root;
+        if p.engine.thrust > 0f32 {
+            core = sinkRow(mut r.net, root, c, c / 240f32, 1000f32, cap);
+            atMut!(Sink)(mut r.net.rows, core).start = p.heat.core;
+        } else {
+            var n: mut Sink = atMut!(Sink)(mut r.net.rows, root);
+            n.capacity = n.capacity + c;
+            n.start = n.start + c * p.heat.core;
+            n.cooling = n.cooling + c / 240f32;
+            n.loss = n.loss + c / 240f32;
+        }
+        var face: usize = surfaceRow(mut r.net, core, c, skinCapacity(read p));
+        atMut!(Sink)(mut r.net.rows, face).start = p.heat.mean;
+        i = i + 1usize;
+    }
+    var baseRow: mut Sink = atMut!(Sink)(mut r.net.rows, root);
+    baseRow.start = baseRow.start / baseRow.capacity;
+    drop baseRow;
+    r.watch = root;
+    resetRig(mut r);
+}
+
+fn surfaceRow(r: mut HeatNetwork, parent: usize, core: f32, skin: f32) -> usize {
+    var link: f32 = skin * core / ((skin + core) * exchangeSeconds);
+    return sinkRow(mut r, parent, skin, skin / 240f32, link, 1e30f32);
+}

@@ -2,13 +2,202 @@
 
 # Flight task measurements
 
-Use `make bench-scheduling` on Linux x86-64. Use the supplied ascent controller. The command builds a separate executable. It runs the same test with the default pool and with the host alone.
+Use `make bench-scheduling` on Linux x86-64. Use the supplied ascent controller. The command builds a separate executable. It runs the test once with the default pool. To select a pool width, use `make bench-scheduling WORKERS=8`.
 
 Each flight uses the preset vehicle and 18,000 ticks. The first test uses one script. The second test adds seven scripts. Each additional script increments a private counter at each tick. The last test replaces the seven counters with longer callbacks. Each callback does 1,500 iterations of `v = (v + 2 / v) / 2` in double precision per tick.
 
 The test checks the number of bodies, the tick count, the mount condition, both apsides and the state of each observer. It discards one flight and measures five more flights for each case. The clock starts after ignition and stops before the orbit checks. For complete flights, the test reports the minimum, median and maximum times.
 
 All tests exclude drawing, Vulkan, file access, compilation and script initialization. The complete flight test calls `simulateFlight` once per flight. The final 144 ticks occur after engine cutoff. Thus this test produces no exhaust tasks. Earlier tests used 7,500 ticks before the change in planet size. In a separate test with one tick per call, the same flight with one script required 7,045 exhaust groups and 24,401 exhaust tasks.
+
+## Crust ba8945b
+
+The test used game revision `a35ece2`, Linux, a Threadripper PRO 7995WX
+and LLVM at `-O3`. Only the Crust revision changed. The new
+[scheduler](../crust/lib/tasks/README.md) can select an idle worker
+that shares the L3 cache of the requesting thread. It can also delay
+the first steal if the owner completes short tasks quickly. This
+comparison includes two compiler changes to aggregate returns.
+
+Each row gives the median of two process medians for the one-script
+ascent. The order was old, new, new, old. The four CPU masks ran in
+parallel on separate physical cores. Each group of eight adjacent
+cores shares one L3 cache. The pool width includes the host.
+
+| Placement | CPUs | Width | d981a09, s | ba8945b, s | Time change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Fixed | 0–7 | 8 | 7.319 | 7.216 | −1.4% |
+| Fixed | 16–31 | 16 | 9.984 | 7.760 | −22.3% |
+| Fixed, alternate caches by thread | 48–63 | 16 | 9.873 | 7.781 | −21.2% |
+| OS placement on two caches | 32–47 | 16 | 7.507 | 7.682 | +2.3% |
+
+With fixed placement on CPUs 16–31, CPU time fell from 285 to 254 s.
+Voluntary context switches fell from 2.43 to 1.97 million. Both
+measurements include startup and all six flights. With OS placement
+on CPUs 32–47, the two new medians were 7.541 and 7.824 s. The old
+medians were 7.497 and 7.517 s. The change in this case was smaller
+than the spread between the two new results.
+
+With the full set of 192 logical CPUs available, the game selected
+16 participants. In the first pair, the median fell from 9.593 to
+9.129 s (4.8%). This pair ran during other benchmarks. After those
+benchmarks stopped, the test ran in reverse order. The median fell
+from 8.166 to 7.900 s (3.3%). Use these results for a launch with
+default CPU placement. The 22% reduction required fixed placement
+in this test.
+
+### Scripts and physical warp
+
+The two scheduling tests ran at the same time. The old build used
+CPUs 64–79. The new build used CPUs 80–95. Each participant had a
+fixed core. Each build ran once. Different cores can affect the result.
+
+| Case | d981a09 | ba8945b |
+| --- | ---: | ---: |
+| One script, median flight time | 10.201 s | 7.630 s |
+| Eight scripts with counters, median flight time | 10.248 s | 7.554 s |
+| Eight scripts with long callbacks, median flight time | 9.853 s | 7.375 s |
+| One script, mean time for 200 ticks | 100.75 ms | 81.86 ms |
+| Eight scripts with counters, mean time for 200 ticks | 104.91 ms | 78.82 ms |
+
+For groups of 200 ticks, all 900 updates in each build took more than
+16.67 ms. The two cases each used 450 updates. The simulation alone
+exceeded the time available for a frame at 60 Hz.
+
+### Vehicle and debris
+
+The [vehicle test](../benchmarks/vehicle.crs) used fixed placement on
+CPUs 64–79. There were eight pairs of runs. The new build ran first
+in the last four pairs. The table gives the median for each build.
+
+| Case | d981a09 | ba8945b |
+| --- | ---: | ---: |
+| 1,000 parts, mean powered tick over 60 ticks | 696 µs | 634 µs |
+| First tick after separation into 1,000 bodies | 5.118 ms | 4.522 ms |
+| Pad impact, 300 ticks | 205.76 ms | 170.99 ms |
+| Longest tick in each pad impact | 2.081 ms | 1.709 ms |
+
+All 16 pad tests ended with 11 bodies and 64 debris impacts.
+All 4,800 pad ticks took less than 16.67 ms each.
+
+### Task groups and oneTBB
+
+The [oneTBB comparison](scheduler-locality.md#comparison-with-onetbb)
+used the same clients and six runs per case with base CPU 80.
+The OS selected the core for each thread. Each value is the median
+time per group in µs, including a share of process startup.
+
+| Width | Tasks | d981a09 | ba8945b | oneTBB 2023.3.0 |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 8 | 0.849 | 0.499 | 0.393 |
+| 8 | 128 | 10.786 | 4.643 | 5.229 |
+| 16 | 8 | 1.597 | 0.296 | 0.803 |
+| 16 | 128 | 26.757 | 4.531 | 10.280 |
+
+The owner can complete all the empty tasks. A second test used the
+[callback benchmark](../crust/benchmarks/tasks/groups.py) with the
+game LLVM adapter, CPUs 8–15 and six runs. For eight tasks with 128
+integer iterations each, Crust `ba8945b` took 2.174 µs per group and
+oneTBB took 1.423 µs. At 2,048 iterations, the times were 4.370 and
+7.102 µs. These comparisons measure separate task groups. Use the
+flight tests to estimate the effect on simulation time.
+
+## Pool width and CPU placement
+
+See the [local wake experiment](scheduler-locality.md) for the comparison
+with oneTBB and the tests with fixed cache groups.
+
+The game uses up to 16 participants, including the host. The forecast
+tool still uses up to two. The control was game revision `01153c3`.
+Both builds used Crust `d981a09` on a Threadripper PRO 7995WX.
+Each group of eight adjacent physical cores on this CPU shares one
+L3 cache. All tests below used one hardware thread per physical core.
+
+### Fixed CPU placement
+
+The [affinity helper](../crust/benchmarks/tasks/affinity.py) assigned
+one core to each participant. The ascent test used the first case of
+[the scheduling benchmark](../benchmarks/scheduling.crs). The three
+processes ran at the same time. The table gives the median of five
+flights after one warm-up flight.
+
+| Participants | CPUs | L3 caches | Ascent time, s |
+| ---: | --- | ---: | ---: |
+| 8 | 0–7 | 1 | 7.206 |
+| 8 | 64–67 and 72–75 | 2 | 9.763 |
+| 16 | 80–95 | 2 | 9.636 |
+
+With two L3 caches, the median decreased by 1.3% at width 16.
+The ranges of the five flights overlapped. With eight participants
+on one L3 cache, all five flights finished in less than 7.27 s.
+
+The [vehicle benchmark](../benchmarks/vehicle.crs) used CPUs 0–7,
+0–3 and 8–11, or 0–15. Each row gives the median of six runs.
+The test reversed the order of the three configurations after each
+round. Each powered test measured 60 ticks. The pad drop used 300 ticks.
+
+| Measurement | 8 on one L3 | 8 on two L3 caches | 16 on two L3 caches |
+| --- | ---: | ---: | ---: |
+| Powered tick, 48 parts, µs | 237 | 279 | 279 |
+| Powered tick, 1,000 parts, µs | 591 | 668 | 662 |
+| First debris tick, 1,000 parts, ms | 4.77 | 5.60 | 4.77 |
+| Pad drop, ms | 164 | 200 | 201 |
+
+### Linux thread placement
+
+With the same CPU mask (48–63) and no individual thread assignments,
+the median ascent took 9.105 s at width 16 and 7.454 s at width 8.
+The test ran width 16 first. On CPUs 0–15, eight runs at each width
+in alternating order gave a median first debris tick of 4.27 ms
+at width 16 and 5.47 ms at width 8 for 1,000 parts. The median
+powered tick increased from 645 to 663 µs. No pad drop tick exceeded
+16.67 ms.
+
+The complete scheduling benchmark ran on separate CPU masks. Linux
+could move each thread within its mask. The two runs overlapped.
+These results include the effects of CPU placement. The order of
+the ascent times changed in the test with the same mask above.
+
+| Measurement | 8 on CPUs 16–31 | 16 on CPUs 32–47 |
+| --- | ---: | ---: |
+| Ascent only, median s | 9.190 | 7.426 |
+| Ascent and seven counters, median s | 9.183 | 7.399 |
+| Ascent and seven long callbacks, median s | 7.863 | 7.950 |
+| 200 ticks with one script, mean ms | 100.18 | 89.44 |
+| 200 ticks with eight scripts, mean ms | 96.15 | 89.08 |
+
+At both widths, all 900 groups of 200 ticks exceeded the 16.67 ms frame
+budget. The larger pool alone cannot sustain this warp rate in powered
+flight.
+
+## Crust d981a09
+
+The scheduling test reports the [pool width](development.md#task-execution).
+On Linux, a test with an affinity mask of two CPUs started seven worker
+threads before the change. With `available_parallelism()`, the game starts
+one worker thread for this mask. With one CPU, the host runs all tasks.
+
+The [pressure calculation](../src/aero/native/reduction.crs) keeps a task
+handle for each child until the parent takes its event. The root has no
+parent. The host drops the root handle and waits for the scope to finish.
+This wait also protects the input and output buffers if submission fails.
+GPU uploads still require an external event for the Vulkan fence.
+
+### Child task completion
+
+Use `make bench-aero` to check the [adaptive trees](aerodynamic-adaptive.md).
+For each child, the test calls `task_poll!` once before it adds a dependency.
+A completed child needs no event. A pending child needs an event even
+if the child finishes before the parent starts. Crust checks the event
+again when it registers the parent.
+
+On CPUs 16–23, the single booster and six booster tests gave zero early
+completions for 12,801 children in the timed passes. A separate flight
+test used the eight tiles of the flight grid. It checked the first child
+of each pair after submission of the second child. No first child had
+finished in 19,920 passes during pressure, script, staging, landing and
+impact checks. Thus the flight code uses the dependency check in Crust
+and omits the extra poll.
 
 ## Crust 43985ee
 
@@ -53,7 +242,7 @@ Use a timeout of at least 300 seconds on this system. The default
 120-second timeout in the Crust flight driver stops the test too early.
 
 The first three rows give median flight times. The next two rows give
-means for 450 updates at 200×. The last three rows include all warm-up
+means for 450 groups of 200 ticks. The last three rows include all warm-up
 flights and setup time.
 
 | Measurement | c67f293 | 43985ee with batches |
@@ -69,7 +258,7 @@ flights and setup time.
 
 The new build used more CPU time and had fewer voluntary context
 switches. Crust polls for ready work before it puts a thread to sleep.
-In both builds, all 900 updates at 200× exceeded the 16.67 ms frame
+In both builds, all 900 groups of 200 ticks exceeded the 16.67 ms frame
 budget. The game must still reduce the effective warp rate during
 powered flight.
 
@@ -83,9 +272,9 @@ Use the [vehicle size check](vehicle-physics.md#vehicle-size-check) to measure h
 
 At all six sizes, the ten assembly operations used 170 allocations. The 60 powered ticks, stage release, joint failures and first debris tick used zero allocations. The previous motion tasks used 80 allocations for temporary copies of the world on the first debris tick.
 
-## Powered flight at 200×
+## Replay time for 200 ticks
 
-At 200× and 60 frames per second, each frame requires 200 ticks. The warp test calls `simulateFlight` once for each full update. It includes the exhaust calculations for the last 144 ticks of each update. Each flight has 90 full updates.
+The [scheduling benchmark](../benchmarks/scheduling.crs) calls [simulateFlight](../tests/harness/replay.crs) once for each group of 200 ticks. It includes the exhaust calculations for the last 144 ticks of each update. Each flight has 90 full updates.
 
 The test reports the mean and longest update times. It counts updates that took more than 1/60 s. Each case has 450 full updates in five flights. The test supplies a fixed number of ticks. It excludes frame pacing. The interactive update also checks the time after each batch and updates the exhaust for each tick of powered flight.
 
@@ -101,7 +290,7 @@ The test used game revision `57d5514` on a Ryzen Threadripper PRO 7995WX. The [C
 | Seven counters | 186.83, 186.21 | 104.74, 104.69 | 44% |
 | Seven longer callbacks | 284.75, 284.85 | 238.23, 240.08 | 16% |
 
-At 200× with seven counters, the mean update time fell from 6.13–6.16 ms to 3.53–3.63 ms. All updates finished within 1/60 s. In a separate test, each thread had a different L3 cache. The mean fell from 13.67 to 7.73 ms.
+For 200 ticks with seven counters, the mean update time fell from 6.13–6.16 ms to 3.53–3.63 ms. All updates finished within 1/60 s. In a separate test, each thread had a different L3 cache. The mean fell from 13.67 to 7.73 ms.
 
 Across all cases in one process, voluntary context switches fell from about 2.76 million to 0.51 million. Mean system CPU time fell from 5.95 to 1.04 s. Mean user CPU time rose from 13.48 to 18.03 s. Total CPU time fell by about 2%.
 
@@ -230,7 +419,7 @@ The next test used `d0e1090` with the host on CPU 8. Each additional worker used
 | 4 | 93 | 111 | 415 |
 | 8 | 124 | 224 | 346 |
 
-At 200× with seven counters, the mean update time fell from 9.37 to 6.98 ms on CPUs 8 through 15. Both revisions finished all 185 updates within 1/60 s. A second test used CPUs 8, 16, 24, 32, 40, 48, 56 and 64. Each CPU had a different L3 cache. In two runs, the old revision exceeded the interval 90 and 87 times. The new revision finished all updates within the interval. Its longest update took 16.17 ms.
+For 200 ticks with seven counters, the mean update time fell from 9.37 to 6.98 ms on CPUs 8 through 15. Both revisions finished all 185 updates within 1/60 s. A second test used CPUs 8, 16, 24, 32, 40, 48, 56 and 64. Each CPU had a different L3 cache. In two runs, the old revision exceeded the interval 90 and 87 times. The new revision finished all updates within the interval. Its longest update took 16.17 ms.
 
 ### Remaining costs at width eight
 
@@ -343,7 +532,7 @@ The next test kept eight workers and all task submissions. It sent notifications
 
 Separate tests with the counters isolated the two changes. The standard policy took 368 ms. Polling alone took 242 ms. Two notifications after submission without polling took 274 ms. The combination took 114 ms.
 
-At 200× with eight scripts and the counters, the following tests used the same two policies. Each cell gives mean update time in milliseconds and the number of updates over 1/60 s out of 185.
+For 200 ticks with eight scripts and the counters, the following tests used the same two policies. Each cell gives mean update time in milliseconds and the number of updates over 1/60 s out of 185.
 
 | Worker CPUs | Standard | Poll both, up to 2 notifications |
 | --- | ---: | ---: |

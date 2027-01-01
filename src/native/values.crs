@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 record LayerBuffer {
+    samples: *SurfaceSample;
+    sampleCount: usize;
+    sampleCapacity: usize;
+    sampleStart: usize;
     placements: *Placement;
     reserved: usize;
     data: *Vertex;
@@ -26,6 +30,7 @@ fn newDrawLists() -> DrawLists {
     var cameraInfo: TerrainCamera = uninit;
     clear(&cameraInfo as *u8, sizeof(TerrainCamera));
     var plan: FramePlan = make FramePlan {
+        surfaces: 0usize,
         terrainCount: 0usize,
         cameraData: cameraInfo,
         terrainUploads: 0usize,
@@ -56,10 +61,32 @@ fn newDrawLists() -> DrawLists {
 fn freeDrawLists(lists: mut LayerStorage) -> unit {
     var i: usize = 0usize;
     while i < 68usize {
+        free(lists.layers[i].storage.samples as *u8);
         free(lists.layers[i].storage.placements as *u8);
         free(lists.layers[i].storage.data as *u8);
         i = i + 1usize;
     }
+}
+fn pushSurface(g: mut Canvas, sample: SurfaceSample) -> unit {
+    var storage: mut LayerBuffer = mut g.storage;
+    if storage.failed {
+        return;
+    }
+    if storage.sampleCount == storage.sampleCapacity {
+        var n: usize = storage.sampleCapacity * 2usize + 16usize;
+        var ptr: *u8 = resizeBytes(storage.samples as *u8, n * sizeof(SurfaceSample));
+        if ptr == null(*u8) {
+            storage.failed = true;
+            return;
+        }
+        storage.samples = ptr as *SurfaceSample;
+        storage.sampleCapacity = n;
+    }
+    storage.samples[storage.sampleCount] = sample;
+    storage.sampleCount = storage.sampleCount + 1usize;
+}
+fn surfaceCursor(g: read Canvas) -> usize {
+    return g.storage.sampleCount;
 }
 fn appendPlacement(g: mut Canvas, item: Placement) -> unit {
     if g.storage.failed {
@@ -149,6 +176,23 @@ fn num(g: mut Canvas, x: f32, y: f32, size: f32, c: u32, v: f32, places: i32) ->
     drawText(mut g, x - length(read str) * 6f32 * size, y, size, c, read str);
 }
 
+fn centeredRate(
+    g: mut Canvas,
+    x: f32,
+    y: f32,
+    size: f32,
+    tint: u32,
+    rate: f32,
+    places: i32
+) -> unit {
+    var buf: [u8; 32] = uninit;
+    var digits: *u8 = fmt(&buf[0usize], rate, places);
+    var n: usize = strSize(digits);
+    digits[n] = 88u8;
+    digits[n + 1usize] = 0u8;
+    center(mut g, x, y, size, tint, caption(digits));
+}
+
 fn preciseReading(g: mut Canvas, x: f32, y: f32, size: f32, value: f64, places: i32) -> unit {
     var scaled: f64 = absolute(value);
     var i: i32 = 0i32;
@@ -162,6 +206,82 @@ fn preciseReading(g: mut Canvas, x: f32, y: f32, size: f32, value: f64, places: 
     );
     size = min(size, 98f32 / (6f32 * length(read digits)));
     drawText(mut g, x - length(read digits) * 6f32 * size, y, size, paper, read digits);
+}
+
+const clockCapacity: usize = 32usize;
+const secondsPerDay: u64 = 86400u64;
+const daysPerYear: u64 = 365u64;
+record ClockText {
+    bytes: [u8; 32];
+    start: usize;
+}
+fn clockChar(t: mut ClockText, code: u8) -> unit {
+    t.start = t.start - 1usize;
+    t.bytes[t.start] = code;
+}
+fn clockField(t: mut ClockText, value: u64, digits: usize, suffix: u8) -> unit {
+    clockChar(mut t, suffix);
+    var n: usize = 0usize;
+    while value > 0u64 || n < digits {
+        clockChar(mut t, 48u8 + (value % 10u64) as u8);
+        value = value / 10u64;
+        n = n + 1usize;
+    }
+}
+fn clockText(seconds: f64, places: usize) -> ClockText {
+    var scale: u64 = 1u64;
+    var i: usize = 0usize;
+    while i < places {
+        scale = scale * 10u64;
+        i = i + 1usize;
+    }
+    var ticks: u64 = (absolute(seconds) * scale as f64 + 0.5f64) as u64;
+    var whole: u64 = ticks / scale;
+    var days: u64 = whole / secondsPerDay;
+    var t: ClockText = uninit;
+    clear(&t as *u8, sizeof(ClockText));
+    t.start = clockCapacity;
+    var suffix: u8 = 0u8;
+    if places > 0usize {
+        clockField(mut t, ticks % scale, places, suffix);
+        suffix = 46u8;
+    }
+    clockField(mut t, whole % 60u64, 2usize, suffix);
+    clockField(mut t, whole / 60u64 % 60u64, 2usize, 58u8);
+    clockField(mut t, whole / 3600u64 % 24u64, 2usize, 58u8);
+    if days > 0u64 {
+        clockChar(mut t, 32u8);
+        clockField(mut t, days % daysPerYear, 1usize, 68u8);
+    }
+    if days >= daysPerYear {
+        clockChar(mut t, 32u8);
+        clockField(mut t, days / daysPerYear, 1usize, 89u8);
+    }
+    if seconds < 0f64 && ticks > 0u64 {
+        clockChar(mut t, 45u8);
+    }
+    return t;
+}
+fn clockWidth(t: read ClockText, size: f32) -> f32 {
+    return (clockCapacity - 1usize - t.start) as f32 * 6f32 * size;
+}
+fn drawClockText(g: mut Canvas, x: f32, y: f32, size: f32, c: u32, t: read ClockText) -> unit {
+    var s: Label = caption(&t.bytes[t.start]);
+    drawText(mut g, x, y, size, c, read s);
+}
+fn clockReading(
+    g: mut Canvas,
+    x: f32,
+    y: f32,
+    width: f32,
+    size: f32,
+    c: u32,
+    seconds: f64,
+    places: usize
+) -> unit {
+    var t: ClockText = clockText(seconds, places);
+    size = min(size, width / clockWidth(read t, 1f32));
+    drawClockText(mut g, x - clockWidth(read t, size), y, size, c, read t);
 }
 
 fn emptyExhaust() -> Exhaust {
@@ -264,4 +384,14 @@ fn drawShipName(
 ) -> unit {
     var title: Label = caption(&name.bytes[0usize]);
     drawGlyphs(mut g, x, y, size, color, read title, true);
+}
+fn emptyShock() -> ShockOutline {
+    var h: ShockOutline = uninit;
+    clear(&h as *u8, sizeof(ShockOutline));
+    return h;
+}
+fn emptyStrip() -> ShockStrip {
+    var strip: ShockStrip = uninit;
+    clear(&strip as *u8, sizeof(ShockStrip));
+    return strip;
 }

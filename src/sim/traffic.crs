@@ -15,17 +15,16 @@ fn intervalEnd(w: read World, plan: read TickPlan) -> f64 {
     }
     return end;
 }
-fn contactReach(b: read Body, span: read VesselStep, end: f64) -> f64 {
-    if b.grounded {
-        return b.hullRadius;
-    }
-    var dt: f64 = end - span.offset;
-    if span.motion == localMotion {
-        return b.hullRadius + motionRange(read b, dt);
-    }
-    return b.hullRadius + dt * (mag(b.vel) + gravityLimit(read b) * dt);
-}
 fn partThickness(p: read Part) -> f64 {
+    if p.mesh == bladeMesh {
+        return bladeHalfThickness;
+    }
+    if p.extension > 0u32 {
+        return lesser64(
+            p.width,
+            wingThickness(wingLayout(read p, wingFraction(read p)))
+        );
+    }
     return lesser64(p.width, p.half);
 }
 fn scanTraffic(
@@ -38,7 +37,9 @@ fn scanTraffic(
     hit: mut Strike
 ) -> unit {
     var gap: Gap = contactAt(read w, read other, p, q, lo, mut hit);
-    if gap.meters <= contactSkin {
+    if gap.meters <= contactSkin && (
+        !p.mission || (p.motionScale == 1f64 && q.motionScale == 1f64)
+    ) {
         var a: Body = trialBody(read w, p, lo);
         var b: Body = trialBody(read other, q, lo);
         var travel: f64 = relativeTravel(read a, read b, p, q, lo, hi - lo);
@@ -65,59 +66,70 @@ fn scanTraffic(
         searchStrike(read w, read other, p, q, lo, hi, gap, mut hit);
     }
 }
-fn nearFlights(
-    w: read World,
-    a: read TickPlan,
-    other: read World,
-    b: read TickPlan,
-    end: f64
-) -> bool {
-    var i: usize = 0usize;
-    while i < w.nb as usize {
-        var x: read Body = atRead!(Body)(read w.bodies, i);
-        var j: usize = 0usize;
-        while j < other.nb as usize {
-            var y: read Body = atRead!(Body)(read other.bodies, j);
-            if !x.grounded || !y.grounded {
-                var d: Vec = sub(x.pos, y.pos);
-                var reach: f64 = contactReach(
-                    read x,
-                    bufferRead!(VesselStep)(read a.spans, i),
-                    end
-                ) + contactReach(
-                    read y,
-                    bufferRead!(VesselStep)(read b.spans, j),
-                    end
-                ) + contactSkin;
-                if x.localFrame != y.localFrame {
-                    if x.localFrame != 0usize {
-                        var first: State = sweepOrigin(
-                            read w,
-                            read x,
-                            bufferRead!(VesselStep)(read a.spans, i).offset
-                        );
-                        d = add(d, first.pos);
-                        reach = reach + end * (mag(first.vel) + 128f64 * end);
-                    }
-                    if y.localFrame != 0usize {
-                        var second: State = sweepOrigin(
-                            read other,
-                            read y,
-                            bufferRead!(VesselStep)(read b.spans, j).offset
-                        );
-                        d = sub(d, second.pos);
-                        reach = reach + end * (mag(second.vel) + 128f64 * end);
-                    }
-                }
-                if inner(d, d) <= sq(reach) {
-                    return true;
-                }
-            }
-            j = j + 1usize;
-        }
-        i = i + 1usize;
+record BodySweep {
+    origin: Vec;
+    rate: Vec;
+    radius: f64;
+    frame: usize;
+    enabled: bool;
+    fixed: bool;
+}
+fn bodySweep(b: read Body, span: read VesselStep, end: f64) -> BodySweep {
+    var rate: Vec = zero();
+    var radius: f64 = b.hullRadius;
+    if !b.grounded {
+        rate = mul(b.vel, span.motionScale);
+        var dt: f64 = end - span.offset;
+        radius = radius + 0.5f64 * sweepAcceleration(read b, read span) * sq(dt);
     }
-    return false;
+    return make BodySweep {
+        origin: sub(b.pos, mul(rate, span.offset)),
+        rate: rate,
+        radius: radius,
+        frame: b.localFrame,
+        enabled: span.impactPeer < 0i32 && span.offset <= end && (
+            span.left > 0f64 || b.grounded
+        ),
+        fixed: b.grounded
+    };
+}
+fn missionBound(
+    w: read World,
+    b: read Body,
+    span: read VesselStep,
+    local: BodySweep,
+    end: f64
+) -> BodySweep {
+    if b.localFrame == 0usize {
+        return local;
+    }
+    var member: SolarMember = groundWorld(read b);
+    var basis: Axes = surfaceAxes(member, liveEpoch(read w), span.offset);
+    var origin: State = sweepOrigin(read w, read b, span.offset);
+    var omega: Vec = surfaceRate(member);
+    var rate: Vec = add(
+        origin.vel,
+        global(read basis, velocityAtOffset(local.rate, omega, b.pos))
+    );
+    var dt: f64 = end - span.offset;
+    var travel: f64 = dt * mag(local.rate);
+    var driftRadius: f64 = 0.5f64 * mag(originAcceleration(read b)) * sq(dt) + dt * mag(omega) * travel + 0.5f64 * sq(
+        dt
+    ) * lengthSquared(omega) * mag(b.pos);
+    local.radius = local.radius + driftRadius;
+    local.origin = sub(
+        add(origin.pos, global(read basis, b.pos)),
+        mul(rate, span.offset)
+    );
+    local.rate = rate;
+    local.frame = 0usize;
+    return local;
+}
+fn overlapFlight(a: read BodySweep, b: read BodySweep, end: f64) -> bool {
+    var d: Vec = sub(a.origin, b.origin);
+    var travel: Vec = mul(sub(a.rate, b.rate), end);
+    var r: f64 = a.radius + b.radius + contactSkin;
+    return chordMinimum(d, add(d, travel)) <= r;
 }
 record TrafficStep {
     queued: usize;
@@ -132,7 +144,7 @@ record TrafficStep {
 }
 fn beginTraffic(w: mut World) -> TrafficStep {
     deployArmed(mut w);
-    advanceLegs(mut w, 1u32);
+    advanceDeployments(mut w, 1u32);
     if !joined(read w) {
         actuate(mut w, 1f64 / tickRate as f64);
     }
@@ -247,7 +259,7 @@ fn finishTraffic(w: mut World, step: mut TrafficStep, event: TrafficHit, i: usiz
         read w
     );
     if participates(event, i) {
-        discardLoads(mut step.plan, w.nb, false);
+        resetIntervals(mut step.plan, w.nb, false);
     } else if event.hit.hit && event.hit.time == 0f64 {
         var id: usize = 0usize;
         while id < w.nb as usize {
@@ -265,32 +277,55 @@ fn finishTraffic(w: mut World, step: mut TrafficStep, event: TrafficHit, i: usiz
     }
     return pending;
 }
+fn solarGuard(w: read World, b: read Body) -> bool {
+    return solarMotion(read b) || (joined(read w) && inTransit(read b));
+}
+fn clearanceTicks(safe: u64, n: i32) -> i32 {
+    if safe == 0u64 {
+        return 1i32;
+    }
+    if safe < n as u64 {
+        return safe as i32;
+    }
+    return n;
+}
 fn pairSpan(w: read World, other: read World, i: usize, j: usize, n: i32) -> Result!(i32, Label) {
     var x: read Body = atRead!(Body)(read w.bodies, i);
     var y: read Body = atRead!(Body)(read other.bodies, j);
-    if x.grounded && y.grounded && x.localFrame == y.localFrame {
+    if i == 0usize && j == 0usize && sameAssembly(read w, read other) {
         return ok!(i32, Label)(n);
     }
-    if solarMotion(read x) || solarMotion(read y) {
-        var safe: u64 = solarClearance(read x, read y);
-        if safe == 0u64 {
-            return ok!(i32, Label)(1i32);
-        }
-        if safe < n as u64 {
-            n = safe as i32;
-        }
+    if immobile(read x) && immobile(read y) {
         return ok!(i32, Label)(n);
+    }
+    if solarGuard(read w, read x) || solarGuard(read other, read y) {
+        if !joined(read w) && !joined(read other) {
+            return ok!(i32, Label)(
+                clearanceTicks(parkingClearance(read w.solar, read x, read y), n)
+            );
+        }
+        return ok!(i32, Label)(
+            clearanceTicks(solarClearance(read w.solar, read x, read y), n)
+        );
     }
     if x.grounded || y.grounded {
         var pos: Vec = x.pos;
         if y.grounded {
             pos = y.pos;
         }
-        if mag(pos) + x.hullRadius + y.hullRadius + contactSkin >= atmosphereRadius() {
+        if mag(pos) + x.hullRadius + y.hullRadius + contactSkin >= physicsRadius(
+            groundWorld(read x)
+        ) {
             return ok!(i32, Label)(1i32);
         }
         return ok!(i32, Label)(n);
     }
+    return orbitalSpan(read w, read other, i, j, n);
+}
+fn orbitalSpan(w: read World, other: read World, i: usize, j: usize, n: i32) -> Result!(
+    i32,
+    Label
+) {
     var end: u64 = n as u64 * unitsPerTick();
     let value(watch) = predictPair(
         read w,

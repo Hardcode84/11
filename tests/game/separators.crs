@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn stackLoad(w: mut World, child: usize, thrustN: f64) -> bool {
+    atMut!(Part)(mut w.parts, 0usize).force.y = -thrustN;
+    atMut!(Part)(mut w.parts, child).force.y = thrustN;
+    totalForces(mut w, 0i32);
+    return forceLoads(mut w, 0i32);
+}
+fn checkSeparators(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    quickAdd(mut game, ring);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    selectRow(mut game, 1i32);
+    var view: ViewState = startViews();
+    var solidMass: f32 = atRead!(Part)(read game.w.parts, 1usize).dryMass;
+    expect(
+        !stackLoad(mut game.w, 3usize, 1200000f64),
+        "Carry 1.2 MN through the engine, tank and solid separator"
+    );
+    clickSize(read jobs, mut game, mut view, actSizeDown + 3u32);
+    var saved: DesignData = encode(read game.plan, read game.catalog);
+    var restored: Design = blankDesign();
+    expect(
+        decoded(decodeData(mut restored, read game.catalog, read saved)),
+        "Read the frame separator design"
+    );
+    installDesign(read jobs, mut game, read restored, shipName("Frames"));
+    var collar: read Part = atRead!(Part)(read game.w.parts, 1usize);
+    expect(
+        collar.mesh == frameMesh && collar.dryMass * 2f32 == solidMass && collar.strength.tension == 1250000f32,
+        "Restore the lighter frame at full tensile strength"
+    );
+    drop collar;
+    expect(!stackLoad(mut game.w, 1usize, -1200000f64), "Pull on the frame with 1.2 MN");
+    expect(
+        !stackLoad(mut game.w, 1usize, 300000f64),
+        "Carry the specified compression limit"
+    );
+    expect(
+        stackLoad(mut game.w, 1usize, 300001f64) && atRead!(Part)(read game.w.parts, 1usize).failure.component == compressionFailure,
+        "Crush the frame one newton above the limit"
+    );
+    selectRow(mut game, 1i32);
+    clickSize(read jobs, mut game, mut view, actSizeDown + 1u32);
+    expect(
+        atRead!(Part)(read game.w.parts, 1usize).mesh == frameMesh && atRead!(Part)(
+            read game.w.parts,
+            1usize
+        ).strength.compression == 675000f32,
+        "Keep the frame and scale its rating for three metres"
+    );
+    clickSize(read jobs, mut game, mut view, actSizeDown + 2u32);
+    var fitted: read Part = atRead!(Part)(read game.w.parts, 1usize);
+    expect(
+        fitted.mesh == collarMesh && fitted.strength.shear == 495000f32 && fitted.shock.shear == 56250f32,
+        "Scale the separator shear limits with its cross section"
+    );
+    drop fitted;
+    expect(
+        stackLoad(mut game.w, 1usize, -3000000f64) && atRead!(Part)(
+            read game.w.parts,
+            1usize
+        ).failure.component == tensionFailure,
+        "Break a solid separator under excess tension"
+    );
+}
+fn checkRailStyles(jobs: read Executor) -> unit {
+    var game: Game = railVehicle(read jobs, 2i32);
+    var view: ViewState = startViews();
+    selectRow(mut game, 3i32);
+    clickSize(read jobs, mut game, mut view, actSizeDown + 3u32);
+    var i: usize = 3usize;
+    while i < 5usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, i);
+        expect(
+            p.mesh == frameMesh && p.half == 3f64,
+            "Change both six metre rails to frames"
+        );
+        var dir: Vec = p.radialDir;
+        drop p;
+        atMut!(Part)(mut game.w.parts, i).residual = mul(dir, -30000f64);
+        i = i + 1usize;
+    }
+    expect(
+        !mountReactions(mut game.w, 0i32, true),
+        "Keep both frame rails under a tensile impulse"
+    );
+    var outward: Vec = atRead!(Part)(read game.w.parts, 3usize).radialDir;
+    atMut!(Part)(mut game.w.parts, 3usize).residual = mul(outward, 30000f64);
+    expect(
+        mountReactions(mut game.w, 0i32, true) && atRead!(Part)(read game.w.parts, 3usize).failure.component == compressionFailure && !atRead!(
+            Part
+        )(read game.w.parts, 4usize).fail,
+        "Crush only the rail with a compressive impulse"
+    );
+}
+fn sideThrust(w: mut World) -> bool {
+    atMut!(Part)(mut w.parts, 0usize).force.y = -1000000f64;
+    atMut!(Part)(mut w.parts, 5usize).force.y = 500000f64;
+    atMut!(Part)(mut w.parts, 6usize).force.y = 500000f64;
+    totalForces(mut w, 0i32);
+    return forceLoads(mut w, 0i32);
+}
+fn checkRailShear(jobs: read Executor) -> unit {
+    var game: Game = railVehicle(read jobs, 0i32);
+    expect(
+        sideThrust(mut game.w) && atRead!(Part)(read game.w.parts, 3usize).failure.component == 2u32 && atRead!(
+            Part
+        )(read game.w.parts, 5usize).failure.component == 2u32,
+        "Overload both faces of the short rail in shear"
+    );
+    var full: Game = railVehicle(read jobs, 2i32);
+    selectRow(mut full, 3i32);
+    var spec: PartSpec = definition(read full.catalog, sizingPart(read full));
+    expect(
+        panelShear(read full, read spec) == 1200000f32 && !sideThrust(mut full.w),
+        "Carry half a meganewton per tank on the six metre rails"
+    );
+    var longer: Game = railVehicle(read jobs, 3i32);
+    var i: usize = 3usize;
+    while i <= 5usize {
+        var a: read Part = atRead!(Part)(read full.w.parts, i);
+        var b: read Part = atRead!(Part)(read longer.w.parts, i);
+        expect(
+            ab(a.strength.shear - b.strength.shear) < 1f32 && ab(
+                a.shock.shear - b.shock.shear
+            ) < 1f32,
+            "Exclude unsupported rail length from continuous and impact shear limits"
+        );
+        i = i + 1usize;
+    }
+}

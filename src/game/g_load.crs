@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const standardG: f32 = 9.80665f32;
+const loadColumns: usize = 50usize;
+record LoadTrace {
+    peaks: [f32; 50];
+    head: usize;
+    count: usize;
+    used: i32;
+    current: f32;
+}
+record LoadStart {
+    velocity: Vec;
+    centroid: Vec;
+    gravity: Vec32;
+    frame: usize;
+}
+fn startLoad(b: read Body) -> LoadStart {
+    return make LoadStart {
+        velocity: b.vel,
+        centroid: b.center,
+        gravity: narrow(remoteGravity(read b)),
+        frame: b.localFrame
+    };
+}
+fn flightLoad(start: read LoadStart, w: read World, span: i32) -> f32 {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    if span > 1i32 || b.track.mode != localMotion {
+        if b.grounded {
+            return length32(start.gravity) / standardG;
+        }
+        return 0f32;
+    }
+    if start.frame == b.localFrame {
+        return tickLoad(read start, read b);
+    }
+    var end: Body = tableValue!(Body)(read w.bodies, 0usize);
+    if start.frame != 0usize {
+        enterLocal(mut end);
+    } else {
+        var member: SolarMember = groundWorld(read end);
+        var at: Epoch = end.sky.time;
+        leaveSurfaceFrame(mut end, member, at, 0f64);
+        end.vel = end.sky.motion.vel;
+    }
+    return tickLoad(read start, read end);
+}
+fn tickLoad(start: read LoadStart, b: read Body) -> f32 {
+    var shift: Vec = global(
+        read b.pose,
+        wedge(b.spin, sub(b.center, start.centroid))
+    );
+    var delta: Vec32 = narrow(sub(sub(b.vel, start.velocity), shift));
+    return length32(sub32(mul32(delta, tickRate as f32), start.gravity)) / standardG;
+}
+fn indicatedLoad(game: read Game) -> f32 {
+    if game.loadTrace.count == 0usize {
+        var b: read Body = atRead!(Body)(read game.w.bodies, 0usize);
+        if game.w.phase == padReady || b.grounded {
+            return length32(narrow(remoteGravity(read b))) / standardG;
+        }
+    }
+    return game.loadTrace.current;
+}
+fn recordLoad(trace: mut LoadTrace, value: f32, span: i32) -> unit {
+    trace.current = value;
+    var loadTicks: i32 = tickRate * 10i32 / loadColumns as i32;
+    if span > loadColumns as i32 * loadTicks {
+        span = loadColumns as i32 * loadTicks + span % loadTicks;
+    }
+    while span > 0i32 {
+        if trace.used == loadTicks || trace.count == 0usize {
+            if trace.count > 0usize {
+                trace.head = (trace.head + 1usize) % loadColumns;
+            }
+            trace.peaks[trace.head] = 0f32;
+            trace.used = 0i32;
+            if trace.count < loadColumns {
+                trace.count = trace.count + 1usize;
+            }
+        }
+        trace.peaks[trace.head] = max(trace.peaks[trace.head], value);
+        var step: i32 = loadTicks - trace.used;
+        if step > span {
+            step = span;
+        }
+        trace.used = trace.used + step;
+        span = span - step;
+    }
+}
+fn recentLoad(trace: read LoadTrace, age: usize) -> f32 {
+    return trace.peaks[(trace.head + loadColumns - age) % loadColumns];
+}
+fn peakLoad(trace: read LoadTrace) -> f32 {
+    var high: f32 = 0f32;
+    var i: usize = 0usize;
+    while i < trace.count {
+        high = max(high, trace.peaks[i]);
+        i = i + 1usize;
+    }
+    return high;
+}

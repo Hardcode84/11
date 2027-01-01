@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn partialTick(planet: read FlightPlanet, w: mut World, ticks: i32) -> i32 {
+    var path: PanelPath = panelPath(read planet, read w, 0usize);
+    var at: i32 = tickRate;
+    while at < ticks {
+        var light: Insolation = treeLight(read planet, mut w, read path, at, 1i32, 0usize);
+        if light.refine && light.ratio > 0.25f32 && light.ratio < 0.75f32 {
+            report("Flux ratio at cutoff", light.ratio, 4i32);
+            return at;
+        }
+        at = at + tickRate / 4i32;
+    }
+    trap;
+}
+fn checkTreeCut(jobs: read Executor) -> unit {
+    var game: Game = treeGame(read jobs, false, vec32(0.04f32, 0.03f32, 0.02f32), 0.23f32);
+    var ticks: i32 = 6000i32 * tickRate;
+    requireSuccess(prepareLight(read jobs, mut game, ticks));
+    var cutoff: i32 = partialTick(read game.planet, mut game.w, ticks);
+    var bus: Circuit = circuit(read game.w, 0usize);
+    var charge: f64 = (cutoff as f64 - 0.25f64) * bus.loadW as f64 / tickRate as f64;
+    expect(charge > 0f64 && charge < bus.capacity, "Use a partial battery charge");
+    atMut!(Part)(mut game.w.parts, 0usize).joules = charge;
+    var startWorld: World = copyWorld(read game.w);
+    var fine: Table!(HeatNode) = initialTree(read game.w, false);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read fine);
+    var reference: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut fine,
+        mut ports,
+        treeWindow(ticks, tickHeat, 500f32)
+    );
+    var trial: Table!(HeatNode) = initialTree(read game.w, false);
+    var allPorts: Table!(ThermalPort) = treePorts(read game.w, read trial);
+    var plan: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut trial,
+        mut allPorts,
+        treeWindow(ticks, contactHeat, 500f32)
+    );
+    expect(reference.first < 0i32 && plan.first < 0i32, "Coast below the skin threshold");
+    var debt: CoastHeat = orbitHeatTrial(read game, ticks, slotHeat);
+    trialScreen(read jobs, mut game, mut debt);
+    var used: i32 = scheduledAdvance(read jobs, mut game, ticks);
+    report("Battery stop tick", used as f32, 0i32);
+    expect(
+        used == cutoff && game.w.blackout && game.w.event == evPowerLost,
+        "Stop at power loss in partial shadow"
+    );
+    var nodes: Table!(HeatNode) = initialTree(read startWorld, false);
+    var loads: Table!(ThermalPort) = treePorts(read startWorld, read nodes);
+    var prefixWindow: ThermalWindow = treeWindow(ticks, contactHeat, 500f32);
+    prefixWindow.commit = used;
+    var prefix: TreePeak = treeForecast(
+        read game.planet,
+        mut startWorld,
+        mut nodes,
+        mut loads,
+        prefixWindow
+    );
+    var direct: Table!(HeatNode) = initialTree(read startWorld, false);
+    var directPorts: Table!(ThermalPort) = treePorts(read startWorld, read direct);
+    var check: TreePeak = treeForecast(
+        read game.planet,
+        mut startWorld,
+        mut direct,
+        mut directPorts,
+        treeWindow(used, tickHeat, 500f32)
+    );
+    heatPrint("Contact recovery at battery loss");
+    debt.request.commit = used;
+    recoverRange(read jobs, mut game, mut debt, 0usize, 1usize);
+    checkReadings(read debt, 0usize, read direct, read directPorts);
+    heatPrint("Aligned recovery at battery loss");
+    debt.request.mode = phaseHeat;
+    recoverRange(read jobs, mut game, mut debt, 0usize, 1usize);
+    checkReadings(read debt, 0usize, read direct, read directPorts);
+    report("Cut error K", treeError(read nodes, read direct), 5i32);
+    expect(
+        treeError(read trial, read direct) > 1f32 && treeError(read nodes, read direct) < 0.25f32,
+        "Discard the forecast after the cutoff"
+    );
+    var rest: i32 = ticks - used;
+    requireSuccess(prepareLight(read jobs, mut game, rest));
+    var resumed: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut nodes,
+        mut loads,
+        treeWindow(rest, contactHeat, 500f32)
+    );
+    expect(
+        prefix.first < 0i32 && check.first < 0i32 && resumed.first < 0i32 && scheduledAdvance(
+            read jobs,
+            mut game,
+            rest
+        ) == rest,
+        "Resume after the power event"
+    );
+    report("Resume peak error K", peakError(read loads, read ports), 5i32);
+    report("Resume end error K", treeError(read fine, read nodes), 5i32);
+    expect(
+        peakError(read loads, read ports) < 0.25f32 && treeError(read fine, read nodes) < 0.25f32,
+        "Match continuous flight across power loss"
+    );
+}
+
+fn checkTreeReplay(
+    jobs: read Executor,
+    game: mut Game,
+    hot: bool,
+    forecast: TreePeak,
+    request: ThermalWindow
+) -> unit {
+    var ticks: i32 = forecast.first;
+    var short: Table!(HeatNode) = initialTree(read game.w, hot);
+    var sensors: Table!(ThermalPort) = treePorts(read game.w, read short);
+    var naive: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut short,
+        mut sensors,
+        treeWindow(ticks, request.mode, request.limit)
+    );
+    report("Short request skin K", kelvin(read short, forecast.node), 6i32);
+    if naive.first < 0i32 {
+        heatPrint("Baseline with a shorter request missed the event");
+    }
+    var nodes: Table!(HeatNode) = initialTree(read game.w, hot);
+    var ports: Table!(ThermalPort) = treePorts(read game.w, read nodes);
+    request.commit = ticks - 1i32;
+    var prior: TreePeak = treeLane(read game.planet, mut game.w, hot, request);
+    expect(prior.first < 0i32, "Keep all skins below the limit one tick before the stop");
+    request.commit = ticks;
+    var replay: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut nodes,
+        mut ports,
+        request
+    );
+    report("Replayed skin K", kelvin(read nodes, forecast.node), 6i32);
+    expect(
+        replay.first == ticks && replay.node == forecast.node && kelvin(
+            read nodes,
+            forecast.node
+        ) >= request.limit,
+        "Commit a hot skin at the scheduled stop"
+    );
+    if hot {
+        checkHotJoint(mut game, read nodes, forecast.node - 1usize, request, replay.hot);
+    }
+    expect(
+        scheduledAdvance(read jobs, mut game, ticks) == ticks,
+        "Advance the mission to the thermal event"
+    );
+}
+fn checkHotJoint(
+    game: mut Game,
+    nodes: read Table!(HeatNode),
+    core: usize,
+    request: ThermalWindow,
+    linkedPeak: f32
+) -> unit {
+    var parent: usize = atRead!(HeatNode)(read nodes, core).parent;
+    var unlinked: Table!(HeatNode) = initialTree(read game.w, true);
+    expect(kelvin(read unlinked, core) == 480f32 && parent != core, "Use the motor joint");
+    atMut!(HeatNode)(mut unlinked, core).conductance = 0f32;
+    var isolated: Table!(ThermalPort) = treePorts(read game.w, read unlinked);
+    var separate: TreePeak = treeForecast(
+        read game.planet,
+        mut game.w,
+        mut unlinked,
+        mut isolated,
+        request
+    );
+    var gain: f32 = kelvin(read nodes, parent) - kelvin(read unlinked, parent);
+    report("Joint gain K", gain, 5i32);
+    expect(
+        gain > 0f32 && separate.hot > linkedPeak,
+        "Transfer motor heat through its attachment"
+    );
+}
+fn checkTreePeaks(game: mut Game, hot: bool, ticks: i32, peak: f32, rotationTest: u32) -> unit {
+    var request: ThermalWindow = treeWindow(ticks, resolvedHeat, peak - 0.005f32);
+    request.rotationTest = rotationTest;
+    var lowPlan: TreePeak = treeLane(read game.planet, mut game.w, hot, request);
+    request.limit = peak + 0.005f32;
+    var highPlan: TreePeak = treeLane(read game.planet, mut game.w, hot, request);
+    report("Near peak error K", lowPlan.hot - peak, 6i32);
+    report("Near peak low tick", lowPlan.first as f32, 0i32);
+    report("Near peak high tick", highPlan.first as f32, 0i32);
+    expect(
+        lowPlan.first > 0i32 && highPlan.first < 0i32,
+        "Distinguish thresholds 0.005 K either side of the reference peak"
+    );
+}

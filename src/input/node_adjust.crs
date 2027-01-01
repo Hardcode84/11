@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn changeNodeStep(steps: mut NodeSteps, h: read InputState, time: bool) -> unit {
-    var r: Rect = stepPicker(h.area, time);
+fn changeNodeStep(pane: Rect, steps: mut NodeSteps, h: read InputState, time: bool) -> unit {
+    var r: Rect = stepPicker(pane, time);
     var choice: NodeStep = nodeStep(steps, time);
     var index: usize = choice.index;
     if index > 0usize && contains(read h, pickerArrow(r, false).bounds) {
@@ -20,35 +20,21 @@ fn changeNodeStep(steps: mut NodeSteps, h: read InputState, time: bool) -> unit 
         steps.speed = index;
     }
 }
-fn overNodeEditor(game: read Game, view: read ViewState, h: read InputState) -> bool {
-    if h.details || !contains(read h, nodeEditorArea(h.area)) || !mapControls(
-        read game,
-        read view
-    ) {
-        return false;
-    }
-    if view.tool.selected == 0usize || view.tool.selected > game.w.nodes.count {
-        return false;
-    }
-    if view.route.active {
-        return length(read view.route.issue) == 0f32;
-    }
-    return canPlotRoute(read game);
-}
 fn adjustNodeRow(
+    pane: Rect,
     game: mut Game,
     view: read ViewState,
     h: read InputState,
     row: usize,
     steps: i32
 ) -> unit {
-    var r: Rect = nodeRow(h.area, row);
+    var r: Rect = nodeRow(pane, row);
     if steps == 0i32 {
-        if contains(read h, nodeKeyBox(r, 0usize).bounds) {
+        if contains(read h, nodeKeyBox(r, row, 0usize).bounds) {
             steps = -1i32;
-        } else if contains(read h, nodeKeyBox(r, 1usize).bounds) {
+        } else if contains(read h, nodeKeyBox(r, row, 1usize).bounds) {
             steps = 1i32;
-        } else if row == epochRow || !contains(read h, nodeKeyBox(r, 2usize).bounds) {
+        } else if row == epochRow || !contains(read h, nodeKeyBox(r, row, 2usize).bounds) {
             return;
         }
     }
@@ -64,35 +50,85 @@ fn adjustNodeRow(
     }
     game.notice = caption("");
 }
-fn editNodePanel(game: mut Game, view: mut ViewState, h: read InputState, wheel: i32) -> bool {
-    if !overNodeEditor(read game, read view, read h) {
+fn chooseHelper(pane: Rect, game: mut Game, view: read ViewState, h: read InputState) -> bool {
+    var index: usize = view.tool.selected - 1usize;
+    if !helperAvailable(read game.w, index) {
         return false;
     }
-    if view.tool.handle != 0usize || selectedNode(read game.w.nodes, read view.tool).epoch <= flightSeconds(
+    if contains(read h, helperButton(pane, false).bounds) {
+        dismissBurn(mut game.w.nodes, index);
+        game.notice = caption("");
+        return true;
+    }
+    if !contains(read h, helperButton(pane, true).bounds) {
+        return false;
+    }
+    if view.route.active && meterAt(read game.w.nodes, index).status != burnTracked && stalePlan(
+        read game,
+        read view.route
+    ) {
+        game.notice = caption("UPDATING ROUTE");
+        return true;
+    }
+    let value(enabled) = enableHelper(mut game, read view.route, index) else error(e) {
+        game.notice = e;
+        return true;
+    }
+    game.notice = caption("");
+    return true;
+}
+fn editNodePanel(
+    game: mut Game,
+    view: mut ViewState,
+    h: read InputState,
+    pane: Rect,
+    wheel: i32
+) -> unit {
+    if wheel == 0i32 && activeBurn(read game.w) && contains(
+        read h,
+        dismissButton(pane).bounds
+    ) {
+        var index: usize = game.w.nodes.tracking - 1usize;
+        dismissBurn(mut game.w.nodes, index);
+        return;
+    }
+    if view.tool.selected == 0usize || view.tool.selected > game.w.nodes.count || joined(
         read game.w
     ) {
-        return true;
+        return;
+    }
+    if view.tool.handle != 0usize || (
+        wheel == 0i32 && chooseHelper(pane, mut game, read view, read h)
+    ) || selectedNode(read game.w.nodes, read view.tool).epoch <= flightSeconds(read game.w) {
+        return;
+    }
+    if overWarpBurn(pane, read game, read view, read h) {
+        warpBurnInput(pane, mut game, mut view, read h, wheel);
+        return;
     }
     var row: usize = 0usize;
     while row <= epochRow {
-        if contains(read h, nodeRow(h.area, row)) {
-            adjustNodeRow(mut game, read view, read h, row, wheel);
-            return true;
+        if contains(read h, nodeRow(pane, row)) {
+            adjustNodeRow(pane, mut game, read view, read h, row, wheel);
+            return;
         }
         row = row + 1usize;
     }
     if wheel == 0i32 {
-        changeNodeStep(mut view.steps, read h, false);
-        changeNodeStep(mut view.steps, read h, true);
+        changeNodeStep(pane, mut view.steps, read h, false);
+        changeNodeStep(pane, mut view.steps, read h, true);
     }
-    return true;
+    return;
 }
 fn canInsertNode(game: read Game, view: read ViewState, h: read InputState) -> bool {
-    return view.tool.handle == 0usize && !overBurn(read game, read view, read h) && !overNodeEditor(
+    if overPane(read game, read view, read h) {
+        return false;
+    }
+    return view.tool.handle == 0usize && !overPastBurn(read game, read view, read h) && canEditNodes(
         read game,
         read view,
-        read h
-    ) && canEditNodes(read game, read view, pilotClick(read game, read view, read h));
+        pilotClick(read game, read view, read h)
+    );
 }
 fn overPastBurn(game: read Game, view: read ViewState, h: read InputState) -> bool {
     if h.alt || game.screen.kind != inOrbit || !pastBurn(read game) {
@@ -100,22 +136,51 @@ fn overPastBurn(game: read Game, view: read ViewState, h: read InputState) -> bo
     }
     var p: Vec = burnPoint(read game, read view);
     var mouse: Vec = vec(h.mx as f64, h.my as f64, 0f64);
-    return mapDistance(p, mouse) <= 225f64 || mapDistance(nodeNumberPosition(p), mouse) <= 64f64;
-}
-fn overBurn(game: read Game, view: read ViewState, h: read InputState) -> bool {
-    return meterVisible(read game, read view, read h) && (
-        contains(read h, meterBox(h.area)) || overPastBurn(read game, read view, read h)
-    );
+    return distanceSquaredXY(p, mouse) <= 225f64 || distanceSquaredXY(
+        nodeNumberPosition(p),
+        mouse
+    ) <= 64f64;
 }
 fn burnClick(game: mut Game, view: mut ViewState, h: read InputState) -> bool {
-    if !overBurn(read game, read view, read h) {
+    if !overPastBurn(read game, read view, read h) {
         return false;
     }
-    if contains(read h, dismissButton(h.area).bounds) {
-        dismissBurn(mut game.w.nodes);
-    } else if !contains(read h, meterBox(h.area)) {
-        view.tool.selected = game.w.nodes.tracking;
-        clearGuide(mut view.guide);
-    }
+    view.tool.selected = game.w.nodes.tracking;
+    clearGuide(mut view.guide);
+    showPane(mut game, mut view, nodePane);
     return true;
+}
+fn overWarpBurn(pane: Rect, game: read Game, view: read ViewState, h: read InputState) -> bool {
+    if !contains(read h, warpBurnButton(pane).bounds) && !contains(read h, leadPicker(pane)) {
+        return false;
+    }
+    var item: ImpulseNode = selectedNode(read game.w.nodes, read view.tool);
+    return item.epoch > flightSeconds(read game.w) && mag(item.delta) > 0f64;
+}
+fn warpBurnInput(
+    pane: Rect,
+    game: mut Game,
+    view: mut ViewState,
+    h: read InputState,
+    wheel: i32
+) -> unit {
+    var r: Rect = leadPicker(pane);
+    var lead: NodeStep = warpLead(view.lead);
+    if wheel == 0i32 && contains(read h, warpBurnButton(pane).bounds) {
+        if view.route.active && stalePlan(read game, read view.route) {
+            game.notice = caption("UPDATING ROUTE");
+            return;
+        }
+        warpToBurn(mut game, read view.route, view.tool.selected - 1usize, lead.value);
+    } else if lead.index > 0usize && (
+        wheel < 0i32 || (
+            wheel == 0i32 && contains(read h, pickerArrow(r, false).bounds)
+        )
+    ) {
+        view.lead = view.lead - 1usize;
+    } else if lead.index + 1usize < lead.count && (
+        wheel > 0i32 || (wheel == 0i32 && contains(read h, pickerArrow(r, true).bounds))
+    ) {
+        view.lead = view.lead + 1usize;
+    }
 }

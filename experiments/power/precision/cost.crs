@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Classify a window by the shadows present at one-second sample points.
+fn shadeGroup(p: read Probe, w: read SkyWindow) -> usize {
+    var hasHost: bool = false;
+    var other: bool = false;
+    var totality: bool = true;
+    var t: f64 = w.epoch + 0.5f64;
+    while t < lesser64(w.epoch + powerWindow, w.end) {
+        var s: LightSample = midLight(read p, read w, t);
+        var a: bool = s.near.gap < s.near.radius + s.star;
+        var b: bool = s.other.gap < s.other.radius + s.star;
+        if a && b {
+            return 4usize;
+        }
+        hasHost = hasHost || a;
+        other = other || b;
+        totality = totality && s.near.gap + s.star <= s.near.radius;
+        t = t + 1f64;
+    }
+    if totality {
+        return 1usize;
+    }
+    if other {
+        if hasHost {
+            return 5usize;
+        }
+        return 3usize;
+    }
+    if hasHost {
+        return 2usize;
+    }
+    return 0usize;
+}
+record PanelCost {
+    windows: usize;
+    axial: u64;
+    top: u64;
+}
+fn compareSpin(probes: read ProbeSet, windows: read Table!(SkyWindow), count: usize) -> unit {
+    var costs: Table!(PanelCost) = sizedTable!(PanelCost)(6usize);
+    var i: usize = 0usize;
+    while i < 6usize {
+        putValue!(PanelCost)(
+            mut costs,
+            i,
+            make PanelCost {
+                windows: 0usize,
+                axial: 0u64,
+                top: 0u64
+            }
+        );
+        i = i + 1usize;
+    }
+    var id: usize = 0usize;
+    while id < 10usize {
+        var p: read Probe = read probes.items[id];
+        var axialProbe: Probe = p;
+        axialProbe.inertiaRatio = 1f64;
+        var a: PowerRun = startPowerRun(10f64, 45f64);
+        var b: PowerRun = a;
+        i = 0usize;
+        while i < count {
+            var w: read SkyWindow = atRead!(SkyWindow)(read windows, i);
+            var group: usize = shadeGroup(read p, read w);
+            var cost: mut PanelCost = atMut!(PanelCost)(mut costs, group);
+            var start: u64 = clockUs();
+            powerBlock(read axialProbe, read w, mut a);
+            var mid: u64 = clockUs();
+            powerBlock(read p, read w, mut b);
+            var end: u64 = clockUs();
+            cost.windows = cost.windows + 1usize;
+            cost.axial = cost.axial + (mid - start);
+            cost.top = cost.top + (end - mid);
+            i = i + 1usize;
+        }
+        expect(
+            a.battery.energy > 0f64 && b.battery.energy > 0f64,
+            "Missing spin comparison energy"
+        );
+        id = id + 1usize;
+    }
+    powerTitle("Clear");
+    showCost(atRead!(PanelCost)(read costs, 0usize));
+    powerTitle("Host totality");
+    showCost(atRead!(PanelCost)(read costs, 1usize));
+    powerTitle("Host contact");
+    showCost(atRead!(PanelCost)(read costs, 2usize));
+    powerTitle("Neighbour");
+    showCost(atRead!(PanelCost)(read costs, 3usize));
+    powerTitle("Overlap");
+    showCost(atRead!(PanelCost)(read costs, 4usize));
+    powerTitle("Separate transits");
+    showCost(atRead!(PanelCost)(read costs, 5usize));
+}
+fn showCost(cost: read PanelCost) -> unit {
+    report("Windows", cost.windows as f32, 0i32);
+    report("Axial us", cost.axial as f32, 0i32);
+    report("Precessing us", cost.top as f32, 0i32);
+}

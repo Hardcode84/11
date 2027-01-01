@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const phaseHeat: u32 = 18u32;
+
+const phaseProjection: u32 = 19u32;
+fn phaseWindows(mode: u32) -> bool {
+    return mode == phaseHeat || mode == phaseProjection;
+}
+fn projectionOnly(mode: u32) -> bool {
+    return mode == projectionCost || mode == phaseProjection;
+}
+record SolarWindow {
+    at: i32;
+    ticks: i32;
+    length: i32;
+    energy: f32;
+    direction: Vec32;
+}
+
+fn phasePower(
+    nodes: mut Table!(HeatNode),
+    ports: read Table!(ThermalPort),
+    frame: read PanelRotationFrame,
+    window: read SolarWindow,
+    stride: i32
+) -> unit {
+    var ratio: f32 = window.energy / window.ticks as f32;
+    if ratio == 0f32 {
+        incidentPower(mut nodes, read ports, 0f32, 0f32, 0f32);
+        return;
+    }
+    var light: Insolation = make Insolation {
+        sun: window.direction,
+        ratio: ratio,
+        refine: false,
+        candidate: 0usize
+    };
+    var mid: f32 = (window.at as f32 + 0.5f32 * window.ticks as f32) / tickRate as f32;
+    if window.ticks <= stride {
+        treePower(mut nodes, read ports, treeSun(read frame, read light, mid), ratio);
+        return;
+    }
+    var dt: f32 = 0.25f32 * window.ticks as f32 / tickRate as f32;
+    var a: f32 = treeSun(read frame, read light, mid - dt);
+    var b: f32 = treeSun(read frame, read light, mid + dt);
+    var side: f32 = sqrt(max(0f32, 1f32 - a * a)) + sqrt(max(0f32, 1f32 - b * b));
+    incidentPower(mut nodes, read ports, a + b, side, 0.5f32 * ratio);
+}
+fn finishWindow(
+    window: mut SolarWindow,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    frame: read PanelRotationFrame,
+    result: mut TreePeak,
+    request: ThermalWindow,
+    stride: i32
+) -> unit {
+    phasePower(mut nodes, read ports, read frame, read window, stride);
+    treeStep(mut nodes, mut ports, mut result, request, window.at, window.ticks);
+    window.at = window.at + window.ticks;
+    window.ticks = 0i32;
+    window.energy = 0f32;
+}
+fn phaseInterval(
+    window: mut SolarWindow,
+    nodes: mut Table!(HeatNode),
+    ports: mut Table!(ThermalPort),
+    frame: read PanelRotationFrame,
+    result: mut TreePeak,
+    request: ThermalWindow,
+    light: read Insolation,
+    until: i32,
+    stride: i32,
+    bound: i32
+) -> unit {
+    var width: i32 = bound;
+    if light.ratio > 0f32 {
+        if width > 2i32 * stride {
+            width = 2i32 * stride;
+        }
+        if light.refine && width > 4i32 * tickRate {
+            width = 4i32 * tickRate;
+        }
+    }
+    if window.ticks > 0i32 && (
+        window.length != width || (window.energy == 0f32) != (light.ratio == 0f32)
+    ) {
+        finishWindow(
+            mut window,
+            mut nodes,
+            mut ports,
+            read frame,
+            mut result,
+            request,
+            stride
+        );
+    }
+    window.length = width;
+    if until > request.commit {
+        until = request.commit;
+    }
+    while window.at + window.ticks < until {
+        if window.ticks == 0i32 {
+            window.direction = light.sun;
+        }
+        var end: i32 = window.at + width;
+        if end > until {
+            end = until;
+        }
+        var h: i32 = end - window.at - window.ticks;
+        window.ticks = window.ticks + h;
+        window.energy = window.energy + light.ratio * h as f32;
+        if window.ticks == width || end == request.commit {
+            finishWindow(
+                mut window,
+                mut nodes,
+                mut ports,
+                read frame,
+                mut result,
+                request,
+                stride
+            );
+        }
+    }
+}
+fn timeAligned(jobs: read Executor, game: mut Game, debt: mut CoastHeat) -> unit {
+    var count: usize = tableCapacity!(HeatTrack)(read debt.tracks);
+    debt.request.mode = phaseProjection;
+    heatPrint("Aligned projections");
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    var projected: Table!(HeatTrack) = copyTable!(HeatTrack)(read debt.tracks);
+    debt.request.mode = phaseHeat;
+    heatPrint("Aligned windows");
+    timeDeferred(read jobs, mut game, mut debt, count, noEdge);
+    checkWork(read projected, read debt.tracks);
+}

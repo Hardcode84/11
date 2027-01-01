@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const auditDay: f64 = 86400f64;
+const searchDays: usize = 365usize;
+const maxCoastDays: usize = 730usize;
+record LegCost {
+    out: f64;
+    into: f64;
+    wait: usize;
+    days: usize;
+}
+record ApproachSample {
+    group: State;
+    localVelocity: Vec;
+    radialUnit: Vec;
+    potential: f64;
+    clearance: f64;
+}
+fn arrivalSample(cache: read LiveCache, id: usize, first: usize, day: usize) -> ApproachSample {
+    var at: u64 = day as u64 * auditDay as u64 * ticksPerSecond;
+    var target: State = skyMotion(read cache, skyTarget(id, 0u32), at);
+    var groupState: State = motionState(zero(), zero());
+    var total: f64 = 0f64;
+    var potential: f64 = 0f64;
+    var clearance: f64 = 0f64;
+    var radialDir: Vec = zero();
+    var i: usize = first;
+    while i < stockBodyCount && (i == first || worldMember(i).edge == 0f64) {
+        var b: State = skyMotion(read cache, skyTarget(i, 0u32), at);
+        var gm: f64 = worldMember(i).body.mu;
+        total = total + gm;
+        groupState.pos = add(groupState.pos, mul(b.pos, gm));
+        groupState.vel = add(groupState.vel, mul(b.vel, gm));
+        if i != id {
+            var offset: Vec = sub(target.pos, b.pos);
+            var u: f64 = gm / mag(offset);
+            if u > potential {
+                clearance = physicsRadius(worldMember(i)) / mag(offset);
+                radialDir = normal(offset);
+                potential = u;
+            }
+        }
+        i = i + 1usize;
+    }
+    groupState.pos = mul(groupState.pos, 1f64 / total);
+    groupState.vel = mul(groupState.vel, 1f64 / total);
+    return make ApproachSample {
+        group: relativeState(
+            skyMotion(read cache, skyTarget(0usize, 0u32), at),
+            groupState
+        ),
+        localVelocity: sub(target.vel, groupState.vel),
+        radialUnit: radialDir,
+        clearance: clearance,
+        potential: potential
+    };
+}
+fn excessAtBody(sample: read ApproachSample, incoming: Vec) -> Vec {
+    var v: f64 = mag(incoming);
+    var axis: Vec = normal(incoming);
+    var c: f64 = inner(axis, sample.radialUnit);
+    var transverse: Vec = sub(axis, mul(sample.radialUnit, c));
+    var s: f64 = mag(transverse);
+    var half: f64 = v * s * 0.5f64;
+    var tangent: f64 = half + sqrt64(
+        sq(half) + sample.potential * greater64(0f64, 1f64 + c)
+    );
+    expect(s > 1e-10f64, "Degenerate approach direction");
+    var along: f64 = v * c - sample.potential * s / tangent;
+    var approach: Vec = add(
+        mul(sample.radialUnit, along),
+        mul(transverse, tangent / s)
+    );
+    if along > 0f64 && sq(tangent) <= sq(v * sample.clearance) + 2f64 * sample.potential * sample.clearance {
+        return zero();
+    }
+    return sub(approach, sample.localVelocity);
+}
+fn parkingSpeed(b: SolarMember) -> f64 {
+    return sqrt64(b.body.mu / (physicsRadius(b) + 10000f64));
+}
+fn parkingBurn(b: SolarMember, excess: f64) -> f64 {
+    var v: f64 = parkingSpeed(b);
+    return sqrt64(2f64 * sq(v) + sq(excess)) - v;
+}
+fn descentCost(b: SolarMember) -> f64 {
+    var v: f64 = parkingSpeed(b);
+    var r: f64 = physicsRadius(b) + 10000f64;
+    var a: f64 = 0.5f64 * (r + b.body.radius);
+    var boost: f64 = b.spinRate * b.body.radius;
+    return v - boost - sqrt64(b.body.mu * (2f64 / r - 1f64 / a)) + sqrt64(
+        b.body.mu * (2f64 / b.body.radius - 1f64 / a)
+    );
+}
+record ArcSpeeds {
+    start: Vec;
+    end: Vec;
+}
+// Return the prograde, zero-revolution solution for non-collinear endpoints.
+fn lambertArc(a: Vec, b: Vec, seconds: f64) -> ArcSpeeds {
+    var gm: f64 = worldMember(0usize).body.mu;
+    var r: f64 = mag(a);
+    var t: f64 = mag(b);
+    var k: f64 = sqrt64(r * t + inner(a, b));
+    if wedge(a, b).z < 0f64 {
+        k = -k;
+    }
+    var lo: f64 = -512f64;
+    var hi: f64 = sq(fullCircle);
+    var y: f64 = 0f64;
+    var j: usize = 0usize;
+    var time: f64 = 0f64;
+    while j < 60usize {
+        var z: f64 = 0.5f64 * (lo + hi);
+        var u: Universal = conicTerms(z, 1f64);
+        y = r + t - k * u.u1 / sqrt64(u.u2);
+        time = 0f64;
+        if y > 0f64 {
+            time = sqrt64(y) * (y * u.u3 / (u.u2 * sqrt64(u.u2)) + k) / sqrt64(gm);
+        }
+        if time < seconds {
+            lo = z;
+        } else {
+            hi = z;
+        }
+        j = j + 1usize;
+    }
+    expect(absolute(time - seconds) < seconds * 1e-6f64, "Unresolved Lambert time");
+    var g: f64 = k * sqrt64(y / gm);
+    return make ArcSpeeds {
+        start: mul(sub(b, mul(a, 1f64 - y / r)), 1f64 / g),
+        end: mul(sub(mul(b, 1f64 - y / t), a), 1f64 / g)
+    };
+}
+fn clearArc(a: Vec, b: Vec, v: ArcSpeeds, seconds: f64) -> bool {
+    var c: Conic = conic(
+        worldMember(0usize).body.mu,
+        instant(0u64),
+        motionState(a, v.start)
+    );
+    var h: f64 = seconds * c.speed / c.radius;
+    var contact: f64 = radialAnomaly(
+        read c,
+        worldMember(0usize).body.radius / c.radius,
+        false,
+        true
+    );
+    if contact >= 0f64 && conicTime(read c, contact, conicTerms(c.alpha, contact)) <= h {
+        return false;
+    }
+    var end: State = universalSample(read c, h);
+    expect(
+        mag(sub(end.pos, b)) < 100f64 && mag(sub(end.vel, v.end)) < 0.001f64,
+        "Transfer misses its endpoint"
+    );
+    return true;
+}
+fn equatorialBurn(v: Vec) -> f64 {
+    var circular: f64 = parkingSpeed(worldMember(defaultSite()));
+    var e: f64 = 1f64 + inner(v, v) / sq(circular);
+    var tilt: f64 = sq(v.z) / (inner(v, v) * (1f64 - 1f64 / sq(e)));
+    if tilt >= 1f64 {
+        return 1e10f64;
+    }
+    var atPeri: f64 = sqrt64(2f64 * sq(circular) + inner(v, v));
+    return sqrt64(
+        sq(atPeri) + sq(circular) - 2f64 * atPeri * circular * sqrt64(1f64 - tilt)
+    );
+}
+fn sampleLeg(
+    start: ApproachSample,
+    finish: read ApproachSample,
+    body: SolarMember,
+    wait: usize,
+    days: usize,
+    back: bool,
+    fixedPlane: bool,
+    best: mut LegCost
+) -> unit {
+    var a: Vec = start.group.pos;
+    var b: Vec = finish.group.pos;
+    if mag(wedge(a, b)) < mag(a) * mag(b) * 1e-6f64 {
+        return;
+    }
+    var seconds: f64 = days as f64 * auditDay;
+    var arc: ArcSpeeds = lambertArc(a, b, seconds);
+    start.localVelocity = mul(start.localVelocity, -1f64);
+    var departure: Vec = excessAtBody(read start, sub(start.group.vel, arc.start));
+    if mag(departure) == 0f64 {
+        return;
+    }
+    var out: f64 = parkingBurn(body, mag(departure));
+    var into: f64 = 0f64;
+    if !back {
+        out = parkingBurn(worldMember(defaultSite()), mag(departure));
+        if fixedPlane {
+            out = equatorialBurn(departure);
+        }
+        var arrival: Vec = excessAtBody(read finish, sub(arc.end, finish.group.vel));
+        if mag(arrival) == 0f64 {
+            return;
+        }
+        into = parkingBurn(body, mag(arrival));
+    }
+    if out + into < best.out + best.into && clearArc(a, b, arc, seconds) {
+        best = make LegCost {
+            out: out,
+            into: into,
+            wait: wait,
+            days: days
+        };
+    }
+}
+fn auditLeg(
+    cache: read LiveCache,
+    id: usize,
+    first: usize,
+    dayZero: usize,
+    back: bool,
+    fixedPlane: bool
+) -> LegCost {
+    var source: usize = defaultSite();
+    var dest: usize = id;
+    var sourceGroup: usize = defaultSite();
+    var destGroup: usize = first;
+    if back {
+        source = id;
+        sourceGroup = first;
+        dest = defaultSite();
+        destGroup = defaultSite();
+    }
+    var samples: Table!(ApproachSample) = emptyTable!(ApproachSample)();
+    let value(ready) = growTable!(ApproachSample)(
+        mut samples,
+        searchDays + maxCoastDays + 1usize
+    ) else error(e) {
+        logController(read e);
+        trap;
+    }
+    var day: usize = 0usize;
+    while day < searchDays + maxCoastDays + 1usize {
+        putValue!(ApproachSample)(
+            mut samples,
+            day,
+            arrivalSample(read cache, dest, destGroup, dayZero + day)
+        );
+        day = day + 1usize;
+    }
+    var best: LegCost = make LegCost {
+        out: 1e10f64,
+        into: 0f64,
+        wait: 0usize,
+        days: 0usize
+    };
+    var i: usize = 0usize;
+    var body: SolarMember = worldMember(id);
+    while i <= searchDays {
+        var origin: ApproachSample = arrivalSample(
+            read cache,
+            source,
+            sourceGroup,
+            dayZero + i
+        );
+        var days: usize = 5usize;
+        while days <= maxCoastDays {
+            sampleLeg(
+                origin,
+                atRead!(ApproachSample)(read samples, i + days),
+                body,
+                dayZero + i,
+                days,
+                back,
+                fixedPlane,
+                mut best
+            );
+            days = days + 1usize;
+        }
+        i = i + 1usize;
+    }
+    expect(best.days > 0usize, "No transfer solution");
+    return best;
+}
+fn auditSystem() -> unit {
+    var data: SolarCatalogue = solarCatalogue();
+    let value(cache) = openEphemeris(read data, defaultSite()) else error(e) {
+        logController(read e);
+        trap;
+    }
+    var i: usize = 1usize;
+    while i < catalogueSize(read data) {
+        var body: SolarMember = solarMember(read data, i);
+        var name: Label = chartLabel(body.name);
+        logController(read name);
+        var parent: usize = orbitalParent(read data, i);
+        var first: usize = i;
+        if parent != 0usize {
+            first = parent;
+        }
+        report("Gravity", (body.body.mu / sq(body.body.radius)) as f32, 2i32);
+        report("Circular", parkingSpeed(body) as f32, 1i32);
+        if hasGround(body.geo) {
+            report("Descent", descentCost(body) as f32, 1i32);
+        }
+        if first != defaultSite() {
+            var leg: LegCost = auditLeg(read cache, i, first, 0usize, false, true);
+            var flexible: LegCost = auditLeg(read cache, i, first, 0usize, false, false);
+            report("Free plane", (flexible.out + flexible.into) as f32, 1i32);
+            var back: LegCost = auditLeg(
+                read cache,
+                i,
+                first,
+                leg.wait + leg.days + 1usize,
+                true,
+                false
+            );
+            report("Day", leg.wait as f32, 0i32);
+            report("Time", leg.days as f32, 0i32);
+            report("Depart", leg.out as f32, 1i32);
+            report("Capture", leg.into as f32, 1i32);
+            report("Return", back.out as f32, 1i32);
+            report("Back day", back.wait as f32, 0i32);
+            report("Back time", back.days as f32, 0i32);
+            var orbitCost: f64 = leg.out + leg.into;
+            report("Orbit total", orbitCost as f32, 1i32);
+            if hasGround(body.geo) {
+                var land: f64 = descentCost(body);
+                report("Landing total", (orbitCost + land) as f32, 1i32);
+                report(
+                    "Surface round trip",
+                    (orbitCost + 2f64 * land + back.out) as f32,
+                    1i32
+                );
+            } else {
+                report("Orbit round trip", (orbitCost + back.out) as f32, 1i32);
+            }
+        }
+        i = i + 1usize;
+    }
+}
