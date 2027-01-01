@@ -15,14 +15,20 @@ The [pressure calculation](../src/aero/pressure.crs) uses the visible
 area of each part in the airflow. The nearest surface receives the heat.
 A shield protects only the area behind it. Each part has one core and
 one or more [surface regions](parts.md#surface-heating). The part file
-sets the region names, cut planes and heat capacity shares. The game
+sets the region names, cuts and heat capacity shares. The game
 uses single precision for heat calculations.
 
 The pressure pass calculates the heat input once per visible span.
-Each cut takes a fraction of the remaining span between its first and
-last sample centers. A single sample goes to one region. The final
-region receives the rest. The sum of the regional inputs equals the
-input for the full span. The cuts have no effect on pressure or torque.
+For plane cuts only, each cut takes a fraction of the remaining span
+between its first and last sample centers. If the part has a disc or
+a sector, divide the span into a maximum of eight equal intervals.
+Use one interval per pixel for shorter spans. Give each interval an
+equal share of the heat. Assign its midpoint to the first cut that
+includes it. A region narrower than one interval can miss the input
+from that span. The final
+region receives the rest. Both methods use the same pressure raster.
+The sum of the regional inputs equals the input for the full span.
+The cuts have no effect on pressure or torque.
 
 For each visible span, let A be its projected area in square meters.
 Let v be the local airspeed and u the speed into the surface, in m/s.
@@ -67,19 +73,20 @@ temperature crossing, halve the interval until it covers one tick.
 Each [stock shield](../parts/stock/shields.crs) extends 12% beyond the
 stack radius. The reusable plate has a limit of 1,800 K. The coated
 plate has a limit of 1,250 K. Its back has 10% of the skin capacity.
-Each of four strips on the front has 22.5% and a quarter of the coating.
+The center disc extends to half the plate radius. It has 22.5% of
+the skin capacity and 25% of the coating. Each of the six 60-degree
+rim sectors has 11.25% of the skin capacity and 12.5% of the coating.
 
-For each strip, use aerodynamic heat to increase the temperature to
-950 K. Use the remaining input to remove coating at 3 MJ/kg. If the
-strip runs out, apply the excess energy to that strip on the same tick.
-A hot strip cannot use coating from another strip. Only aerodynamic
+For each coated region, use aerodynamic heat to increase the temperature
+to 950 K. Use the remaining input to remove coating at 3 MJ/kg. If the
+region runs out, apply the excess energy to that region on the same tick.
+A hot region cannot use coating from another region. Only aerodynamic
 input consumes coating. The plate can continue to protect the vehicle
 until a region or the core reaches the failure limit.
 
 The mass calculation distributes the remaining coating over the shell.
 The dimensions stay constant. The pressure calculation uses the same
-geometry until the plate separates. The surface darkens in proportion
-to total mass lost from the coating.
+geometry until the plate separates. Each region darkens as it loses coating.
 
 ## Cooling and failure
 
@@ -111,6 +118,11 @@ mission load. This keeps the same cooling interval when a second
 vehicle forces the flight scheduler to advance one tick at a time.
 
 The highest region or core temperature controls the warning and failure.
+The flight log records the region and the source at the event.
+Compare the increase in peak temperature before cooling with the
+stellar input for the interval. If the first is larger, use airflow
+for a skin peak and propulsion for a core peak. Otherwise, use
+sunlight for a positive stellar input and stored heat for zero input.
 The warning clears below 65% of the permitted rise. A failure is permanent.
 The game releases the failed mount. For each body that splits, give
 each section an outward change in velocity. Multiply the offset from
@@ -159,16 +171,20 @@ The periapsis is the initial altitude before drag.
 
 | Module | Speed (km/s) | Periapsis (km) | Initial coating (kg) | Remaining (kg) | Peak (K) | Result |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Pod | 2.95 | 20 | 20 | 0 | 1,179.4 | Intact |
+| Pod | 2.95 | 20 | 20 | 0 | 1,180.3 | Intact |
 | Pod | 3.60 | 20 | 60 | 1.67 | 949.9 | Intact |
 | Pod | 4.20 | 0 | 60 | 0 | 1,250 | Failed |
-| Pod | 4.20 | 0 | 140 | 64.62 | 1,046.6 | Intact |
-| Probe | 4.20 | 0 | 35 | 19.29 | 1,250 | Failed |
+| Pod | 4.20 | 0 | 140 | 64.71 | 1,049.9 | Intact |
+| Probe | 4.20 | 0 | 35 | 18.73 | 1,250 | Failed |
 | Cabin | 4.20 | 0 | 135 | 3.10 | 949.8 | Intact |
 | Bridge | 4.20 | 0 | 240 | 54.74 | 949.8 | Intact |
 
-The probe lost a strip while other strips still had coating. The
-2.95 km/s coated pod test also saved the vehicle with less than 0.1 kg
+The probe turned over. Airflow heated the uncoated back to the limit.
+All seven front regions still had coating. At 38 s, the back received
+229.6 kW of the 231.6 kW input. With initial roll angles of 0, 22.5,
+45, 67.5 and 90 degrees, the back failed between 39.22 s and 41.38 s.
+
+The 2.95 km/s coated pod test also saved the vehicle with less than 0.1 kg
 left. After a reload, the next 120 ticks gave the same final mass and
 one depletion event. The temperature difference was below 0.01 K.
 
@@ -184,6 +200,23 @@ after engine cutoff with a single coast of the same duration. The
 permitted difference is 0.001 K. The tests also check separation of
 a hot engine, failure of a parachute and a reload after failure.
 Run `make audit-loom` for the [full return from Loom](mission-audit.md#loom-round-trip).
+
+### Cost of the surface cuts
+
+For a 2 m pod with 140 kg of coating at 4.2 km/s, measure ticks 1,201
+through 2,700. Use eight workers. Alternate ten runs with four strips
+and ten with a disc and six sectors. Keep the uncoated back in both
+tests. The median tick time increased from 157 to 166 µs. The 95th
+percentile was 203 µs for both layouts. These times exclude rendering.
+
+An earlier trial used all visible pixels for the radial cuts. Its 95th
+percentile was 266 µs. With eight samples per span, the pod retained
+64.71 kg instead of 66.04 kg. Both tests kept the pod intact. In the
+probe test, the change in mass affected the attitude. With all pixels,
+the probe survived at 22.5 and 45 degrees of initial roll. Use several
+initial attitudes to test a vehicle near its control limit.
+
+### Stellar tests
 
 Run `make experiment-star-heat` for the [stellar replays](star-heat.md).
 The [game tests](../tests/game/stellar.crs) check the high warp stop,

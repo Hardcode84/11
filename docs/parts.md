@@ -114,9 +114,10 @@ For a given length, the cylindrical [stock tanks](../parts/stock/tanks.crs) and 
 ## Surface heating
 
 By default, the entire surface has one temperature. To divide the surface,
-call `skinRegion` after you set the dimensions and before you register the
-part. Each call takes a name, a percentage of the total skin heat capacity,
-three plane coefficients and an offset. There is no fixed cut count.
+add cuts after you set the dimensions and before you register the part.
+Each cut takes a name, a percentage of the total skin heat capacity
+and the parameters for the shape. Use `skinRegion` for a plane.
+Supply three plane coefficients and an offset. There is no fixed cut count.
 Each extra region needs storage on the part and in the pressure tiles.
 Use only the cuts that the part needs.
 Use `skinRest` after the last cut to name the remaining region.
@@ -138,6 +139,21 @@ The local Y axis points toward the top of the part. The planes turn with
 the part. The first cut in the example takes the bottom 0.5 m. The second
 cut divides the remaining surface along the X axis. The right side has
 40% of the skin heat capacity.
+
+Use `skinDisc` for points within a given distance of the local Y axis.
+Supply a positive radius in meters. Use `skinSector` for an angular
+sector about that axis. Supply the X and Z components of a unit vector
+along the middle of the sector. The last argument is the cosine of half
+the sector angle. Use a value from zero up to but excluding one.
+The first cut that includes a point takes that point. To limit these
+cuts to one face, take the back and the sides first with a plane.
+
+```crs
+skinRegion(&plate, "BACK", 10f32, 0f32, -1f32, 0f32, 0.10f32);
+skinDisc(&plate, "CENTER", 22.5f32, 0.56f32);
+skinSector(&plate, "RIM 1", 11.25f32, 1f32, 0f32, 0.8660254f32);
+skinRest(&plate, "REST");
+```
 
 Use a distinct part label of one to six characters for each region.
 The name `CORE` is reserved for the interior. Use a finite, nonzero
@@ -168,14 +184,14 @@ skinRest(&plate, "FACE");
 registerPart("custom.shield", "RETURN PLATE", &plate);
 ```
 
-Call `coating` before each coated `skinRegion` or the final `skinRest`.
+Call `coating` before each cut or `skinRest` that needs a coating.
 Supply the mass in kg, the start temperature in K and the energy per
 kilogram in J/kg. Use positive values. The start temperature must be
 above 290 K and below the part limit. Each cut clears the coating
 setting for the next region. For a uniform coating, omit the cuts.
 
-The [stock shields](../parts/stock/shields.crs) use four coated strips.
-Each strip has its own supply. The outline of the shield determines
+The [stock shields](../parts/stock/shields.crs) have a coated center and
+six coated rim sectors. Each has its own supply. The outline of the shield determines
 which parts it protects. See [heat during flight](player-guide.md#heat-during-flight).
 
 ## Electrical equipment

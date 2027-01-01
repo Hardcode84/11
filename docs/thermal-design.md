@@ -55,7 +55,7 @@ must remain exposed.
 ### Heat input and storage
 
 * Keep the [regional skin model](flight-heat.md#cooling-and-failure)
-  and its single pressure pass. Give the coated face its own region.
+  and its single pressure pass. Divide the coated face into a center disc and rim sectors.
   Test the heat load for tilted and inverted parts.
 * Define heat capacity, maximum temperature and coating properties in
   the part blueprint. Validate them when the catalogue loads. Keep
@@ -74,12 +74,14 @@ must remain exposed.
 
 ### Player feedback
 
-Use the existing **F5 SHIP** pane. Show the part and region with the
-least relative margin, temperature and limit, trend in K/s and coating
-remaining. Mark the part on the vehicle when the player points to the
-reading. Give the first warning and first failure a part identifier,
-region and cause in **F3 LOG**. Distinguish air heating, propulsion and
-stellar heating. Use the same readings for flight scripts. Send a
+The [flight display](player-guide.md#heat-during-flight) shows the
+critical region, temperature, limit and trend on **F5 SHIP**.
+**HEAT** and **COAT** show the surface temperatures and the remaining
+coating on the vehicle. **F3 LOG** records the part, region and heat
+source. The [display tests](../tests/game/thermal_display.crs) check
+the controls, part selection and event history after a reload.
+
+For script access, use the same readings. Send a
 generic event with the part identifier on a warning, coating depletion
 or failure. Retain the normal callback order.
 

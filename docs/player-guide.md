@@ -512,14 +512,26 @@ Each flight keeps its plan in the mission save. Retry clears the plan for that f
 ## Heat during flight
 
 Open **F5 SHIP** to see the part closest to its temperature limit.
-The display shows the hottest region and its temperature in kelvin.
+The display gives the part number, the hottest region, the temperature
+and the limit in kelvin. **K/S** gives the change in peak temperature
+per second during the last simulation interval. A negative value
+indicates cooling. Point to the reading to mark the part in pink.
 On a command module, **BASE**, **WALL** and **NOSE** identify the three
 surface regions. **SKIN** indicates a single surface. **CORE** indicates
 the interior. A custom part can have different region names. The bar
 shows the rise from 290 K to the limit.
 It turns amber at 75% and red at 90%.
-Press **F3** to find **HIGH TEMPERATURE** and **OVERHEATED** in the flight
-log. Each entry identifies the part.
+Select **HEAT** in the pane header to see the temperature of each
+surface region on the vehicle in flight view. Blue indicates a cold
+surface. The color changes through cyan and yellow to red as the
+surface approaches its limit. Check the reading for the core.
+Select **HEAT** again to restore the usual colors.
+
+Open **F3 LOG**. Look for **HOT** at a warning or **FAILED** at a thermal
+failure. Each entry gives the part number, region and main heat source
+at the event. **AIR** indicates airflow, **THRUST** indicates propulsion
+and **STAR** indicates sunlight. **STORED** indicates no new rise from
+these sources.
 
 During a fast atmospheric entry, a bright arc forms in front of the vehicle.
 The wake points downstream. The plasma fades when aerodynamic heating
@@ -543,11 +555,16 @@ a 2 m stack. Double the diameter to get four times the mass.
 | STD | 175 kg | 60 kg | More margin on a fast return |
 | HEAVY | 255 kg | 140 kg | Fast, steep entries |
 
-Open **F5 SHIP**. **COAT #** identifies the coated part that receives
+Open **F5 SHIP**. **COAT P** identifies the coated part that receives
 the most heat from the air. Read the remaining mass in kg and the loss
-rate in kg/s. Watch the temperature too. One strip can run out while
-the others still have coating. The plate darkens as it loses mass.
-**F3 LOG** shows **COATING SPENT** when the last strip runs out.
+rate in kg/s. **LOWEST** shows the region with the smallest percentage
+of coating left. Point to these readings to mark the part in pink.
+
+Select **COAT** in the pane header. Aqua indicates a full supply,
+yellow indicates half and red indicates an empty region. Gray marks
+surfaces that had no coating at launch. Select **COAT** again to see
+the scorch marks. Each region darkens as it loses coating.
+**F3 LOG** shows **COATING SPENT** when the last region runs out.
 Cooling between passes cannot replace the coating.
 
 - Retract the legs. Hold retrograde so the shield faces the airflow.
@@ -1195,7 +1212,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS26`. The game rejects earlier missions. Version 26 stores the temperature and remaining coating of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS27`. The game rejects earlier missions. Version 27 stores the temperature and remaining coating of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

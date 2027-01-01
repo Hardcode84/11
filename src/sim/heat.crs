@@ -21,6 +21,9 @@ record PartTemperatures {
 }
 // Temperatures are rises above ambient in kelvin. Watts is the current aerodynamic input.
 record PartHeat {
+    lastPeak: f32;
+    rate: f32;
+    cause: u32;
     initial: PartTemperatures;
     skin: f32;
     mean: f32;
@@ -139,9 +142,28 @@ fn setTemperature(p: mut Part, pair: PartTemperatures) -> unit {
         p.heat.warned = false;
     }
 }
+const heatAir: u32 = 1u32;
+const heatDrive: u32 = 2u32;
+const heatSun: u32 = 3u32;
+fn heatTrend(p: mut Part, seconds: f32, stellar: f32, inputPeak: f32) -> unit {
+    var high: f32 = peakExcess(read p);
+    p.heat.rate = (high - p.heat.lastPeak) / seconds;
+    var gain: f32 = inputPeak - p.heat.lastPeak;
+    p.heat.cause = 0u32;
+    if gain > stellar {
+        p.heat.cause = heatAir;
+        if p.heat.core > p.heat.skin {
+            p.heat.cause = heatDrive;
+        }
+    } else if stellar > 0f32 {
+        p.heat.cause = heatSun;
+    }
+    p.heat.lastPeak = high;
+}
 fn coolBody(w: mut World, id: usize, dt: f32, ticks: u64) -> unit {
     var b: mut Body = atMut!(Body)(mut w.bodies, id);
     var batchLoss: Cooling = coolingOver(dt);
+    var stellar: f32 = max(0f32, b.lightPlan.rise - b.sunlight.rise * batchLoss.loss);
     var age: u64 = 0u64;
     if b.lightPlan.rise > 0f32 {
         age = b.coolingTicks + ticks;
@@ -155,6 +177,7 @@ fn coolBody(w: mut World, id: usize, dt: f32, ticks: u64) -> unit {
     while rows.begin < rows.end {
         var i: usize = nextMember(read w.members, mut rows);
         var p: mut Part = atMut!(Part)(mut w.parts, i);
+        var inputPeak: f32 = peakExcess(read p);
         if p.heat.ruined {
             var prior: PartTemperatures = localHeat(read p, 0f32);
             var wreck: PartTemperatures = afterCooling(read p, prior, batchLoss, 0f32);
@@ -184,6 +207,7 @@ fn coolBody(w: mut World, id: usize, dt: f32, ticks: u64) -> unit {
             }
             setTemperature(mut p, valueK);
         }
+        heatTrend(mut p, batchLoss.seconds, stellar, inputPeak);
     }
     b.coolingTicks = age;
     b.sunlight = b.lightPlan;
@@ -195,22 +219,31 @@ fn coolFlight(w: mut World, dt: f32, ticks: u64) -> unit {
         id = id + 1usize;
     }
 }
+fn heatEvent(history: mut FlightLog, time: f64, kind: u32, index: usize, p: read Part) -> unit {
+    var slot: usize = insertTimedEvent(mut history, time, kind, index as i32);
+    history.entries[slot].source = p.heat.cause;
+    history.entries[slot].region = p.heat.hottest + 1usize;
+    if p.heat.core > p.heat.skin {
+        history.entries[slot].region = 0usize;
+    }
+}
 fn heatDamage(p: mut Part, history: mut FlightLog, time: f64, index: usize) -> bool {
     var limit: f32 = thermalMargin(read p);
     if p.heat.ruined || peakExcess(read p) < heatAlert * limit {
         return false;
     }
     if !p.heat.warned {
-        timedEvent(mut history, time, logHeatWarning, index as i32);
+        heatEvent(mut history, time, logHeatWarning, index, read p);
         p.heat.warned = true;
     }
     if peakExcess(read p) < limit {
         return false;
     }
-    timedEvent(mut history, time, logOverheat, index as i32);
+    heatEvent(mut history, time, logOverheat, index, read p);
     p.heat.ruined = true;
     p.heat.skin = min(p.heat.skin, limit);
     p.heat.core = min(limit, p.heat.core);
+    p.heat.lastPeak = limit;
     p.damage = partDamage;
     p.lit = false;
     p.power = 0f32;
