@@ -34,6 +34,7 @@ fn checkThermalHardware(jobs: read Executor) -> unit {
         caption("INVALID THERMAL RATING")
     );
     checkPortCoast(read jobs);
+    checkFinRadiator(read jobs);
     var game: Game = generatorShip(read jobs, false);
     atMut!(Part)(mut game.w.parts, 0usize).joules = 0f64;
     expect(
@@ -152,5 +153,106 @@ fn checkPortHeat(jobs: read Executor) -> unit {
     expect(
         assemblyJoules(read storedFlight(read game.mission.others, 0usize).w) < after,
         "Cool independently after release"
+    );
+}
+
+fn checkFinRadiator(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var view: ViewState = startViews();
+    quickAdd(mut game, longTank);
+    var rtg: i32 = partIndexFor(read game, scriptName("stock.rtg"));
+    quickAdd(mut game, rtg);
+    game.ed.count = 4i32;
+    selectRow(mut game, -1i32);
+    game.ed.tool = partIndexFor(read game, scriptName("stock.fin-radiator@1000.1000"));
+    clickSize(read jobs, mut game, mut view, actSizeDown);
+    var finId: i32 = game.ed.tool;
+    selectRow(mut game, 2i32);
+    quickAdd(mut game, finId);
+    expect(
+        game.w.n == 7i32 && game.ed.selected == 3i32,
+        "Mount four identical radiator fins"
+    );
+    var shortFin: World = copyWorld(read game.w);
+    clickSize(read jobs, mut game, mut view, actSizeDown + 3u32);
+    var expected: i32 = partIndexFor(read game, scriptName("stock.fin-radiator@400.2000"));
+    expect(
+        game.launch.ok && sizingPart(read game) == expected,
+        "Set height and length independently"
+    );
+    var saved: DesignData = encode(read game.plan, read game.catalog);
+    var restored: Design = blankDesign();
+    expect(
+        decoded(decodeData(mut restored, read game.catalog, read saved)),
+        "Read fin dimensions"
+    );
+    installDesign(read jobs, mut game, read restored, shipName("Fin probe"));
+    expect(game.w.n == 7i32, "Restore the radiator symmetry group");
+    var longFin: World = copyWorld(read game.w);
+    var small: f64 = axialDrag(read jobs, mut shortFin);
+    var large: f64 = axialDrag(read jobs, mut longFin);
+    expect(large > small + 0.02f64, "Expose longer radiator edges to axial airflow");
+    var i: usize = 3usize;
+    while i < 7usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, i);
+        expect(
+            p.definition == expected && p.parent == 2i32 && p.thermal.radiatorWK == 16f32 && near(
+                p.dryMass as f64,
+                11.8f64,
+                0.00001f64
+            ),
+            "Scale cooling and mass with the blade"
+        );
+        checkBladeShape(read game, read p);
+        i = i + 1usize;
+    }
+    addOrbiter(read jobs, mut game, 0usize);
+    expect(
+        scheduledAdvance(read jobs, mut game, 1000000i32) == 1000000i32,
+        "Coast the cooled probe"
+    );
+    var core: f32 = generatorHeat(read game.w).core;
+    expect(
+        core > 7.6f32 && core < 7.9f32,
+        "Reject 500 W through four 16 W/K radiator fins and the RTG mount"
+    );
+}
+
+fn checkBladeShape(game: read Game, p: read Part) -> unit {
+    var hull: ContactHull = designHull(read p);
+    var tangent: Vec = wedge(p.radialDir, mountAxis(read p));
+    expect(
+        near(
+            hullMax(read hull, p.radialDir) - inner(p.joint, p.radialDir),
+            2f64,
+            1e-6f64
+        ) && near(
+            hullMax(read hull, tangent) - inner(p.pos, tangent),
+            0.03f64,
+            1e-6f64
+        ),
+        "Use radial length and blade thickness for each hull"
+    );
+    expect(
+        near(
+            inner(inertiaProduct(read p, p.radialDir), p.radialDir),
+            (0.04f64 + 0.0009f64) / 3f64,
+            1e-6f64
+        ),
+        "Use the thin cross section for torsion"
+    );
+    var origin: Vec = sub(add(p.pos, mul(p.radialDir, 0.9f64)), tangent);
+    expect(
+        near(
+            hitDistance(read game, read p, 0i32, origin, tangent, 1f32),
+            0.97f64,
+            1e-6f64
+        ),
+        "Pick a blade near its outer edge"
+    );
+    origin = add(p.pos, mul(tangent, 0.1f64));
+    expect(
+        hitDistance(read game, read p, 0i32, origin, p.radialDir, 1f32) > 1e10f64,
+        "Pick through the gap between blades"
     );
 }

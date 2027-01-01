@@ -213,6 +213,18 @@ Each mount uses the settings of the child. Engine helpers set
 A pair of docking ports conducts 1,000 W/K with a 25 kW limit.
 Each skin keeps its own regions when cores share a temperature.
 
+For a [radial fin](../parts/stock/radiators.crs), set `p.mesh = bladeMesh`
+and `p.features = sideMount`. Set `heightM` along the wall.
+Set `radiusM` to half the distance from the wall to the outer edge.
+The frame is 0.06 m thick. The collision model uses an elliptical
+cross section. The air pressure calculation uses the visible mesh.
+
+The stock fin uses the product of height and length for area A in m².
+For each square meter, add 20 W/K of cooling and 10 kg of mass.
+Add 3 kg for the fittings and 2 kg for each meter of height.
+Set the skin heat capacity to 15,840 A J/K.
+The fin shares the core temperature of its parent.
+
 ## Electrical equipment
 
 After `cylinder`, set `p.electric.storageWh` for battery capacity in Wh

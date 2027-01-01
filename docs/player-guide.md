@@ -616,6 +616,18 @@ from sunlight and ambient conditions. The RTG mount conducts only
 effect. Check **F5 SHIP** during a long coast. The RTG gives a warning
 at 710 K and fails at 850 K.
 
+For more cooling, select **AUX** and then **FIN RADIATOR** in the bay.
+Set **HEIGHT** along the hull and **LENGTH** out from the hull.
+Each fin supplies 20 W/K per square meter of height times length.
+The size controls show the mass and cooling rate for one fin.
+Use symmetry to install a group. You can change both dimensions
+for the full group after installation.
+
+For example, set the height to 0.4 m and the length to 2 m.
+Install four fins on the RTG for a total of 64 W/K.
+Allow space for the fins between the tank and any side boosters.
+Long fins increase drag and can hit other parts.
+
 Attach panels to the side of a tank. Use symmetry to put fixed panels
 on opposite sides. The table gives full output at the orbital distance
 of Lyra with the cells toward the star.
