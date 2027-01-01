@@ -90,7 +90,9 @@ The list includes only devices that can show the game on the current display. On
 
 ### Display
 
-Resize the window or press **F11** to switch to full screen. The scene fills the display area. The controls stay at the edges of the window. A wider window shows more of the scene on each side. A taller window shows more above and below the vehicle.
+Select **Full Screen** in **Options**, or press **F11** or **Alt+Enter** to switch between full screen and a window. The game saves the selection immediately and uses it at the next start.
+
+You can resize the game window. The scene fills the display area. The controls stay at the edges of the window. A wider window shows more of the scene on each side. A taller window shows more above and below the vehicle.
 
 Vulkan uses vertical synchronization. It selects mailbox mode when the display supports it. Otherwise, it uses FIFO mode. The game limits the frame rate to the refresh rate of the display that contains the window. If the display specifies no refresh rate, the game uses a limit of 60 FPS.
 
@@ -842,7 +844,7 @@ The controls use the vehicle axes. The camera moves independently. The attitude 
 | [ or ] | Select the previous or next launched vehicle in flight or on the map. |
 | R while paused or after a crash | Return to the pad with full tanks. A vehicle without RCS blocks also accepts this command at rest on the ground. |
 | B while paused or after a crash | Return to the bay. On a vehicle without wheels, you can also use B at rest on the ground. |
-| F11 | Switch between full screen and a window |
+| F11 or Alt+Enter | Switch between full screen and a window |
 
 ### Use the reaction control system
 
