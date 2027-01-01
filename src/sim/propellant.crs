@@ -18,7 +18,7 @@ fn enginePerformance(w: read World) -> EnginePerformance {
             i
         ) >= 0i32 {
             total = total + p.engine.thrust as f64;
-            flow = flow + p.engine.thrust as f64 / p.engine.exhaust as f64;
+            flow = flow + engineFlow(p.engine);
         }
         i = i + 1i32;
     }
@@ -46,14 +46,16 @@ fn preferStore(kg: f64, source: i32, side: bool, selectedSide: bool) -> bool {
 }
 fn engineFeed(w: read World, engine: i32) -> Feed {
     var feed: Feed = noFeed();
-    var needOx: bool = atRead!(Part)(read w.parts, engine as usize).engine.fuelPercent < 100u32;
+    var drive: read Part = atRead!(Part)(read w.parts, engine as usize);
+    var needOx: bool = drive.engine.fuelPercent < 100u32;
+    var group: i32 = drive.consumer;
     var i: i32 = w.n;
     var sideFuel: bool = false;
     var sideOx: bool = false;
     while i > 0i32 {
         i = i - 1i32;
         var p: read Part = atRead!(Part)(read w.parts, i as usize);
-        if p.consumer != engine || p.body != 0i32 {
+        if p.consumer != group || p.body != 0i32 {
             continue;
         }
         var side: bool = offAxis(read p);
@@ -92,18 +94,22 @@ fn fuelLeft(w: read World) -> f32 {
 fn consume(w: mut World, feed: Feed, engine: i32, power: f32, t: f64) -> unit {
     var p: read Part = atRead!(Part)(read w.parts, engine as usize);
     var spec: EngineSpec = p.engine;
-    var flow: f64 = power as f64 * (spec.thrust as f64 / spec.exhaust as f64);
-    var wanted: f64 = flow * t;
-    var available: f64 = p.fuel;
+    var group: i32 = p.consumer;
+    var flow: f64 = power as f64 * engineFlow(spec);
     var solidMotor: bool = isBooster(p.features);
-    drop p;
-    if !solidMotor {
-        available = engineFuel(read w, engine);
+    var time: f64 = 0f64;
+    if solidMotor {
+        time = p.fuel / flow;
+    } else {
+        time = feedCutoff(
+            feedBudget(read w, group, feedFlight),
+            spec.fuelPercent == 100u32
+        );
     }
-    var kg: f64 = lesser64(wanted, available);
-    if kg < wanted {
-        power = power * (kg / wanted) as f32;
-        flow = kg / t;
+    drop p;
+    if time < t {
+        power = power * (time / t) as f32;
+        flow = flow * (time / t);
     }
     atMut!(Part)(mut w.parts, engine as usize).power = power;
     if solidMotor {
@@ -112,10 +118,10 @@ fn consume(w: mut World, feed: Feed, engine: i32, power: f32, t: f64) -> unit {
     }
     if feed.oxidizer >= 0i32 {
         var fuelRate: f64 = fuelShare(flow, spec.fuelPercent);
-        drawStores(mut w, feed.oxidizer, engine, flow - fuelRate, true, t);
+        drawStores(mut w, feed.oxidizer, group, flow - fuelRate, true, t);
         flow = fuelRate;
     }
-    drawStores(mut w, feed.fuel, engine, flow, false, t);
+    drawStores(mut w, feed.fuel, group, flow, false, t);
 }
 fn storeRate(p: read Part, ox: bool, t: f64) -> f64 {
     if ox {
@@ -127,7 +133,7 @@ fn drawRow(
     w: mut World,
     first: i32,
     end: i32,
-    engine: i32,
+    group: i32,
     flow: f64,
     ox: bool,
     t: f64
@@ -138,7 +144,7 @@ fn drawRow(
         var i: i32 = first;
         while i < end {
             var p: read Part = atRead!(Part)(read w.parts, i as usize);
-            if p.consumer == engine && p.body == 0i32 {
+            if p.consumer == group && p.body == 0i32 {
                 var left: f64 = storeRate(read p, ox, t);
                 if left > 0f64 {
                     count = count + 1usize;
@@ -155,7 +161,7 @@ fn drawRow(
         i = first;
         while i < end {
             var p: mut Part = atMut!(Part)(mut w.parts, i as usize);
-            if p.consumer == engine && p.body == 0i32 && storeRate(read p, ox, t) > 0f64 {
+            if p.consumer == group && p.body == 0i32 && storeRate(read p, ox, t) > 0f64 {
                 if ox {
                     p.oxBurn = p.oxBurn + rate;
                 } else {
@@ -171,7 +177,7 @@ fn drawRow(
     }
     return flow;
 }
-fn drawStores(w: mut World, source: i32, engine: i32, flow: f64, ox: bool, t: f64) -> unit {
+fn drawStores(w: mut World, source: i32, group: i32, flow: f64, ox: bool, t: f64) -> unit {
     var side: bool = offAxis(atRead!(Part)(read w.parts, source as usize));
     var end: i32 = source + 1i32;
     while flow > 0f64 {
@@ -188,7 +194,7 @@ fn drawStores(w: mut World, source: i32, engine: i32, flow: f64, ox: bool, t: f6
             first = first - 1i32;
         }
         if offAxis(atRead!(Part)(read w.parts, first as usize)) == side {
-            flow = drawRow(mut w, first, end, engine, flow, ox, t);
+            flow = drawRow(mut w, first, end, group, flow, ox, t);
         }
         end = first;
     }

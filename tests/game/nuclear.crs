@@ -152,7 +152,145 @@ fn checkStackCooling(jobs: read Executor) -> unit {
         "Disconnect both open radiators when their mounts break"
     );
 }
+fn checkRadialDrive(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    setScripts(read jobs, mut game, blankScripts());
+    quickAdd(mut game, longTank);
+    var view: ViewState = startViews();
+    var wall: Vec = atRead!(Part)(read game.w.parts, 1usize).pos;
+    var tool: i32 = partIndexFor(read game, scriptName("stock.atom"));
+    clickMount(read jobs, mut game, mut view, tool, wall);
+    expect(
+        game.w.n == 4i32 && atRead!(Part)(read game.w.parts, 2usize).sideLink,
+        "Click the tank wall to install a radial pair of engines"
+    );
+    var first: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    expect(
+        first.joint.y > first.pos.y && first.joint.y < first.pos.y + first.half,
+        "Clamp the reactor jacket to the wall above the bell"
+    );
+    drop first;
+    var restored: Design = blankDesign();
+    expect(
+        decoded(
+            decode(
+                mut restored,
+                read game.catalog,
+                encode(read game.plan, read game.catalog)
+            )
+        ),
+        "Read the radial engine mounts"
+    );
+    installDesign(read jobs, mut game, read restored, shipName("Twins"));
+    expect(
+        game.launch.ok && game.w.thrustMax == 128000f32 && stageFuel(read game.w) == 6800f32 && partReading(
+            read game.w,
+            1usize
+        ).oxidizer == 0f64,
+        "Share one automatic fuel load between both reactors"
+    );
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 1f32);
+    let value(drive) = burnDrive(read game.w, 0f64) else error(e) {
+        trap;
+    }
+    expect(
+        near(drive.empty, 6800f64 * 8800f64 / 128000f64, 1e-8f64) && partReading(
+            read game.w,
+            3usize
+        ).engine == 3i32,
+        "Predict the shared cutoff and address each motor separately"
+    );
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    expect(
+        near(6800f64 - partReading(read game.w, 1usize).fuel, drive.flow, 1e-7f64),
+        "Draw both engine flows from the host tank"
+    );
+    expect(
+        atRead!(Part)(read game.w.parts, 2usize).heat.core > 0f32 && atRead!(Part)(
+            read game.w.parts,
+            3usize
+        ).heat.core > 0f32,
+        "Apply reactor heat to both side mounts"
+    );
+    setStores(atMut!(Part)(mut game.w.parts, 1usize), drive.flow * 0.5f64, 0f64);
+    planFuel(mut game.w, 1f64);
+    expect(
+        atRead!(Part)(read game.w.parts, 2usize).power == 0.5f32 && atRead!(Part)(
+            read game.w.parts,
+            3usize
+        ).power == 0.5f32,
+        "Share the last fuel without asymmetric thrust"
+    );
+    var right: mut Part = atMut!(Part)(mut game.w.parts, 3usize);
+    right.servo.individual = 1u32;
+    right.servo.throttle = 0.25f32;
+    drop right;
+    planFuel(mut game.w, 1f64);
+    expect(
+        atRead!(Part)(read game.w.parts, 2usize).power == 0.8f32 && atRead!(Part)(
+            read game.w.parts,
+            3usize
+        ).power == 0.2f32,
+        "Preserve the commanded thrust ratio during fuel starvation"
+    );
+}
+fn checkMixedDrive(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    setScripts(read jobs, mut game, blankScripts());
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, motor);
+    var view: ViewState = startViews();
+    var wall: Vec = atRead!(Part)(read game.w.parts, 1usize).pos;
+    var tool: i32 = partIndexFor(read game, scriptName("stock.atom"));
+    clickMount(read jobs, mut game, mut view, tool, wall);
+    expect(
+        game.w.n == 5i32 && game.w.thrustMax == 318000f32 && partReading(read game.w, 1usize).tankFuelPercent == 29u32 && launchWarnings(
+            read game.plan,
+            read game.w
+        ) == 0u32,
+        "Size the common feed for one Vector and two reactors"
+    );
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 1f32);
+    var pure: f64 = 128000f64 / 8800f64;
+    var chemical: f64 = 190000f64 / 2600f64;
+    setStores(
+        atMut!(Part)(mut game.w.parts, 1usize),
+        pure + 0.07f64 * chemical,
+        0.43f64 * chemical
+    );
+    let value(first) = burnDrive(read game.w, 0f64) else error(e) {
+        trap;
+    }
+    let value(last) = burnDrive(read game.w, first.empty) else error(e) {
+        trap;
+    }
+    expect(
+        near(first.empty, 0.5f64, 1e-8f64) && near(last.empty, 1f64, 1e-8f64) && last.thrust == 128000f64,
+        "Predict the second cutoff after oxidizer depletion"
+    );
+    planFuel(mut game.w, 0.75f64);
+    expect(
+        near(
+            atRead!(Part)(read game.w.parts, 2usize).power as f64,
+            2f64 / 3f64,
+            1e-6f64
+        ) && atRead!(Part)(read game.w.parts, 4usize).power == 1f32,
+        "Cap only the chemical engine when oxidizer runs out"
+    );
+    expect(
+        drainStores(atMut!(Part)(mut game.w.parts, 1usize), 0.75f64) && near(
+            stageFuel(read game.w) as f64,
+            pure * 0.25f64,
+            1e-6f64
+        ) && partReading(read game.w, 1usize).engine == 3i32,
+        "Keep the reactors supplied after the chemical engine stops"
+    );
+}
 fn checkNuclearStage(jobs: read Executor) -> unit {
+    checkMixedDrive(read jobs);
+    checkRadialDrive(read jobs);
     checkStackCooling(read jobs);
     checkBareReactor(read jobs, scriptName("stock.atom"));
     checkBareReactor(read jobs, scriptName("stock.quark"));

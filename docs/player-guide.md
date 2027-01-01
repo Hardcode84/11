@@ -610,6 +610,12 @@ Set the connected tanks to **AUTO**. The engine uses only fuel
 | 2M NTR ATOM | 1,600 kg | 4.8 m | 64 kN | 20,275.2 kW | 2 × HEAT WING |
 | 3M NTR QUARK | 3,600 kg | 7.2 m | 144 kN | 45,619.2 kW | 2 × HEAT WING XL |
 
+The ATOM has yellow panels. The QUARK has orange panels. Both have
+a radiation symbol and black stripes. For a pair of engines, select
+**2X** and click the tank wall. The reactor jacket attaches at the
+selected height. Allow space below it for the nozzle. Use the radiator
+quantity in the table for each engine.
+
 Use an uncooled engine only for short corrections. In a test with a
 cold engine at 290 K and full throttle, the warning came after 30 s.
 The engine failed after 40 s. A folded pair on the engine added
@@ -1032,7 +1038,12 @@ oxidizer. Chemical upper stage engines use 16% fuel and 84% oxidizer.
 [Nuclear engines](#nuclear-transfer-stages) use 100% fuel.
 
 Select a fuel tank. Keep **AUTO** below the colored bar to match
-the connected engine. A tank without an engine shows 14% fuel.
+the connected engine. If engines share a tank, **AUTO** uses their
+combined flow at full thrust. It rounds the fuel percentage to the
+nearest whole number. For a mix of nuclear and chemical engines,
+it rounds up and keeps at least 1% oxidizer. The nuclear engines
+can use the remaining fuel after the chemical engines stop.
+A tank without an engine shows 14% fuel.
 For example, a 4,000 kg tank on an Apogee holds 640 kg of fuel and
 3,360 kg of oxidizer. The compartment capacities stay fixed in flight.
 
@@ -1134,10 +1145,11 @@ the joint. Press **F3** to see which load broke a joint.
 
 ### Build a side stack
 
-To attach a tank or a booster directly, select it in the parts list.
+Select a tank, a booster or a liquid engine in the parts list.
 Move the pointer up or down the curved wall between the rings.
-The center of the part snaps to one of five heights, even if the
-part is longer than the cylinder. Use **X** to change the number
+The mount snaps to one of five heights, even if the part is longer
+than the cylinder. The mount is on the upper casing of a liquid
+engine and at the center of a tank or booster. Use **X** to change the number
 of copies. Click to attach all copies at the same height.
 These joints stay closed during staging.
 To release a side stack in flight, install a side decoupler first.
@@ -1157,7 +1169,7 @@ mount on the tank.
 
 On a tapered tank or adapter, each side decoupler follows the slope
 of the wall. The same rule applies to fins, legs, wheels, solar panels,
-RCS blocks, radial ports and parachute packs. A side tank or booster
+RCS blocks, radial ports and parachute packs. A side tank, booster or engine
 stays parallel to the main stack. If the wide end of the core is too
 close to a side tank, move the mount or use a shorter tank.
 
@@ -1182,7 +1194,7 @@ To cover a side stack, select **AUX**, then **Nose Cone**. Set **OFFSET** to **C
 
 Each row represents one group. The number in the vehicle list gives the total number of copies. On a side branch, **X** changes the number of copies on each parent. For example, two decouplers on each of three tanks give six decouplers. Turn or move the parent to move all attached parts. The editor rejects an overlap on any copy.
 
-Side tanks supply the liquid engine in their section. For each liquid, the engine uses side tanks first. It takes equal quantities from the copies in the selected group that still have that liquid. To give each tank its own engine, select the engine and click the side tank. Use **Esc** to clear the selection before you add a part to the center stack with a number key.
+Side tanks supply the liquid engine in their section. For each liquid, the engine uses side tanks first. It takes equal quantities from the copies in the selected group that still have that liquid. An engine on the core wall shares the core tanks with the engine below the core. To give each side tank its own engine, select the engine and click the bottom ring of the side tank. Use **Esc** to clear the selection before you add a part to the center stack with a number key.
 
 ### Edit a stack
 
@@ -1217,7 +1229,7 @@ undo, you cannot redo the discarded edits.
 | Move the pointer over a part in the list on the left | Show the data for that part |
 | Click a part in the list on the left | Start a placement preview |
 | Click a ring during placement | Insert a part at the joint. |
-| Click a cylinder wall during placement | Attach a tank, booster or surface part to the side. |
+| Click a cylinder wall during placement | Attach a tank, engine, booster or surface part to the side. |
 | Wheel over the vehicle list | Scroll the rows. |
 | Click empty space in the bay during placement | Add an axial part to the bottom |
 | Page Up or Page Down, arrows above the list, or wheel over the list | Change the page of parts. |
