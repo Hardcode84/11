@@ -196,6 +196,98 @@ these intervals before timing the extra thermal work.
 | Internal heat and 555 K warning search at Flint | 327 | 347 |
 | Internal heat at Flint, full request, 76 steps on the first orbit | 357 | 436 |
 
+## Separation and docking
+
+The [separation test](../experiments/islands/transition.crs) measures
+stored energy from the parts in each flight. Multiply core temperature
+rise by dry mass and 752 J/(kg·K). For each skin, use the capacity and
+the weighted mean temperature rise of its regions. Count stellar heat
+once. The part temperatures already include it. Reject an energy error
+of two parts per million (ppm) or more at a change of connections.
+
+For these tests, all cores in each rigid body have perfect thermal
+contact. For each new member, add its heat capacity to the total.
+Add the difference between its temperature and the current mean,
+multiplied by its fraction of the new total, to the mean. This gives
+the same temperature after 1,000 rebuilds of a uniform group. Separate
+sums of energy and capacity gave a small change on a second rebuild.
+
+After a five-second burn, the stock vehicle stored 12.25 MJ. Release
+both side boosters. The energy error was 0.082 ppm. All three groups
+inherited the same core temperature. Heat added to one booster stayed
+on that booster. A separate test released a hot section through a port
+installed in the assembly bay. The two flights retained their energy
+and stellar temperature after a mission save and reload.
+
+The [docking test](../experiments/islands/dock.crs) gives the two
+vehicles stellar temperature rises of 160 K and 20 K. It also heats one
+skin region on the first pod. Capture both pairs of radial ports on
+successive flight ticks. After passive losses, the energy error was
+0.103 ppm. For a perfect connection, give both cores the new mean
+temperature. Keep the individual skin temperatures.
+
+Two controls show why the first coast after a transfer needs new
+initial conditions. Compare the hot pod core after 30 s in darkness.
+
+| State retained after the merge | Error (K) |
+| --- | ---: |
+| Old cooling age and initial temperatures | −63.002 |
+| Old stellar floor on the hot vehicle | +59.422 |
+
+The first case uses the heat distribution from before contact. In
+the second case, the old stellar rise exceeds the new core temperature.
+The flight calculation clamps negative local heat to zero. This adds
+energy. Use the lower stellar rise as the common reference for the
+connected vehicles. Keep the remaining heat in each part. Reset the
+cooling age so the next coast uses the new temperatures. This test
+uses the stock 240 s passive loss time for all parts.
+
+A separate warning test starts the cores at 95% and 65% of the lowest
+temperature margin. The receiving vehicle reached 938 K on contact.
+The flight gauge selected the core and the log recorded one warning
+for the selected part.
+
+### Parallel connections
+
+The [finite mount test](../experiments/islands/mounts.crs) assigns
+1,000 W/K and 25 kW to each port pair. For ports between the same two
+reservoirs with equal ratios of limit to conductance, add the limits
+and add the conductances. Each release removes one contribution.
+Compare each 30 s coast with the 60 Hz replay. Also check the heat
+retained by the receiver against `P × 240 × (1 − exp(−30/240))`,
+where P is the sum of the active limits in watts.
+
+| Port pairs | Heat retained from transfer (J) | Absolute error (J) |
+| ---: | ---: | ---: |
+| 2 | 1,410,040 | 2.8 |
+| 1 | 705,020 | 1.4 |
+| 0 | −4 | 4.0 |
+
+The last measurement subtracts two large f32 energy totals. A second
+test heats the released vehicle by another 50 K and checks the other
+core within 0.001 K.
+
+For 100 prepared assemblies with two such connections each, the
+million-tick forecast took 327 µs at the median and 375 µs at P95.
+The largest sampled error in the first assembly was 0.003263 K.
+Timing excludes the collection of parts and the update of flight state.
+
+### Connection changes
+
+Use one rule for any change of connections. Finish the current step.
+Keep each part's stored heat. Rebuild the affected groups from the
+current connections before the next heat calculation. Merge perfect
+contacts by heat capacity. Apply finite transfer only over elapsed
+time. Check warnings after a merge and before a long coast.
+
+The [mission scheduler](../src/game/scheduler.crs) calls
+`missionMotion` for one tick. [Capture](../src/native/mission.crs)
+occurs after heat and damage checks on that tick. A
+[passive station](../src/sim/dock_coast.crs) can then coast with
+fixed connections. Use one thermal forecast for each connected group
+even if its parts belong to different flights. The forecast needs
+only the current connections and the end time of the request.
+
 ## Decision
 
 Keep finite conductance and an optional power limit for each connection.
@@ -206,8 +298,12 @@ higher. Use its samples once per forecast. A second full scan of the
 same orbits would put the combined median above the 16.67 ms frame
 budget.
 
-The experiment uses fixed trees, a single skin per part and constant
-generator heat. It excludes electrical output, ablation and changes to
-the connection graph. Before use in flight, check energy conservation
-when a hot vehicle splits or docks. A closed loop of finite connections
-requires a graph solver or a rule that isolates a mount.
+The trial solver accepts trees after the reduction of perfect contacts
+and equal parallel mounts. Keep separate flow limits for mounts that
+saturate at different temperature differences. For a loop that remains,
+keep a spanning tree and solve for the heat flows in the extra links
+at each implicit stage. Each extra flow removes power from one endpoint
+and adds it to the other. Check the flow limits against the resulting
+endpoint temperatures. Test a three-reservoir loop against the 60 Hz
+replay before using this method in flight. The generator trials supply
+heat only. The entry trial ends before ablation.

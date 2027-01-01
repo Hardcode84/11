@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn soakPeer(peer: mut StoredFlight) -> unit {
+    lightSoak(mut peer.w, 20f32);
+}
+fn heatPair(jobs: read Executor) -> Game {
+    var game: Game = parallelApproach(read jobs);
+    var cabinPart: mut Part = atMut!(Part)(mut game.w.parts, 0usize);
+    expect(cabinPart.skin.count > 1usize, "Use a pod with separate skin regions");
+    atMut!(SkinCell)(mut game.w.regions, cabinPart.skin.first).temperature = 120f32;
+    summarizeSkin(mut cabinPart, read game.w.regions);
+    drop cabinPart;
+    lightSoak(mut game.w, 160f32);
+    soakPeer(editFlight(mut game.mission.others, 0usize));
+    var prior: f32 = missionHeat(read game);
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(portOccupied(read game.w), "Capture the hot and cold flights");
+    dispatch(read jobs, mut game, press(actSourcePort));
+    dispatch(read jobs, mut game, press(actTargetPort));
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var errPpm: f32 = errorPpm(
+        missionHeat(read game),
+        prior * coolingOver(2f32 / tickRate as f32).loss
+    );
+    report("Capture error ppm", errPpm, 4i32);
+    expect(
+        portOccupied(read game.w) && errPpm < 2f32,
+        "Lose only passive heat during both captures"
+    );
+    return move game;
+}
+
+fn firstCore(w: read World) -> f32 {
+    return atRead!(Part)(read w.parts, 0usize).heat.core;
+}
+
+fn sharedBase(a: read World, b: read World) -> StellarHeat {
+    var x: StellarHeat = atRead!(Body)(read a.bodies, 0usize).sunlight;
+    var y: StellarHeat = atRead!(Body)(read b.bodies, 0usize).sunlight;
+    if x.rise < y.rise {
+        return x;
+    }
+    return y;
+}
+
+fn contactLevel(a: read World, b: read World) -> f32 {
+    var hot: CorePool = corePool(read a, 0usize);
+    var cold: CorePool = corePool(read b, 0usize);
+    return hot.level + (cold.level - hot.level) * (
+        cold.capacity / (hot.capacity + cold.capacity)
+    );
+}
+
+fn mergeWarning(book: read Catalog, a: mut World, b: mut World) -> unit {
+    var limit: f32 = 1e30f32;
+    var i: usize = 0usize;
+    while i < b.n as usize {
+        limit = min(limit, thermalMargin(atRead!(Part)(read b.parts, i)));
+        i = i + 1usize;
+    }
+    var base: StellarHeat = sharedBase(read a, read b);
+    publishPool(mut a, 0usize, 0.95f32 * limit, base);
+    publishPool(mut b, 0usize, 0.65f32 * limit, base);
+    expect(
+        !resolveHeat(mut b) && !b.heatAlarm,
+        "Keep the cold receiver below the warning threshold"
+    );
+    var level: f32 = contactLevel(read a, read b);
+    publishPool(mut a, 0usize, level, base);
+    publishPool(mut b, 0usize, level, base);
+    expect(!resolveHeat(mut b) && b.heatAlarm, "Warn the receiver at contact");
+    var index: usize = hottestPart(read b);
+    var p: read Part = atRead!(Part)(read b.parts, index);
+    var gaugeText: Label = temperatureSource(read book, read p);
+    var source: Label = caption("CORE");
+    expect(
+        p.heat.warned && hasReason(read gaugeText, read source) && eventCount(
+            read b.history,
+            logHeatWarning,
+            index as i32
+        ) == 1i32,
+        "Show the receiving core in the heat gauge and record its warning"
+    );
+    report("Receiver gauge K", ambientK + peakExcess(read p), 2i32);
+}
+
+fn mergeCheck(a: mut World, b: mut World) -> unit {
+    var level: f32 = contactLevel(read a, read b);
+    var total: f32 = storedHeat(read a) + storedHeat(read b);
+    var base: StellarHeat = sharedBase(read a, read b);
+    var prior: Body = tableValue!(Body)(read a.bodies, 0usize);
+    var stale: World = copyWorld(read a);
+    var reset: World = copyWorld(read a);
+    publishPool(mut reset, 0usize, level, prior.sunlight);
+    publishPool(mut stale, 0usize, level, base);
+    atMut!(Body)(mut stale.bodies, 0usize).coolingTicks = prior.coolingTicks;
+    publishPool(mut a, 0usize, level, base);
+    publishPool(mut b, 0usize, level, base);
+    var mergeError: f32 = errorPpm(storedHeat(read a) + storedHeat(read b), total);
+    report("Perfect merge error ppm", mergeError, 4i32);
+    expect(
+        mergeError < 2f32 && firstCore(read a) == firstCore(read b),
+        "Conserve heat while merging the two reservoirs"
+    );
+    var ticks: i32 = 30i32 * tickRate;
+    darkCoast(mut stale, ticks);
+    darkCoast(mut reset, ticks);
+    darkCoast(mut a, ticks);
+    darkCoast(mut b, ticks);
+    var wrong: f32 = firstCore(read stale) - firstCore(read a);
+    var floorError: f32 = firstCore(read reset) - firstCore(read a);
+    report("Stale history error K", wrong, 3i32);
+    report("Old stellar floor error K", floorError, 3i32);
+    expect(
+        ab(wrong) > 1f32 && floorError > 1f32,
+        "Expose both stale source and floor errors after transfer"
+    );
+    var energyDrift: f32 = errorPpm(
+        storedHeat(read a) + storedHeat(read b),
+        total * coolingOver(30f32).loss
+    );
+    report("Dark coast error ppm", energyDrift, 4i32);
+    expect(energyDrift < 2f32, "Preserve the expected total after passive cooling");
+}
+
+fn runPortCoast(game: mut Game, links: usize) -> unit {
+    cappedConnection(mut game.w, editFlight(mut game.mission.others, 0usize), links);
+}
+fn dockHeat(jobs: read Executor) -> unit {
+    trialName("Docking at different stellar temperatures");
+    var game: Game = heatPair(read jobs);
+    var peer: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var trial: ThermalRig = portCircuit(
+        read game.w,
+        read peer.w,
+        heatLinks(read game.w, read peer)
+    );
+    drop peer;
+    trialName("100 two-port assemblies");
+    var referenceRun: ThermalRig = compareRig(read trial);
+    profileRigs(read jobs, read trial);
+    var a: World = copyWorld(read game.w);
+    var b: World = copyWorld(read storedFlight(read game.mission.others, 0usize).w);
+    mergeCheck(mut a, mut b);
+    mergeWarning(read game.catalog, mut a, mut b);
+    trialName("Two saturated ports and sequential release");
+    runPortCoast(mut game, 2usize);
+    var prior: f32 = missionHeat(read game);
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        joined(read game.w) && missionHeat(read game) == prior,
+        "Open one port without changing either temperature"
+    );
+    runPortCoast(mut game, 1usize);
+    prior = missionHeat(read game);
+    dispatch(read jobs, mut game, press(actSourcePort));
+    dispatch(read jobs, mut game, press(actDock));
+    expect(
+        !joined(read game.w) && missionHeat(read game) == prior,
+        "Separate without transferring heat"
+    );
+    runPortCoast(mut game, 0usize);
+}

@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const portLimitW: f32 = 25000f32;
+const portSeconds: f32 = 30f32;
+
+fn heatLinks(w: read World, peer: read StoredFlight) -> usize {
+    var count: usize = 0usize;
+    var i: i32 = 0i32;
+    while i < w.n {
+        var mate: PortRef = mateAt(read w, i);
+        if mate.flight == peer.info.id {
+            expect(
+                livePort(read w, i) && livePort(read peer.w, mate.part) && mateAt(
+                    read peer.w,
+                    mate.part
+                ).part == i,
+                "Match both ends of a live port"
+            );
+            count = count + 1usize;
+        }
+        i = i + 1i32;
+    }
+    return count;
+}
+
+fn portSurfaces(r: mut ThermalRig, w: read World, core: usize) -> unit {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        expect(p.body == 0i32 && !p.heat.ruined, "Use the intact half of a docked pair");
+        var face: usize = surfaceRow(
+            mut r,
+            core,
+            p.dryMass * 752f32,
+            skinCapacity(read p)
+        );
+        r.rows[face].start = localHeat(read p, 0f32).mean;
+        i = i + 1usize;
+    }
+}
+
+fn portCircuit(a: read World, b: read World, links: usize) -> ThermalRig {
+    var r: ThermalRig = blankRig();
+    var x: CorePool = corePool(read a, 0usize);
+    var y: CorePool = corePool(read b, 0usize);
+    var root: usize = sinkRow(
+        mut r,
+        0usize,
+        x.capacity,
+        x.capacity / 240f32,
+        0f32,
+        1e30f32
+    );
+    var mounts: f32 = links as f32;
+    var peer: usize = sinkRow(
+        mut r,
+        root,
+        y.capacity,
+        y.capacity / 240f32,
+        mounts * 1000f32,
+        mounts * portLimitW
+    );
+    r.rows[root].start = x.level;
+    r.rows[peer].start = y.level;
+    portSurfaces(mut r, read a, root);
+    portSurfaces(mut r, read b, peer);
+    r.watch = peer;
+    r.implicit = true;
+    resetRig(mut r);
+    return r;
+}
+
+fn publishPort(
+    r: read ThermalRig,
+    w: mut World,
+    core: usize,
+    face: usize,
+    base: StellarHeat
+) -> unit {
+    publishPool(mut w, 0usize, r.rows[core].t, base);
+    var decay: Cooling = coolingOver(portSeconds);
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        var prior: PartTemperatures = localHeat(read p, 0f32);
+        var next: PartTemperatures = afterCooling(read p, prior, decay, 0f32);
+        next.core = r.rows[core].t;
+        next.mean = r.rows[face + i].t;
+        next.skin = next.mean + (prior.skin - prior.mean) * next.blend;
+        coolRegions(read p, mut w.regions, prior, next, true, 0f32, 0f32);
+        setTemperature(mut p, next);
+        i = i + 1usize;
+    }
+}
+
+fn cappedConnection(a: mut World, other: mut StoredFlight, expectedLinks: usize) -> unit {
+    var links: usize = heatLinks(read a, read other);
+    expect(links == expectedLinks, "Count each physical connection once");
+    var total: f32 = storedHeat(read a) + storedHeat(read other.w);
+    var cold: f32 = storedHeat(read other.w);
+    var r: ThermalRig = portCircuit(read a, read other.w, links);
+    var ref: ThermalRig = r;
+    var ticks: i32 = tickRate * (portSeconds as i32);
+    replayTicks(mut ref, 0i32, ticks);
+    warpRig(mut r, ticks);
+    expect(
+        r.rows[1usize].clipped == (links > 0usize) && r.edge == 0i32,
+        "Keep the connected mounts saturated at the last step"
+    );
+    var i: usize = 0usize;
+    while i < r.count {
+        expect(
+            ab(r.rows[i].t - ref.rows[i].t) < 0.02f32,
+            "Match the per-tick core and skin temperatures"
+        );
+        i = i + 1usize;
+    }
+    if links == 0usize {
+        var isolated: ThermalRig = portCircuit(read a, read other.w, 0usize);
+        isolated.rows[0usize].t = isolated.rows[0usize].t + 50f32;
+        warpRig(mut isolated, ticks);
+        expect(
+            ab(isolated.rows[1usize].t - r.rows[1usize].t) < 0.001f32,
+            "Keep transferred heat independent of the released craft"
+        );
+    }
+    var x: StellarHeat = atRead!(Body)(read a.bodies, 0usize).sunlight;
+    var y: StellarHeat = atRead!(Body)(read other.w.bodies, 0usize).sunlight;
+    if links > 0usize {
+        x = sharedBase(read a, read other.w);
+        y = x;
+    }
+    publishPort(read r, mut a, 0usize, 2usize, stellarStep(x, 0f32, ticks));
+    publishPort(
+        read r,
+        mut other.w,
+        1usize,
+        2usize + a.n as usize,
+        stellarStep(y, 0f32, ticks)
+    );
+    var loss: f32 = coolingOver(portSeconds).loss;
+    var delivered: f32 = storedHeat(read other.w) - cold * loss;
+    var expected: f32 = links as f32 * portLimitW * 240f32 * (1f32 - loss);
+    var ppm: f32 = errorPpm(storedHeat(read a) + storedHeat(read other.w), total * loss);
+    report("Connected ports", links as f32, 0i32);
+    report("Received after cooling J", delivered, 1i32);
+    report("Net transfer error J", ab(delivered - expected), 1i32);
+    report("Coast error ppm", ppm, 4i32);
+    expect(
+        ab(delivered - expected) < 500f32 && ppm < 2f32,
+        "Match passive losses and net heat through the remaining ports"
+    );
+}
