@@ -47,17 +47,71 @@ jobs:
           submodules: true
           persist-credentials: false
 
-      - name: Install Linux dependencies
+      - name: Build and verify the Linux archive on Ubuntu 22.04
         if: runner.os == 'Linux'
         run: |
           # Leave space for the LLVM archive and its extracted files.
           sudo rm -rf /usr/local/lib/android
-          sudo apt-get update
-          sudo apt-get install -y build-essential libffi-dev cmake ninja-build \
-            libvulkan1 mesa-vulkan-drivers xvfb xauth libx11-dev libxext-dev \
-            libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
-            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
-            libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev
+          docker run --rm -i -v "$GITHUB_WORKSPACE:/src" -w /src ubuntu:22.04 bash -euo pipefail <<'BUILD'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git python3 build-essential libffi-dev cmake ninja-build pkg-config \
+            libvulkan1 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev
+          git config --global --add safe.directory /src
+          make -j2 JOBS=2 bundle check-layers test-planets test-bundle test-cli harness
+          BUILD
+
+      - name: Check Linux archive against glibc 2.34
+        if: runner.os == 'Linux'
+        run: |
+          export LC_ALL=C
+          unpacked=$(mktemp -d)
+          tar -xzf "build/$PACKAGE.tar.gz" -C "$unpacked"
+          cd "$unpacked/$PACKAGE"
+          for file in apsides sdl/libSDL3.so.0; do
+            required=$(readelf --version-info --wide "$file" | grep -oE 'GLIBC_[[:alnum:]_.]+' | sort -V | tail -1)
+            echo "$file requires $required"
+            printf '%s\n' "$required" GLIBC_2.34 | sort -VC || {
+              echo "::error::$file requires a newer glibc than 2.34"
+              exit 1
+            }
+          done
+
+      - name: Fly the Linux archive on Ubuntu 22.04 and 24.04
+        if: runner.os == 'Linux'
+        run: |
+          for version in 22.04 24.04; do
+            echo "Testing on Ubuntu $version"
+            docker run --rm -i -e PACKAGE -v "$PWD/build:/build:ro" -w /tmp "ubuntu:$version" bash -euo pipefail <<'SMOKE'
+          export DEBIAN_FRONTEND=noninteractive
+          source /etc/os-release
+          alsa=libasound2
+          if [[ "$VERSION_ID" == 24.04 ]]; then alsa=libasound2t64; fi
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            libvulkan1 mesa-vulkan-drivers xvfb xauth "$alsa" \
+            libx11-6 libx11-xcb1 libxext6 libxrandr2 libxcursor1 libxfixes3 libxi6 libxss1 libxkbcommon0
+          tar -xzf "/build/$PACKAGE.tar.gz"
+          cd "$PACKAGE"
+          cp /build/apsides-tests .
+          drivers=$(./apsides-tests --list-audio-drivers)
+          echo "$drivers"
+          for driver in alsa pulseaudio pipewire; do
+            grep -Fxq "$driver" <<< "$drivers" || { echo "::error::Missing SDL driver $driver"; exit 1; }
+          done
+          echo 'pcm.!default { type null }' > /tmp/alsa.conf
+          export SDL_AUDIO_DRIVER=alsa ALSA_CONFIG_PATH=/tmp/alsa.conf
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${icd[0]}"
+          export VK_DRIVER_FILES="${icd[0]}" VK_ICD_FILENAMES="${icd[0]}"
+          xvfb-run -a -s '-screen 0 1600x900x24' ./apsides --workers 3 --list-gpus
+          xvfb-run -a -s '-screen 0 1600x900x24' ./apsides-tests --smoke
+          SMOKE
+          done
 
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2
         if: runner.os == 'Windows'
@@ -71,22 +125,9 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-vulkan-loader
             mingw-w64-ucrt-x86_64-mesa
 
-      - name: Build and verify the release archive
+      - name: Build and verify the Windows archive
+        if: runner.os == 'Windows'
         run: make -j2 JOBS=2 bundle check-layers test-planets test-bundle test-cli harness
-
-      - name: Fly the Linux package with software Vulkan
-        env:
-          SDL_AUDIO_DRIVER: dummy
-        if: runner.os == 'Linux'
-        run: |
-          export VK_DRIVER_FILES
-          VK_DRIVER_FILES=$(dpkg -L mesa-vulkan-drivers | grep -E '/lvp_icd[^/]*\.json$')
-          test -f "$VK_DRIVER_FILES"
-          mkdir build/unpacked
-          tar -xzf "build/$PACKAGE.tar.gz" -C build/unpacked
-          xvfb-run -a -s '-screen 0 1600x900x24' "build/unpacked/$PACKAGE/apsides" --workers 3 --list-gpus
-          cp build/apsides-tests "build/unpacked/$PACKAGE/"
-          xvfb-run -a -s '-screen 0 1600x900x24' "build/unpacked/$PACKAGE/apsides-tests" --smoke
 
       - name: Fly the Windows package with software Vulkan
         env:

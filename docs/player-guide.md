@@ -10,7 +10,7 @@ Use Linux or Windows on x86-64. Use a Vulkan 1.2 driver with 32-bit float contro
 
 Extract the complete archive to a directory that you can write to. Keep the game files together.
 
-- On Linux, run `./apsides` in the package directory.
+- On Linux, use glibc 2.34 or later and the system Vulkan loader (`libvulkan.so.1`). Run `./apsides` in the package directory. For sound, use PipeWire, PulseAudio or ALSA.
 - On Windows, open `apsides.exe`. Keep `SDL3.dll` next to it. If Windows cannot find `vulkan-1.dll`, install the Vulkan driver for your GPU.
 
 On GNOME Wayland, install libdecor and its GTK plugin for the title bar and window borders. On Ubuntu, the packages are `libdecor-0-0` and `libdecor-0-plugin-1-gtk`.
@@ -18,6 +18,8 @@ On GNOME Wayland, install libdecor and its GTK plugin for the title bar and wind
 ### Build from source
 
 On Linux, install Git, GCC, GNU Make, binutils, Python 3, libffi development files, CMake, Ninja and the Vulkan loader. Install the [SDL3 build dependencies](https://wiki.libsdl.org/SDL3/README-linux) for your display system. For Wayland, install the libdecor development package (`libdecor-0-dev` on Ubuntu).
+
+For sound on Linux, install the development files for your audio system before you build SDL3. On Ubuntu, install `pkg-config`, `libasound2-dev`, `libpulse-dev` and `libpipewire-0.3-dev` to enable all three drivers.
 
 On Windows, install [MSYS2](https://www.msys2.org/). Open its **UCRT64** terminal. Use a local NTFS checkout. Install the build and package tools.
 

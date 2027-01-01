@@ -313,7 +313,7 @@ The controller checks include multiple scripts, private data, command conflicts,
 
 Run `make test-audio` to check the mixer without an audio device.
 The test writes a six-second flight to `build/launch.wav` and reports the mean time per block with all voices active.
-Use `SDL_AUDIO_DRIVER=dummy make smoke` to check the SDL callback without speakers.
+Use `SDL_AUDIO_DRIVER=dummy make smoke` to check the SDL callback without speakers. If you select a driver with `SDL_AUDIO_DRIVER`, the test requires a working audio callback. Run `make harness` and then `build/apsides-tests --list-audio-drivers` to list the drivers in the SDL library.
 
 Run `make smoke` with a display. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. It drives the stock rover, saves the mission twice and loads the replacement file.
 
@@ -327,6 +327,8 @@ Run `make bundle` to build the package for your system.
 Each build replaces the complete package directory next to the archive. Keep your own files outside this directory. Run `make test-bundle` to check that the next archive excludes deleted files and keeps all other entries.
 
 The [build workflow](../.github/workflows/build.yaml) builds both packages on each push and pull request. Each job checks the code layers, command line and archive contents. It extracts the archive and runs `--list-gpus` with the game. It then copies `apsides-tests` into the extracted directory and runs the flight test with software Vulkan. Download the package from the artifacts of the successful job.
+
+The Linux job builds the archive in an Ubuntu 22.04 container. It checks the game and the supplied SDL3 library for symbols that require a glibc version later than 2.34. It tests the same archive on Ubuntu 22.04 and 24.04. Each test checks for the ALSA, PulseAudio and PipeWire drivers in SDL3 and uses the ALSA null device for playback.
 
 ### Publish a release
 
