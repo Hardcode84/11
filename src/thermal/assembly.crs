@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record HeatSlot {
+    core: usize;
+    face: usize;
+    coreError: f32;
+    meanError: f32;
+    coreK: f32;
+    meanK: f32;
+}
+
+const portHeatWK: f32 = 1000f32;
+const portHeatW: f32 = 25000f32;
+
+fn clearNetwork(r: mut HeatNetwork) -> unit {
+    r.count = 0usize;
+    r.links = 0usize;
+    r.capped = false;
+}
+
+fn activeHeat(w: read World, id: usize) -> bool {
+    var b: read Body = atRead!(Body)(read w.bodies, id);
+    var rows: MemberRange = b.members;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read w.members, mut rows);
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if !p.heat.ruined && (
+            peakExcess(read p) > b.sunlight.rise || (
+                p.thermal.sourceW > 0f32 && p.damage != partDamage
+            )
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn heatCore(
+    r: mut HeatNetwork,
+    parts: read Table!(Part),
+    slots: read Table!(HeatSlot),
+    p: read Part
+) -> usize {
+    var link: f32 = 0f32;
+    var cap: f32 = 1e30f32;
+    var parent: usize = 0usize;
+    if p.parent >= 0i32 {
+        var other: read Part = atRead!(Part)(read parts, p.parent as usize);
+        if other.body == p.body && !other.heat.ruined {
+            parent = atRead!(HeatSlot)(read slots, p.parent as usize).core;
+            link = p.thermal.mountWK;
+            if p.thermal.limitW > 0f32 {
+                cap = p.thermal.limitW;
+            }
+            if p.mate.flight == 0u64 && p.mate.part == p.parent {
+                link = portHeatWK;
+                cap = portHeatW;
+            }
+            if link < 0f32 {
+                return parent;
+            }
+        }
+    }
+    return sinkRow(mut r, parent, 0f32, 0f32, link, cap);
+}
+
+fn heatLimit(p: read Part) -> f32 {
+    var limit: f32 = thermalMargin(read p);
+    if !p.heat.warned {
+        limit = limit * heatAlert;
+    }
+    return limit;
+}
+
+fn skinFade(p: read Part, c: f32, skin: f32) -> f32 {
+    return p.thermal.passive / 240f32 + 1f32 / lateralSeconds + c / (
+        (skin + c) * exchangeSeconds
+    );
+}
+
+fn addReservoir(r: mut HeatNetwork, p: read Part, index: usize, base: f32) -> usize {
+    var c: f32 = 752f32 * p.dryMass;
+    var skin: f32 = skinCapacity(read p);
+    var prior: PartTemperatures = localHeat(read p, base);
+    var limit: f32 = heatLimit(read p);
+    var row: mut Sink = atMut!(Sink)(mut r.rows, index);
+    row.capacity = row.capacity + c;
+    row.start = row.start + (prior.core - row.start) * (c / row.capacity);
+    row.initialError = row.initialError + (p.heat.coreError - row.initialError) * (
+        c / row.capacity
+    );
+    row.limit = min(row.limit, limit);
+    var loss: f32 = c * p.thermal.passive / 240f32;
+    if p.damage != partDamage {
+        loss = loss + p.thermal.radiatorWK;
+        row.watts = row.watts + p.thermal.sourceW;
+    }
+    row.cooling = row.cooling + loss;
+    row.loss = row.loss + loss;
+    drop row;
+    var g: f32 = skin * c / ((skin + c) * exchangeSeconds);
+    var face: usize = sinkRow(
+        mut r,
+        index,
+        skin,
+        skin * p.thermal.passive / 240f32,
+        g,
+        1e30f32
+    );
+    var surface: mut Sink = atMut!(Sink)(mut r.rows, face);
+    surface.start = prior.mean;
+    surface.initialError = p.heat.meanError;
+    if p.heat.warned {
+        surface.rearm = 0.65f32 * thermalMargin(read p);
+    }
+    surface.limit = limit;
+    if p.skin.count > 0usize {
+        surface.offset = max(0f32, prior.skin - prior.mean);
+        surface.fade = skinFade(read p, c, skin);
+    }
+    return face;
+}
+
+fn appendHeat(
+    r: mut HeatNetwork,
+    slots: mut Table!(HeatSlot),
+    parts: read Table!(Part),
+    members: read Table!(usize),
+    rows: MemberRange,
+    base: f32
+) -> unit {
+    ensureTable!(HeatSlot)(mut slots, tableCapacity!(Part)(read parts));
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read members, mut rows);
+        var p: read Part = atRead!(Part)(read parts, i);
+        if p.heat.ruined {
+            continue;
+        }
+        var core: usize = heatCore(mut r, read parts, read slots, read p);
+        var face: usize = addReservoir(mut r, read p, core, base);
+        var slot: mut HeatSlot = atMut!(HeatSlot)(mut slots, i);
+        slot.core = core;
+        slot.face = face;
+    }
+}
+
+fn stageNetwork(
+    r: read HeatNetwork,
+    slots: mut Table!(HeatSlot),
+    parts: read Table!(Part),
+    members: read Table!(usize),
+    b: mut Body,
+    base: f32,
+    end: StellarHeat
+) -> unit {
+    b.networkPlan = true;
+    b.networkBase = base;
+    b.lightPlan = end;
+    var rows: MemberRange = b.members;
+    while rows.begin < rows.end {
+        var i: usize = nextMember(read members, mut rows);
+        if !atRead!(Part)(read parts, i).heat.ruined {
+            var slot: mut HeatSlot = atMut!(HeatSlot)(mut slots, i);
+            slot.coreError = atRead!(Sink)(read r.rows, slot.core).residual;
+            slot.meanError = atRead!(Sink)(read r.rows, slot.face).residual;
+            slot.coreK = atRead!(Sink)(read r.rows, slot.core).t;
+            slot.meanK = atRead!(Sink)(read r.rows, slot.face).t;
+        }
+    }
+}

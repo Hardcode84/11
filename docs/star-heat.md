@@ -41,11 +41,10 @@ use the following update.
     S_next = S + (target − S) × (1 − exp(−t / 240))
 
 Full shadow sets the target to zero. The accumulated heat then decays.
-Both core and skin have the same passive cooling rate. An equal addition
-to both temperatures leaves the difference between them unchanged.
-Thus their exchange term cancels for the common contribution. Add S to
-the independently cooled temperatures once. Avoid counting it again in
-the initial part temperatures for the next interval.
+The stellar rise has a time constant of 240 s for all parts. Add S to
+each core and skin after the [heat transfer calculation](flight-heat.md#cooling-and-failure).
+Subtract S before the next interval. The part cooling settings and
+radiators apply to the remaining temperature rise.
 
 The [reference](../experiments/star_heat/model.crs) uses the flight
 orbit and transit queries. It uses the same light interpolation as the

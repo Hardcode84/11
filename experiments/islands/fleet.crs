@@ -3,10 +3,15 @@
 const islandSpan: i32 = 1000000i32;
 const orbiters: usize = 100usize;
 
-fn islandFleet(jobs: read Executor) -> Game {
+fn islandFleet(jobs: read Executor, generator: bool) -> Game {
     var game: Game = newGame(read jobs);
     dispatch(read jobs, mut game, press(actNew));
     setScripts(read jobs, mut game, blankScripts());
+    if generator {
+        var key: ScriptName = scriptName("stock.rtg");
+        var rtg: i32 = findPart(read game.catalog, read key);
+        quickAdd(mut game, rtg);
+    }
     quickAdd(mut game, tank);
     quickAdd(mut game, motor);
     var i: usize = 0usize;
@@ -34,7 +39,7 @@ fn timeCoast(jobs: read Executor, game: mut Game, seed: read ThermalRig) -> unit
     var j: usize = 0usize;
     var full: usize = 0usize;
     while j < 42usize {
-        if seed.count > 0usize {
+        if seed.net.count > 0usize {
             seedGroup(mut lanes, read seed);
         }
         var start: u64 = clockUs();
@@ -46,7 +51,7 @@ fn timeCoast(jobs: read Executor, game: mut Game, seed: read ThermalRig) -> unit
                 mut lanes,
                 mut plan,
                 left,
-                seed.count > 0usize
+                seed.net.count > 0usize
             );
             expect(span > 0i32, "Make progress in orbit");
             if span == islandSpan {
@@ -60,27 +65,74 @@ fn timeCoast(jobs: read Executor, game: mut Game, seed: read ThermalRig) -> unit
         }
         j = j + 1usize;
     }
-    expect(full == 41usize, "Only battery depletion splits the fleet coast");
+    if circuit(read game.w, 0usize).generatorW > 0f32 {
+        expect(
+            full == 42usize && atRead!(Part)(read game.w.parts, 1usize).heat.core > 0f32,
+            "Run all generators without a power interruption"
+        );
+    } else {
+        expect(full == 41usize, "Only battery depletion splits the fleet coast");
+    }
     report("Full requests", full as f32, 0i32);
     report("Median us", tableValue!(u64)(read samples, 19usize) as f32, 0i32);
     report("P95 us", tableValue!(u64)(read samples, 37usize) as f32, 0i32);
 }
 
+fn generatorWarning(jobs: read Executor) -> unit {
+    var fast: Game = generatorShip(read jobs, false);
+    var ref: World = copyWorld(read fast.w);
+    while fast.w.ticks < 4000000u64 && !generatorHeat(read fast.w).warned {
+        var elapsedTicks: i32 = scheduledAdvance(read jobs, mut fast, 1000000i32);
+    }
+    var ticks: i32 = 0i32;
+    while ticks < 4000000i32 && generatorHeat(read ref).core < 420f32 {
+        coolFlight(mut ref, 1f32 / tickRate as f32, 1u64);
+        ticks = ticks + 1i32;
+    }
+    report("RTG warning at 60 Hz", ticks as f32, 0i32);
+    report("RTG warp offset ticks", (fast.w.ticks as i32 - ticks) as f32, 0i32);
+    expect(
+        ticks < 4000000i32 && generatorHeat(read fast.w).warned && ab(
+            (fast.w.ticks as i32 - ticks) as f32
+        ) <= tickRate as f32,
+        "Match the first RTG warning within one second"
+    );
+}
+
+fn hotDeparture(jobs: read Executor) -> unit {
+    var game: Game = stellarBurn(read jobs, false);
+    var start: u64 = game.w.ticks;
+    while game.w.nb == 1i32 && game.w.ticks < start + 40000u64 {
+        var elapsedTicks: i32 = scheduledAdvance(read jobs, mut game, 1i32);
+    }
+    var ticks: i32 = (game.w.ticks - start) as i32;
+    report("Stellar engine separation at 60 Hz", ticks as f32, 0i32);
+    expect(
+        game.w.nb == 2i32 && ab((ticks - 36883i32) as f32) <= tickRate as f32,
+        "Match the warp stop within one second"
+    );
+}
+
 fn tests(jobs: read Executor) -> i32 {
+    hotDeparture(read jobs);
+    generatorWarning(read jobs);
     checkExchange();
     graphTrials(read jobs);
     transitionTrials(read jobs);
     pulseTrials(read jobs);
     lightTrial(read jobs);
-    var game: Game = islandFleet(read jobs);
+    var game: Game = islandFleet(read jobs, false);
     var empty: ThermalRig = blankRig();
     trialName("Scheduler only");
     timeCoast(read jobs, mut game, read empty);
+    var powered: Game = islandFleet(read jobs, true);
+    trialName("Scheduler with 100 installed RTGs");
+    timeCoast(read jobs, mut powered, read empty);
     var hot: ThermalRig = blankRig();
     probeRig(mut hot, 4usize, 400f32, 0f32, false);
     hot.implicit = true;
     trialName("Scheduler and four capped generators");
-    var otherGame: Game = islandFleet(read jobs);
+    var otherGame: Game = islandFleet(read jobs, false);
     timeCoast(read jobs, mut otherGame, read hot);
     trialName("One RTG, stock cooling");
     compareProbe(read jobs, 1usize, 1e30f32, 0f32, true, false);
@@ -99,12 +151,12 @@ fn tests(jobs: read Executor) -> i32 {
     compareProbe(read jobs, 4usize, 400f32, 0f32, false, false);
     trialName("Four different transfer limits");
     var mixed: ThermalRig = copyRig(read hot);
-    atMut!(Sink)(mut mixed.rows, 2usize).cap = 200f32;
-    atMut!(Sink)(mut mixed.rows, 4usize).cap = 300f32;
-    atMut!(Sink)(mut mixed.rows, 6usize).cap = 450f32;
+    atMut!(Sink)(mut mixed.net.rows, 2usize).cap = 200f32;
+    atMut!(Sink)(mut mixed.net.rows, 4usize).cap = 300f32;
+    atMut!(Sink)(mut mixed.net.rows, 6usize).cap = 450f32;
     var check: ThermalRig = compareRig(read mixed);
     expect(
-        atRead!(Sink)(read check.rows, 2usize).t > 300f32,
+        atRead!(Sink)(read check.net.rows, 2usize).t > 300f32,
         "Heat the most restricted generator"
     );
     profileRigs(read jobs, read mixed);
@@ -117,7 +169,7 @@ fn tests(jobs: read Executor) -> i32 {
     capRestart(read jobs);
     trialName("Concurrent late crossings");
     r.implicit = true;
-    atMut!(Sink)(mut r.rows, r.watch).limit = 95.5f32;
+    atMut!(Sink)(mut r.net.rows, r.watch).limit = 95.5f32;
     profileRigs(read jobs, read r);
     trialName("Engine cutoff");
     compareStack(read jobs, 1i32, 1e30f32, 0f32);
@@ -203,24 +255,28 @@ fn profileForecast(
     if !lit {
         report(
             "Watch K",
-            atRead!(Sink)(read first.rows, first.watch).t + ambientK,
+            atRead!(Sink)(read first.net.rows, first.watch).t + ambientK,
             3i32
         );
         report("Peak K", first.peak + ambientK, 3i32);
-        report("Host K", atRead!(Sink)(read first.rows, 0usize).t + ambientK, 3i32);
+        report(
+            "Host K",
+            atRead!(Sink)(read first.net.rows, 0usize).t + ambientK,
+            3i32
+        );
     }
-    report("Caps crossed", first.switches as f32, 0i32);
+    report("Caps crossed", first.net.switches as f32, 0i32);
     report("Extra median us", tableValue!(u64)(read samples, 19usize) as f32, 0i32);
     report("Extra P95 us", tableValue!(u64)(read samples, 37usize) as f32, 0i32);
 }
 
 fn fleetStop(jobs: read Executor) -> unit {
-    var game: Game = islandFleet(read jobs);
+    var game: Game = islandFleet(read jobs, false);
     var r: ThermalRig = cutoffRig(read jobs, 1i32, 100000f32, 0f32);
     var lanes: IslandGroup = emptyGroup();
     seedGroup(mut lanes, read r);
     var index: usize = orbiters - 1usize;
-    atMut!(Sink)(mut r.rows, 0usize).limit = 6f32;
+    atMut!(Sink)(mut r.net.rows, 0usize).limit = 6f32;
     seedLast(mut lanes, read r);
     var plan: IslandGroup = emptyGroup();
     copyGroup(mut plan, read lanes);

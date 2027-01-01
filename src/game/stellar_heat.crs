@@ -37,13 +37,6 @@ fn observerHeat(planet: read FlightPlanet, observer: State, t: f64, count: i32) 
     input.target = stellarTargetK(full, visible);
     return input;
 }
-fn thermalGain(ticks: i32) -> f32 {
-    var x: f32 = ticks as f32 / (240f32 * tickRate as f32);
-    if x < 0.01f32 {
-        return x * (1f32 - x * (0.5f32 - x / 6f32));
-    }
-    return 1f32 - exp32(-x);
-}
 fn outsideHeat(planet: read FlightPlanet, path: read PanelPath, ticks: i32) -> bool {
     if !path.coast || path.arc.alpha <= 0f64 {
         return false;
@@ -86,27 +79,8 @@ fn needsStarlight(w: read World, span: i32) -> bool {
     }
     return hasPanels(read w);
 }
-fn stellarStep(old: StellarHeat, target: f32, ticks: i32) -> StellarHeat {
-    var increment: f32 = (target - old.rise) * thermalGain(ticks) - old.residual;
-    var rise: f32 = old.rise + increment;
-    if rise < 1e-20f32 || (target == 0f32 && ticks >= 240i32 * tickRate) {
-        rise = old.rise * exp32(-ticks as f32 / (240f32 * tickRate as f32));
-        if rise < 1e-20f32 {
-            rise = 0f32;
-        }
-        return make StellarHeat {
-            rise: rise,
-            residual: 0f32
-        };
-    }
-    return make StellarHeat {
-        rise: rise,
-        residual: (rise - old.rise) - increment
-    };
-}
-fn heatBoundary(w: read World, id: usize, rise: f32, ticks: i32) -> bool {
+fn heatBoundary(w: read World, id: usize, rise: f32) -> bool {
     var b: read Body = atRead!(Body)(read w.bodies, id);
-    var decay: Cooling = coolingOver((b.coolingTicks + ticks as u64) as f32 / tickRate as f32);
     var rows: MemberRange = b.members;
     while rows.begin < rows.end {
         var i: usize = nextMember(read w.members, mut rows);
@@ -114,13 +88,7 @@ fn heatBoundary(w: read World, id: usize, rise: f32, ticks: i32) -> bool {
         if p.heat.ruined {
             continue;
         }
-        var end: PartTemperatures = afterCooling(
-            read p,
-            passiveSource(read p, read b),
-            decay,
-            rise
-        );
-        var peak: f32 = max(end.skin, end.core);
+        var peak: f32 = rise;
         var limit: f32 = thermalMargin(read p);
         if peak >= limit || (!p.heat.warned && peak >= heatAlert * limit) || (
             p.heat.warned && peak < 0.65f32 * limit
@@ -149,7 +117,8 @@ fn scanStarlight(
     w: mut World,
     id: usize,
     path: read PanelPath,
-    span: i32
+    span: i32,
+    network: bool
 ) -> Result!(i32, Label) {
     var shared: StellarHeat = atRead!(Body)(read w.bodies, id).sunlight;
     var at: i32 = 0i32;
@@ -167,10 +136,20 @@ fn scanStarlight(
             continue;
         }
         var trial: StellarHeat = stellarStep(shared, input.target, h);
-        var edge: bool = heatBoundary(read w, id, trial.rise, at + h);
+        var edge: bool = !network && heatBoundary(read w, id, trial.rise);
         if edge && h > 1i32 {
             h = h / 2i32;
             continue;
+        }
+        if network {
+            saveHeatInterval(
+                mut w.heatLight,
+                at,
+                at + h,
+                shared,
+                input.target,
+                trial.rise
+            );
         }
         shared = trial;
         at = at + h;
@@ -182,10 +161,13 @@ fn scanStarlight(
     atMut!(Body)(mut w.bodies, id).lightPlan = shared;
     return ok!(i32, Label)(at);
 }
-fn planStarlight(planet: read FlightPlanet, w: mut World, id: usize, span: i32) -> Result!(
-    i32,
-    Label
-) {
+fn planStarlight(
+    planet: read FlightPlanet,
+    w: mut World,
+    id: usize,
+    span: i32,
+    network: bool
+) -> Result!(i32, Label) {
     var b: read Body = atRead!(Body)(read w.bodies, id);
     var old: StellarHeat = b.sunlight;
     var target: f32 = 0f32;
@@ -195,7 +177,7 @@ fn planStarlight(planet: read FlightPlanet, w: mut World, id: usize, span: i32) 
         } else {
             var path: PanelPath = panelPath(read planet, read w, id);
             if !outsideHeat(read planet, read path, span) {
-                return scanStarlight(read planet, mut w, id, read path, span);
+                return scanStarlight(read planet, mut w, id, read path, span, network);
             }
         }
     }
@@ -204,4 +186,24 @@ fn planStarlight(planet: read FlightPlanet, w: mut World, id: usize, span: i32) 
     }
     atMut!(Body)(mut w.bodies, id).lightPlan = old;
     return ok!(i32, Label)(span);
+}
+
+fn planThermal(planet: read FlightPlanet, w: mut World, id: usize, span: i32) -> Result!(
+    i32,
+    Label
+) {
+    atMut!(Body)(mut w.bodies, id).networkPlan = false;
+    var group: bool = id == 0usize && joined(read w);
+    var active: bool = span > 1i32 && (group || activeHeat(read w, id));
+    if active {
+        w.heatLight.count = 0usize;
+        w.heatLight.base = atRead!(Body)(read w.bodies, id).sunlight.rise;
+    }
+    let value(ticks) = planStarlight(read planet, mut w, id, span, active) else error(e) {
+        return err!(i32, Label)(move e);
+    }
+    if active && !group {
+        return ok!(i32, Label)(solveBodyHeat(mut w, id, ticks, true));
+    }
+    return ok!(i32, Label)(ticks);
 }

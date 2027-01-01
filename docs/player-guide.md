@@ -473,7 +473,7 @@ Read the values for the selected node.
 
 The prediction uses the active liquid engines at full thrust. It reduces thrust on the last step if necessary. It includes gravity and the decrease in mass. Each burn uses the fuel that remains after the previous burn. The vehicle must point in the specified direction at ignition and keep that direction through cutoff.
 
-The map checks the charge from the current time through each cutoff. **NO ELECTRIC POWER** means that the present configuration cannot supply power through the burn. Move the node to an earlier time or extend the panels. For a new flight, add a battery or solar panels in the bay.
+The map checks the charge from the current time through each cutoff. **NO ELECTRIC POWER** means that the present configuration cannot supply power through the burn. Move the node to an earlier time or extend the panels. For a new flight, add a battery, an RTG or solar panels in the bay.
 
 **NEEDS SUN** means that the batteries alone cannot supply the full interval. The map keeps the planned path. The available sunlight depends on the panel direction, distance from the star and eclipses. Check the charge again before ignition. If the maneuver script stopped scheduling after a power warning, edit the node or switch the script off and on after you restore power.
 
@@ -532,8 +532,9 @@ Select **HEAT** again to restore the usual colors.
 Open **F3 LOG**. Look for **HOT** at a warning or **FAILED** at a thermal
 failure. Each entry gives the part number, region and main heat source
 at the event. **AIR** indicates airflow, **THRUST** indicates propulsion
-and **STAR** indicates sunlight. **STORED** indicates no new rise from
-these sources.
+and **STAR** indicates sunlight. **INTERNAL** indicates a rise from
+a heat source in the vehicle or from heat transfer. **STORED** indicates
+no new rise from these sources.
 
 During a fast atmospheric entry, a bright arc forms in front of the vehicle.
 The wake points downstream. The plasma fades when aerodynamic heating
@@ -602,6 +603,18 @@ If the command module fails, you lose control.
 Each stock command module starts with 60 Wh of charge and uses 10 W.
 It can operate for six hours without sunlight. Add a **BATTERY** in
 the stack for 300 Wh more. The battery starts full.
+
+For continuous power, install an **ISOTOPE RTG** in the stack.
+It has a mass of 15 kg. It supplies 30 W and produces 500 W of heat,
+even in shadow or with a full battery. One stock pod leaves 20 W
+to charge the battery. Damage to the generator stops both outputs.
+
+For a small probe, select the RTG and attach a **RADIATOR** to its side.
+This 18 kg part removes 20 W per kelvin above the local temperature
+from sunlight and ambient conditions. The RTG mount conducts only
+1 W per kelvin. A radiator on the other side of that mount has less
+effect. Check **F5 SHIP** during a long coast. The RTG gives a warning
+at 710 K and fails at 850 K.
 
 Attach panels to the side of a tank. Use symmetry to put fixed panels
 on opposite sides. The table gives full output at the orbital distance
@@ -1214,7 +1227,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS27`. The game rejects earlier missions. Version 27 stores the temperature and remaining coating of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS28`. The game rejects earlier missions. Version 28 stores the thermal ratings and the rounding remainders for heat transfer. It stores the temperature and remaining coating of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

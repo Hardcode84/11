@@ -3,8 +3,29 @@
 # Thermal connections during time warp
 
 Run `make experiment-islands WORKERS=8`. The [experiment](../experiments/islands/fleet.crs)
-uses the flight scheduler and a separate thermal model. The game still uses
-[independent part cooling](flight-heat.md).
+uses the [flight solver](flight-heat.md). The fleet test compares the
+scheduler with and without installed RTGs. Separate trials compare
+the same solver with a 60 Hz reference.
+
+## Flight results
+
+The fleet test used Linux, a Threadripper PRO 7995WX and eight workers.
+Each vehicle had a command module, a tank and an engine.
+The second fleet had one stock RTG between each module and its tank.
+The test measured 40 requests after two initial requests.
+Each request advanced all 100 vehicles by 1,000,000 ticks.
+
+| Fleet | Median | P95 |
+| --- | ---: | ---: |
+| Without RTGs | 233 µs | 260 µs |
+| With 100 RTGs | 449 µs | 479 µs |
+
+The difference at P95 was 219 µs. This includes the change in power
+generation. Battery depletion split one request for the first fleet.
+The second fleet completed all 42 requests without interruption.
+
+In a separate probe test, the RTG reached the warning temperature
+at tick 2,609,429 at 60 Hz. Time warp stopped one tick earlier.
 
 ## Test conditions
 
@@ -22,7 +43,7 @@ is the conductance times the temperature difference. Limit the magnitude
 to the specified maximum in either direction. A zero conductance prevents
 heat flow. All thermal calculations use f32.
 
-The [implicit solver](../experiments/islands/implicit.crs) uses three
+The [implicit solver](../src/thermal/implicit.crs) uses three
 Runge–Kutta stages with the same diagonal coefficient. Each step needs
 one factorization and three solves. A saturated connection
 supplies a constant heat flow. If a stage detects a change in saturation,
@@ -227,7 +248,7 @@ successive flight ticks. After passive losses, the energy error was
 0.103 ppm. For a perfect connection, give both cores the new mean
 temperature. Keep the individual skin temperatures.
 
-Two controls show why the first coast after a transfer needs new
+Two controls from the initial experiment show why the first coast after a transfer needs new
 initial conditions. Compare the hot pod core after 30 s in darkness.
 
 | State retained after the merge | Error (K) |
@@ -239,8 +260,8 @@ The first case uses the heat distribution from before contact. In
 the second case, the old stellar rise exceeds the new core temperature.
 The flight calculation clamps negative local heat to zero. This adds
 energy. Use the lower stellar rise as the common reference for the
-connected vehicles. Keep the remaining heat in each part. Reset the
-cooling age so the next coast uses the new temperatures. This test
+connected vehicles. Keep the remaining heat in each part. Start the
+next coast from the new temperatures. This test
 uses the stock 240 s passive loss time for all parts.
 
 A separate warning test starts the cores at 95% and 65% of the lowest
@@ -270,14 +291,14 @@ core within 0.001 K.
 ### Loops and unequal limits
 
 Use the parent of each reservoir for a tree. For a graph with extra
-connections, [prepare the graph](../experiments/islands/graph.crs)
+connections, [prepare the graph](../src/thermal/graph.crs)
 once for each set of connections. Allocate tables for the reservoirs,
 connections and elimination steps. Reuse the tables during the coast.
 
-Visit the reservoirs in [breadth-first order](../experiments/islands/order.crs).
+Visit the reservoirs in [breadth-first order](../src/thermal/order.crs).
 Eliminate them in reverse order. For each reservoir, connect each pair
 of its remaining neighbors. Record the location of each pair for the
-[numerical factorization](../experiments/islands/factor.crs).
+[numerical factorization](../src/thermal/factor.crs).
 In a 64-reservoir test, the last reservoir connects to all the others.
 One more connection closes a triangle. Reverse input order required
 2,016 matrix entries below the diagonal and 41,664 pair updates per
@@ -357,5 +378,5 @@ budget.
 
 Use the tree solver when each reservoir has only its parent connection
 to earlier reservoirs. Use the sparse solver for the other graphs.
-Keep the limit of each mount through all three stages. The generator
-trials supply heat only. The entry trial ends before ablation.
+Keep the limit of each mount through all three stages. The separate generator
+trials supply heat only. The installed RTGs supply heat and power. The entry trial ends before ablation.

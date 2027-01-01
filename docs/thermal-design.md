@@ -31,7 +31,7 @@ The stock command modules have separate base, wall and nose regions.
 The default limit is 1,100 K. Stock shields fit four stack diameters.
 The reusable plates have a limit of 1,800 K. The coated plates have
 a limit of 1,250 K.
-Each part cools independently in air and in vacuum.
+Parts exchange heat through [mounts and ports](flight-heat.md#cooling-and-failure) in air and in vacuum.
 
 ## First flight trial
 

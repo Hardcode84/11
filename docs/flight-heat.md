@@ -4,7 +4,7 @@
 
 See the [flight controls](player-guide.md#heat-during-flight) for shield
 installation, warnings and corrective action. The game uses heat from
-airflow, propulsion and direct sunlight near the star.
+airflow, propulsion, generators and direct sunlight near the star.
 The maneuver forecast stops at atmospheric entry.
 See the [flight audit and design proposal](thermal-design.md) for the
 return tests and the coating trial.
@@ -106,23 +106,43 @@ heat with the core with a time constant of 34 s. Lateral exchange
 reduces the differences between regions with a time constant of 10 s.
 Both exchanges preserve total thermal energy.
 
-Let s be the skin fraction of the total heat capacity. Over t seconds,
-multiply each deviation from the mean by
-exp(−t × (1/240 + (1 − s)/34 + 1/10)). Add the new mean and the
-common stellar rise. This calculation also applies to a long coast.
-Passive cooling reduces all temperature rises with a time constant of
-240 s. This rate applies in air and in space. Each part cools independently.
-While a body retains stellar heat, calculate passive cooling from
-the last input of heat from airflow or propulsion, or from the last
-mission load. This keeps the same cooling interval when a second
-vehicle forces the flight scheduler to advance one tick at a time.
+Let s be the skin fraction of the part heat capacity and p be the
+passive loss fraction. After t seconds, multiply each deviation from
+the mean by exp(−t × (p/240 + (1 − s)/34 + 1/10)).
+Add the new mean and the common stellar rise.
+
+The [connection model](../src/thermal/assembly.crs) combines the core
+capacities of parts in perfect contact. The initial core temperature
+is the mean weighted by heat capacity. Each finite mount transfers
+heat in either direction. Multiply the temperature difference by the
+conductance and apply the power limit of that mount.
+See [thermal connections](parts.md#thermal-connections) for the settings.
+
+The default passive cooling time is 240 s. The passive loss and
+radiator output apply to the rise above the common stellar temperature.
+A generator supplies constant heat even when the battery is full.
+Direct damage stops the generator or radiator. A failed part cools
+separately. After separation, each section keeps its stored energy.
+
+Each docked group uses the lowest stellar rise in the group as
+its common reference. Keep the excess heat in the parts. Each
+connected port pair transfers heat once per interval. A release
+removes only the specified connection.
+
+During warp, the [solver](../src/thermal/coast.crs) checks the core
+and the hottest region of each part against the light intervals.
+The scheduler shortens the interval for all flights at the first event.
+Only the accepted interval changes the part temperatures.
+Run `make experiment-islands WORKERS=8` to compare with the
+[60 Hz reference](thermal-islands.md).
 
 The highest region or core temperature controls the warning and failure.
 The flight log records the region and the source at the event.
 Compare the increase in peak temperature before cooling with the
 stellar input for the interval. If the first is larger, use airflow
-for a skin peak and propulsion for a core peak. Otherwise, use
-sunlight for a positive stellar input and stored heat for zero input.
+for a skin peak and propulsion for a core peak. If only the final
+increase exceeds the stellar input, use internal heat. Otherwise,
+use sunlight for positive stellar input and stored heat for zero input.
 The warning clears below 65% of the permitted rise. A failure is permanent.
 The game releases the failed mount. For each body that splits, give
 each section an outward change in velocity. Multiply the offset from

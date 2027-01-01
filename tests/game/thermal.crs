@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn generatorShip(jobs: read Executor, cooler: bool) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    setScripts(read jobs, mut game, blankScripts());
+    quickAdd(mut game, longTank);
+    var key: ScriptName = scriptName("stock.rtg");
+    var keyId: i32 = findPart(read game.catalog, read key);
+    quickAdd(mut game, keyId);
+    expect(game.launch.ok && game.w.n == 3i32, "Build a probe with an RTG");
+    if cooler {
+        game.ed.count = 1i32;
+        game.ed.selected = 2i32;
+        var rad: ScriptName = scriptName("stock.radiator");
+        var radId: i32 = findPart(read game.catalog, read rad);
+        quickAdd(mut game, radId);
+        expect(
+            game.launch.ok && game.w.n == 4i32 && atRead!(Part)(read game.w.parts, 3usize).parent == 2i32,
+            "Mount one radiator on the generator"
+        );
+    }
+    addOrbiter(read jobs, mut game, 0usize);
+    return move game;
+}
+
+fn generatorHeat(w: read World) -> PartHeat {
+    return atRead!(Part)(read w.parts, 2usize).heat;
+}
+fn checkThermalHardware(jobs: read Executor) -> unit {
+    rejectPack(
+        read jobs,
+        caption("tests/rejected-parts/thermal/"),
+        caption("INVALID THERMAL RATING")
+    );
+    checkPortCoast(read jobs);
+    var game: Game = generatorShip(read jobs, false);
+    atMut!(Part)(mut game.w.parts, 0usize).joules = 0f64;
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 600i32,
+        "Coast on RTG power with an empty battery"
+    );
+    var bus: Circuit = circuit(read game.w, 0usize);
+    expect(
+        !game.w.blackout && bus.generatorW == 30f32 && bus.joules == 200f64 && game.w.generationW == 0f32,
+        "Supply the pod and charge the battery without solar power"
+    );
+    var hot: PartHeat = generatorHeat(read game.w);
+    expect(
+        hot.core > hot.skin && hot.skin > 0f32 && hot.cause == heatInternal,
+        "Heat the core before the surface"
+    );
+    var files: SaveFixture = saveFixture("/generator.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    atMut!(Part)(mut game.w.parts, 2usize).damage = partDamage;
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    expect(
+        circuit(read game.w, 0usize).generatorW == 0f32 && generatorHeat(read game.w).core < hot.core,
+        "Disconnect the damaged generator"
+    );
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    var saved: PartHeat = generatorHeat(read game.w);
+    expect(
+        saved.core == hot.core && saved.coreError == hot.coreError && saved.skin == hot.skin,
+        "Restore stored heat and the rounding remainder"
+    );
+    checkRadiator(read jobs, mut game);
+}
+fn checkRadiator(jobs: read Executor, game: mut Game) -> unit {
+    var cooled: Game = generatorShip(read jobs, true);
+    var i: i32 = 0i32;
+    while i < 4i32 && !generatorHeat(read game.w).warned {
+        var ticks: i32 = scheduledAdvance(read jobs, mut game, 1000000i32);
+        expect(
+            ticks == 1000000i32 || generatorHeat(read game.w).warned,
+            "Only the generator warning can shorten the coast"
+        );
+        expect(
+            scheduledAdvance(read jobs, mut cooled, 1000000i32) == 1000000i32,
+            "Keep the cooled ship on rails"
+        );
+        i = i + 1i32;
+    }
+    var warning: PartHeat = generatorHeat(read game.w);
+    expect(
+        warning.warned && warning.core >= 420f32 && warning.core < 420.001f32 && !warning.ruined,
+        "Stop at the generator warning during warp"
+    );
+    var cold: PartHeat = generatorHeat(read cooled.w);
+    expect(
+        cold.core > 23f32 && cold.core < 25f32 && !cold.warned && cold.core == atRead!(Part)(
+            read cooled.w.parts,
+            3usize
+        ).heat.core,
+        "Hold the shared radiator core near equilibrium"
+    );
+}
+fn checkPortCoast(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    atMut!(Part)(mut game.w.parts, 0usize).heat.core = 300f32;
+    var prior: f32 = assemblyJoules(read game.w);
+    expect(
+        scheduledAdvance(read jobs, mut game, 600i32) == 600i32,
+        "Coast a hot docked pair"
+    );
+    var other: f32 = assemblyJoules(
+        read storedFlight(read game.mission.others, 0usize).w
+    );
+    var loss: f32 = coolingOver(10f32).loss;
+    expect(
+        ab(other - 2f32 * portHeatW * 240f32 * (1f32 - loss)) < 10f32,
+        "Transfer the capped power across both ports during warp"
+    );
+    expect(
+        ab(other + assemblyJoules(read game.w) - prior * loss) < 0.000002f32 * prior,
+        "Conserve energy during the shared coast"
+    );
+}
+fn checkPortHeat(jobs: read Executor) -> unit {
+    var game: Game = parallelLocks(read jobs);
+    atMut!(Part)(mut game.w.parts, 0usize).heat.core = 300f32;
+    var total: f32 = assemblyJoules(read game.w);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var peer: read StoredFlight = storedFlight(read game.mission.others, 0usize);
+    var gain: f32 = assemblyJoules(read peer.w);
+    expect(
+        ab(gain - 2f32 * portHeatW / tickRate as f32) < 0.2f32,
+        "Transfer heat once through each saturated port"
+    );
+    expect(
+        ab(
+            gain + assemblyJoules(read game.w) - total * coolingOver(1f32 / tickRate as f32).loss
+        ) < 0.000002f32 * total,
+        "Conserve energy across the two flights"
+    );
+    drop peer;
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    var after: f32 = assemblyJoules(
+        read storedFlight(read game.mission.others, 0usize).w
+    );
+    expect(
+        ab(after - gain - portHeatW / tickRate as f32) < 0.3f32,
+        "Remove just the open port from the thermal network"
+    );
+    dispatch(read jobs, mut game, press(actSourcePort));
+    dispatch(read jobs, mut game, press(actDock));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        assemblyJoules(read storedFlight(read game.mission.others, 0usize).w) < after,
+        "Cool independently after release"
+    );
+}

@@ -194,10 +194,32 @@ The [stock shields](../parts/stock/shields.crs) have a coated center and
 six coated rim sectors. Each has its own supply. The outline of the shield determines
 which parts it protects. See [heat during flight](player-guide.md#heat-during-flight).
 
+## Thermal connections
+
+Set these `f32` fields after the part helper. The table gives the
+defaults from `cylinder`. See the [stock parts](../parts/stock/electric.crs)
+for a generator and a radiator.
+
+| Field | Default | Function |
+| --- | ---: | --- |
+| `p.thermal.mountWK` | −1 | Use −1 to share the parent core, 0 to insulate the mount, or a positive conductance up to 1,000,000 W/K. |
+| `p.thermal.limitW` | 0 | For a positive conductance, set the maximum transfer in either direction up to 1,000,000,000 W. Use 0 for no limit. |
+| `p.thermal.passive` | 1 | Set a fraction from 0 to 1 of the normal cooling rate for this core and skin. |
+| `p.thermal.sourceW` | 0 | Add continuous heat to the core, up to 100,000,000 W. |
+| `p.thermal.radiatorWK` | 0 | Remove heat from the core, up to 1,000,000 W/K. |
+
+Each mount uses the settings of the child. Engine helpers set
+1,000 W/K with a 100 kW limit. The RCS helper sets 50 W/K.
+A pair of docking ports conducts 1,000 W/K with a 25 kW limit.
+Each skin keeps its own regions when cores share a temperature.
+
 ## Electrical equipment
 
 After `cylinder`, set `p.electric.storageWh` for battery capacity in Wh
 and `p.electric.loadW` for continuous demand in W. Both default to zero.
+Set `p.electric.generatorW` for constant electrical power from 0 to
+10,000,000 W. The default is zero. Set the waste heat separately
+with `p.thermal.sourceW`.
 A vehicle with a load needs battery capacity before launch.
 Include a battery on each branch that must operate after separation.
 Use `solarPanel(&p, watts)` for a fixed radial panel.

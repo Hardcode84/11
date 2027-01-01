@@ -219,7 +219,7 @@ fuel events and precede node events. During an outage, scripts can
 read data, log messages and deploy arrays. The vehicle rejects other
 control commands and node edits. Commands expire at the end of the step.
 
-The fields `batteryWh`, `capacityWh`, `loadW` and `solarW` use `f32`.
+The fields `batteryWh`, `capacityWh`, `loadW`, `generatorW` and `solarW` use `f32`. Use `generatorW + solarW - loadW` for the net power in W.
 On `flight`, they give the charge, capacity, demand and mean generation
 for the last interval. On `PartInfo`, they give the charge, capacity,
 demand and rated panel output of one part.
