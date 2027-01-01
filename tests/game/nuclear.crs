@@ -1,16 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn nuclearStage(jobs: read Executor, drive: ScriptName, cooler: ScriptName) -> Game {
+fn nuclearStack(jobs: read Executor, drive: ScriptName) -> Game {
     var game: Game = partsGame(read jobs);
     setScripts(read jobs, mut game, blankScripts());
     quickAdd(mut game, longTank);
     var engineIndex: i32 = partIndexFor(read game, drive);
     quickAdd(mut game, engineIndex);
+    return move game;
+}
+
+fn checkBareReactor(jobs: read Executor, drive: ScriptName) -> unit {
+    var game: Game = nuclearStack(read jobs, drive);
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 25i32 * tickRate));
+    var early: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    expect(
+        early.power == 1f32 && !early.heat.warned,
+        "Allow a short correction from a cold start"
+    );
+    drop early;
+    requireSuccess(simulate(read jobs, mut game, 10i32 * tickRate));
+    var hot: read Part = atRead!(Part)(read game.w.parts, 2usize);
+    expect(
+        hot.heat.warned && !hot.heat.ruined,
+        "Warn the pilot before an uncooled reactor fails"
+    );
+    drop hot;
+    requireSuccess(simulate(read jobs, mut game, 10i32 * tickRate));
+    expect(
+        atRead!(Part)(read game.w.parts, 2usize).heat.ruined,
+        "Require radiators for sustained full thrust"
+    );
+}
+
+fn nuclearStage(jobs: read Executor, drive: ScriptName, cooler: ScriptName, twist: i32) -> Game {
+    var game: Game = nuclearStack(read jobs, drive);
     selectRow(mut game, 2i32);
     game.ed.count = 2i32;
-    if definition(read game.catalog, engineIndex).spec.radiusM > 1f64 {
-        game.ed.twist = 2i32;
-    }
+    game.ed.twist = twist;
     var radiator: i32 = partIndexFor(read game, cooler);
     quickAdd(mut game, radiator);
     expect(
@@ -55,11 +84,83 @@ fn checkNuclearBurn(jobs: read Executor, game: mut Game, cooled: bool) -> unit {
         "At full power only the deployed pair keeps the reactor below the warning"
     );
 }
+fn checkStackCooling(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    setScripts(read jobs, mut game, blankScripts());
+    quickAdd(mut game, longTank);
+    quickAdd(mut game, tank);
+    var drive: i32 = partIndexFor(read game, scriptName("stock.atom"));
+    quickAdd(mut game, drive);
+    selectRow(mut game, 1i32);
+    game.ed.count = 2i32;
+    var radiator: i32 = partIndexFor(read game, scriptName("stock.heat-wing"));
+    quickAdd(mut game, radiator);
+    expect(
+        game.launch.ok && game.w.n == 6i32 && atRead!(Part)(read game.w.parts, 3usize).parent == 2i32 && atRead!(
+            Part
+        )(read game.w.parts, 4usize).parent == 1i32 && atRead!(Part)(
+            read game.w.parts,
+            5usize
+        ).parent == 1i32,
+        "Mount both radiators one tank above the engine"
+    );
+    enterPad(read jobs, mut game);
+    startTurnOrbit(read jobs, mut game, zero(), 0f32);
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 8i32 * tickRate));
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 60i32 * tickRate));
+    var motorHeat: PartHeat = atRead!(Part)(read game.w.parts, 3usize).heat;
+    var tankHeat: f32 = atRead!(Part)(read game.w.parts, 1usize).heat.core;
+    expect(
+        !motorHeat.warned && !motorHeat.ruined && tankHeat > 100f32 && tankHeat < motorHeat.core && atRead!(
+            Part
+        )(read game.w.parts, 4usize).heat.core == tankHeat,
+        "Transfer reactor heat through the shared tank core"
+    );
+    dispatch(read jobs, mut game, press(actCut));
+    expect(
+        scheduledAdvance(read jobs, mut game, 36000i32) == 36000i32 && atRead!(Part)(
+            read game.w.parts,
+            3usize
+        ).heat.core < 5f32,
+        "Cool through the tank during a single coast"
+    );
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 8i32 * tickRate));
+    dispatch(read jobs, mut game, press(actFull));
+    requireSuccess(simulate(read jobs, mut game, 35i32 * tickRate));
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).heat.warned && atRead!(Part)(
+            read game.w.parts,
+            1usize
+        ).heat.core < 10f32,
+        "Stop circulating coolant when the remote panels close"
+    );
+    dispatch(read jobs, mut game, press(actCut));
+    dispatch(read jobs, mut game, press(actPanels));
+    requireSuccess(simulate(read jobs, mut game, 8i32 * tickRate));
+    var cooled: f32 = atRead!(Part)(read game.w.parts, 3usize).heat.core;
+    expect(cooled < 250f32, "Transfer the stored heat to the stack after cutoff");
+    dispatch(read jobs, mut game, press(actFull));
+    atMut!(Part)(mut game.w.parts, 4usize).fail = true;
+    atMut!(Part)(mut game.w.parts, 5usize).fail = true;
+    release(mut game.w, false);
+    requireSuccess(simulate(read jobs, mut game, 2i32 * tickRate));
+    expect(
+        game.w.nb == 3i32 && atRead!(Part)(read game.w.parts, 3usize).heat.core > cooled + 25f32,
+        "Disconnect both open radiators when their mounts break"
+    );
+}
 fn checkNuclearStage(jobs: read Executor) -> unit {
+    checkStackCooling(read jobs);
+    checkBareReactor(read jobs, scriptName("stock.atom"));
+    checkBareReactor(read jobs, scriptName("stock.quark"));
     var game: Game = nuclearStage(
         read jobs,
         scriptName("stock.atom"),
-        scriptName("stock.heat-wing")
+        scriptName("stock.heat-wing"),
+        0i32
     );
     var folded: read Part = atRead!(Part)(read game.w.parts, 3usize);
     expect(
@@ -71,7 +172,7 @@ fn checkNuclearStage(jobs: read Executor) -> unit {
     requireSuccess(simulate(read jobs, mut game, 240i32));
     var halfway: read Part = atRead!(Part)(read game.w.parts, 3usize);
     expect(
-        ab(radiatorCooling(read halfway) - 900f32) < 0.001f32 && halfway.hinge == 0f32,
+        ab(radiatorCooling(read halfway) - 11520f32) < 0.001f32 && halfway.hinge == 0f32,
         "Expose half the cooling area without solar tracking"
     );
     drop halfway;
@@ -85,7 +186,7 @@ fn checkNuclearStage(jobs: read Executor) -> unit {
     dispatch(read jobs, mut game, press(actPause));
     requireSuccess(simulate(read jobs, mut game, 240i32));
     expect(
-        radiatorCooling(atRead!(Part)(read game.w.parts, 3usize)) == 1800f32 && circuit(
+        radiatorCooling(atRead!(Part)(read game.w.parts, 3usize)) == 23040f32 && circuit(
             read game.w,
             0usize
         ).trackingW == 0f32,
@@ -101,7 +202,8 @@ fn checkNuclearStage(jobs: read Executor) -> unit {
     var large: Game = nuclearStage(
         read jobs,
         scriptName("stock.quark"),
-        scriptName("stock.heat-wing-xl")
+        scriptName("stock.heat-wing-xl"),
+        2i32
     );
     dispatch(read jobs, mut large, press(actPanels));
     requireSuccess(simulate(read jobs, mut large, 720i32));

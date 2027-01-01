@@ -42,6 +42,7 @@ fn heatCore(
     p: read Part
 ) -> usize {
     var link: f32 = 0f32;
+    var pumpRating: f32 = 0f32;
     var cap: f32 = 1e30f32;
     var parent: usize = 0usize;
     if p.parent >= 0i32 {
@@ -55,13 +56,17 @@ fn heatCore(
             if p.mate.flight == 0u64 && p.mate.part == p.parent {
                 link = portHeatWK;
                 cap = portHeatW;
+            } else if p.damage != partDamage {
+                pumpRating = p.thermal.pumpWK;
             }
             if link < 0f32 {
                 return parent;
             }
         }
     }
-    return sinkRow(mut r, parent, 0f32, 0f32, link, cap);
+    var core: usize = sinkRow(mut r, parent, 0f32, 0f32, link, cap);
+    atMut!(Sink)(mut r.rows, core).pumpWK = pumpRating;
+    return core;
 }
 
 fn heatLimit(p: read Part) -> f32 {
@@ -92,7 +97,9 @@ fn addReservoir(r: mut HeatNetwork, p: read Part, index: usize, base: f32) -> us
     row.limit = min(row.limit, limit);
     var loss: f32 = c * p.thermal.passive / 240f32;
     if p.damage != partDamage {
-        loss = loss + radiatorCooling(read p);
+        var rating: f32 = radiatorCooling(read p);
+        row.radiatorWK = row.radiatorWK + rating;
+        loss = loss + rating;
         row.watts = row.watts + p.thermal.sourceW;
     }
     row.cooling = row.cooling + loss;
@@ -121,6 +128,26 @@ fn addReservoir(r: mut HeatNetwork, p: read Part, index: usize, base: f32) -> us
     return face;
 }
 
+// Only radiators on the parent reservoir can increase conductance across this mount.
+fn connectPumps(r: mut HeatNetwork, i: usize) -> unit {
+    while i < r.count {
+        var row: read Sink = atRead!(Sink)(read r.rows, i);
+        var parent: usize = row.parent;
+        var pumpRating: f32 = row.pumpWK;
+        drop row;
+        if pumpRating > 0f32 {
+            var upstream: mut Sink = atMut!(Sink)(mut r.rows, parent);
+            var conductance: f32 = min(pumpRating, 16f32 * upstream.radiatorWK);
+            upstream.loss = upstream.loss + conductance;
+            drop upstream;
+            var child: mut Sink = atMut!(Sink)(mut r.rows, i);
+            child.link = child.link + conductance;
+            child.loss = child.loss + conductance;
+        }
+        i = i + 1usize;
+    }
+}
+
 fn appendHeat(
     r: mut HeatNetwork,
     slots: mut Table!(HeatSlot),
@@ -130,6 +157,8 @@ fn appendHeat(
     base: f32
 ) -> unit {
     ensureTable!(HeatSlot)(mut slots, tableCapacity!(Part)(read parts));
+    var first: usize = r.count;
+    var pumps: bool = false;
     while rows.begin < rows.end {
         var i: usize = nextMember(read members, mut rows);
         var p: read Part = atRead!(Part)(read parts, i);
@@ -141,6 +170,10 @@ fn appendHeat(
         var slot: mut HeatSlot = atMut!(HeatSlot)(mut slots, i);
         slot.core = core;
         slot.face = face;
+        pumps = pumps || p.thermal.pumpWK > 0f32;
+    }
+    if pumps {
+        connectPumps(mut r, first);
     }
 }
 

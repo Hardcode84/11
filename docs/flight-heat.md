@@ -41,8 +41,9 @@ Multiply the sum by 0.0007 times the square root of the air density
 divided by the part radius. Use kg/m³ for density and a minimum radius
 of 1 m. The result gives the skin input in watts.
 
-An engine adds 0.003 times its actual thrust times its exhaust speed
-to the core, in watts. For each RCS block, add the magnitudes of the
+Multiply actual thrust by exhaust speed and the engine heat factor
+to get the core heat input in watts. Stock nuclear engines use 0.036.
+Other stock engines use 0.003. For each RCS block, add the magnitudes of the
 two thrust components. The [flight step](../src/sim/propellant.crs)
 applies both heat inputs once per physical tick. Contact steps share
 the same pressure calculation.
@@ -117,6 +118,16 @@ is the mean weighted by heat capacity. Each finite mount transfers
 heat in either direction. Multiply the temperature difference by the
 conductance and apply the power limit of that mount.
 See [thermal connections](parts.md#thermal-connections) for the settings.
+
+For a pump, add the ratings of the intact radiators that share
+the parent core. Multiply each folding wing rating by its exposed
+fraction first. Multiply the sum by 16 and limit the result to
+`pumpWK`. Add this conductance to the mount conductance before
+you apply the power limit. At full flow, the design allows about
+one kelvin across the mount for each 16 kelvins of radiator rise
+until the pump reaches its limit. Pump operation is independent of
+throttle and battery charge. Damage to the pump stops circulation.
+A docking joint uses its own conductance and power limit.
 
 The default passive cooling time is 240 s. The passive loss and
 radiator output apply to the rise above the common stellar temperature.

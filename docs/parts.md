@@ -203,6 +203,7 @@ for a generator and a radiator.
 | Field | Default | Function |
 | --- | ---: | --- |
 | `p.thermal.mountWK` | −1 | Use −1 to share the parent core, 0 to insulate the mount, or a positive conductance up to 1,000,000 W/K. |
+| `p.thermal.pumpWK` | 0 | For a positive mount conductance, set the maximum extra conductance to the parent core from 0 to 10,000,000 W/K. |
 | `p.thermal.limitW` | 0 | For a positive conductance, set the maximum transfer in either direction up to 1,000,000,000 W. Use 0 for no limit. |
 | `p.thermal.passive` | 1 | Set a fraction from 0 to 1 of the normal cooling rate for this core and skin. |
 | `p.thermal.sourceW` | 0 | Add continuous heat to the core, up to 100,000,000 W. |
@@ -212,6 +213,10 @@ Each mount uses the settings of the child. Engine helpers set
 1,000 W/K with a 100 kW limit. The RCS helper sets 50 W/K.
 A pair of docking ports conducts 1,000 W/K with a 25 kW limit.
 Each skin keeps its own regions when cores share a temperature.
+
+A pump adds up to 16 times the active radiator rating on the parent
+core. The mount power limit applies to the combined transfer.
+See [heat transfer](flight-heat.md) for the calculation.
 
 For a [radial fin](../parts/stock/radiators.crs), set `p.mesh = bladeMesh`
 and `p.features = sideMount`. Set `heightM` along the wall.
@@ -318,8 +323,10 @@ Set `p.engine.fuelPercent` after `liquidEngine` to change the mass ratio. For ex
 For a [nuclear engine](../parts/stock/nuclear.crs), set the fuel
 percentage to 100. Use `reactorMesh` with `liquidDrive` for a long
 casing and a short movable nozzle. The model uses `paint` for the
-band and ribs. All engines supply internal heat in W equal to 0.003
-times the actual thrust in N times the exhaust speed in m/s.
+band and ribs. Set `p.engine.heatFactor` from 0 to 1 after the engine
+helper. The default is 0.003. Stock nuclear engines use 0.036.
+Multiply the factor by the actual thrust in N and the exhaust speed
+in m/s to get the heat input in W.
 Use `thermal.passive` to set the fraction of normal passive cooling.
 Set `thermal.limitW` for the maximum heat transfer to the parent.
 

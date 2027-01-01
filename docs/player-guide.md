@@ -607,12 +607,21 @@ Set the connected tanks to **AUTO**. The engine uses only fuel
 
 | Engine | Mass | Length | Thrust | Heat at full power | Recommended pair |
 | --- | ---: | ---: | ---: | ---: | --- |
-| 2M NTR ATOM | 1,600 kg | 4.8 m | 64 kN | 1,689.6 kW | 2 × HEAT WING |
-| 3M NTR QUARK | 3,600 kg | 7.2 m | 144 kN | 3,801.6 kW | 2 × HEAT WING XL |
+| 2M NTR ATOM | 1,600 kg | 4.8 m | 64 kN | 20,275.2 kW | 2 × HEAT WING |
+| 3M NTR QUARK | 3,600 kg | 7.2 m | 144 kN | 45,619.2 kW | 2 × HEAT WING XL |
+
+Use an uncooled engine only for short corrections. In a test with a
+cold engine at 290 K and full throttle, the warning came after 30 s.
+The engine failed after 40 s. A folded pair on the engine added
+thermal mass. The warning then came after 47 s and the engine failed
+after 63 s. Folded wings on a tank gave no extra time. A hot restart
+gives you less time.
 
 1. Select the engine. Read **TARGET W/K** for the cooling rate at full power.
 2. Select **AUX** and set symmetry to **2X**.
-3. Attach the wings to the upper engine casing. The tank joint limits heat flow.
+3. Attach the wings to the upper engine casing or to a tank or
+   structural section in the same stack. Keep the wings on the
+   engine side of a docking joint.
 4. Press **P** to check clearance. Keep the wings folded during launch.
 5. In space, press **0** to deploy the wings before a long burn.
 6. Monitor the core temperature in **F5 SHIP**. The warning starts at
@@ -621,14 +630,21 @@ Set the connected tanks to **AUTO**. The engine uses only fuel
 
 | Radiator | Mass per wing | Span | Travel time | Cooling per open wing |
 | --- | ---: | ---: | ---: | ---: |
-| HEAT WING | 450 kg | 9.6 m | 8 s | 1,800 W/K |
-| HEAT WING XL | 1,012.5 kg | 14.4 m | 12 s | 4,050 W/K |
+| HEAT WING | 450 kg | 9.6 m | 8 s | 23,040 W/K |
+| HEAT WING XL | 1,012.5 kg | 14.4 m | 12 s | 51,840 W/K |
 
 The target assumes 290 K surroundings. It gives the radiator capacity
 that removes the full heat input at the warning temperature.
 Allow more capacity near the star. Cooling increases with the exposed
 area. A folded wing adds thermal mass and gives zero radiator cooling.
 The wings stay parallel to the vehicle axis. They work in shadow.
+
+**COOL VIA STACK** means the engine can circulate coolant through
+the connected interior. The pump runs automatically while the stack
+has active radiator capacity. It continues after cutoff. It uses no
+battery power. Tanks and structural parts on this circuit get hot.
+The pump cannot use wings across a docking joint or an insulated
+mount. When a stage separates, its radiators leave the circuit.
 
 ## Electrical power
 
@@ -1272,7 +1288,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS28`. The game rejects earlier missions. Version 28 stores the thermal ratings and the rounding remainders for heat transfer. It stores the temperature and remaining coating of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS29`. The game rejects earlier missions. Version 29 stores the engine heat factor, pump conductance, thermal ratings and rounding remainders for heat transfer. It stores the temperature and remaining coating of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 
