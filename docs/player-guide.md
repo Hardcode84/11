@@ -611,9 +611,9 @@ Set the connected tanks to **AUTO**. The engine uses only fuel
 | 3M NTR QUARK | 3,600 kg | 7.2 m | 144 kN | 45,619.2 kW | 2 × HEAT WING XL |
 
 The ATOM has yellow panels. The QUARK has orange panels. Both have
-a radiation symbol and black stripes. For a pair of engines, select
-**2X** and click the tank wall. The reactor jacket attaches at the
-selected height. Allow space below it for the nozzle. Use the radiator
+a black diamond between two jaws above a band of diagonal stripes.
+For a pair of engines, select **2X** and click the tank wall.
+The reactor jacket attaches at the selected height. Allow space below it for the nozzle. Use the radiator
 quantity in the table for each engine.
 
 Use an uncooled engine only for short corrections. In a test with a
