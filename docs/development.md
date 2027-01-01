@@ -328,6 +328,14 @@ Each build replaces the complete package directory next to the archive. Keep you
 
 The [build workflow](../.github/workflows/build.yaml) builds both packages on each push and pull request. Each job checks the code layers, command line and archive contents. It extracts the archive and runs `--list-gpus` with the game. It then copies `apsides-tests` into the extracted directory and runs the flight test with software Vulkan. Download the package from the artifacts of the successful job.
 
+### Publish a release
+
+After both jobs pass, a push to `master` updates the [nightly prerelease](https://github.com/Hardcode84/11/releases/tag/nightly). The workflow moves the `nightly` tag to the tested commit. Reserve this tag for the workflow. The repository must permit changes to the nightly tag and its release assets.
+
+To publish a version, push a new tag in the form `vMAJOR.MINOR.PATCH`, for example `v0.1.0`. Use a number for each field. The workflow creates a separate release with the two tested archives and release notes. Use a new version number for each release.
+
+Each release includes `SHA256SUMS`. To check both archives on Linux, put them and this file in the same directory. Run `sha256sum -c SHA256SUMS` in that directory.
+
 ### Configure the planetary system
 
 The build reads one Crust file per body from [planets](../planets). Use a directory relative to the project root to select a different system.

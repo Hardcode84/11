@@ -11,8 +11,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  # Let a release finish if a new push arrives during the upload.
+  cancel-in-progress: ${{ github.event_name != 'push' || (github.ref != 'refs/heads/master' && !startsWith(github.ref, 'refs/tags/v')) }}
 
 jobs:
   package:
@@ -108,3 +109,73 @@ jobs:
           path: build/${{ matrix.package }}.${{ matrix.archive }}
           if-no-files-found: error
           compression-level: 0
+
+  publish:
+    needs: package
+    if: >-
+      github.event_name == 'push' && !github.event.deleted &&
+      (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: apsides-*-x86_64
+          merge-multiple: true
+
+      - name: Publish tested packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/master && ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Skip publication for $GITHUB_REF"
+            exit 0
+          fi
+          current=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF" --jq .sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "Skip superseded build of $GITHUB_REF at $GITHUB_SHA"
+            exit 0
+          fi
+
+          packages=(apsides-linux-x86_64.tar.gz apsides-windows-x86_64.zip)
+          sha256sum "${packages[@]}" > SHA256SUMS
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+              --title "Apsides $GITHUB_REF_NAME" "${packages[@]}" SHA256SUMS
+            exit 0
+          fi
+
+          notes="Development build of master at $GITHUB_SHA."
+          tag=$(gh api "repos/$GH_REPO/git/matching-refs/tags/nightly" \
+            --jq '.[] | select(.ref == "refs/tags/nightly") | .ref')
+          if [[ -z "$tag" ]]; then
+            gh release create nightly --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Apsides nightly" --notes "$notes" "${packages[@]}" SHA256SUMS
+          else
+            mutable=$(gh api "repos/$GH_REPO/releases/tags/nightly" --jq '.prerelease and (.immutable | not)')
+            if [[ "$mutable" != true ]]; then
+              echo "::error::The nightly tag must refer to a mutable prerelease."
+              exit 1
+            fi
+            # Keep the published files available until all uploads succeed.
+            files=("${packages[@]}" SHA256SUMS)
+            for file in "${files[@]}"; do mv "$file" "$file.next"; done
+            gh release upload nightly --clobber "${files[@]/%/.next}"
+            assets=$(gh api "repos/$GH_REPO/releases/tags/nightly" --jq '.assets')
+            for file in "${files[@]}"; do
+              new=$(jq -er --arg name "$file.next" '.[] | select(.name == $name) | .id' <<< "$assets")
+              old=$(jq -r --arg name "$file" '.[] | select(.name == $name) | .id' <<< "$assets")
+              if [[ -n "$old" ]]; then
+                gh api --silent --method DELETE "repos/$GH_REPO/releases/assets/$old"
+              fi
+              gh api --silent --method PATCH "repos/$GH_REPO/releases/assets/$new" -f name="$file"
+            done
+            gh api --silent --method PATCH "repos/$GH_REPO/git/refs/tags/nightly" \
+              -f sha="$GITHUB_SHA" -F force=true
+            gh release edit nightly --target "$GITHUB_SHA" --notes "$notes"
+          fi

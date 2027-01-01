@@ -8,6 +8,8 @@ The game and its shaders use [Crust](https://github.com/Hardcode84/9). SDL3 hand
 
 ## Start the demo
 
+Download the [nightly build](https://github.com/Hardcode84/11/releases/tag/nightly) for [Linux](https://github.com/Hardcode84/11/releases/download/nightly/apsides-linux-x86_64.tar.gz) or [Windows](https://github.com/Hardcode84/11/releases/download/nightly/apsides-windows-x86_64.zip). See [all releases](https://github.com/Hardcode84/11/releases) for specific versions.
+
 Use an x86-64 computer with Vulkan 1.2. Extract the package and run `./apsides` on Linux or `apsides.exe` on Windows. To build from source, install the [build dependencies](docs/player-guide.md#build-from-source) and run `make run` from the repository root.
 
 For your first flight, select **Vehicle Assembly** and keep the preset rocket on Lyra. Use **B** to select another launch site. Press **Enter** to go to the pad, **Space** to launch and **M** to open the map. Press **Alt+F8** on the map to [explore Vesper](docs/player-guide.md#explore-vesper).
