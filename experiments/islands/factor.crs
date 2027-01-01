@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn graphWeights(r: mut ThermalRig, scale: f32) -> unit {
+    var i: usize = 0usize;
+    while i < r.used {
+        atMut!(HeatArc)(mut r.arcs, i).weight = 0f32;
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < r.count {
+        var n: read Sink = atRead!(Sink)(read r.rows, i);
+        if n.link > 0f32 && n.clipped == 0i32 {
+            atMut!(HeatArc)(mut r.arcs, n.slot).weight = scale * n.link;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < r.links {
+        var e: read HeatLink = atRead!(HeatLink)(read r.extra, i);
+        if e.clipped == 0i32 {
+            var arc: mut HeatArc = atMut!(HeatArc)(mut r.arcs, e.slot);
+            arc.weight = arc.weight + scale * e.conductance;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn factorRow(r: mut ThermalRig, i: usize, cursor: mut usize) -> unit {
+    var head: usize = atRead!(Sink)(read r.rows, i).head;
+    var x: f32 = atRead!(Sink)(read r.rows, i).inv;
+    var pivot: f32 = x;
+    var at: usize = head;
+    while at != 0usize {
+        var arc: read HeatArc = atRead!(HeatArc)(read r.arcs, at - 1usize);
+        pivot = pivot + arc.weight;
+        at = arc.next;
+    }
+    var inv: f32 = 1f32 / pivot;
+    atMut!(Sink)(mut r.rows, i).inv = inv;
+    at = head;
+    while at != 0usize {
+        var edge: HeatArc = tableValue!(HeatArc)(read r.arcs, at - 1usize);
+        var q: f32 = edge.weight * inv;
+        atMut!(HeatArc)(mut r.arcs, at - 1usize).weight = q;
+        var neighbor: mut Sink = atMut!(Sink)(mut r.rows, edge.other);
+        neighbor.inv = neighbor.inv + x * q;
+        drop neighbor;
+        var j: usize = edge.next;
+        while j != 0usize {
+            var second: HeatArc = tableValue!(HeatArc)(read r.arcs, j - 1usize);
+            var target: usize = tableValue!(usize)(read r.fills, cursor);
+            cursor = cursor + 1usize;
+            var added: mut HeatArc = atMut!(HeatArc)(mut r.arcs, target);
+            added.weight = added.weight + q * second.weight;
+            j = second.next;
+        }
+        at = edge.next;
+    }
+}
+
+fn factorGraph(r: mut ThermalRig, scale: f32) -> unit {
+    graphWeights(mut r, scale);
+    var cursor: usize = 0usize;
+    var i: usize = r.count;
+    while i > 0usize {
+        i = i - 1usize;
+        var rowId: usize = heatVertex(read r, i);
+        factorRow(mut r, rowId, mut cursor);
+    }
+}
+
+fn carryGraph(r: mut ThermalRig, at: usize, value: f32) -> unit {
+    while at != 0usize {
+        var arc: read HeatArc = atRead!(HeatArc)(read r.arcs, at - 1usize);
+        var upstream: mut Sink = atMut!(Sink)(mut r.rows, arc.other);
+        upstream.power = upstream.power + arc.weight * value;
+        at = arc.next;
+    }
+}
+
+fn graphCorrection(r: read ThermalRig, at: usize) -> f32 {
+    var sum: f32 = 0f32;
+    while at != 0usize {
+        var arc: read HeatArc = atRead!(HeatArc)(read r.arcs, at - 1usize);
+        sum = sum + arc.weight * atRead!(Sink)(read r.rows, arc.other).delta;
+        at = arc.next;
+    }
+    return sum;
+}
+
+fn capChanged(a: read Sink, b: read Sink, g: f32, cap: f32, side: i32) -> bool {
+    var diff: f32 = b.delta - a.delta;
+    return ab(diff) > 0.0001f32 && heatSide(g * ((b.t - a.t) + diff), cap) != side;
+}
+
+fn capsChanged(r: read ThermalRig) -> bool {
+    var i: usize = 1usize;
+    while i < r.count {
+        var n: read Sink = atRead!(Sink)(read r.rows, i);
+        if n.cap < 1e30f32 && capChanged(
+            read n,
+            atRead!(Sink)(read r.rows, n.parent),
+            n.link,
+            n.cap,
+            n.clipped
+        ) {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < r.links {
+        var e: read HeatLink = atRead!(HeatLink)(read r.extra, i);
+        if e.cap < 1e30f32 && capChanged(
+            atRead!(Sink)(read r.rows, e.high),
+            atRead!(Sink)(read r.rows, e.low),
+            e.conductance,
+            e.cap,
+            e.clipped
+        ) {
+            return true;
+        }
+        i = i + 1usize;
+    }
+    return false;
+}

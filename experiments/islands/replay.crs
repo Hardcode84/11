@@ -6,14 +6,14 @@ fn replayTicks(ref: mut ThermalRig, at: i32, span: i32) -> unit {
         var ignored: bool = islandRates(mut ref, true);
         var i: usize = 0usize;
         while i < ref.count {
-            var n: mut Sink = mut ref.rows[i];
+            var n: mut Sink = atMut!(Sink)(mut ref.rows, i);
             n.sample = n.t + 0.5f32 * n.power / (tickRate as f32 * n.capacity);
             i = i + 1usize;
         }
         ignored = islandRates(mut ref, false);
         i = 0usize;
         while i < ref.count {
-            var n: mut Sink = mut ref.rows[i];
+            var n: mut Sink = atMut!(Sink)(mut ref.rows, i);
             n.delta = n.power / (tickRate as f32 * n.capacity);
             i = i + 1usize;
         }
@@ -23,8 +23,8 @@ fn replayTicks(ref: mut ThermalRig, at: i32, span: i32) -> unit {
 }
 
 fn compareRig(seed: read ThermalRig) -> ThermalRig {
-    var ref: ThermalRig = seed;
-    var run: ThermalRig = seed;
+    var ref: ThermalRig = copyRig(read seed);
+    var run: ThermalRig = copyRig(read seed);
     var worst: f32 = 0f32;
     var at: i32 = 0i32;
     var age: i32 = 0i32;
@@ -35,7 +35,9 @@ fn compareRig(seed: read ThermalRig) -> ThermalRig {
         commitRig(mut run, at);
         var i: usize = 0usize;
         while i < run.count {
-            var diffK: f32 = ab(ref.rows[i].t - run.rows[i].t);
+            var diffK: f32 = ab(
+                atRead!(Sink)(read ref.rows, i).t - atRead!(Sink)(read run.rows, i).t
+            );
             expect(diffK >= 0f32, "Keep all temperatures finite");
             worst = max(worst, diffK);
             i = i + 1usize;
@@ -47,13 +49,13 @@ fn compareRig(seed: read ThermalRig) -> ThermalRig {
         worst < 0.25f32 && ab(run.peak - ref.peak) < 0.25f32,
         "Match the 60 Hz trajectory and peak to 0.25 K"
     );
-    return ref;
+    return move ref;
 }
 
 fn compareEdge(seed: read ThermalRig, limit: f32, crosses: bool) -> i32 {
-    var ref: ThermalRig = seed;
-    ref.rows[ref.watch].limit = limit;
-    var run: ThermalRig = ref;
+    var ref: ThermalRig = copyRig(read seed);
+    atMut!(Sink)(mut ref.rows, ref.watch).limit = limit;
+    var run: ThermalRig = copyRig(read ref);
     replayTicks(mut ref, 0i32, islandSpan);
     warpRig(mut run, islandSpan);
     report("Limit K", limit + ambientK, 5i32);
@@ -68,8 +70,8 @@ fn compareEdge(seed: read ThermalRig, limit: f32, crosses: bool) -> i32 {
         "Stop within one second"
     );
     if crosses {
-        var clippedRun: ThermalRig = seed;
-        clippedRun.rows[clippedRun.watch].limit = limit;
+        var clippedRun: ThermalRig = copyRig(read seed);
+        atMut!(Sink)(mut clippedRun.rows, clippedRun.watch).limit = limit;
         warpRig(mut clippedRun, run.edge);
         expect(clippedRun.edge == run.edge, "Keep the crossing on the shortened request");
     }
@@ -89,20 +91,25 @@ fn compareProbe(
     if insulated {
         var i: usize = 0usize;
         while i < 2usize {
-            var n: mut Sink = mut r.rows[i];
+            var n: mut Sink = atMut!(Sink)(mut r.rows, i);
             n.loss = n.loss - n.cooling;
             n.cooling = 0f32;
             i = i + 1usize;
         }
-        r.rows[0usize].cooling = 4f32 + radiator;
-        r.rows[0usize].loss = r.rows[0usize].loss + r.rows[0usize].cooling;
+        atMut!(Sink)(mut r.rows, 0usize).cooling = 4f32 + radiator;
+        var baseRow: mut Sink = atMut!(Sink)(mut r.rows, 0usize);
+        baseRow.loss = baseRow.loss + baseRow.cooling;
+        drop baseRow;
         resetRig(mut r);
     }
     r.implicit = true;
     var ref: ThermalRig = compareRig(read r);
     profileRigs(read jobs, read r);
     if cap == 400f32 {
-        expect(ref.rows[2usize].clipped, "Reach the mount limit");
+        expect(
+            (atRead!(Sink)(read ref.rows, 2usize).clipped != 0i32),
+            "Reach the mount limit"
+        );
     }
     if !stock && !insulated && count == 1usize {
         var edge: i32 = compareEdge(read r, 80f32, true);
@@ -127,7 +134,7 @@ fn cutoffRig(jobs: read Executor, tanks: i32, cap: f32, radiator: f32) -> Therma
     var r: ThermalRig = blankRig();
     stackRig(mut r, read game.w, cap, radiator);
     r.implicit = true;
-    return r;
+    return move r;
 }
 
 fn compareStack(jobs: read Executor, tanks: i32, cap: f32, radiator: f32) -> unit {
@@ -135,7 +142,7 @@ fn compareStack(jobs: read Executor, tanks: i32, cap: f32, radiator: f32) -> uni
     var ref: ThermalRig = compareRig(read r);
     profileRigs(read jobs, read r);
     expect(
-        ref.peak > ref.rows[0usize].t + 0.1f32,
+        ref.peak > atRead!(Sink)(read ref.rows, 0usize).t + 0.1f32,
         "Resolve heat soak before the end of the coast"
     );
     var hit: i32 = compareEdge(read r, ref.peak - 0.005f32, true);
@@ -145,19 +152,20 @@ fn compareStack(jobs: read Executor, tanks: i32, cap: f32, radiator: f32) -> uni
 fn capRestart(jobs: read Executor) -> unit {
     var r: ThermalRig = blankRig();
     probeRig(mut r, 4usize, 400f32, 0f32, false);
-    var face: Sink = r.rows[1usize];
-    var sinkW: f32 = r.rows[0usize].cooling + face.cooling * face.link / (
+    var face: Sink = tableValue!(Sink)(read r.rows, 1usize);
+    var sinkW: f32 = atRead!(Sink)(read r.rows, 0usize).cooling + face.cooling * face.link / (
         face.cooling + face.link
     );
     var transferW: f32 = 500f32 / (1f32 + 0.25f32 * (0.2f32 + 4f32 / sinkW));
     var hullK: f32 = 4f32 * transferW / sinkW;
-    r.rows[0usize].start = hullK;
-    r.rows[1usize].start = hullK * face.link / (face.cooling + face.link);
+    atMut!(Sink)(mut r.rows, 0usize).start = hullK;
+    atMut!(Sink)(mut r.rows, 1usize).start = hullK * face.link / (face.cooling + face.link);
     var i: usize = 2usize;
     while i < r.count {
-        r.rows[i].start = hullK + transferW / 5f32;
-        r.rows[i + 1usize].start = r.rows[i].start;
-        r.rows[i].cap = transferW;
+        atMut!(Sink)(mut r.rows, i).start = hullK + transferW / 5f32;
+        var packStart: f32 = atRead!(Sink)(read r.rows, i).start;
+        atMut!(Sink)(mut r.rows, i + 1usize).start = packStart;
+        atMut!(Sink)(mut r.rows, i).cap = transferW;
         i = i + 2usize;
     }
     resetRig(mut r);
@@ -172,19 +180,21 @@ fn checkExchange() -> unit {
     var base: usize = sinkRow(mut r, 0usize, 30000f32, 0f32, 0f32, 1e30f32);
     var hot: usize = sinkRow(mut r, base, 10000f32, 0f32, 50f32, 3000f32);
     var isolated: usize = sinkRow(mut r, base, 10000f32, 10f32, 0f32, 1e30f32);
-    r.rows[hot].start = 100f32;
+    atMut!(Sink)(mut r.rows, hot).start = 100f32;
     r.implicit = true;
     resetRig(mut r);
     warpRig(mut r, 60i32 * tickRate);
     expect(
-        ab(r.rows[hot].t - 82f32) < 0.001f32 && ab(r.rows[base].t - 6f32) < 0.001f32,
+        ab(atRead!(Sink)(read r.rows, hot).t - 82f32) < 0.001f32 && ab(
+            atRead!(Sink)(read r.rows, base).t - 6f32
+        ) < 0.001f32,
         "Transfer 180 kJ at the mount limit"
     );
     warpRig(mut r, islandSpan);
     expect(
-        ab(r.rows[hot].t - 25f32) < 0.001f32 && ab(r.rows[base].t - 25f32) < 0.001f32 && r.rows[
-            isolated
-        ].t == 0f32,
+        ab(atRead!(Sink)(read r.rows, hot).t - 25f32) < 0.001f32 && ab(
+            atRead!(Sink)(read r.rows, base).t - 25f32
+        ) < 0.001f32 && atRead!(Sink)(read r.rows, isolated).t == 0f32,
         "Conserve energy after the mount leaves saturation and keep the open link cold"
     );
 }

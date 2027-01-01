@@ -29,6 +29,7 @@ fn islandSample(samples: mut Table!(u64), count: usize, us: u64) -> unit {
 }
 fn timeCoast(jobs: read Executor, game: mut Game, seed: read ThermalRig) -> unit {
     var lanes: IslandGroup = emptyGroup();
+    var plan: IslandGroup = emptyGroup();
     var samples: Table!(u64) = sizedTable!(u64)(40usize);
     var j: usize = 0usize;
     var full: usize = 0usize;
@@ -43,6 +44,7 @@ fn timeCoast(jobs: read Executor, game: mut Game, seed: read ThermalRig) -> unit
                 read jobs,
                 mut game,
                 mut lanes,
+                mut plan,
                 left,
                 seed.count > 0usize
             );
@@ -66,6 +68,7 @@ fn timeCoast(jobs: read Executor, game: mut Game, seed: read ThermalRig) -> unit
 
 fn tests(jobs: read Executor) -> i32 {
     checkExchange();
+    graphTrials(read jobs);
     transitionTrials(read jobs);
     pulseTrials(read jobs);
     lightTrial(read jobs);
@@ -95,12 +98,15 @@ fn tests(jobs: read Executor) -> i32 {
     trialName("Four RTGs with limited mounts");
     compareProbe(read jobs, 4usize, 400f32, 0f32, false, false);
     trialName("Four different transfer limits");
-    var mixed: ThermalRig = hot;
-    mixed.rows[2usize].cap = 200f32;
-    mixed.rows[4usize].cap = 300f32;
-    mixed.rows[6usize].cap = 450f32;
+    var mixed: ThermalRig = copyRig(read hot);
+    atMut!(Sink)(mut mixed.rows, 2usize).cap = 200f32;
+    atMut!(Sink)(mut mixed.rows, 4usize).cap = 300f32;
+    atMut!(Sink)(mut mixed.rows, 6usize).cap = 450f32;
     var check: ThermalRig = compareRig(read mixed);
-    expect(check.rows[2usize].t > 300f32, "Heat the most restricted generator");
+    expect(
+        atRead!(Sink)(read check.rows, 2usize).t > 300f32,
+        "Heat the most restricted generator"
+    );
     profileRigs(read jobs, read mixed);
     var mixedEdge: i32 = compareEdge(read mixed, 300f32, true);
     trialName("Four RTGs on an insulated probe");
@@ -111,7 +117,7 @@ fn tests(jobs: read Executor) -> i32 {
     capRestart(read jobs);
     trialName("Concurrent late crossings");
     r.implicit = true;
-    r.rows[r.watch].limit = 95.5f32;
+    atMut!(Sink)(mut r.rows, r.watch).limit = 95.5f32;
     profileRigs(read jobs, read r);
     trialName("Engine cutoff");
     compareStack(read jobs, 1i32, 1e30f32, 0f32);
@@ -125,31 +131,23 @@ fn tests(jobs: read Executor) -> i32 {
     return 0i32;
 }
 
-fn seedGroup(lanes: mut IslandGroup, seed: read ThermalRig) -> unit {
-    var i: usize = 0usize;
-    while i < orbiters {
-        lanes.rigs[i] = seed;
-        lanes.rigs[i].rows[0usize].t = seed.rows[0usize].t + i as f32 * 0.1f32;
-        i = i + 1usize;
-    }
-}
-
 fn fleetWindow(
     jobs: read Executor,
     game: mut Game,
     lanes: mut IslandGroup,
+    plan: mut IslandGroup,
     ticks: i32,
     active: bool
 ) -> i32 {
     if !active {
         return scheduledAdvance(read jobs, mut game, ticks);
     }
-    var plan: IslandGroup = lanes;
+    copyGroup(mut plan, read lanes);
     forecastNetworks(read jobs, mut plan, ticks);
     var bound: i32 = ticks;
     var i: usize = 0usize;
     while i < orbiters {
-        var edge: i32 = plan.rigs[i].edge;
+        var edge: i32 = laneEdge(read plan, i);
         if edge > 0i32 && edge < bound {
             bound = edge;
         }
@@ -159,7 +157,7 @@ fn fleetWindow(
     if used < ticks {
         forecastNetworks(read jobs, mut lanes, used);
     } else {
-        lanes = plan;
+        copyGroup(mut lanes, read plan);
     }
     return used;
 }
@@ -191,11 +189,11 @@ fn profileForecast(
         }
         j = j + 1usize;
     }
-    var first: read ThermalRig = read lanes.rigs[0usize];
+    var first: read ThermalRig = firstRig(read lanes);
     var i: usize = 0usize;
     while i < orbiters {
         expect(
-            (lanes.rigs[i].edge > 0i32) == (first.edge > 0i32),
+            (laneEdge(read lanes, i) > 0i32) == (first.edge > 0i32),
             "Match the fleet crossing outcome on every lane"
         );
         i = i + 1usize;
@@ -203,9 +201,13 @@ fn profileForecast(
     report("Steps", first.steps as f32, 0i32);
     report("Edge tick", first.edge as f32, 0i32);
     if !lit {
-        report("Watch K", first.rows[first.watch].t + ambientK, 3i32);
+        report(
+            "Watch K",
+            atRead!(Sink)(read first.rows, first.watch).t + ambientK,
+            3i32
+        );
         report("Peak K", first.peak + ambientK, 3i32);
-        report("Host K", first.rows[0usize].t + ambientK, 3i32);
+        report("Host K", atRead!(Sink)(read first.rows, 0usize).t + ambientK, 3i32);
     }
     report("Caps crossed", first.switches as f32, 0i32);
     report("Extra median us", tableValue!(u64)(read samples, 19usize) as f32, 0i32);
@@ -218,16 +220,18 @@ fn fleetStop(jobs: read Executor) -> unit {
     var lanes: IslandGroup = emptyGroup();
     seedGroup(mut lanes, read r);
     var index: usize = orbiters - 1usize;
-    lanes.rigs[index] = r;
-    lanes.rigs[index].rows[0usize].limit = 6f32;
-    var ref: ThermalRig = lanes.rigs[index];
+    atMut!(Sink)(mut r.rows, 0usize).limit = 6f32;
+    seedLast(mut lanes, read r);
+    var plan: IslandGroup = emptyGroup();
+    copyGroup(mut plan, read lanes);
+    var ref: ThermalRig = copyRig(read r);
     replayTicks(mut ref, 0i32, islandSpan);
     var start: u64 = clockUs();
-    var span: i32 = fleetWindow(read jobs, mut game, mut lanes, islandSpan, true);
+    var span: i32 = fleetWindow(read jobs, mut game, mut lanes, mut plan, islandSpan, true);
     report("Fleet stop us", (clockUs() - start) as f32, 0i32);
     report("Fleet stop tick", span as f32, 0i32);
     expect(
-        span == lanes.rigs[index].edge && ab((span - ref.edge) as f32) <= tickRate as f32 && game.w.ticks == span as u64,
+        span == laneEdge(read lanes, index) && ab((span - ref.edge) as f32) <= tickRate as f32 && game.w.ticks == span as u64,
         "Stop all flights at the background crossing"
     );
 }

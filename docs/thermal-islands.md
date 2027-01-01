@@ -24,11 +24,12 @@ heat flow. All thermal calculations use f32.
 
 The [implicit solver](../experiments/islands/implicit.crs) uses three
 Runge–Kutta stages with the same diagonal coefficient. Each step needs
-one factorization of the tree and three solves. A saturated connection
+one factorization and three solves. A saturated connection
 supplies a constant heat flow. If a stage detects a change in saturation,
 reduce the step to at most eight seconds and use the explicit four-stage
 solver across the change. Ignore relative motion below 0.0001 K for the
-stage test. The trial fixtures have space for 32 temperatures each.
+stage test. Check both the direction and the magnitude of the transfer.
+A reversal can take a mount from one limit to the other in one stage.
 
 For constant sources and passive losses, the largest positive rate of
 temperature increase cannot grow. Each connection moves heat down the
@@ -250,9 +251,8 @@ for the selected part.
 ### Parallel connections
 
 The [finite mount test](../experiments/islands/mounts.crs) assigns
-1,000 W/K and 25 kW to each port pair. For ports between the same two
-reservoirs with equal ratios of limit to conductance, add the limits
-and add the conductances. Each release removes one contribution.
+1,000 W/K and 25 kW to each port pair. Keep a separate limit for
+each pair. Each release removes one connection.
 Compare each 30 s coast with the 60 Hz replay. Also check the heat
 retained by the receiver against `P × 240 × (1 − exp(−30/240))`,
 where P is the sum of the active limits in watts.
@@ -267,10 +267,67 @@ The last measurement subtracts two large f32 energy totals. A second
 test heats the released vehicle by another 50 K and checks the other
 core within 0.001 K.
 
-For 100 prepared assemblies with two such connections each, the
-million-tick forecast took 327 µs at the median and 375 µs at P95.
-The largest sampled error in the first assembly was 0.003263 K.
-Timing excludes the collection of parts and the update of flight state.
+### Loops and unequal limits
+
+Use the parent of each reservoir for a tree. For a graph with extra
+connections, [prepare the graph](../experiments/islands/graph.crs)
+once for each set of connections. Allocate tables for the reservoirs,
+connections and elimination steps. Reuse the tables during the coast.
+
+Visit the reservoirs in [breadth-first order](../experiments/islands/order.crs).
+Eliminate them in reverse order. For each reservoir, connect each pair
+of its remaining neighbors. Record the location of each pair for the
+[numerical factorization](../experiments/islands/factor.crs).
+In a 64-reservoir test, the last reservoir connects to all the others.
+One more connection closes a triangle. Reverse input order required
+2,016 matrix entries below the diagonal and 41,664 pair updates per
+step. The new order required 64 entries and one pair update.
+A dense graph still needs one update for each pair of remaining
+neighbors at each elimination.
+
+Apply each physical connection's heat flow to both endpoints with
+opposite signs. Add only the conductances of unsaturated mounts to
+the matrix. For each elimination, let `x` be the capacity plus the
+scaled passive loss and the contributions from previous eliminations.
+Let `w` be each remaining conductance times the stage duration.
+Use `p = x + sum(w)` as the pivot. Add `x × wᵢ / p` to neighbor
+`i` and `wᵢ × wⱼ / p` to the connection between neighbors `i` and
+`j`. These additions keep the pivot positive.
+
+The [loop tests](../experiments/islands/cycles.crs) use reservoirs
+of 30 kJ/K for the following checks.
+
+- Connect three reservoirs in a triangle with 50 W/K per side.
+  Start one 120 K above ambient. After 120 s, each cold reservoir
+  must rise by `40 × (1 − exp(−0.6))` K. Removing the closing link
+  gave a 16.196 K error at the far end. The closed loop gave a
+  0.00201 K error. The largest error against the 60 Hz replay over
+  one million ticks was 0.01442 K.
+- Connect two reservoirs through a 50 W/K mount with a 3 kW limit
+  and a 100 W/K mount with a 2 kW limit. Start with a 100 K difference.
+  The first mount leaves its limit at 120 s. At 180 s the second
+  mount still transfers 2 kW. The cold reservoir rose by 29.06346 K.
+  A single 5 kW limit would give 30 K.
+- Reverse a saturated flow with a 1 kW heater. Reject the 600 s
+  step. Repeat with shorter steps. Check the 600 kJ input and the
+  temperature of an isolated reservoir.
+- Close a ring of 64 reservoirs. After 600 s, the largest error
+  against the replay was 0.00884 K.
+
+The following times include task dispatch for 100 prepared assemblies
+on eight workers. Each request covers one million ticks. The times
+exclude graph preparation and the update of flight state.
+
+| Connections | Median (µs) | P95 (µs) | Maximum sample error (K) |
+| --- | ---: | ---: | ---: |
+| Two unequal parallel mounts | 154 | 173 | 0.003506 |
+| Four generators in a ring with a common hull | 419 | 440 | 0.010048 |
+| Two pairs of docking ports | 429 | 449 | 0.003262 |
+
+The receiver on the unequal mounts reached 330 K at tick 16,395.
+The generator with a 1 kW input reached 370 K at tick 94,435.
+Both forecasts matched the replay tick. Both gave the same tick
+when the request ended at the predicted crossing.
 
 ### Connection changes
 
@@ -298,12 +355,7 @@ higher. Use its samples once per forecast. A second full scan of the
 same orbits would put the combined median above the 16.67 ms frame
 budget.
 
-The trial solver accepts trees after the reduction of perfect contacts
-and equal parallel mounts. Keep separate flow limits for mounts that
-saturate at different temperature differences. For a loop that remains,
-keep a spanning tree and solve for the heat flows in the extra links
-at each implicit stage. Each extra flow removes power from one endpoint
-and adds it to the other. Check the flow limits against the resulting
-endpoint temperatures. Test a three-reservoir loop against the 60 Hz
-replay before using this method in flight. The generator trials supply
-heat only. The entry trial ends before ablation.
+Use the tree solver when each reservoir has only its parent connection
+to earlier reservoirs. Use the sparse solver for the other graphs.
+Keep the limit of each mount through all three stages. The generator
+trials supply heat only. The entry trial ends before ablation.

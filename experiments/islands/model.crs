@@ -3,6 +3,8 @@
 // Each row is a core reservoir or a skin. Temperatures are rises above ambient.
 record Sink {
     parent: usize;
+    head: usize;
+    slot: usize;
     link: f32;
     cap: f32;
     cooling: f32;
@@ -16,7 +18,7 @@ record Sink {
     power: f32;
     delta: f32;
     loss: f32;
-    clipped: bool;
+    clipped: i32;
     ratio: f32;
     inv: f32;
     rhs: f32;
@@ -25,7 +27,14 @@ record Sink {
 }
 
 record ThermalRig {
-    rows: [Sink; 32];
+    rows: Table!(Sink);
+    extra: Table!(HeatLink);
+    arcs: Table!(HeatArc);
+    order: Table!(HeatOrder);
+    fills: Table!(usize);
+    pairs: usize;
+    links: usize;
+    used: usize;
     count: usize;
     stride: i32;
     watch: usize;
@@ -47,12 +56,15 @@ fn sinkRow(
 ) -> usize {
     var i: usize = r.count;
     expect(
-        i < 32usize && ((i == 0usize && parent == 0usize) || parent < i),
-        "Fit the trial network"
+        (i == 0usize && parent == 0usize && conductance == 0f32) || parent < i,
+        "Add the parent before its child"
     );
+    ensureTable!(Sink)(mut r.rows, i + 1usize);
     r.count = i + 1usize;
-    r.rows[parent].loss = r.rows[parent].loss + conductance;
-    var n: mut Sink = mut r.rows[i];
+    var upstream: mut Sink = atMut!(Sink)(mut r.rows, parent);
+    upstream.loss = upstream.loss + conductance;
+    drop upstream;
+    var n: mut Sink = atMut!(Sink)(mut r.rows, i);
     n.parent = parent;
     n.capacity = capacity;
     n.cooling = cooling;
@@ -70,17 +82,21 @@ fn surfaceRow(r: mut ThermalRig, parent: usize, core: f32, skin: f32) -> usize {
 }
 
 fn resetRig(r: mut ThermalRig) -> unit {
+    prepareArcs(mut r);
     r.steps = 0i32;
     r.edge = 0i32;
     r.switches = 0i32;
-    r.peak = r.rows[r.watch].start;
+    r.peak = atRead!(Sink)(read r.rows, r.watch).start;
     r.stride = islandSpan;
     var i: usize = 0usize;
     while i < r.count {
-        var n: mut Sink = mut r.rows[i];
+        var n: mut Sink = atMut!(Sink)(mut r.rows, i);
         n.t = n.start;
         n.residual = 0f32;
-        var ticks: i32 = (0.65f32 * tickRate as f32 * n.capacity / n.loss) as i32;
+        var ticks: i32 = islandSpan;
+        if n.loss > 0f32 {
+            ticks = min(islandSpan as f32, 0.65f32 * tickRate as f32 * n.capacity / n.loss) as i32;
+        }
         expect(ticks > 0i32, "Resolve the shortest time constant at flight rate");
         if ticks < r.stride {
             r.stride = ticks;
@@ -101,11 +117,13 @@ fn probeRig(r: mut ThermalRig, count: usize, cap: f32, radiator: f32, stock: boo
             cooling = c / 240f32;
         }
         var pack: usize = sinkRow(mut r, root, c, cooling, 5f32, cap);
-        r.rows[pack].watts = 500f32;
+        atMut!(Sink)(mut r.rows, pack).watts = 500f32;
         var housing: usize = surfaceRow(mut r, pack, c, 2000f32);
         if !stock {
-            r.rows[housing].cooling = 0f32;
-            r.rows[housing].loss = r.rows[housing].link;
+            atMut!(Sink)(mut r.rows, housing).cooling = 0f32;
+            var housingRow: mut Sink = atMut!(Sink)(mut r.rows, housing);
+            housingRow.loss = housingRow.link;
+            drop housingRow;
         }
         i = i + 1usize;
     }
@@ -122,22 +140,21 @@ fn stackRig(r: mut ThermalRig, w: read World, cap: f32, radiator: f32) -> unit {
         var core: usize = root;
         if p.engine.thrust > 0f32 {
             core = sinkRow(mut r, root, c, c / 240f32, 1000f32, cap);
-            r.rows[core].start = p.heat.core;
+            atMut!(Sink)(mut r.rows, core).start = p.heat.core;
         } else {
-            var n: mut Sink = mut r.rows[root];
+            var n: mut Sink = atMut!(Sink)(mut r.rows, root);
             n.capacity = n.capacity + c;
             n.start = n.start + c * p.heat.core;
             n.cooling = n.cooling + c / 240f32;
             n.loss = n.loss + c / 240f32;
         }
         var face: usize = surfaceRow(mut r, core, c, skinCapacity(read p));
-        r.rows[face].start = p.heat.mean;
+        atMut!(Sink)(mut r.rows, face).start = p.heat.mean;
         i = i + 1usize;
     }
-    r.rows[root].start = r.rows[root].start / r.rows[root].capacity;
+    var baseRow: mut Sink = atMut!(Sink)(mut r.rows, root);
+    baseRow.start = baseRow.start / baseRow.capacity;
+    drop baseRow;
     r.watch = root;
     resetRig(mut r);
-}
-record IslandGroup {
-    rigs: [ThermalRig; 100];
 }

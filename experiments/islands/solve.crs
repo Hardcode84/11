@@ -1,10 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 
+fn heatSide(flow: f32, cap: f32) -> i32 {
+    if flow > cap {
+        return 1i32;
+    }
+    if flow < -cap {
+        return -1i32;
+    }
+    return 0i32;
+}
+
+fn mountRate(r: mut ThermalRig, high: usize, low: usize, g: f32, cap: f32) -> i32 {
+    var flow: f32 = g * (
+        atRead!(Sink)(read r.rows, low).sample - atRead!(Sink)(read r.rows, high).sample
+    );
+    var transfer: f32 = clamp(flow, -cap, cap);
+    var lowRow: mut Sink = atMut!(Sink)(mut r.rows, low);
+    lowRow.power = lowRow.power - transfer;
+    drop lowRow;
+    var highRow: mut Sink = atMut!(Sink)(mut r.rows, high);
+    highRow.power = highRow.power + transfer;
+    drop highRow;
+    return heatSide(flow, cap);
+}
+
 fn islandRates(r: mut ThermalRig, first: bool) -> bool {
     var changed: bool = false;
     var i: usize = 0usize;
     while i < r.count {
-        var n: mut Sink = mut r.rows[i];
+        var n: mut Sink = atMut!(Sink)(mut r.rows, i);
         if first {
             n.sample = n.t;
         }
@@ -13,16 +37,32 @@ fn islandRates(r: mut ThermalRig, first: bool) -> bool {
     }
     i = 1usize;
     while i < r.count {
-        var parent: usize = r.rows[i].parent;
-        var flowW: f32 = r.rows[i].link * (r.rows[parent].sample - r.rows[i].sample);
-        var actualW: f32 = clamp(flowW, -r.rows[i].cap, r.rows[i].cap);
+        var parent: usize = atRead!(Sink)(read r.rows, i).parent;
+        var link: f32 = atRead!(Sink)(read r.rows, i).link;
+        var cap: f32 = atRead!(Sink)(read r.rows, i).cap;
+        var side: i32 = mountRate(mut r, i, parent, link, cap);
         if first {
-            r.rows[i].clipped = actualW != flowW;
-        } else if (actualW != flowW) != r.rows[i].clipped {
+            atMut!(Sink)(mut r.rows, i).clipped = side;
+        } else if side != atRead!(Sink)(read r.rows, i).clipped {
             changed = true;
         }
-        r.rows[parent].power = r.rows[parent].power - actualW;
-        r.rows[i].power = r.rows[i].power + actualW;
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < r.links {
+        var edge: HeatLink = tableValue!(HeatLink)(read r.extra, i);
+        var side: i32 = mountRate(
+            mut r,
+            edge.high,
+            edge.low,
+            edge.conductance,
+            edge.cap
+        );
+        if first {
+            atMut!(HeatLink)(mut r.extra, i).clipped = side;
+        } else if side != edge.clipped {
+            changed = true;
+        }
         i = i + 1usize;
     }
     return changed;
@@ -34,7 +74,7 @@ fn trialStage(r: mut ThermalRig, dt: f32, fraction: f32, weight: f32, first: boo
     var rate: f32 = 0f32;
     var margin: f32 = 1e30f32;
     while i < r.count {
-        var n: mut Sink = mut r.rows[i];
+        var n: mut Sink = atMut!(Sink)(mut r.rows, i);
         var step: f32 = dt * n.power / n.capacity;
         if first {
             n.delta = 0f32;
@@ -68,7 +108,7 @@ fn trialStep(r: mut ThermalRig, ticks: i32) -> bool {
 fn commitRig(r: mut ThermalRig, endTick: i32) -> unit {
     var i: usize = 0usize;
     while i < r.count {
-        var n: mut Sink = mut r.rows[i];
+        var n: mut Sink = atMut!(Sink)(mut r.rows, i);
         var change: f32 = n.delta - n.residual;
         var t: f32 = n.t + change;
         n.residual = (t - n.t) - change;
@@ -78,7 +118,7 @@ fn commitRig(r: mut ThermalRig, endTick: i32) -> unit {
         }
         i = i + 1usize;
     }
-    r.peak = max(r.peak, r.rows[r.watch].t);
+    r.peak = max(r.peak, atRead!(Sink)(read r.rows, r.watch).t);
     r.steps = r.steps + 1i32;
 }
 fn rigStride(r: read ThermalRig, left: i32, age: i32) -> i32 {

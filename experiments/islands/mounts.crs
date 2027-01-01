@@ -34,7 +34,7 @@ fn portSurfaces(r: mut ThermalRig, w: read World, core: usize) -> unit {
             p.dryMass * 752f32,
             skinCapacity(read p)
         );
-        r.rows[face].start = localHeat(read p, 0f32).mean;
+        atMut!(Sink)(mut r.rows, face).start = localHeat(read p, 0f32).mean;
         i = i + 1usize;
     }
 }
@@ -51,23 +51,31 @@ fn portCircuit(a: read World, b: read World, links: usize) -> ThermalRig {
         0f32,
         1e30f32
     );
-    var mounts: f32 = links as f32;
+    var g: f32 = 0f32;
+    if links > 0usize {
+        g = 1000f32;
+    }
     var peer: usize = sinkRow(
         mut r,
         root,
         y.capacity,
         y.capacity / 240f32,
-        mounts * 1000f32,
-        mounts * portLimitW
+        g,
+        portLimitW
     );
-    r.rows[root].start = x.level;
-    r.rows[peer].start = y.level;
+    var i: usize = 1usize;
+    while i < links {
+        bridgeHeat(mut r, root, peer, 1000f32, portLimitW);
+        i = i + 1usize;
+    }
+    atMut!(Sink)(mut r.rows, root).start = x.level;
+    atMut!(Sink)(mut r.rows, peer).start = y.level;
     portSurfaces(mut r, read a, root);
     portSurfaces(mut r, read b, peer);
     r.watch = peer;
     r.implicit = true;
     resetRig(mut r);
-    return r;
+    return move r;
 }
 
 fn publishPort(
@@ -77,15 +85,15 @@ fn publishPort(
     face: usize,
     base: StellarHeat
 ) -> unit {
-    publishPool(mut w, 0usize, r.rows[core].t, base);
+    publishPool(mut w, 0usize, atRead!(Sink)(read r.rows, core).t, base);
     var decay: Cooling = coolingOver(portSeconds);
     var i: usize = 0usize;
     while i < w.n as usize {
         var p: mut Part = atMut!(Part)(mut w.parts, i);
         var prior: PartTemperatures = localHeat(read p, 0f32);
         var next: PartTemperatures = afterCooling(read p, prior, decay, 0f32);
-        next.core = r.rows[core].t;
-        next.mean = r.rows[face + i].t;
+        next.core = atRead!(Sink)(read r.rows, core).t;
+        next.mean = atRead!(Sink)(read r.rows, face + i).t;
         next.skin = next.mean + (prior.skin - prior.mean) * next.blend;
         coolRegions(read p, mut w.regions, prior, next, true, 0f32, 0f32);
         setTemperature(mut p, next);
@@ -99,28 +107,37 @@ fn cappedConnection(a: mut World, other: mut StoredFlight, expectedLinks: usize)
     var total: f32 = storedHeat(read a) + storedHeat(read other.w);
     var cold: f32 = storedHeat(read other.w);
     var r: ThermalRig = portCircuit(read a, read other.w, links);
-    var ref: ThermalRig = r;
+    var ref: ThermalRig = copyRig(read r);
     var ticks: i32 = tickRate * (portSeconds as i32);
     replayTicks(mut ref, 0i32, ticks);
     warpRig(mut r, ticks);
     expect(
-        r.rows[1usize].clipped == (links > 0usize) && r.edge == 0i32,
+        (atRead!(Sink)(read r.rows, 1usize).clipped != 0i32) == (links > 0usize) && r.edge == 0i32,
         "Keep the connected mounts saturated at the last step"
     );
     var i: usize = 0usize;
     while i < r.count {
         expect(
-            ab(r.rows[i].t - ref.rows[i].t) < 0.02f32,
+            ab(
+                atRead!(Sink)(read r.rows, i).t - atRead!(Sink)(read ref.rows, i).t
+            ) < 0.02f32,
             "Match the per-tick core and skin temperatures"
         );
         i = i + 1usize;
     }
     if links == 0usize {
         var isolated: ThermalRig = portCircuit(read a, read other.w, 0usize);
-        isolated.rows[0usize].t = isolated.rows[0usize].t + 50f32;
+        var baseRow: mut Sink = atMut!(Sink)(mut isolated.rows, 0usize);
+        baseRow.t = baseRow.t + 50f32;
+        drop baseRow;
         warpRig(mut isolated, ticks);
         expect(
-            ab(isolated.rows[1usize].t - r.rows[1usize].t) < 0.001f32,
+            ab(
+                atRead!(Sink)(read isolated.rows, 1usize).t - atRead!(Sink)(
+                    read r.rows,
+                    1usize
+                ).t
+            ) < 0.001f32,
             "Keep transferred heat independent of the released craft"
         );
     }

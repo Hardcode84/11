@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record HeatLink {
+    high: usize;
+    low: usize;
+    conductance: f32;
+    cap: f32;
+    clipped: i32;
+    slot: usize;
+}
+
+record HeatArc {
+    other: usize;
+    next: usize;
+    weight: f32;
+}
+
+fn bridgeHeat(r: mut ThermalRig, a: usize, b: usize, g: f32, limit: f32) -> unit {
+    expect(
+        a < r.count && b < r.count && a != b && g > 0f32 && limit > 0f32,
+        "Join distinct reservoirs through a finite mount"
+    );
+    if a < b {
+        var swapIndex: usize = a;
+        a = b;
+        b = swapIndex;
+    }
+    ensureTable!(HeatLink)(mut r.extra, r.links + 1usize);
+    putValue!(HeatLink)(
+        mut r.extra,
+        r.links,
+        make HeatLink {
+            high: a,
+            low: b,
+            conductance: g,
+            cap: limit,
+            clipped: 0i32,
+            slot: 0usize
+        }
+    );
+    r.links = r.links + 1usize;
+    r.capped = r.capped || limit < 1e30f32;
+    var aRow: mut Sink = atMut!(Sink)(mut r.rows, a);
+    aRow.loss = aRow.loss + g;
+    drop aRow;
+    var bRow: mut Sink = atMut!(Sink)(mut r.rows, b);
+    bRow.loss = bRow.loss + g;
+    drop bRow;
+}
+
+fn arcSlot(r: mut ThermalRig, a: usize, b: usize) -> usize {
+    if atRead!(HeatOrder)(read r.order, a).rank < atRead!(HeatOrder)(read r.order, b).rank {
+        var temp: usize = b;
+        b = a;
+        a = temp;
+    }
+    var first: usize = atRead!(Sink)(read r.rows, a).head;
+    var at: usize = first;
+    while at != 0usize {
+        var arc: read HeatArc = atRead!(HeatArc)(read r.arcs, at - 1usize);
+        if arc.other == b {
+            return at - 1usize;
+        }
+        at = arc.next;
+    }
+    return addArc(mut r, a, b);
+}
+
+fn addArc(r: mut ThermalRig, a: usize, b: usize) -> usize {
+    var first: usize = atRead!(Sink)(read r.rows, a).head;
+    var slot: usize = r.used;
+    r.used = slot + 1usize;
+    ensureTable!(HeatArc)(mut r.arcs, r.used);
+    putValue!(HeatArc)(
+        mut r.arcs,
+        slot,
+        make HeatArc {
+            other: b,
+            next: first,
+            weight: 0f32
+        }
+    );
+    atMut!(Sink)(mut r.rows, a).head = r.used;
+    return slot;
+}
+
+fn fillRow(r: mut ThermalRig, i: usize) -> unit {
+    var at: usize = atRead!(Sink)(read r.rows, i).head;
+    while at != 0usize {
+        var a: HeatArc = tableValue!(HeatArc)(read r.arcs, at - 1usize);
+        var j: usize = a.next;
+        while j != 0usize {
+            var b: HeatArc = tableValue!(HeatArc)(read r.arcs, j - 1usize);
+            var slot: usize = arcSlot(mut r, a.other, b.other);
+            ensureTable!(usize)(mut r.fills, r.pairs + 1usize);
+            putValue!(usize)(mut r.fills, r.pairs, slot);
+            r.pairs = r.pairs + 1usize;
+            j = b.next;
+        }
+        at = a.next;
+    }
+}
+
+fn prepareArcs(r: mut ThermalRig) -> unit {
+    if r.links == 0usize {
+        return;
+    }
+    orderGraph(mut r);
+    r.pairs = 0usize;
+    var i: usize = 0usize;
+    while i < r.count {
+        var row: read Sink = atRead!(Sink)(read r.rows, i);
+        var parent: usize = row.parent;
+        var link: f32 = row.link;
+        drop row;
+        if link > 0f32 {
+            var slot: usize = arcSlot(mut r, i, parent);
+            atMut!(Sink)(mut r.rows, i).slot = slot;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < r.links {
+        var e: HeatLink = tableValue!(HeatLink)(read r.extra, i);
+        var slot: usize = arcSlot(mut r, e.high, e.low);
+        atMut!(HeatLink)(mut r.extra, i).slot = slot;
+        i = i + 1usize;
+    }
+    i = r.count;
+    while i > 0usize {
+        i = i - 1usize;
+        var rowId: usize = heatVertex(read r, i);
+        fillRow(mut r, rowId);
+    }
+}
