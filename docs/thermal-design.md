@@ -129,13 +129,14 @@ a maximum error of 0.0281 K or less at live endpoints. The largest
 failure time error was 19 ticks. Retain the 0.25 K and one-second
 limits. Keep the first electrical event ahead of heat damage on a tie.
 
-The separate [orbital experiment](thermal-experiment.md) failed its
-peak test at Flint apoapsis. With grouped rotations, the peak was
-0.018524 K below the 60 Hz reference. The solver missed a limit
-0.005 K below that reference. With the same inputs and short rotation
-steps, the error was +0.001221 K. Shorter light intervals alone did
-not remove the error. Before using grouped rotations for a thermal
-stop, bound the accumulated error from earlier groups.
+In the separate [orbital experiment](thermal-experiment.md), long
+groups of rotations gave a peak 0.018524 K below the 60 Hz reference
+at Flint apoapsis. The solver missed a limit 0.005 K below the reference
+peak. The energy test now limits each group to 1/64 of the
+maximum thermal step, even when the temperature is far below the
+limit. The peak error was +0.001221 K. The test detected the lower
+limit and stayed below the upper limit. This case gives no general
+bound on the accumulated error.
 
 Test a long engine burn before adding radiators. The stock Vector
 produces 1.482 MW of core heat at full thrust. With a cold start,

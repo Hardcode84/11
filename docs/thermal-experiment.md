@@ -1053,10 +1053,11 @@ first hot skin and its time again before changing the game.
 ### Energy during a short group
 
 The [energy test](../experiments/thermal/energy.crs) keeps the
-maximum area check for each group. If this check requires short
-steps, try a smaller group first. Limit its duration to 1/64 of the
-thermal step limit. Use a whole number of rotation samples for
-this limit. If fewer than two samples fit, use short steps.
+maximum area check for each group. Limit each group to 1/64 of the
+thermal step limit from the start of the interval. Use a whole number
+of rotation samples for this limit. If fewer than two samples fit, use
+short steps. The original measurements below used this shorter group
+only when the area check required short steps.
 
 Let G be the skin limit minus 0.25 K. Use short steps if any core
 or skin is at or above G. Otherwise, check each skin separately.
