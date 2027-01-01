@@ -42,6 +42,14 @@ To set the number of workers for the game, use `make run WORKERS=6` or `./build/
 
 The first build downloads the LLVM release for [Linux](../tools/llvm/release.json) or [Windows](../tools/llvm/windows.json) and checks the SHA-256 digest of the archive. Use Python 3 with `tarfile.data_filter` to extract the archive. The tools use approximately 12 GiB on Linux or 4 GiB on Windows in `build/toolchains/llvm`. Subsequent builds use this local copy.
 
+On Ubuntu 22.04, the system Python can reject the relative link to `liblldb.so` during extraction. If this occurs, use an updated Python 3.12 to extract LLVM. Run these commands in the repository root, then run `make run` again.
+
+```sh
+mkdir -p build/toolchains/llvm
+cp tools/llvm/release.json build/toolchains/llvm/
+python3.12 crust/tools/fetch_llvm.py release --profile linux_x64 --locked --directory build/toolchains/llvm
+```
+
 After you pull changes, run `git submodule update --init` before you build. This command selects the compiler and SDL3 versions for this revision.
 
 On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Version 1.22.0 generates the code but reports the `deprecated-since` and `frozen` attributes as unknown.

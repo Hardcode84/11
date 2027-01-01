@@ -328,7 +328,7 @@ Each build replaces the complete package directory next to the archive. Keep you
 
 The [build workflow](../.github/workflows/build.yaml) builds both packages on each push and pull request. Each job checks the code layers, command line and archive contents. It extracts the archive and runs `--list-gpus` with the game. It then copies `apsides-tests` into the extracted directory and runs the flight test with software Vulkan. Download the package from the artifacts of the successful job.
 
-The Linux job builds the archive in an Ubuntu 22.04 container. It checks the game and the supplied SDL3 library for symbols that require a glibc version later than 2.34. It tests the same archive on Ubuntu 22.04 and 24.04. Each test checks for the ALSA, PulseAudio and PipeWire drivers in SDL3 and uses the ALSA null device for playback.
+The Ubuntu 24.04 runner downloads the pinned LLVM archive, checks the digest and extracts the tools. The Linux job uses these tools to build the game in an Ubuntu 22.04 container. It checks the game and the supplied SDL3 library for symbols that require a glibc version later than 2.34. It tests the same archive on Ubuntu 22.04 and 24.04. Each test checks for the ALSA, PulseAudio and PipeWire drivers in SDL3 and uses the ALSA null device for playback.
 
 ### Publish a release
 
