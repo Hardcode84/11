@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn islandRates(r: mut ThermalRig, first: bool) -> bool {
+    var changed: bool = false;
+    var i: usize = 0usize;
+    while i < r.count {
+        var n: mut Sink = mut r.rows[i];
+        if first {
+            n.sample = n.t;
+        }
+        n.power = n.watts - n.cooling * n.sample;
+        i = i + 1usize;
+    }
+    i = 1usize;
+    while i < r.count {
+        var parent: usize = r.rows[i].parent;
+        var flowW: f32 = r.rows[i].link * (r.rows[parent].sample - r.rows[i].sample);
+        var actualW: f32 = clamp(flowW, -r.rows[i].cap, r.rows[i].cap);
+        if first {
+            r.rows[i].clipped = actualW != flowW;
+        } else if (actualW != flowW) != r.rows[i].clipped {
+            changed = true;
+        }
+        r.rows[parent].power = r.rows[parent].power - actualW;
+        r.rows[i].power = r.rows[i].power + actualW;
+        i = i + 1usize;
+    }
+    return changed;
+}
+
+fn trialStage(r: mut ThermalRig, dt: f32, fraction: f32, weight: f32, first: bool) -> bool {
+    var changed: bool = islandRates(mut r, first);
+    var i: usize = 0usize;
+    var rate: f32 = 0f32;
+    var margin: f32 = 1e30f32;
+    while i < r.count {
+        var n: mut Sink = mut r.rows[i];
+        var step: f32 = dt * n.power / n.capacity;
+        if first {
+            n.delta = 0f32;
+            rate = max(rate, step);
+            margin = min(margin, n.limit - n.t);
+        }
+        n.delta = n.delta + weight * step;
+        n.sample = n.t + fraction * step;
+        i = i + 1usize;
+    }
+    return changed || (first && rate >= margin);
+}
+
+fn trialStep(r: mut ThermalRig, ticks: i32) -> bool {
+    var dt: f32 = ticks as f32 / tickRate as f32;
+    if trialStage(mut r, dt, 0.5f32, 1f32 / 6f32, true) && ticks > 1i32 {
+        return false;
+    }
+    var a: bool = trialStage(mut r, dt, 0.5f32, 1f32 / 3f32, false);
+    var b: bool = trialStage(mut r, dt, 1f32, 1f32 / 3f32, false);
+    var c: bool = trialStage(mut r, dt, 0f32, 1f32 / 6f32, false);
+    if a || b || c {
+        if ticks > 8i32 * tickRate {
+            return false;
+        }
+        r.switches = r.switches + 1i32;
+    }
+    return true;
+}
+
+fn commitRig(r: mut ThermalRig, endTick: i32) -> unit {
+    var i: usize = 0usize;
+    while i < r.count {
+        var n: mut Sink = mut r.rows[i];
+        var change: f32 = n.delta - n.residual;
+        var t: f32 = n.t + change;
+        n.residual = (t - n.t) - change;
+        n.t = t;
+        if t >= n.limit && r.edge == 0i32 {
+            r.edge = endTick;
+        }
+        i = i + 1usize;
+    }
+    r.peak = max(r.peak, r.rows[r.watch].t);
+    r.steps = r.steps + 1i32;
+}
+fn advanceRig(r: mut ThermalRig, left: i32, age: i32) -> i32 {
+    var h: i32 = r.stride;
+    if r.implicit {
+        h = 1i32 + r.stride / 6i32 + age / 7i32;
+    }
+    while h > left {
+        h = h / 2i32;
+    }
+    if r.implicit {
+        var fine: i32 = 1i32 + r.stride / 12i32 + age / 40i32;
+        h = limitStep(mut r, h, fine);
+        while !implicitStep(mut r, h) {
+            h = h / 2i32;
+        }
+    } else {
+        while !trialStep(mut r, h) {
+            h = h / 2i32;
+        }
+    }
+    return h;
+}
+fn warpRig(r: mut ThermalRig, ticks: i32) -> unit {
+    var at: i32 = 0i32;
+    var age: i32 = 0i32;
+    while at < ticks && r.edge == 0i32 {
+        var before: i32 = r.switches;
+        var h: i32 = advanceRig(mut r, ticks - at, age);
+        age = age + h;
+        if r.switches != before {
+            age = age / 4i32;
+        }
+        at = at + h;
+        commitRig(mut r, at);
+    }
+}

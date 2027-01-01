@@ -116,6 +116,9 @@ justify the flight trial. They cannot set production part limits.
 
 ## Sustained heat and cooling
 
+See the [thermal connection tests](thermal-islands.md) for the engine
+cutoff, generator, radiator and fleet results.
+
 Keep the [uniform stellar model](star-heat.md). It uses the same
 planetary shadows as power. The nine replays on eight workers gave
 a maximum error of 0.0281 K or less at live endpoints. The largest

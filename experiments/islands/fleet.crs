@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const islandSpan: i32 = 1000000i32;
+const orbiters: usize = 100usize;
+
+fn islandFleet(jobs: read Executor) -> Game {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    setScripts(read jobs, mut game, blankScripts());
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    var i: usize = 0usize;
+    while i < orbiters {
+        addOrbiter(read jobs, mut game, i);
+        i = i + 1usize;
+    }
+    expect(flightCount(read game.mission.others) + 1usize == orbiters, "Keep all flights");
+    return move game;
+}
+
+fn islandSample(samples: mut Table!(u64), count: usize, us: u64) -> unit {
+    var j: usize = count;
+    while j > 0usize && tableValue!(u64)(read samples, j - 1usize) > us {
+        var prior: u64 = tableValue!(u64)(read samples, j - 1usize);
+        putValue!(u64)(mut samples, j, prior);
+        j = j - 1usize;
+    }
+    putValue!(u64)(mut samples, j, us);
+}
+fn timeCoast(jobs: read Executor, game: mut Game, seed: read ThermalRig) -> unit {
+    var lanes: IslandGroup = emptyGroup();
+    var samples: Table!(u64) = sizedTable!(u64)(40usize);
+    var j: usize = 0usize;
+    var full: usize = 0usize;
+    while j < 42usize {
+        if seed.count > 0usize {
+            seedGroup(mut lanes, read seed);
+        }
+        var start: u64 = clockUs();
+        var left: i32 = islandSpan;
+        while left > 0i32 {
+            var span: i32 = fleetWindow(
+                read jobs,
+                mut game,
+                mut lanes,
+                left,
+                seed.count > 0usize
+            );
+            expect(span > 0i32, "Make progress in orbit");
+            if span == islandSpan {
+                full = full + 1usize;
+            }
+            left = left - span;
+        }
+        var cost: u64 = clockUs() - start;
+        if j >= 2usize {
+            islandSample(mut samples, j - 2usize, cost);
+        }
+        j = j + 1usize;
+    }
+    expect(full == 41usize, "Only battery depletion splits the fleet coast");
+    report("Full requests", full as f32, 0i32);
+    report("Median us", tableValue!(u64)(read samples, 19usize) as f32, 0i32);
+    report("P95 us", tableValue!(u64)(read samples, 37usize) as f32, 0i32);
+}
+
+fn tests(jobs: read Executor) -> i32 {
+    checkExchange();
+    var game: Game = islandFleet(read jobs);
+    var empty: ThermalRig = blankRig();
+    trialName("Scheduler only");
+    timeCoast(read jobs, mut game, read empty);
+    var hot: ThermalRig = blankRig();
+    probeRig(mut hot, 4usize, 400f32, 0f32, false);
+    hot.implicit = true;
+    trialName("Scheduler and four capped generators");
+    var otherGame: Game = islandFleet(read jobs);
+    timeCoast(read jobs, mut otherGame, read hot);
+    trialName("One RTG, stock cooling");
+    compareProbe(read jobs, 1usize, 1e30f32, 0f32, true, false);
+    trialName("One RTG, explicit");
+    var r: ThermalRig = blankRig();
+    probeRig(mut r, 1usize, 1e30f32, 0f32, false);
+    var explicitRun: ThermalRig = compareRig(read r);
+    profileRigs(read jobs, read r);
+    trialName("One RTG, implicit");
+    compareProbe(read jobs, 1usize, 1e30f32, 0f32, false, false);
+    trialName("Four RTGs");
+    compareProbe(read jobs, 4usize, 1e30f32, 0f32, false, false);
+    trialName("Four RTGs with radiator");
+    compareProbe(read jobs, 4usize, 1e30f32, 20f32, false, false);
+    trialName("Four RTGs with limited mounts");
+    compareProbe(read jobs, 4usize, 400f32, 0f32, false, false);
+    trialName("Four different transfer limits");
+    var mixed: ThermalRig = hot;
+    mixed.rows[2usize].cap = 200f32;
+    mixed.rows[4usize].cap = 300f32;
+    mixed.rows[6usize].cap = 450f32;
+    var check: ThermalRig = compareRig(read mixed);
+    expect(check.rows[2usize].t > 300f32, "Heat the most restricted generator");
+    profileRigs(read jobs, read mixed);
+    var mixedEdge: i32 = compareEdge(read mixed, 300f32, true);
+    trialName("Four RTGs on an insulated probe");
+    compareProbe(read jobs, 4usize, 1e30f32, 0f32, false, true);
+    trialName("Insulated probe with radiator");
+    compareProbe(read jobs, 4usize, 1e30f32, 20f32, false, true);
+    trialName("Warm restart at the transfer cap");
+    capRestart(read jobs);
+    trialName("Concurrent late crossings");
+    r.implicit = true;
+    r.rows[r.watch].limit = 95.5f32;
+    profileRigs(read jobs, read r);
+    trialName("Engine cutoff");
+    compareStack(read jobs, 1i32, 1e30f32, 0f32);
+    trialName("Limited engine mount");
+    compareStack(read jobs, 1i32, 100000f32, 0f32);
+    trialName("Large stack");
+    compareStack(read jobs, 12i32, 1e30f32, 0f32);
+    trialName("Background crossing");
+    fleetStop(read jobs);
+    passedTests();
+    return 0i32;
+}
+
+fn seedGroup(lanes: mut IslandGroup, seed: read ThermalRig) -> unit {
+    var i: usize = 0usize;
+    while i < orbiters {
+        lanes.rigs[i] = seed;
+        lanes.rigs[i].rows[0usize].t = seed.rows[0usize].t + i as f32 * 0.1f32;
+        i = i + 1usize;
+    }
+}
+
+fn fleetWindow(
+    jobs: read Executor,
+    game: mut Game,
+    lanes: mut IslandGroup,
+    ticks: i32,
+    active: bool
+) -> i32 {
+    if !active {
+        return scheduledAdvance(read jobs, mut game, ticks);
+    }
+    var plan: IslandGroup = lanes;
+    forecastNetworks(read jobs, mut plan, ticks);
+    var bound: i32 = ticks;
+    var i: usize = 0usize;
+    while i < orbiters {
+        var edge: i32 = plan.rigs[i].edge;
+        if edge > 0i32 && edge < bound {
+            bound = edge;
+        }
+        i = i + 1usize;
+    }
+    var used: i32 = scheduledAdvance(read jobs, mut game, bound);
+    if used < ticks {
+        forecastNetworks(read jobs, mut lanes, used);
+    } else {
+        lanes = plan;
+    }
+    return used;
+}
+
+fn profileRigs(jobs: read Executor, seed: read ThermalRig) -> unit {
+    var samples: Table!(u64) = sizedTable!(u64)(40usize);
+    var lanes: IslandGroup = emptyGroup();
+    var j: usize = 0usize;
+    while j < 42usize {
+        seedGroup(mut lanes, read seed);
+        var start: u64 = clockUs();
+        forecastNetworks(read jobs, mut lanes, islandSpan);
+        var cost: u64 = clockUs() - start;
+        if j >= 2usize {
+            islandSample(mut samples, j - 2usize, cost);
+        }
+        j = j + 1usize;
+    }
+    var first: read ThermalRig = read lanes.rigs[0usize];
+    var i: usize = 0usize;
+    while i < orbiters {
+        expect(
+            (lanes.rigs[i].edge > 0i32) == (first.edge > 0i32),
+            "Match the fleet crossing outcome on every lane"
+        );
+        i = i + 1usize;
+    }
+    report("Steps", first.steps as f32, 0i32);
+    report("Edge tick", first.edge as f32, 0i32);
+    report("Watch K", first.rows[first.watch].t + ambientK, 3i32);
+    report("Peak K", first.peak + ambientK, 3i32);
+    report("Host K", first.rows[0usize].t + ambientK, 3i32);
+    report("Caps crossed", first.switches as f32, 0i32);
+    report("Extra median us", tableValue!(u64)(read samples, 19usize) as f32, 0i32);
+    report("Extra P95 us", tableValue!(u64)(read samples, 37usize) as f32, 0i32);
+}
+
+fn fleetStop(jobs: read Executor) -> unit {
+    var game: Game = islandFleet(read jobs);
+    var r: ThermalRig = cutoffRig(read jobs, 1i32, 100000f32, 0f32);
+    var lanes: IslandGroup = emptyGroup();
+    seedGroup(mut lanes, read r);
+    var index: usize = orbiters - 1usize;
+    lanes.rigs[index] = r;
+    lanes.rigs[index].rows[0usize].limit = 6f32;
+    var ref: ThermalRig = lanes.rigs[index];
+    replayTicks(mut ref, 0i32, islandSpan);
+    var start: u64 = clockUs();
+    var span: i32 = fleetWindow(read jobs, mut game, mut lanes, islandSpan, true);
+    report("Fleet stop us", (clockUs() - start) as f32, 0i32);
+    report("Fleet stop tick", span as f32, 0i32);
+    expect(
+        span == lanes.rigs[index].edge && ab((span - ref.edge) as f32) <= tickRate as f32 && game.w.ticks == span as u64,
+        "Stop all flights at the background crossing"
+    );
+}

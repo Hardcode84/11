@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const gammaHeat: f32 = 0.43586652f32;
+const stage21: f32 = 0.28206674f32;
+const stage31: f32 = 1.20849665f32;
+const stage32: f32 = -0.64436317f32;
+
+fn limitStep(r: mut ThermalRig, ticks: i32, fine: i32) -> i32 {
+    var ignored: bool = islandRates(mut r, true);
+    var rate: f32 = 0f32;
+    var margin: f32 = 1e30f32;
+    var i: usize = 0usize;
+    while i < r.count {
+        var n: read Sink = read r.rows[i];
+        var slope: f32 = n.power / n.capacity;
+        while ticks > fine && slope * ticks as f32 > (0.055f32 * tickRate as f32) * (
+            n.limit - n.t
+        ) {
+            ticks = ticks / 2i32;
+        }
+        rate = max(rate, slope);
+        margin = min(margin, n.limit - n.t);
+        i = i + 1usize;
+    }
+    while ticks > 1i32 && rate * ticks as f32 >= margin * tickRate as f32 {
+        ticks = ticks / 2i32;
+    }
+    return ticks;
+}
+
+fn factorHeat(r: mut ThermalRig, dt: f32) -> unit {
+    var i: usize = 0usize;
+    while i < r.count {
+        var n: mut Sink = mut r.rows[i];
+        n.rhs = dt * gammaHeat * n.power;
+        n.power = 0f32;
+        n.first = 0f32;
+        n.second = 0f32;
+        n.inv = n.capacity + dt * gammaHeat * n.cooling;
+        i = i + 1usize;
+    }
+    while i > 0usize {
+        i = i - 1usize;
+        var n: mut Sink = mut r.rows[i];
+        var g: f32 = dt * gammaHeat * n.link;
+        if n.clipped {
+            g = 0f32;
+        }
+        var x: f32 = n.inv;
+        n.inv = 1f32 / (x + g);
+        n.ratio = g * n.inv;
+        var parent: usize = n.parent;
+        var extra: f32 = x * n.ratio;
+        drop n;
+        r.rows[parent].inv = r.rows[parent].inv + extra;
+    }
+}
+
+fn islandSolve(r: mut ThermalRig, a: f32, b: f32) -> bool {
+    var i: usize = r.count;
+    while i > 0usize {
+        i = i - 1usize;
+        var n: mut Sink = mut r.rows[i];
+        var prior: f32 = a * n.first + b * n.second;
+        n.sample = prior;
+        n.delta = n.rhs + n.capacity * prior + n.power;
+        var carry: f32 = n.ratio * n.delta;
+        var parent: usize = n.parent;
+        drop n;
+        r.rows[parent].power = r.rows[parent].power + carry;
+    }
+    var changed: bool = false;
+    while i < r.count {
+        var parent: usize = r.rows[i].parent;
+        var above: f32 = r.rows[parent].delta;
+        var hot: f32 = r.rows[parent].t;
+        var n: mut Sink = mut r.rows[i];
+        n.delta = n.inv * n.delta + n.ratio * above;
+        if r.capped && ab(above - n.delta) > 0.0001f32 && (
+            ab(n.link * (hot + above - n.t - n.delta)) > n.cap
+        ) != n.clipped {
+            changed = true;
+        }
+        if a == 0f32 {
+            n.first = n.delta / gammaHeat;
+        } else if b == 0f32 {
+            n.second = (n.delta - n.sample) / gammaHeat;
+        }
+        n.power = 0f32;
+        i = i + 1usize;
+    }
+    return changed;
+}
+
+fn implicitStep(r: mut ThermalRig, ticks: i32) -> bool {
+    factorHeat(mut r, ticks as f32 / tickRate as f32);
+    var a: bool = islandSolve(mut r, 0f32, 0f32);
+    var b: bool = islandSolve(mut r, stage21, 0f32);
+    var c: bool = islandSolve(mut r, stage31, stage32);
+    if a || b || c {
+        if ticks > 8i32 * tickRate || ticks > r.stride {
+            var ignored: bool = islandRates(mut r, true);
+            return false;
+        }
+        return trialStep(mut r, ticks);
+    }
+    return true;
+}

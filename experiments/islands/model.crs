@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Each row is a core reservoir or a skin. Temperatures are rises above ambient.
+record Sink {
+    parent: usize;
+    link: f32;
+    cap: f32;
+    cooling: f32;
+    capacity: f32;
+    watts: f32;
+    limit: f32;
+    start: f32;
+    t: f32;
+    residual: f32;
+    sample: f32;
+    power: f32;
+    delta: f32;
+    loss: f32;
+    clipped: bool;
+    ratio: f32;
+    inv: f32;
+    rhs: f32;
+    first: f32;
+    second: f32;
+}
+
+record ThermalRig {
+    rows: [Sink; 32];
+    count: usize;
+    stride: i32;
+    watch: usize;
+    peak: f32;
+    steps: i32;
+    edge: i32;
+    switches: i32;
+    implicit: bool;
+    capped: bool;
+}
+
+fn sinkRow(
+    r: mut ThermalRig,
+    parent: usize,
+    capacity: f32,
+    cooling: f32,
+    conductance: f32,
+    cap: f32
+) -> usize {
+    var i: usize = r.count;
+    expect(
+        i < 32usize && ((i == 0usize && parent == 0usize) || parent < i),
+        "Fit the trial network"
+    );
+    r.count = i + 1usize;
+    r.rows[parent].loss = r.rows[parent].loss + conductance;
+    var n: mut Sink = mut r.rows[i];
+    n.parent = parent;
+    n.capacity = capacity;
+    n.cooling = cooling;
+    n.link = conductance;
+    n.cap = cap;
+    r.capped = r.capped || cap < 1e30f32;
+    n.loss = cooling + conductance;
+    n.limit = heatAlert * (1100f32 - ambientK);
+    return i;
+}
+
+fn surfaceRow(r: mut ThermalRig, parent: usize, core: f32, skin: f32) -> usize {
+    var link: f32 = skin * core / ((skin + core) * exchangeSeconds);
+    return sinkRow(mut r, parent, skin, skin / 240f32, link, 1e30f32);
+}
+
+fn resetRig(r: mut ThermalRig) -> unit {
+    r.steps = 0i32;
+    r.edge = 0i32;
+    r.switches = 0i32;
+    r.peak = r.rows[r.watch].start;
+    r.stride = islandSpan;
+    var i: usize = 0usize;
+    while i < r.count {
+        var n: mut Sink = mut r.rows[i];
+        n.t = n.start;
+        n.residual = 0f32;
+        var ticks: i32 = (0.65f32 * tickRate as f32 * n.capacity / n.loss) as i32;
+        expect(ticks > 0i32, "Resolve the shortest time constant at flight rate");
+        if ticks < r.stride {
+            r.stride = ticks;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn probeRig(r: mut ThermalRig, count: usize, cap: f32, radiator: f32, stock: bool) -> unit {
+    var podC: f32 = 230f32 * 752f32;
+    var root: usize = sinkRow(mut r, 0usize, podC, podC / 240f32 + radiator, 0f32, 1e30f32);
+    var face: usize = surfaceRow(mut r, root, podC, 48f32 * 330f32 * 0.78f32 * 1.15f32);
+    var i: usize = 0usize;
+    while i < count {
+        var c: f32 = 15f32 * 752f32;
+        var cooling: f32 = 0.25f32;
+        if stock {
+            cooling = c / 240f32;
+        }
+        var pack: usize = sinkRow(mut r, root, c, cooling, 5f32, cap);
+        r.rows[pack].watts = 500f32;
+        var housing: usize = surfaceRow(mut r, pack, c, 2000f32);
+        if !stock {
+            r.rows[housing].cooling = 0f32;
+            r.rows[housing].loss = r.rows[housing].link;
+        }
+        i = i + 1usize;
+    }
+    r.watch = 2usize;
+    resetRig(mut r);
+}
+
+fn stackRig(r: mut ThermalRig, w: read World, cap: f32, radiator: f32) -> unit {
+    var root: usize = sinkRow(mut r, 0usize, 0f32, radiator, 0f32, 1e30f32);
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        var c: f32 = 752f32 * p.dryMass;
+        var core: usize = root;
+        if p.engine.thrust > 0f32 {
+            core = sinkRow(mut r, root, c, c / 240f32, 1000f32, cap);
+            r.rows[core].start = p.heat.core;
+        } else {
+            var n: mut Sink = mut r.rows[root];
+            n.capacity = n.capacity + c;
+            n.start = n.start + c * p.heat.core;
+            n.cooling = n.cooling + c / 240f32;
+            n.loss = n.loss + c / 240f32;
+        }
+        var face: usize = surfaceRow(mut r, core, c, skinCapacity(read p));
+        r.rows[face].start = p.heat.mean;
+        i = i + 1usize;
+    }
+    r.rows[root].start = r.rows[root].start / r.rows[root].capacity;
+    r.watch = root;
+    resetRig(mut r);
+}
+record IslandGroup {
+    rigs: [ThermalRig; 100];
+}
