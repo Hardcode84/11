@@ -297,15 +297,21 @@ The callback reads only sound data. Keep game objects, file access and task wait
 
 The host collects the [sound levels](../src/audio/flight.crs) after each update.
 It groups engines by type and weights their pitch and direction by energy.
-The flight log collects one bit for each event type between updates.
-The host clears these bits after it reads them. Mission files exclude these bits.
+The flight log counts the entries that the host has not read. The host clears the count after each update. Mission files exclude this count.
+
+The [sound scene](../src/audio/scene.crs) finds the part and body of each new log entry.
+You hear events on the active vehicle through the structure, including in vacuum. A part that breaks off can touch the vehicle, so its sound also uses this path.
+For other bodies and flights, the distance and the air density set the level. Their warnings do not sound the cockpit alerts.
+The ignition and shutdown sounds follow changes in thrust on the active vehicle. The touchdown sound follows the first support force after a hop. The **LANDED** event occurs later, when the vehicle stops, and sounds a tone.
 
 Three buffers hold the sound data. The host writes one buffer while the callback reads another.
 Each side uses an atomic exchange to take the third buffer.
 A counter for each short sound lets the callback detect events across skipped frames.
 Multiple events of one type produce one sound per update. A new flight or a mission load resets the counters.
 
-The [mixer](../src/audio/mixer.crs) generates eight continuous sounds and twelve short sounds.
+The [mixer](../src/audio/mixer.crs) generates eight continuous sounds and fourteen short sounds.
+The warning has three beats and the caution has two. A notice rises in pitch. The map and pause levels do not apply to these sounds or to the menu click. Warnings and cautions reduce the flight sounds while they play.
+The limiter comes before the master volume. The volume setting therefore has no effect on the timbre.
 It processes a maximum of 256 stereo frames per block. The number of parts has no effect on the mixer cost.
 The host adjusts the levels for the camera, the atmosphere and the active screen.
 Time warp changes the rate of simulation updates. The playback clock stays at the device rate.
@@ -373,7 +379,7 @@ Run `make test` without a display. It runs the flight checks once with the defau
 The controller checks include multiple scripts, private data, command conflicts, registration errors, fuel events for individual sources, poll limits, traps, retry and time acceleration. The tests check part selection, symmetry, vehicle files, mass changes, three-axis rotation, attitude control, pad contact, ignition, staging, inclined orbits, time acceleration and recovery. They also check that the compiler rejects conflicting borrows, access after a move, direct destructor calls, private handle access and access to an inactive result field.
 
 Run `make test-audio` to check the mixer without an audio device.
-The test writes a six-second flight to `build/launch.wav` and reports the mean time per block with all voices active.
+The test writes a six-second flight to `build/launch.wav` and one sample of each voice to `build/voices.wav`. The voices are in the order of their constants in the mixer, 1.5 seconds apart. The test also reports the mean time per block with all voices active.
 Use `SDL_AUDIO_DRIVER=dummy make smoke` to check the SDL callback without speakers. If you select a driver with `SDL_AUDIO_DRIVER`, the test requires a working audio callback. Run `make harness` and then `build/apsides-tests --list-audio-drivers` to list the drivers in the SDL library.
 
 Run `make smoke` with a display. The test enters the bay from the main menu, installs four boosters, waits on the pad, launches into an inclined orbit and rotates the map. It draws each view through Vulkan. It also replaces the swapchain during flight. It drives the stock rover, saves the mission twice and loads the replacement file.

@@ -1,94 +1,310 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Thrust in units of the reference engine.
+record MotorState {
+    liquid: f32;
+    solid: f32;
+}
 record SoundScene {
     frame: SoundFrame;
     flight: u64;
     launch: u64;
     clicks: u64;
+    motors: MotorState;
+    descent: f32;
+    contactTime: f64;
 }
 fn initialSound() -> SoundScene {
     return make SoundScene {
         frame: emptySoundFrame(),
         flight: 0u64,
         launch: 0u64,
-        clicks: 0u64
+        clicks: 0u64,
+        motors: make MotorState {
+            liquid: 0f32,
+            solid: 0f32
+        },
+        descent: 0f32,
+        contactTime: 0f64
     };
 }
+fn burningMotors(w: read World) -> MotorState {
+    var state: MotorState = make MotorState {
+        liquid: 0f32,
+        solid: 0f32
+    };
+    if w.nb == 0i32 {
+        return state;
+    }
+    var remaining: MemberRange = atRead!(Body)(read w.bodies, 0usize).members;
+    while remaining.begin < remaining.end {
+        var p: read Part = atRead!(Part)(
+            read w.parts,
+            nextMember(read w.members, mut remaining)
+        );
+        if p.power > 0f32 {
+            var thrust: f32 = p.power * p.engine.thrust / referenceThrust;
+            if isBooster(p.features) {
+                state.solid = state.solid + thrust;
+            } else {
+                state.liquid = state.liquid + thrust;
+            }
+        }
+    }
+    return state;
+}
+// Engines that burn at the time of a reset do not start again.
 fn resetSound(scene: mut SoundScene, game: read Game) -> unit {
     var generation: u64 = scene.frame.generation + 1u64;
     scene.flight = game.mission.current.id;
     scene.launch = game.w.launchTick;
+    scene.motors = burningMotors(read game.w);
+    scene.descent = 0f32;
+    scene.contactTime = game.w.elapsed;
     scene.frame = emptySoundFrame();
     scene.frame.generation = generation;
 }
-fn heard(bits: u64, kind: u32) -> bool {
-    return (bits & (1u64 << kind as u64)) != 0u64;
-}
-fn flightSounds(frame: mut SoundFrame, bits: u64) -> unit {
-    if heard(bits, logTrap) || heard(bits, logConflict) || heard(bits, logScriptError) || heard(
-        bits,
-        evLockFailed
-    ) {
-        cueSound(mut frame, warningSound, 0.24f32);
-    }
-    if heard(bits, evIgnition) {
-        cueSound(mut frame, ignitionSound, 0.82f32);
-    }
-    if heard(bits, evSeparated) {
-        cueSound(mut frame, separationSound, 0.92f32);
+// Keep the loudest request for each short sound in this update.
+fn offerCue(cues: mut SoundFrame, index: usize, gain: f32, pitch: f32, path: Hearing) -> unit {
+    var level: mut SoundLevel = mut cues.levels[index];
+    if gain * path.gain > level.gain {
+        level.gain = gain * path.gain;
+        level.pitch = pitch;
+        level.air = path.air;
+        level.pan = path.pan;
     }
 }
-fn mechanicalSounds(frame: mut SoundFrame, bits: u64, pushN: f32) -> unit {
-    if heard(bits, evCollision) {
-        cueSound(mut frame, impactSound, clamp(sqrt(pushN / 16000f32), 0.12f32, 1f32));
-    } else if heard(bits, evLanded) {
-        cueSound(mut frame, impactSound, 0.28f32);
-    }
-    if heard(bits, evBroken) || heard(bits, evLegBroke) || heard(bits, evPortLost) {
-        cueSound(mut frame, fractureSound, 0.69f32);
-    }
-    if heard(bits, evCrashed) {
-        cueSound(mut frame, crashSound, 1.12f32);
-    }
-    if heard(bits, evDocked) {
-        cueSound(mut frame, dockSound, 0.58f32);
-    }
-    if heard(bits, evUndocked) {
-        cueSound(mut frame, releaseSound, 0.49f32);
-    }
-    if heard(bits, evLegsDown) || heard(bits, evLegsUp) {
-        cueSound(mut frame, latchSound, 0.41f32);
-    }
-    if heard(bits, logChuteOpen) {
-        cueSound(mut frame, canopySound, 0.65f32);
-    }
-
-}
-fn updateSound(
-    scene: mut SoundScene,
-    game: mut Game,
-    shot: read FlightCamera,
-    view: read ViewState
-) -> unit {
-    if scene.flight != game.mission.current.id || scene.launch != game.w.launchTick {
-        resetSound(mut scene, read game);
-    }
-    var frame: mut SoundFrame = mut scene.frame;
-    var fired: bool = frame.levels[liquidBus].gain > 0f32;
-    var bits: u64 = game.w.history.pending;
-    game.w.history.pending = 0u64;
-    var i: usize = 0usize;
-    while i < flightCount(read game.mission.others) {
-        editFlight(mut game.mission.others, i).w.history.pending = 0u64;
+fn playCues(frame: mut SoundFrame, cues: read SoundFrame) -> unit {
+    var i: usize = loopCount;
+    while i < voiceCount {
+        if cues.levels[i].gain > 0.01f32 {
+            playCue(mut frame, i, cues.levels[i]);
+        }
         i = i + 1usize;
     }
-    frame.master = view.volume as f32 * 0.01f32;
-    if view.clicks != scene.clicks {
-        scene.clicks = view.clicks;
-        cueSound(mut frame, clickSound, 0.28f32);
+}
+// Sound through the structure keeps its level in vacuum and loses brightness.
+fn hullPath(ear: read Listener) -> Hearing {
+    return make Hearing {
+        gain: 1f32,
+        air: 0.25f32 + 0.75f32 * ear.air,
+        pan: 0f32
+    };
+}
+const contactMargin: f64 = 5f64;
+// A part that has just left the vehicle still conducts its last sound.
+fn touchesVehicle(w: read World, id: usize) -> bool {
+    if id == 0usize {
+        return true;
     }
-    frame.world = 0f32;
-    i = 0usize;
+    var own: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var b: read Body = atRead!(Body)(read w.bodies, id);
+    return referenceId(read own) == referenceId(read b) && mag(
+        sub(surfaceMotionState(read b).pos, surfaceMotionState(read own).pos)
+    ) <= own.hullRadius + b.hullRadius + contactMargin;
+}
+// Events without a part belong to the root part.
+fn eventPart(entry: read LogEntry) -> usize {
+    if logPart(entry.kind) {
+        return entry.subject as usize;
+    }
+    return 0usize;
+}
+fn eventPath(w: read World, entry: read LogEntry, ear: read Listener, active: bool) -> Hearing {
+    var p: read Part = atRead!(Part)(read w.parts, eventPart(read entry));
+    if active && touchesVehicle(read w, p.body as usize) {
+        return hullPath(read ear);
+    }
+    var path: Hearing = hearPart(
+        read p,
+        atRead!(Body)(read w.bodies, p.body as usize),
+        read ear,
+        false
+    );
+    path.gain = path.gain / airGain;
+    path.air = path.gain;
+    return path;
+}
+fn impactGain(pushN: f64) -> f32 {
+    return clamp(sqrt(pushN as f32 / 16000f32), 0.12f32, 1f32);
+}
+fn mechanicalCue(cues: mut SoundFrame, w: read World, kind: u32, path: Hearing) -> unit {
+    if kind == evSeparated {
+        offerCue(mut cues, separationSound, 0.92f32, 1f32, path);
+    } else if kind == evCollision {
+        offerCue(mut cues, impactSound, impactGain(w.collision.impulse), 1f32, path);
+    } else if kind == evBroken || kind == evLegBroke || kind == logOverheat {
+        offerCue(mut cues, fractureSound, 0.69f32, 1f32, path);
+    } else if kind == evCrashed {
+        offerCue(mut cues, crashSound, 1.12f32, 1f32, path);
+    } else if kind == evDocked {
+        offerCue(mut cues, dockSound, 0.58f32, 1f32, path);
+    } else if kind == evUndocked {
+        offerCue(mut cues, releaseSound, 0.55f32, 1f32, path);
+    } else if kind == evLegsDown || kind == evLegsUp {
+        offerCue(mut cues, latchSound, 0.41f32, 1f32, path);
+    } else if kind == logChuteOpen {
+        offerCue(mut cues, canopySound, 0.65f32, 1f32, path);
+    }
+}
+fn warningEvent(kind: u32) -> bool {
+    return kind == logTrap || kind == evLockFailed || kind == logOverheat || kind == evPowerLost;
+}
+fn cautionEvent(kind: u32) -> bool {
+    return kind == logConflict || kind == logScriptError || kind == logHeatWarning || kind == logCoating || kind == evChuteUnsafe || kind == evLegBlocked || kind == evNoLegs || kind == evPortLost || kind == evPadDepleted;
+}
+fn noticeEvent(kind: u32) -> bool {
+    return kind == evPowerBack || kind == evOrbit || kind == evLanded;
+}
+// Return voiceCount for an event without an alert.
+fn alertVoice(kind: u32) -> usize {
+    if warningEvent(kind) {
+        return warningSound;
+    }
+    if cautionEvent(kind) {
+        return cautionSound;
+    }
+    if noticeEvent(kind) {
+        return noticeSound;
+    }
+    return voiceCount;
+}
+// At high warp, eclipses and atmospheric passes can repeat several times per second.
+fn orbitalCycle(kind: u32) -> bool {
+    return kind == evPowerLost || kind == evPowerBack || kind == evOrbit;
+}
+fn alertCue(cues: mut SoundFrame, w: read World, entry: read LogEntry, coasting: bool) -> unit {
+    var voice: usize = alertVoice(entry.kind);
+    if voice == voiceCount || (coasting && orbitalCycle(entry.kind)) {
+        return;
+    }
+    var body: i32 = atRead!(Part)(read w.parts, eventPart(read entry)).body;
+    if !touchesVehicle(read w, body as usize) {
+        return;
+    }
+    cues.levels[voice].gain = 0.26f32;
+    cues.levels[voice].pitch = 1f32;
+    cues.levels[voice].air = 1f32;
+}
+fn worldEvents(cues: mut SoundFrame, w: read World, ear: read Listener, active: bool) -> unit {
+    var i: u64 = firstPending(read w.history);
+    while i < w.history.total {
+        var entry: LogEntry = w.history.entries[(i % logCapacity) as usize];
+        i = i + 1u64;
+        var path: Hearing = eventPath(read w, read entry, read ear, active);
+        mechanicalCue(mut cues, read w, entry.kind, path);
+        // The thrust change supplies the ignition sound of the active vehicle.
+        if !active && entry.kind == evIgnition {
+            offerCue(mut cues, ignitionSound, 0.82f32, 1f32, path);
+        }
+    }
+}
+fn flightAlerts(cues: mut SoundFrame, w: read World, coasting: bool) -> unit {
+    var i: u64 = firstPending(read w.history);
+    while i < w.history.total {
+        var entry: LogEntry = w.history.entries[(i % logCapacity) as usize];
+        alertCue(mut cues, read w, read entry, coasting);
+        i = i + 1u64;
+    }
+}
+fn stagedNow(w: read World) -> bool {
+    var i: u64 = firstPending(read w.history);
+    while i < w.history.total {
+        if w.history.entries[(i % logCapacity) as usize].kind == evSeparated {
+            return true;
+        }
+        i = i + 1u64;
+    }
+    return false;
+}
+fn enginePitch(thrust: f32) -> f32 {
+    return 1.35f32 - 0.35f32 * min(1f32, sqrt(thrust));
+}
+fn engineCue(
+    cues: mut SoundFrame,
+    before: f32,
+    after: f32,
+    released: bool,
+    path: Hearing
+) -> unit {
+    if before == 0f32 && after > 0f32 {
+        offerCue(
+            mut cues,
+            ignitionSound,
+            0.3f32 + 0.52f32 * min(1f32, sqrt(after)),
+            enginePitch(after),
+            path
+        );
+    } else if before > 0f32 && after == 0f32 && !released {
+        offerCue(
+            mut cues,
+            shutdownSound,
+            0.2f32 + 0.3f32 * min(1f32, sqrt(before)),
+            enginePitch(before),
+            path
+        );
+    }
+}
+const hopSeconds: f64 = 0.25f64;
+const softTouch: f32 = 0.4f32;
+// The LANDED event occurs after the vehicle stops. Use the first support after
+// a hop for the sound of the strike. A rigid contact removes the speed one tick
+// before the support force appears, so keep the recent descent speed.
+fn touchdownCue(scene: mut SoundScene, cues: mut SoundFrame, w: read World, path: Hearing) -> unit {
+    var b: read Body = atRead!(Body)(read w.bodies, 0usize);
+    var motion: State = surfaceMotionState(read b);
+    var sink: f32 = -inner(motion.vel, normal(motion.pos)) as f32;
+    var descent: f32 = max(sink, 0.8f32 * scene.descent);
+    scene.descent = descent;
+    if b.support <= 0f64 {
+        return;
+    }
+    if w.elapsed - scene.contactTime > hopSeconds && descent > softTouch {
+        offerCue(
+            mut cues,
+            impactSound,
+            clamp(descent / 9f32, 0.1f32, 0.9f32),
+            1f32,
+            path
+        );
+    }
+    scene.contactTime = w.elapsed;
+}
+fn flightCues(
+    scene: mut SoundScene,
+    game: read Game,
+    ear: read Listener,
+    before: MotorState
+) -> unit {
+    var cues: SoundFrame = emptySoundFrame();
+    var path: Hearing = hullPath(read ear);
+    worldEvents(mut cues, read game.w, read ear, true);
+    if ear.air > 0f32 {
+        var i: usize = 0usize;
+        while i < flightCount(read game.mission.others) {
+            worldEvents(
+                mut cues,
+                read storedFlight(read game.mission.others, i).w,
+                read ear,
+                false
+            );
+            i = i + 1usize;
+        }
+    }
+    engineCue(mut cues, before.liquid, scene.motors.liquid, false, path);
+    // A released booster continues to burn.
+    engineCue(
+        mut cues,
+        before.solid,
+        scene.motors.solid,
+        stagedNow(read game.w),
+        path
+    );
+    touchdownCue(mut scene, mut cues, read game.w, path);
+    playCues(mut scene.frame, read cues);
+}
+fn clearLoops(frame: mut SoundFrame) -> unit {
+    var i: usize = 0usize;
     while i < loopCount {
         frame.levels[i] = make SoundLevel {
             gain: 0f32,
@@ -99,17 +315,56 @@ fn updateSound(
         };
         i = i + 1usize;
     }
-    if !activeFlight(game.screen) || (game.warp >= highWarpIndex && fastCoast(read game)) {
+}
+fn consumeEvents(game: mut Game) -> unit {
+    game.w.history.pending = 0u64;
+    var i: usize = 0usize;
+    while i < flightCount(read game.mission.others) {
+        editFlight(mut game.mission.others, i).w.history.pending = 0u64;
+        i = i + 1usize;
+    }
+}
+fn activeSounds(scene: mut SoundScene, game: read Game, shot: read FlightCamera) -> unit {
+    var coasting: bool = game.warp >= highWarpIndex && fastCoast(read game);
+    var alerts: SoundFrame = emptySoundFrame();
+    flightAlerts(mut alerts, read game.w, coasting);
+    playCues(mut scene.frame, read alerts);
+    var before: MotorState = scene.motors;
+    scene.motors = burningMotors(read game.w);
+    if coasting {
         return;
     }
-    frame.world = 1f32;
+    scene.frame.world = 1f32;
     if game.screen.kind == inOrbit {
-        frame.world = 0.22f32;
+        scene.frame.world = 0.22f32;
     }
-    flightLevels(mut frame, read game, read shot);
-    if fired && frame.levels[liquidBus].gain == 0f32 {
-        cueSound(mut frame, shutdownSound, 0.42f32);
+    var ear: Listener = soundListener(
+        atRead!(Body)(read game.w.bodies, 0usize),
+        read shot,
+        game.screen.kind == inFlight
+    );
+    flightLevels(mut scene.frame, read game, read ear);
+    flightCues(mut scene, read game, read ear, before);
+}
+fn updateSound(
+    scene: mut SoundScene,
+    game: mut Game,
+    shot: read FlightCamera,
+    view: read ViewState
+) -> unit {
+    if scene.flight != game.mission.current.id || scene.launch != game.w.launchTick {
+        resetSound(mut scene, read game);
     }
-    flightSounds(mut frame, bits);
-    mechanicalSounds(mut frame, bits, game.w.collision.impulse as f32);
+    // Loudness follows the square of the displayed volume.
+    scene.frame.master = sq32(view.volume as f32 * 0.01f32);
+    scene.frame.world = 0f32;
+    clearLoops(mut scene.frame);
+    if view.clicks != scene.clicks {
+        scene.clicks = view.clicks;
+        cueSound(mut scene.frame, clickSound, 0.28f32);
+    }
+    if activeFlight(game.screen) {
+        activeSounds(mut scene, read game, read shot);
+    }
+    consumeEvents(mut game);
 }

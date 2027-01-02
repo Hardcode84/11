@@ -34,8 +34,13 @@ Use **Left** and **Right** or click **−** and **+** to change the master volum
 Set the volume to zero to mute the game. The game saves the setting in `volume.bin` in the SDL preferences directory.
 
 In flight, you hear vibration from your vehicle. In an atmosphere, you also hear nearby engines and wind.
-Move the camera to change the direction and level of external sounds. The map reduces the volume.
+Move the camera to change the direction and level of external sounds. The map reduces the volume of flight sounds.
 Time warp keeps the usual sound pitch. Pause stops the flight sounds.
+
+Three beats are a warning: loss of power, a failed part, a failed docking lock or a stopped script.
+Two beats are a caution, such as a hot part, a spent coating, blocked legs or a control conflict. Open the flight log to see the cause.
+A rising tone tells you that the vehicle has landed, reached orbit or regained power.
+These tones keep their level on the map.
 
 If you see **AUDIO OFFLINE**, check the default playback device and restart the game.
 The terminal shows the device error.

@@ -10,7 +10,6 @@ const gearBus: usize = 5usize;
 const strainBus: usize = 6usize;
 const canopyBus: usize = 7usize;
 const loopCount: usize = 8usize;
-const voiceCount: usize = 20usize;
 const ignitionSound: usize = 8usize;
 const shutdownSound: usize = 9usize;
 const separationSound: usize = 10usize;
@@ -21,8 +20,17 @@ const dockSound: usize = 14usize;
 const releaseSound: usize = 15usize;
 const latchSound: usize = 16usize;
 const canopySound: usize = 17usize;
+
+// The world level does not apply to the voices from this index.
 const warningSound: usize = 18usize;
-const clickSound: usize = 19usize;
+const cautionSound: usize = 19usize;
+const noticeSound: usize = 20usize;
+const clickSound: usize = 21usize;
+const voiceCount: usize = 22usize;
+const silence: f32 = 0.00001f32;
+const alertDuck: f32 = 0.55f32;
+const beatSamples: u32 = 6720u32;
+const toneSamples: u32 = 4320u32;
 record SoundLevel {
     gain: f32;
     pitch: f32;
@@ -31,7 +39,7 @@ record SoundLevel {
     serial: u64;
 }
 record SoundFrame {
-    levels: [SoundLevel; 20];
+    levels: [SoundLevel; 22];
     master: f32;
     world: f32;
     generation: u64;
@@ -41,17 +49,26 @@ record SoundVoice {
     noise: Rng;
     low: f32;
     mid: f32;
+    high: f32;
     side: f32;
     phase: f32;
     gain: f32;
     pitch: f32;
-    pan: f32;
+    left: f32;
+    right: f32;
     air: f32;
+    gust: f32;
+    gustGoal: f32;
+    gustLeft: u32;
     envelope: f32;
+    age: u32;
 }
 record SoundMixer {
-    voices: [SoundVoice; 20];
+    voices: [SoundVoice; 22];
     generation: u64;
+    world: f32;
+    master: f32;
+    subsonic: [f32; 2];
     samples: [f32; 512];
 }
 record Timbre {
@@ -60,143 +77,312 @@ record Timbre {
     grit: f32;
     hiss: f32;
     tone: f32;
+    ramp: f32;
+    gust: f32;
     decay: f32;
+    sweep: f32;
+    beats: u32;
+    interval: f32;
 }
-fn timbre(hz: f32, bass: f32, grit: f32, hiss: f32, tone: f32, decay: f32) -> Timbre {
+fn timbre(hz: f32, bass: f32, grit: f32, hiss: f32, tone: f32) -> Timbre {
     return make Timbre {
         hz: hz,
         bass: bass,
         grit: grit,
         hiss: hiss,
         tone: tone,
-        decay: decay
+        ramp: 0.024f32,
+        gust: 0f32,
+        decay: 1f32,
+        sweep: 0f32,
+        beats: 0u32,
+        interval: 0f32
     };
+}
+// Return the smoothing factor per sample for a time constant in seconds.
+fn perSample(seconds: f32) -> f32 {
+    return 1f32 / (seconds * sampleRate as f32);
+}
+// Gusts vary the gain of a continuous sound by the given fraction.
+fn sustained(color: Timbre, seconds: f32, gust: f32) -> Timbre {
+    color.ramp = perSample(seconds);
+    color.gust = gust;
+    return color;
+}
+// The sweep adds a fraction of the pitch at the start of a short sound.
+fn transient(color: Timbre, seconds: f32, sweep: f32) -> Timbre {
+    color.decay = 1f32 - perSample(seconds);
+    color.sweep = sweep;
+    return color;
+}
+// Each beat raises the pitch by the interval, as a fraction of the first tone.
+fn chime(hz: f32, beats: u32, interval: f32) -> Timbre {
+    var color: Timbre = timbre(hz, 0f32, 0f32, 0f32, 0.8f32);
+    color.ramp = perSample(0.004f32);
+    color.beats = beats;
+    color.interval = interval;
+    return color;
 }
 fn loopColor(index: usize) -> Timbre {
     if index == solidBus {
-        return timbre(37f32, 4f32, 1.3f32, 0.24f32, 0.08f32, 1f32);
+        return sustained(timbre(37f32, 5f32, 1.5f32, 0.34f32, 0.08f32), 0.05f32, 0.2f32);
     }
     if index == windBus {
-        return timbre(0f32, 1.4f32, 1.8f32, 0.17f32, 0f32, 1f32);
+        return sustained(timbre(0f32, 1.8f32, 1.7f32, 0.3f32, 0f32), 0.06f32, 0.5f32);
     }
     if index == jetBus {
-        return timbre(710f32, 0.2f32, 0.8f32, 0.85f32, 0.05f32, 1f32);
+        return sustained(
+            timbre(310f32, 0.6f32, 2.6f32, 0.75f32, 0.03f32),
+            0.008f32,
+            0.06f32
+        );
     }
     if index == wheelBus {
-        return timbre(42f32, 2.4f32, 0.65f32, 0.14f32, 0.21f32, 1f32);
+        return sustained(
+            timbre(42f32, 2.8f32, 0.9f32, 0.16f32, 0.16f32),
+            0.03f32,
+            0.3f32
+        );
     }
     if index == gearBus {
-        return timbre(415f32, 0.45f32, 0.6f32, 0.08f32, 0.6f32, 1f32);
+        return sustained(
+            timbre(318f32, 0.6f32, 0.9f32, 0.1f32, 0.4f32),
+            0.02f32,
+            0.08f32
+        );
     }
     if index == strainBus {
-        return timbre(168f32, 2.1f32, 0.55f32, 0.04f32, 0.65f32, 1f32);
+        return sustained(
+            timbre(118f32, 2.6f32, 0.8f32, 0.05f32, 0.42f32),
+            0.05f32,
+            0.55f32
+        );
     }
     if index == canopyBus {
-        return timbre(16f32, 2.2f32, 1.5f32, 0.16f32, 0.12f32, 1f32);
+        return sustained(
+            timbre(16f32, 2.6f32, 1.6f32, 0.22f32, 0.12f32),
+            0.05f32,
+            0.45f32
+        );
     }
-    return timbre(84f32, 3.8f32, 0.89f32, 0.13f32, 0.24f32, 1f32);
+    return sustained(timbre(71f32, 4.4f32, 1.1f32, 0.24f32, 0.13f32), 0.07f32, 0.12f32);
+}
+fn cueColor(index: usize) -> Timbre {
+    if index == ignitionSound {
+        return transient(timbre(48f32, 6f32, 1.5f32, 0.35f32, 0.24f32), 0.42f32, 0.9f32);
+    }
+    if index == shutdownSound {
+        return transient(timbre(62f32, 3f32, 1.7f32, 0.5f32, 0.1f32), 0.34f32, 0.5f32);
+    }
+    if index == separationSound {
+        return transient(timbre(92f32, 4.8f32, 2f32, 0.6f32, 0.4f32), 0.15f32, 1f32);
+    }
+    if index == impactSound {
+        return transient(timbre(50f32, 6f32, 1.3f32, 0.16f32, 0.6f32), 0.15f32, 0.7f32);
+    }
+    if index == fractureSound {
+        return transient(timbre(286f32, 2f32, 2.3f32, 0.7f32, 0.36f32), 0.1f32, 0.35f32);
+    }
+    if index == crashSound {
+        return transient(timbre(33f32, 7f32, 2.4f32, 0.4f32, 0.2f32), 0.75f32, 0.6f32);
+    }
+    if index == dockSound {
+        return transient(
+            timbre(173f32, 2.6f32, 1.1f32, 0.16f32, 0.6f32),
+            0.2f32,
+            0.04f32
+        );
+    }
+    if index == releaseSound {
+        return transient(
+            timbre(132f32, 1.4f32, 1.9f32, 0.5f32, 0.22f32),
+            0.24f32,
+            0.25f32
+        );
+    }
+    if index == latchSound {
+        return transient(
+            timbre(359f32, 1.4f32, 1.5f32, 0.3f32, 0.55f32),
+            0.045f32,
+            0.06f32
+        );
+    }
+    return transient(timbre(44f32, 5f32, 2.5f32, 0.36f32, 0.1f32), 0.32f32, 0.5f32);
 }
 fn soundColor(index: usize) -> Timbre {
     if index < loopCount {
         return loopColor(index);
     }
-    if index == ignitionSound {
-        return timbre(55f32, 6f32, 1f32, 0.2f32, 0.32f32, 0.99986f32);
-    }
-    if index == shutdownSound {
-        return timbre(285f32, 1f32, 0.32f32, 0.38f32, 0.09f32, 0.99988f32);
-    }
-    if index == separationSound {
-        return timbre(126f32, 4f32, 1.6f32, 0.62f32, 0.52f32, 0.99968f32);
-    }
-    if index == impactSound {
-        return timbre(58f32, 5f32, 0.87f32, 0.11f32, 0.65f32, 0.99975f32);
-    }
-    if index == fractureSound {
-        return timbre(493f32, 1f32, 1.6f32, 0.75f32, 0.48f32, 0.99961f32);
-    }
-    if index == crashSound {
-        return timbre(30f32, 5.7f32, 1.45f32, 0.26f32, 0.18f32, 0.99993f32);
-    }
-    if index == dockSound {
-        return timbre(173f32, 2.2f32, 0.7f32, 0.14f32, 0.74f32, 0.99979f32);
-    }
-    if index == releaseSound {
-        return timbre(268f32, 0.7f32, 0.7f32, 0.55f32, 0.21f32, 0.99984f32);
-    }
-    if index == latchSound {
-        return timbre(359f32, 0.9f32, 1.14f32, 0.27f32, 0.67f32, 0.99944f32);
-    }
-    if index == canopySound {
-        return timbre(44f32, 3.8f32, 1.7f32, 0.22f32, 0.1f32, 0.9999f32);
-    }
     if index == warningSound {
-        return timbre(665f32, 0f32, 0f32, 0f32, 0.85f32, 0.99985f32);
+        return chime(784f32, 3u32, 0f32);
     }
-    return timbre(806f32, 0f32, 0.3f32, 0.17f32, 0.55f32, 0.9983f32);
+    if index == cautionSound {
+        return chime(587f32, 2u32, 0f32);
+    }
+    if index == noticeSound {
+        return chime(523f32, 2u32, 0.5f32);
+    }
+    if index == clickSound {
+        return transient(
+            timbre(806f32, 0f32, 0.3f32, 0.17f32, 0.55f32),
+            0.012f32,
+            0.2f32
+        );
+    }
+    return cueColor(index);
+}
+fn playCue(frame: mut SoundFrame, index: usize, cue: SoundLevel) -> unit {
+    cue.serial = frame.levels[index].serial + 1u64;
+    frame.levels[index] = cue;
 }
 fn cueSound(frame: mut SoundFrame, index: usize, gain: f32) -> unit {
-    var level: mut SoundLevel = mut frame.levels[index];
-    level.serial = level.serial + 1u64;
-    level.gain = gain;
-    level.pitch = 1f32;
-    level.air = 1f32;
+    playCue(
+        mut frame,
+        index,
+        make SoundLevel {
+            gain: gain,
+            pitch: 1f32,
+            air: 1f32,
+            pan: 0f32,
+            serial: 0u64
+        }
+    );
+}
+fn triggerVoice(v: mut SoundVoice, level: SoundLevel, index: usize, color: read Timbre) -> unit {
+    if index < loopCount {
+        v.envelope = 1f32;
+    } else if level.serial != v.serial {
+        v.serial = level.serial;
+        // Finish an alert pattern before the same alert can start again.
+        if color.beats == 0u32 || v.envelope == 0f32 {
+            v.envelope = 1f32;
+            v.age = 0u32;
+        }
+    }
+}
+// Apply the gaps of an alert. End the voice after the last beat.
+fn beatLevel(v: mut SoundVoice, color: read Timbre) -> f32 {
+    if color.beats == 0u32 {
+        return v.envelope;
+    }
+    var age: u32 = v.age;
+    v.age = age + 1u32;
+    if age >= color.beats * beatSamples {
+        v.envelope = 0f32;
+    }
+    if age % beatSamples >= toneSamples {
+        return 0f32;
+    }
+    return v.envelope;
+}
+fn moveGust(v: mut SoundVoice) -> f32 {
+    if v.gustLeft == 0u32 {
+        v.gustGoal = signedUniform(mut v.noise);
+        v.gustLeft = 2000u32 + (uniform(mut v.noise) * 9000f32) as u32;
+    }
+    v.gustLeft = v.gustLeft - 1u32;
+    v.gust = v.gust + 0.0003f32 * (v.gustGoal - v.gust);
+    return v.gust;
+}
+fn nextSample(v: mut SoundVoice, level: SoundLevel, color: read Timbre) -> f32 {
+    var white: f32 = signedUniform(mut v.noise);
+    v.mid = v.mid + 0.117f32 * (white - v.mid);
+    v.low = v.low + 0.012f32 * (v.mid - v.low);
+    v.air = v.air + 0.001f32 * (level.air - v.air);
+    // Thin or distant air removes the high frequencies first.
+    v.high = v.high + (0.14f32 + 0.38f32 * v.air) * (white - v.high);
+    var strength: f32 = beatLevel(mut v, read color);
+    v.gain = v.gain + color.ramp * (level.gain * strength - v.gain);
+    v.pitch = v.pitch + 0.001f32 * (level.pitch - v.pitch);
+    var gust: f32 = moveGust(mut v);
+    var step: f32 = color.interval * (v.age / beatSamples) as f32;
+    var bend: f32 = 1f32 + v.envelope * color.sweep + step;
+    if color.beats == 0u32 {
+        bend = bend + v.low + 0.05f32 * gust * color.gust;
+    }
+    v.phase = v.phase + color.hz * v.pitch * bend / sampleRate as f32;
+    if v.phase >= 1f32 {
+        v.phase = v.phase - 1f32;
+    }
+    var wave: f32 = 4f32 * ab(v.phase - 0.5f32) - 1f32;
+    var rumble: f32 = color.bass * v.low + wave * color.tone;
+    // Low frequency turbulence modulates the noise. In a short sound the noise
+    // decays at twice the rate of the body.
+    var roar: f32 = color.grit * (v.mid - v.low) + color.hiss * (v.high - v.mid);
+    roar = roar * (0.18f32 + 0.82f32 * v.air) * (1f32 + 5f32 * v.low) * v.envelope;
+    v.envelope = v.envelope * color.decay;
+    return (rumble + roar) * v.gain * (1f32 + color.gust * gust);
 }
 fn mixVoice(
     v: mut SoundVoice,
     samples: mut[f32; 512],
     frames: usize,
     level: SoundLevel,
-    index: usize,
-    volume: f32
+    index: usize
 ) -> unit {
-    var looped: bool = index < loopCount;
-    if !looped && level.serial != v.serial {
-        v.serial = level.serial;
-        v.envelope = 1f32;
-    }
-    var target: f32 = level.gain * volume;
-    if !looped {
-        target = target * v.envelope;
-    }
-    if target < 0.00001f32 && v.gain < 0.00001f32 {
-        v.gain = 0f32;
-        v.envelope = 0f32;
-        return;
-    }
-    if v.pitch == 0f32 {
-        v.pitch = level.pitch;
-    }
     var color: Timbre = soundColor(index);
-    var rampRate: f32 = 0.0014f32;
-    if !looped {
-        rampRate = 0.024f32;
+    triggerVoice(mut v, level, index, read color);
+    var left: f32 = sqrt(1f32 - level.pan);
+    var right: f32 = sqrt(1f32 + level.pan);
+    if v.gain < silence {
+        if level.gain * v.envelope < silence {
+            v.gain = 0f32;
+            v.envelope = 0f32;
+            return;
+        }
+        v.pitch = level.pitch;
+        v.air = level.air;
+        v.left = left;
+        v.right = right;
+    } else if level.gain == 0f32 {
+        // A silent level has no pitch or position. Fade with the last values.
+        level.pitch = v.pitch;
+        level.air = v.air;
+        left = v.left;
+        right = v.right;
     }
     var i: usize = 0usize;
     while i < frames * 2usize {
-        var white: f32 = signedUniform(mut v.noise);
-        v.mid = v.mid + 0.117f32 * (white - v.mid);
-        v.low = v.low + 0.012f32 * (v.mid - v.low);
-        v.gain = v.gain + rampRate * (target - v.gain);
-        v.pitch = v.pitch + 0.001f32 * (level.pitch - v.pitch);
-        v.air = v.air + 0.001f32 * (level.air - v.air);
-        v.pan = v.pan + 0.001f32 * (level.pan - v.pan);
-        v.phase = v.phase + color.hz * v.pitch * (1f32 + v.low + v.envelope) / 48000f32;
-        if v.phase >= 1f32 {
-            v.phase = v.phase - 1f32;
-        }
-        var wave: f32 = 4f32 * ab(v.phase - 0.5f32) - 1f32;
-        var rumble: f32 = color.bass * v.low + wave * color.tone;
-        var roar: f32 = color.grit * (v.mid - v.low) + color.hiss * (white - v.mid);
-        var mono: f32 = (rumble + roar * (0.18f32 + 0.82f32 * v.air)) * v.gain;
+        var mono: f32 = nextSample(mut v, level, read color);
         var diffuse: f32 = signedUniform(mut v.noise);
         v.side = v.side + 0.23f32 * (diffuse - v.side);
-        var width: f32 = v.side * 0.38f32 * color.grit * v.gain * v.air;
-        samples[i] = samples[i] + (mono + width) * (1f32 - v.pan);
-        samples[i + 1usize] = samples[i + 1usize] + (mono - width) * (1f32 + v.pan);
-        v.envelope = v.envelope * color.decay;
-        target = target * color.decay;
+        var width: f32 = v.side * 0.3f32 * color.grit * v.gain * v.air * v.envelope;
+        v.left = v.left + 0.001f32 * (left - v.left);
+        v.right = v.right + 0.001f32 * (right - v.right);
+        samples[i] = samples[i] + (mono + width) * v.left;
+        samples[i + 1usize] = samples[i + 1usize] + (mono - width) * v.right;
         i = i + 2usize;
+    }
+}
+fn fadeSamples(samples: mut[f32; 512], frames: usize, gain: f32, target: f32) -> f32 {
+    var i: usize = 0usize;
+    while i < frames * 2usize {
+        gain = gain + 0.0014f32 * (target - gain);
+        if ab(target - gain) < silence {
+            gain = target;
+        }
+        samples[i] = samples[i] * gain;
+        samples[i + 1usize] = samples[i + 1usize] * gain;
+        i = i + 2usize;
+    }
+    return gain;
+}
+fn alertActive(mix: read SoundMixer) -> bool {
+    return mix.voices[warningSound].envelope > 0f32 || mix.voices[cautionSound].envelope > 0f32;
+}
+// Remove the inaudible band below 25 Hz so that it does not drive the limiter.
+fn limitSamples(mix: mut SoundMixer, frames: usize) -> unit {
+    var i: usize = 0usize;
+    while i < frames * 2usize {
+        var side: usize = i % 2usize;
+        var x: f32 = mix.samples[i];
+        mix.subsonic[side] = mix.subsonic[side] + 0.0033f32 * (x - mix.subsonic[side]);
+        if x == 0f32 && ab(mix.subsonic[side]) < silence {
+            mix.subsonic[side] = 0f32;
+        }
+        x = x - mix.subsonic[side];
+        mix.samples[i] = x / sqrt(1f32 + x * x);
+        i = i + 1usize;
     }
 }
 fn mixSound(mix: mut SoundMixer, frame: read SoundFrame, frames: usize) -> unit {
@@ -205,25 +391,25 @@ fn mixSound(mix: mut SoundMixer, frame: read SoundFrame, frames: usize) -> unit 
         mix.samples[i] = 0f32;
         i = i + 1usize;
     }
+    var world: f32 = frame.world;
+    if alertActive(read mix) {
+        world = world * alertDuck;
+    }
     i = 0usize;
     while i < voiceCount {
+        if i == warningSound {
+            mix.world = fadeSamples(mut mix.samples, frames, mix.world, world);
+        }
         var v: mut SoundVoice = mut mix.voices[i];
         if mix.generation != frame.generation {
             v.serial = 0u64;
             v.envelope = 0f32;
         }
-        var volume: f32 = frame.master;
-        if i != clickSound {
-            volume = volume * frame.world;
-        }
-        mixVoice(mut v, mut mix.samples, frames, frame.levels[i], i, volume);
+        mixVoice(mut v, mut mix.samples, frames, frame.levels[i], i);
         i = i + 1usize;
     }
     mix.generation = frame.generation;
-    i = 0usize;
-    while i < frames * 2usize {
-        var x: f32 = mix.samples[i];
-        mix.samples[i] = x / sqrt(1f32 + x * x);
-        i = i + 1usize;
-    }
+    limitSamples(mut mix, frames);
+    // Apply the volume after the limiter so that it does not change the timbre.
+    mix.master = fadeSamples(mut mix.samples, frames, mix.master, frame.master);
 }

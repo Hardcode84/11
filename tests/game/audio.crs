@@ -121,6 +121,166 @@ fn checkFlightAudio(jobs: read Executor) -> unit {
     checkJetAudio(read jobs);
     checkGearAudio(read jobs);
     checkWheelAudio(read jobs);
+    checkRelight(read jobs);
+    checkEventSources(read jobs);
+    checkAlerts(read jobs);
+    checkTouchdown(read jobs);
+    checkFade();
+}
+fn checkRelight(jobs: read Executor) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var view: ViewState = startViews();
+    var scene: SoundScene = initialSound();
+    var h: InputState = newInput();
+    requireSuccess(simulate(read jobs, mut game, 2i32));
+    sampleFlight(mut scene, mut game, read view);
+    handleKey(read jobs, mut game, mut view, read h, keyZ);
+    requireSuccess(simulate(read jobs, mut game, 20i32));
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[ignitionSound].serial == 1u64,
+        "Hear an engine start from the throttle without a stage event"
+    );
+    dispatch(read jobs, mut game, press(actMap));
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[shutdownSound].serial == 0u64 && scene.frame.levels[liquidBus].gain > 0f32,
+        "The map does not stop the engine"
+    );
+    var resumed: SoundScene = initialSound();
+    sampleFlight(mut resumed, mut game, read view);
+    expect(
+        resumed.frame.levels[ignitionSound].serial == 0u64,
+        "A change of focus to a burning vehicle is not an ignition"
+    );
+}
+fn checkEventSources(jobs: read Executor) -> unit {
+    var game: Game = stagedGame(read jobs);
+    var view: ViewState = startViews();
+    var scene: SoundScene = initialSound();
+    sampleFlight(mut scene, mut game, read view);
+    var booster: i32 = firstPart(read game.w, 1usize);
+    logEvent(mut game.w, evBroken, booster);
+    sampleFlight(mut scene, mut game, read view);
+    var hullBreak: SoundLevel = scene.frame.levels[fractureSound];
+    expect(
+        hullBreak.serial == 1u64 && hullBreak.gain > 0.6f32,
+        "Hear a part break at the hull"
+    );
+    var away: mut Body = atMut!(Body)(mut game.w.bodies, 1usize);
+    away.pos = add(away.pos, vec(600f64, 0f64, 0f64));
+    drop away;
+    logEvent(mut game.w, evBroken, booster);
+    logEvent(mut game.w, logHeatWarning, booster);
+    sampleFlight(mut scene, mut game, read view);
+    var farBreak: SoundLevel = scene.frame.levels[fractureSound];
+    expect(
+        farBreak.serial == 2u64 && farBreak.gain < hullBreak.gain * 0.25f32 && farBreak.air < hullBreak.air,
+        "Distance makes a broken stage quiet and dull"
+    );
+    expect(
+        scene.frame.levels[cautionSound].serial == 0u64,
+        "Released stages do not sound the cockpit alarm"
+    );
+    dispatch(read jobs, mut game, press(actMap));
+    logEvent(mut game.w, evBroken, booster);
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[fractureSound].serial == 2u64,
+        "The map has no external sound"
+    );
+}
+fn checkAlerts(jobs: read Executor) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var view: ViewState = startViews();
+    var scene: SoundScene = initialSound();
+    sampleFlight(mut scene, mut game, read view);
+    announce(mut game.w, evPowerLost);
+    logEvent(mut game.w, logHeatWarning, 0i32);
+    sampleFlight(mut scene, mut game, read view);
+    sampleFlight(mut scene, mut game, read view);
+    expect(
+        scene.frame.levels[warningSound].serial == 1u64 && scene.frame.levels[cautionSound].serial == 1u64,
+        "Sound each alert once"
+    );
+    var mix: SoundMixer = emptyMixer();
+    var frame: SoundFrame = emptySoundFrame();
+    frame.master = 1f32;
+    cueSound(mut frame, warningSound, 0.26f32);
+    var beats: i32 = 0i32;
+    var audible: bool = false;
+    var i: i32 = 0i32;
+    while i < 188i32 {
+        if i == 20i32 {
+            cueSound(mut frame, warningSound, 0.26f32);
+        }
+        mixSound(mut mix, read frame, 256usize);
+        var loud: bool = soundPeak(read mix, 256usize) > 0.05f32;
+        if loud && !audible {
+            beats = beats + 1i32;
+        }
+        audible = loud;
+        i = i + 1i32;
+    }
+    expect(
+        beats == 3i32 && !audible,
+        "A repeated alert does not restart its three beats or need the world level"
+    );
+}
+fn checkTouchdown(jobs: read Executor) -> unit {
+    var game: Game = surfaceVehicle(read jobs);
+    var view: ViewState = startViews();
+    var scene: SoundScene = initialSound();
+    sampleFlight(mut scene, mut game, read view);
+    var hit: Contact = ground(
+        planetData(read game.planet.atlas),
+        bodyCache(mut game.planet.maps, 0usize),
+        read game.w,
+        0i32
+    );
+    var descending: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    descending.pos.y = descending.pos.y - hit.gap as f64 + 2f64;
+    descending.vel = vec(0f64, -3f64, 0f64);
+    drop descending;
+    var struckAt: i32 = -1i32;
+    var elapsedTicks: i32 = 0i32;
+    while elapsedTicks < 1200i32 && scene.frame.levels[noticeSound].serial == 0u64 {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+        sampleFlight(mut scene, mut game, read view);
+        if struckAt < 0i32 && scene.frame.levels[impactSound].serial > 0u64 {
+            struckAt = elapsedTicks;
+        }
+        elapsedTicks = elapsedTicks + 1i32;
+    }
+    report("Ticks from release to the touchdown sound", struckAt as f32, 0i32);
+    report("Ticks from release to the landed tone", elapsedTicks as f32, 0i32);
+    report(
+        "Strikes in one landing",
+        scene.frame.levels[impactSound].serial as f32,
+        0i32
+    );
+    expect(
+        struckAt >= 20i32 && struckAt < 45i32 && elapsedTicks > struckAt + 20i32,
+        "Hear the strike at contact and the tone after the vehicle stops"
+    );
+    expect(
+        scene.frame.levels[impactSound].serial <= 3u64 && scene.frame.levels[crashSound].serial == 0u64,
+        "Small contacts do not repeat the strike"
+    );
+}
+fn checkFade() -> unit {
+    var frame: SoundFrame = emptySoundFrame();
+    var mix: SoundMixer = emptyMixer();
+    frame.master = 1f32;
+    frame.world = 1f32;
+    cueSound(mut frame, liquidBus, 1f32);
+    mixSound(mut mix, read frame, 256usize);
+    clearLoops(mut frame);
+    mixSound(mut mix, read frame, 256usize);
+    expect(
+        mix.voices[liquidBus].gain > 0f32 && mix.voices[liquidBus].pitch == 1f32,
+        "An engine fades at its last pitch"
+    );
 }
 fn checkJetAudio(jobs: read Executor) -> unit {
     var game: Game = jetVehicle(read jobs, 4i32);

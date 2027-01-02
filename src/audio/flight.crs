@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+const referenceThrust: f32 = 185000f32;
 // Each cluster uses the energy-weighted mean pitch, pan and air transmission.
 fn addMotor(level: mut SoundLevel, energy: f32, pitch: f32, pan: f32, air: f32) -> unit {
     level.gain = level.gain + energy;
@@ -37,6 +38,42 @@ fn soundListener(b: read Body, shot: read FlightCamera, external: bool) -> Liste
         air: air
     };
 }
+const structureGain: f32 = 0.32f32;
+const airGain: f32 = 0.82f32;
+// The air member is the gain of the path through the atmosphere.
+record Hearing {
+    gain: f32;
+    air: f32;
+    pan: f32;
+}
+fn hearPart(p: read Part, b: read Body, ear: read Listener, own: bool) -> Hearing {
+    var structural: f32 = 0f32;
+    if own {
+        structural = structureGain;
+    }
+    var external: f32 = 0f32;
+    var pan: f32 = 0f32;
+    if ear.air > 0f32 && referenceId(read b) == ear.primary {
+        var pos: Vec = surfaceMotionState(read b).pos;
+        var arm: Vec = global(read b.pose, sub(partCenter(read p), b.center));
+        var delta: Vec = add(sub(pos, ear.eye), arm);
+        var distance: f32 = mag(delta) as f32;
+        var air: f32 = sqrt(
+            densityAt(worldMember(ear.primary).body, mag(pos)) / 1.2f32
+        );
+        external = min(ear.air, air) * airGain / (1f32 + distance / 85f32);
+        pan = 0.74f32 * inner(delta, ear.right) as f32 / max(1f32, distance);
+    }
+    var gain: f32 = structural + external;
+    if gain > 0f32 {
+        pan = pan * external / gain;
+    }
+    return make Hearing {
+        gain: gain,
+        air: external,
+        pan: pan
+    };
+}
 fn motorSound(
     frame: mut SoundFrame,
     book: read Catalog,
@@ -49,37 +86,19 @@ fn motorSound(
     if p.power <= 0f32 && jet <= 0f32 {
         return;
     }
-    var structural: f32 = 0f32;
-    if own {
-        structural = 0.32f32;
-    }
-    var external: f32 = 0f32;
-    var pan: f32 = 0f32;
-    if ear.air > 0f32 && referenceId(read b) == ear.primary {
-        var pos: Vec = surfaceMotionState(read b).pos;
-        var arm: Vec = global(read b.pose, sub(partCenter(read p), b.center));
-        var delta: Vec = add(sub(pos, ear.eye), arm);
-        var distance: f32 = mag(delta) as f32;
-        var air: f32 = sqrt(
-            densityAt(worldMember(ear.primary).body, mag(pos)) / 1.2f32
-        );
-        external = min(ear.air, air) * 0.82f32 / (1f32 + distance / 85f32);
-        pan = 0.74f32 * inner(delta, ear.right) as f32 / max(1f32, distance);
-    }
-    var gain: f32 = structural + external;
-    if gain < 0.002f32 {
+    var path: Hearing = hearPart(read p, read b, read ear, own);
+    if path.gain < 0.002f32 {
         return;
     }
     var profile: EngineSound = definition(read book, p.definition).spec.sound;
-    pan = pan * external / gain;
-    gain = gain * profile.gain;
+    var gain: f32 = path.gain * profile.gain;
     if jet > 0f32 {
         addMotor(
             mut frame.levels[jetBus],
             0.06f32 * jet * gain * gain,
             profile.pitch,
-            pan,
-            0.4f32 + external * 0.6f32
+            path.pan,
+            0.4f32 + path.air * 0.6f32
         );
         return;
     }
@@ -87,20 +106,20 @@ fn motorSound(
     if isBooster(p.features) {
         channel = solidBus;
     }
-    var energy: f32 = p.power * p.engine.thrust / 185000f32 * gain * gain;
+    var energy: f32 = p.power * p.engine.thrust / referenceThrust * gain * gain;
     addMotor(
         mut frame.levels[channel],
         energy,
         profile.pitch * (0.6f32 + 0.55f32 * p.power),
-        pan,
-        external
+        path.pan,
+        path.air
     );
 }
-fn sustain(frame: mut SoundFrame, index: usize, gain: f32, pitch: f32) -> unit {
+fn sustain(frame: mut SoundFrame, index: usize, gain: f32, pitch: f32, air: f32) -> unit {
     if gain > frame.levels[index].gain {
         frame.levels[index].gain = gain;
         frame.levels[index].pitch = pitch;
-        frame.levels[index].air = 1f32;
+        frame.levels[index].air = air;
     }
 }
 fn mechanicalLevel(frame: mut SoundFrame, p: read Part, b: read Body, flow: f32) -> unit {
@@ -111,7 +130,8 @@ fn mechanicalLevel(frame: mut SoundFrame, p: read Part, b: read Body, flow: f32)
             mut frame,
             wheelBus,
             sqrt(rolling) * (0.35f32 + 0.2f32 * grip),
-            0.4f32 + rolling * 2f32
+            0.4f32 + rolling * 2f32,
+            1f32
         );
     }
     if (p.features & landingGear) != 0i32 {
@@ -121,12 +141,13 @@ fn mechanicalLevel(frame: mut SoundFrame, p: read Part, b: read Body, flow: f32)
                 mut frame,
                 gearBus,
                 0.16f32,
-                0.8f32 + 0.32f32 * p.travel as f32 / legTravelTicks as f32
+                0.8f32 + 0.32f32 * p.travel as f32 / legTravelTicks as f32,
+                1f32
             );
         }
     }
     if p.chute == chuteOpen {
-        sustain(mut frame, canopyBus, min(0.45f32, flow * 0.024f32), 1f32);
+        sustain(mut frame, canopyBus, min(0.45f32, flow * 0.024f32), 1f32, 1f32);
     }
     if b.vibrating && p.loadRatio > 0f32 {
         var demand: f32 = p.loadRatio;
@@ -134,7 +155,8 @@ fn mechanicalLevel(frame: mut SoundFrame, p: read Part, b: read Body, flow: f32)
             mut frame,
             strainBus,
             clamp(demand - 0.42f32, 0f32, 0.32f32),
-            0.7f32 + min(1f32, demand)
+            0.7f32 + min(1f32, demand),
+            1f32
         );
     }
 }
@@ -162,7 +184,14 @@ fn vehicleSound(
             var state: State = surfaceMotionState(read b);
             var rho: f32 = densityAt(worldMember(ear.primary).body, mag(state.pos));
             flow = sqrt(rho / 1.2f32) * mag(state.vel) as f32;
-            sustain(mut frame, windBus, min(0.49f32, flow / 660f32), 1f32);
+            // Slow flow rumbles. Fast flow also hisses.
+            sustain(
+                mut frame,
+                windBus,
+                min(0.49f32, flow / 660f32),
+                1f32,
+                clamp(flow / 280f32, 0.06f32, 1f32)
+            );
         }
         var remaining: MemberRange = b.members;
         while remaining.begin < remaining.end {
@@ -175,12 +204,7 @@ fn vehicleSound(
         }
     }
 }
-fn flightLevels(frame: mut SoundFrame, game: read Game, shot: read FlightCamera) -> unit {
-    var ear: Listener = soundListener(
-        atRead!(Body)(read game.w.bodies, 0usize),
-        read shot,
-        game.screen.kind == inFlight
-    );
+fn flightLevels(frame: mut SoundFrame, game: read Game, ear: read Listener) -> unit {
     vehicleSound(mut frame, read game.w, read game.catalog, read ear, true);
     if ear.air > 0f32 {
         var i: usize = 0usize;
