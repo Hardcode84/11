@@ -17,6 +17,12 @@ Use the mouse wheel to scroll. Use **Up**, **Down**, **Page Up** and **Page Down
 
 Keep the program in `controllers/` or a subdirectory, for example `controllers/custom/soft-start.crs`. Use a relative path of at most 223 printable ASCII characters after `controllers/`. Use `/` between names. Exclude colons, backslashes, empty names, `.` and `..`. Give the file a name and the lowercase extension `.crs`.
 
+## Automatic ascent
+
+The stock ascent script uses full throttle for the initial climb. During orbit insertion, the script limits the throttle request as the pointing error increases. The limit decreases smoothly from 100% at 0.4 rad to 10% at 0.6 rad. At 0.5 rad, the limit is 55%. The script can request less thrust.
+
+On consecutive guidance ticks, the throttle can change by up to 200 percentage points per second. At 60 Hz, this gives a maximum change of 3.33 percentage points per tick. The engine stops immediately at cutoff.
+
 ## Manage scripts in flight
 
 On the pad, in flight or on the map, press **Alt+F7** or click **Manage Scripts** in **F7 CMD**. The simulation pauses for all vehicles. Changes apply immediately to the selected vehicle. The design in the bay and the other vehicles keep their script lists.

@@ -167,11 +167,11 @@ the mesh at 304². Both rockets reached orbit with all mounts intact.
 | Axial drag area at 150 m/s, m² | 1.66027 | 1.58340 |
 | Height at 60 s, m | 19,949.18 | 19,943.88 |
 | Booster separation, tick | 3,523 | 3,523 |
-| Lower stage separation, tick | 5,710 | 6,030 |
-| Cutoff, tick | 14,092 | 14,180 |
-| Fuel at cutoff, kg | 1,765.476 | 1,772.978 |
-| Periapsis, m | 80,004.81 | 80,008.60 |
-| Apoapsis, m | 93,550.24 | 92,822.52 |
+| Lower stage separation, tick | 5,634 | 6,007 |
+| Cutoff, tick | 14,081 | 14,170 |
+| Fuel at cutoff, kg | 1,756.690 | 1,770.829 |
+| Periapsis, m | 80,015.71 | 80,001.95 |
+| Apoapsis, m | 93,528.28 | 92,895.90 |
 | Peak mount load, kN | 207.42 | 205.53 |
 
 At a transverse speed of 900 m/s, the rocket split into three bodies

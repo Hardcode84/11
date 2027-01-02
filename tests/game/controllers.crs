@@ -230,7 +230,7 @@ fn checkScriptFaults(jobs: read Executor) -> unit {
 fn checkEventOrder(jobs: read Executor) -> unit {
     var game: Game = scriptFixture(read jobs, caption("tests/controllers/order.crs"));
     dispatch(read jobs, mut game, press(actStage));
-    requireSuccess(simulate(read jobs, mut game, 3523i32));
+    advancePastBoosterEvents(read jobs, mut game);
     expect(
         game.w.nb == 3i32 && game.w.throttle == 0.75f32 && game.w.pilot,
         "Deliver each source in order and refresh inputs after each callback"
@@ -372,35 +372,105 @@ fn checkSharedBudget(jobs: read Executor) -> unit {
         caption("POLL LIMIT")
     );
 }
-const presetBoosterTick: i32 = 3523i32;
-const presetCoreTick: i32 = 6030i32;
-const presetCutoffTick: i32 = 14180i32;
-
+fn remainingBoosterTicks(w: read World) -> i32 {
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, i);
+        if isBooster(p.features) && p.lit && p.body == 0i32 {
+            return ceiling(p.fuel * tickRate as f64 / engineFlow(p.engine)) as i32;
+        }
+        i = i + 1usize;
+    }
+    trap;
+}
+fn advanceToBoosterEvents(jobs: read Executor, game: mut Game) -> unit {
+    var ticks: i32 = remainingBoosterTicks(read game.w);
+    requireSuccess(simulate(read jobs, mut game, ticks));
+    expect(
+        game.w.nb == 1i32 && !boostersBurning(read game.w) && game.w.emptyCount == 2usize,
+        "Queue both empty boosters before separation"
+    );
+}
+fn advancePastBoosterEvents(jobs: read Executor, game: mut Game) -> unit {
+    advanceToBoosterEvents(read jobs, mut game);
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+}
+fn advanceToCoreRelease(jobs: read Executor, game: mut Game) -> unit {
+    advancePastBoosterEvents(read jobs, mut game);
+    expect(
+        game.w.nb == 3i32 && game.w.boosters == 0i32,
+        "Release both dry boosters together"
+    );
+    var reduced: bool = false;
+    var recovered: bool = false;
+    var blended: bool = false;
+    var left: i32 = 120i32 * tickRate;
+    while game.w.emptyCount == 0usize && left > 0i32 {
+        var prior: f32 = game.w.throttle;
+        var forward: Vec = partFrame(read game.w, 0i32).y;
+        expect(
+            scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+            "Advance one ascent tick"
+        );
+        left = left - 1i32;
+        expect(
+            ab(game.w.throttle - prior) <= 2f32 / tickRate as f32 + 1e-6f32,
+            "Limit throttle changes during the ascent turn"
+        );
+        if game.w.throttle < 0.2f32 {
+            reduced = true;
+        }
+        if reduced && !blended && near(
+            inner(forward, normal(game.auto.aim.value)),
+            cos(0.5f32) as f64,
+            0.003f64
+        ) {
+            blended = game.w.throttle > 0.45f32 && game.w.throttle < 0.65f32;
+        }
+        if reduced && game.w.throttle > 0.9f32 {
+            recovered = true;
+        }
+    }
+    expect(blended, "Blend through half thrust near a pointing error of half a radian");
+    expect(recovered, "Reduce thrust for the turn and restore it after alignment");
+    expect(
+        game.w.nb == 3i32 && game.w.emptyCount == 1usize && tableValue!(i32)(
+            read game.w.emptied,
+            0usize
+        ) == 5i32,
+        "Keep the core attached through its last burn tick"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(game.w.nb == 4i32, "Release the core on the fuel callback");
+}
 fn checkPresetSteps(jobs: read Executor) -> unit {
     var game: Game = newGame(read jobs);
     dispatch(read jobs, mut game, press(actGoToPad));
     dispatch(read jobs, mut game, press(actStage));
-    requireSuccess(simulate(read jobs, mut game, presetBoosterTick - 1i32));
-    expect(game.w.nb == 1i32, "No early booster release");
-    requireSuccess(simulate(read jobs, mut game, 1i32));
-    expect(game.w.nb == 3i32, "Preset booster release step");
-    requireSuccess(simulate(read jobs, mut game, presetCoreTick - presetBoosterTick - 1i32));
-    expect(game.w.nb == 3i32, "No early core separation");
-    requireSuccess(simulate(read jobs, mut game, 1i32));
+    advanceToCoreRelease(read jobs, mut game);
     expect(
-        game.w.nb == 4i32 && game.w.throttle == 1f32,
-        "Steer the new engine on the separation tick"
+        game.auto.steering && atRead!(Part)(read game.w.parts, 3usize).power > 0f32,
+        "Steer and fire the new engine on the separation tick"
     );
-    requireSuccess(simulate(read jobs, mut game, presetCutoffTick - presetCoreTick - 1i32));
-    expect(game.w.pilot, "No early cutoff");
-    requireSuccess(simulate(read jobs, mut game, 1i32));
-    expect(
-        !game.w.pilot && game.w.throttle == 0f32 && game.w.ticks == presetCutoffTick as u64 && game.w.event == evOrbit,
-        "Complete the cutoff tick"
-    );
-    requireSuccess(simulate(read jobs, mut game, 460i32));
     var orbit: Orbit = elements(atRead!(Body)(read game.w.bodies, 0usize));
-    expect(presetApsides(read orbit), "Match the flexible ascent apsides within one metre");
+    var left: i32 = 180i32 * tickRate;
+    while game.w.pilot && left > 0i32 && (orbit.peri <= 80000f32 || orbit.apo <= 0f32) {
+        expect(
+            scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+            "Advance one ascent tick"
+        );
+        left = left - 1i32;
+        orbit = elements(atRead!(Body)(read game.w.bodies, 0usize));
+    }
+    expect(
+        game.w.pilot && presetApsides(read orbit),
+        "Keep guidance active until the first closed orbit above the target periapsis"
+    );
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        !game.w.pilot && game.w.throttle == 0f32 && game.w.event == evOrbit,
+        "Cut thrust on the first callback after reaching the target"
+    );
 }
 fn checkTelemetryLayout(jobs: read Executor) -> unit {
     var game: Game = scriptFixture(read jobs, caption("tests/controllers/layout.crs"));

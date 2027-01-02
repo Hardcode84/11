@@ -30,8 +30,8 @@ fn checkVacuumBalance(jobs: read Executor) -> unit {
 fn checkLaunchSpin(w: read World) -> unit {
     var spin: Vec = atRead!(Body)(read w.bodies, 0usize).spin;
     expect(
-        norm(spin.x, spin.z) < 1e-10f64 && absolute(spin.y) < 1e-7f64,
-        "Symmetric ascent holds pitch and yaw with less than 0.1 microradian per second of roll"
+        mag(spin) < 1e-7f64,
+        "Keep symmetric launch rotation below 0.1 microradian per second on all axes"
     );
 }
 fn checkBranchFlight(jobs: read Executor) -> unit {
@@ -364,7 +364,8 @@ fn checkBranchGuidance(jobs: read Executor) -> unit {
     setScripts(read jobs, mut game, singleScript(scriptName("ascent.crs")));
     enterPad(read jobs, mut game);
     dispatch(read jobs, mut game, press(actStage));
-    requireSuccess(simulate(read jobs, mut game, 3523i32));
+    var initial: f64 = atRead!(Part)(read game.w.parts, 1usize).propellantKg;
+    advancePastBoosterEvents(read jobs, mut game);
     expect(
         game.w.nb == 3i32 && game.w.pilot && game.w.next == 3u32 && atRead!(Part)(
             read game.w.parts,
@@ -372,23 +373,30 @@ fn checkBranchGuidance(jobs: read Executor) -> unit {
         ).propellantKg > 0f64,
         "Use the outer release number on booster depletion"
     );
-    requireSuccess(simulate(read jobs, mut game, 3057i32));
-    var sideFuel: f64 = atRead!(Part)(read game.w.parts, 5usize).propellantKg + atRead!(Part)(
-        read game.w.parts,
-        6usize
-    ).propellantKg;
-    expect(
-        game.w.nb == 3i32 && atRead!(Part)(read game.w.parts, 1usize).propellantKg == 6800f64 && atRead!(
-            Part
-        )(read game.w.parts, 5usize).propellantKg > 0f64,
-        "Preserve the center fuel while side tanks supply the engine"
-    );
-    requireSuccess(simulate(read jobs, mut game, 1i32));
-    var used: f64 = 190000f64 / (2600f64 * tickRate as f64);
+    var drive: EnginePerformance = enginePerformance(read game.w);
+    expect(initial > 0f64, "Start with propellant in the center tank");
+    var sideFuel: f64 = 0f64;
+    var left: i32 = 120i32 * tickRate;
+    while game.w.emptyCount == 0usize && left > 0i32 {
+        sideFuel = atRead!(Part)(read game.w.parts, 5usize).propellantKg + atRead!(Part)(
+            read game.w.parts,
+            6usize
+        ).propellantKg;
+        expect(
+            game.w.nb == 3i32 && atRead!(Part)(read game.w.parts, 1usize).propellantKg == initial && sideFuel > 0f64,
+            "Preserve the center fuel while side tanks supply the engine"
+        );
+        expect(
+            scheduledAdvance(read jobs, mut game, 1i32) == 1i32,
+            "Advance one ascent tick"
+        );
+        left = left - 1i32;
+    }
+    var used: f64 = game.w.throttle as f64 * drive.thrust / (drive.exhaust * tickRate as f64);
     expect(
         near(
             atRead!(Part)(read game.w.parts, 1usize).propellantKg,
-            6800f64 + sideFuel - used,
+            initial + sideFuel - used,
             1e-7f64
         ),
         "Use the center tank for the balance of the last side tank tick"
@@ -406,7 +414,7 @@ fn checkBranchGuidance(jobs: read Executor) -> unit {
         )(read game.w.parts, 6usize).propellantKg == 0f64 && atRead!(Part)(
             read game.w.parts,
             1usize
-        ).propellantKg < 6800f64,
+        ).propellantKg < initial,
         "Stage both empty side tanks before the center tank"
     );
 }

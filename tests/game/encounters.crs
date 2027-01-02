@@ -54,11 +54,15 @@ fn checkPassSample(sample: read SimSample) -> unit {
 }
 fn checkPassClock(jobs: read Executor, game: mut Game) -> unit {
     var cloud: Exhaust = emptyExhaust();
+    var watch: EncounterWatch = game.w.watch;
+    var entry: u64 = watch.pass.enter.ticks;
+    var closest: u64 = watch.origin + (watch.pass.closest.ticks + unitsPerTick() - 1u64) / unitsPerTick();
     selectFastWarp(read jobs, mut game);
     requireSuccess(openDiagnostics(mut game.diagnostics));
     requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 16000u64));
+    var elapsedUnits: u64 = (game.w.ticks - watch.origin) * unitsPerTick();
     expect(
-        game.w.ticks == 60735u64 && game.limited && game.warp == maxWarpIndex && !fastCoast(
+        elapsedUnits < entry && elapsedUnits + unitsPerTick() >= entry && game.limited && game.warp == maxWarpIndex && !fastCoast(
             read game
         ),
         "Stop a million-fold frame before entry"
@@ -66,7 +70,7 @@ fn checkPassClock(jobs: read Executor, game: mut Game) -> unit {
     checkPassSample(read game.diagnostics.selected);
     expect(separationMeters(read game.w) > 25f64, "Outside at the guard tick");
     var before: World = copyWorld(read game.w);
-    while game.w.ticks < 62062u64 && game.w.collision.count == 0u64 {
+    while game.w.ticks < closest && game.w.collision.count == 0u64 {
         var n: i32 = scheduledAdvance(read jobs, mut game, 110000i32);
         expect(n == 1i32, "Use full physics before impact");
         expect(
@@ -137,7 +141,11 @@ fn checkFirstTouch(before: read World, hit: read ImpactReport) -> unit {
     );
     report("Surface gap at impact in micrometres", (gap * 1e6f64) as f32, 3i32);
     expect(
-        absolute(gap) <= 1.01e-6f64 && near(hit.speed, 1.1320558f64, 0.00001f64),
+        absolute(gap) <= 1.01e-6f64 && near(
+            hit.speed,
+            inner(sub(b.vel, a.vel), a.pose.y),
+            0.00001f64
+        ),
         "Contact at the two facing axial ends"
     );
 }
@@ -157,17 +165,28 @@ fn checkStageReturn(jobs: read Executor) -> unit {
     var released: World = copyWorld(read game.w);
     requireSuccess(simulate(read jobs, mut game, 2000i32));
     var watch: EncounterWatch = game.w.watch;
+    var span: u64 = (watch.through - watch.origin) * unitsPerTick();
     expect(
-        hasApproach(read game.w) && watch.pass.first == 0usize && watch.pass.second == 1usize && watch.through == 63388u64,
+        hasApproach(read game.w) && watch.pass.first == 0usize && watch.pass.second == 1usize && span >= watch.pass.leave.ticks && span - watch.pass.leave.ticks < unitsPerTick(),
         "Predict the return of both stages"
     );
+    var a: FlightCoast = atRead!(Body)(read game.w.bodies, 0usize).track;
+    var b: FlightCoast = atRead!(Body)(read game.w.bodies, 1usize).track;
+    var closest: Epoch = watch.pass.closest;
+    var before: Epoch = instant(closest.ticks - closest.ticks % unitsPerTick());
+    var after: Epoch = instant(before.ticks + unitsPerTick());
+    var low: SweepPoint = relativeOrbit(read watch.origin, read a, read b, before);
+    var high: SweepPoint = relativeOrbit(read watch.origin, read a, read b, after);
+    var best: SweepPoint = relativeOrbit(read watch.origin, read a, read b, closest);
     expect(
-        near(watch.pass.distance, 0.16705986f64, 1e-6f64) && near(
-            watch.origin as f64 + watch.pass.closest.ticks as f64 / unitsPerTick() as f64,
-            62061.728f64,
-            0.05f64
-        ),
-        "Resolve the minimum between ticks"
+        watch.pass.enter.ticks < closest.ticks && closest.ticks < watch.pass.leave.ticks && near(
+            best.range,
+            watch.pass.distance,
+            1e-6f64
+        ) && best.range < low.range && best.range < high.range && absolute(
+            inner(best.state.pos, best.state.vel)
+        ) < 1e-6f64,
+        "Resolve the minimum between ticks where radial velocity is zero"
     );
     checkPassMap(read jobs, mut game);
     checkPassClock(read jobs, mut game);
