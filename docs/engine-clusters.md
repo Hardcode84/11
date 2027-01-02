@@ -2,30 +2,9 @@
 
 # Engine clusters on a bottom face
 
-## Feasibility test
-
-The initial editor placed one engine at the center of the bottom face.
-An off-center pick with eight copies selected gave one centered engine
-in `previewPlacement`. A second use of the socket inserts a stack part.
-
-A local Crust experiment used the game test harness at revision
-`75479f0`. It supplied ring positions directly to the assembly code.
-It kept the stock parts, clearance checks, staging and flight solver.
-The [game tests](../tests/game/clusters.crs) now use the assembly controls.
-
-The test used a pod, a 4 m diameter tank of length 3 m and nine
-1 m Kestrels. One engine was at the center. Eight were on a circle
-of radius 1.50 m. Each engine had its own axial joint on the tank.
-
-| Test | Result |
-| --- | --- |
-| Change joint positions and copy count only | All nine engines had ignition actions. Only one had fuel. Available thrust was 52 kN. |
-| Give the nine engines one fuel supply | The craft lifted off and stayed in one piece. The burn prediction and the VAB both gave 468 kN. The tank lost 185.714 kg in the first second. |
-| Add the ring first. Ignite the ring at launch and the center one second later. | Initial thrust was 416 kN. Total consumption after two seconds was 350.794 kg. |
-
-Run `make test` to repeat the flight tests. Compare the tank mass loss
-with the total impulse divided by 2520 m/s for the Kestrels. The tests
-include a mission reload and the loss of the center engine.
+Run `make test` for the [cluster tests](../tests/game/clusters.crs).
+Compare the tank mass loss with the sum of each engine impulse divided by its exhaust speed.
+Check the fuel supply after a mission reload and after loss of the center engine.
 
 ## Clearance
 

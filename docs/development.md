@@ -2,7 +2,44 @@
 
 # Apsides development guide
 
-Use the source checkout for the tests and source links in this guide. See the [build instructions](player-guide.md#build-from-source) for the required tools and libraries. Run the commands in this guide from the repository root.
+Run the commands in this guide from the repository root. See the [research index](research/README.md) for experiment conditions and results.
+
+## Build from source
+
+On Linux, install Git, GCC, GNU Make, binutils, Python 3, libffi development files, CMake, Ninja and the Vulkan loader. Install the [SDL3 build dependencies](https://wiki.libsdl.org/SDL3/README-linux) for your display system. For Wayland, install the libdecor development package (`libdecor-0-dev` on Ubuntu).
+
+For sound on Linux, install the development files for your audio system before you build SDL3. On Ubuntu, install `pkg-config`, `libasound2-dev`, `libpulse-dev` and `libpipewire-0.3-dev` to enable all three drivers.
+
+On Windows, install [MSYS2](https://www.msys2.org/). Open its **UCRT64** terminal. Use a local NTFS checkout. Install the build and package tools.
+
+```sh
+pacman -S --needed git make diffutils zip unzip \
+  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-libffi \
+  mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-cmake \
+  mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-vulkan-loader
+```
+
+On either system, run this command in the repository root.
+
+```sh
+make run
+```
+
+The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. Set `JOBS` to change the number of SDL build jobs.
+
+To set the number of workers for the game, use `make run WORKERS=6` or `./build/apsides --workers 6`. Put `--workers` and the count before other options. The count includes the main thread. Use `--workers 1` to run on the main thread alone.
+
+The first build downloads the LLVM release for [Linux](../tools/llvm/release.json) or [Windows](../tools/llvm/windows.json) and checks the SHA-256 digest of the archive. Use Python 3 with `tarfile.data_filter` to extract the archive. Subsequent builds use the copy in `build/toolchains/llvm`.
+
+On Ubuntu 22.04, the system Python can reject the relative link to `liblldb.so` during extraction. If this occurs, use an updated Python 3.12 to extract LLVM. Run these commands in the repository root, then run `make run` again.
+
+```sh
+mkdir -p build/toolchains/llvm
+cp tools/llvm/release.json build/toolchains/llvm/
+python3.12 crust/tools/fetch_llvm.py release --profile linux_x64 --locked --directory build/toolchains/llvm
+```
+
+After you pull changes, run `git submodule update --init` before you build. This command selects the compiler and SDL3 versions for this revision.
 
 ## Simulation
 
@@ -10,9 +47,9 @@ The [flight and mission requirements](flight-requirements.md) describe proposed 
 
 The [vehicle design](vehicle-physics.md) specifies the equations. Flight has three translation axes and three rotation axes. Each connected set of parts has one rigid body and a fixed attachment tree. The solver uses the full inertia tensor. It advances the attitude with quaternion rotations and keeps angular momentum in inertial axes during each step. The solver calculates the forces and moments at each mount. Each part sets separate [mount limits](parts.md#mount-limits) for continuous loads and impacts.
 
-The active step is 1/60 s. Fuel depletion, ground contact and collisions between bodies can divide a step. At separation, each new center gets the local rigid velocity. The ejectors apply opposite impulses at a common point. [Collisions between bodies](flight-design.md#collisions-between-bodies) can break mounts on the main vehicle and on released stages. [Ground contact](flight-design.md#ground-contact-and-relaunch) applies an impulse at rigid contact. The support forces include the loads on the [landing legs](../src/sim/legs.crs). A vehicle at rest can lift off again. A moving stage can hit a vehicle at rest. [Docking](#docking) joins vehicles in orbit. The demo has no hinges or braces.
+The active step is 1/60 s. The solver calculates propellant use, aerodynamic forces and continuous mount loads once per tick. Ground contact and collisions between bodies can divide the motion into shorter intervals. The solver applies the mass change once after motion. At separation, each new center gets the local rigid velocity. The ejectors apply opposite impulses at a common point. [Collisions between bodies](flight-design.md#collisions-between-bodies) can break mounts on the main vehicle and on released stages. [Ground contact](flight-design.md#ground-contact-and-relaunch) applies an impulse at rigid contact. The support forces include the loads on the [landing legs](../src/sim/legs.crs). A vehicle at rest can lift off again. A moving stage can hit a vehicle at rest. [Docking](#docking) joins vehicles in orbit. The demo has no hinges or braces.
 
-The [body definition](../src/forecast/core/bodies.crs) supplies the radius, gravitational parameter and atmospheric properties in SI units. The [flight solver](../src/sim/planet.crs) calculates surface gravity as `mu / radius²`. The atmosphere is stationary. Density decreases exponentially with altitude. At one scale height, the density is the sea level density divided by e. Above the atmospheric limit, the density is zero.
+The [body definition](../src/forecast/core/bodies.crs) supplies the radius, gravitational parameter and atmospheric properties in SI units. The [flight solver](../src/sim/planet.crs) calculates surface gravity as `mu / radius²`. The atmosphere rotates with the surface. Density decreases exponentially with altitude. At one scale height, the density is the sea level density divided by e. Above the atmospheric limit, the density is zero.
 
 For a circular orbit at altitude h, use the distance `r = radius + h` from the centre. The orbital speed is `sqrt(mu / r)`. The period is the circumference `2πr` divided by this speed.
 
@@ -102,7 +139,7 @@ Use `activeFlight` to check if the simulation can advance. Use `visibleScene` to
 
 The [mission](../src/game/mission.crs) assigns a new ID at each pad visit. Retry keeps the ID. The bay owns the design and the undo history. Each flight keeps a copy of the launch design. The selected flight uses the world and controllers in `Game`. In the bay, those fields hold the design preview and its programs. The [flight store](../src/native/mission.crs) owns the other worlds and their live controllers. An index can change when a flight leaves the list. Use the launch ID to identify a flight across changes of focus.
 
-The [scheduler](../src/game/scheduler.crs) runs due callbacks and calculates the safe interval for each flight. It uses the shortest interval for all flights. A powered vehicle can limit that interval to one tick. A parked vehicle and a coasting vehicle can advance together to the next callback or physics boundary. The mission tick count increases once per batch. Each flight counts its own ticks from release. The bay, the menus and the launch hold stop the clock. A wreck follows the same time and contact rules as other vehicles.
+The [scheduler](../src/game/scheduler.crs) runs due callbacks and calculates the safe interval for each flight. It uses the shortest interval for all flights. A powered vehicle can limit that interval to one tick. A parked vehicle and a coasting vehicle can advance together to the next callback or physics boundary. The mission clock advances on the pad, in flight and on the map. It stops in the bay and in menus. Gravity and contact forces apply before ignition. The first stage command resets the vehicle tick count. The elapsed flight timer starts at liftoff. A wreck follows the same time and contact rules as other vehicles.
 
 The pad test compares the hull sphere of the new vehicle with each body from other launches. During flight, the [contact search](../src/sim/traffic.crs) uses the launch ID and the local body and part indices. It includes all flights and their debris. The scheduler checks the full requested coast interval for close passes between launches. If both bodies are at rest in the same surface frame, their separation stays constant. This pair permits the full interval even when the surface moves around another body. Each orbit keeps its own time origin.
 
@@ -217,7 +254,7 @@ The host reads files, processes SDL events and controls the order of simulation 
 - Each body has a range in the part index. The index lists the parts of each body in launch order. The simulation builds the index at assembly, after separation and when it loads a mission.
 - Tasks calculate the forces on groups of parts. The simulation adds the forces in part order. Near the surface, the simulation finds the first contact time before it moves the bodies.
 - Each motion task updates one body. After all motion tasks in a group finish, the host updates the fuel loads. Each ground contact task reads the world and uses a separate terrain cache. The host applies the results in body order.
-- During a coast, tasks check [close passes](task-scheduling.md#close-passes-during-flight) between bodies. The host checks the results in body order.
+- During a coast, tasks check [close passes](research/task-scheduling.md#close-passes-during-flight) between bodies. The host checks the results in body order.
 - Tasks move groups of particles and generate the exhaust for each nozzle. The game keeps the order of the surviving particles. It adds new particles in part order.
 - At startup, tasks build one indexed mesh for each part definition. They also build the turntable, launch site and open parachute. The GPU uses the same buffers after a window resize.
 - For each frame, tasks prepare the object transforms, sky, exhaust, orbit paths and interface. The host groups the transforms by mesh. The part list and the vehicle can use the same mesh in one draw.
@@ -283,6 +320,30 @@ The game owns the script instances and the source files in memory. Each pad entr
 
 Crust generates resource cleanup for the trusted adapters. The adapters must keep raw pointers valid and obey the ownership rules of the checked code. Keep the handle fields private.
 
+## Host contract and verification
+
+The game owns the controllers. The host reads the selected files. The Crust task pool compiles changed scripts in parallel. At pad entry, each script has a separate initialization task. At each step, one task runs all callbacks for one script in sequence. The task can resume on another worker during a query. Keep persistent data in the script instance.
+
+The host waits for all script tasks before it checks commands or releases an instance. The physics state and saved vehicle contain no JIT handles. The host retains the compiled module, source and callback data for the required lifetimes. It destroys the instance before it releases the module. Each script arena has an additional 4,096 bytes of private padding. Host transfers stay within the logical size.
+
+The build embeds the interface, telemetry records and stage constants. The host and script use the same record declarations. The adapter checks input sizes and alignments. It writes the named inputs again before each handler. A script can change its input bytes through an alias. The host checks requests against its own measurements.
+
+The adapter compiles separately with the pinned Crust API. Keep the typed dispatchers at the start of the interface. The JIT searches by name and argument count on each start. The dispatcher calls the opaque function value with a checked signature. A function value belongs to its module. Rebuild the adapter with the library when the API changes.
+
+Run `make test` in the source tree with the supplied ascent program. The test runs eight copies of the event order program. Each copy must process both empty fuel sources in order. All eight copies must request the same stage and throttle. The vehicle must advance by one stage. Run `make smoke` with a display. For the JIT tests, run `make -C crust check-script`. For the proofs and emitter checks, run `make -C crust check-script-proof` with Lean.
+
+The [ascent test](../tests/game/controllers.crs) checks release on the first fuel callback after depletion. The upper engine must fire and steer on the step that releases the core. Check for cutoff on the first guidance call after the orbit meets the target. The [orbit check](../tests/game/smoke.crs) uses a range for each apsis.
+
+The [maneuver tests](../tests/game/burn.crs) compare position, velocity, timing and fuel use with the map. They also check cancellation and a load during a burn.
+
+### JIT integration notes
+
+Use `crust_script_input` for the offsets of `flight` and `incoming`. Reserve any additional transfer space from `crust_script_data_start`. Install the poll function and write the inputs before `crust_script_initialize`. Only `CRUST_SCRIPT_DONE` permits publication. The JIT rejects a second initialization. At the poll after a prediction request, the JIT returns `CRUST_SCRIPT_YIELDED`. Keep the script instance, dispatch position and pending commands. Release all borrowed views before the import returns. Use the script arena offset to write the result. Call `crust_script_resume` with the same simulation state. A yield from poll exhaustion terminates the script.
+
+When several scripts are ready, the task returns the worker to the pool at a query. A single script task can continue on its worker. The game finishes all queries before it advances physics or saves the mission.
+
+Use `crust_script_start` with `dispatch` for a periodic call or `dispatchEvent` for an event. Supply one handler value. The event dispatcher passes the address of the event copy in the script arena. A rejected import traps at its call site. Use `in_interface` on the error or result to select the source for the byte offset. The host retains both sources for diagnostics. Keep the raw API records in the separate adapter.
+
 ## Verification
 
 ### Tests and measurements
@@ -291,21 +352,21 @@ Run `make test-tasks` to check the Crust task library with the LLVM adapter and 
 
 On Windows, install `mingw-w64-ucrt-x86_64-libatomic` in the UCRT64 terminal before you run either test. The Crust task test links with `-latomic`.
 
-Run `make audit-scale` to measure launch mass, fuel use and transfer costs. See the [system scale audit](system-scale.md) for the vehicle configurations and assumptions.
+Run `make audit-scale` to measure launch mass, fuel use and transfer costs. See the [system scale audit](research/system-scale.md) for the vehicle configurations and assumptions.
 
 Run `make audit-entry` for the [atmospheric return checks](flight-heat.md). Compare exposed and protected entries, a reload at physical warp and two passes with cooling between them.
 
 Run `make audit-loom` for the [Loom round trip](player-guide.md#fly-to-loom-and-back). It checks the four burns, mission reload, change of focus, both landings and time acceleration.
 
-Run `make audit-mission` to check the stock ascent at each site, contact across reference frames, time warp and the cost of fleet updates. Compare the output with the [mission audit](mission-audit.md).
+Run `make audit-mission` to check the stock ascent at each site, contact across reference frames, time warp and the cost of fleet updates. Check the order of events and the final orbit against the flight objectives. See the [mission trials](research/mission-audit.md) for the test conditions.
 
-Run `make audit-traffic WORKERS=8` to measure ship collision searches and full simulation ticks. See the [collision performance audit](collision-performance.md) for the test conditions.
+Run `make audit-traffic WORKERS=8` to measure ship collision searches and full simulation ticks. See the [collision performance audit](research/collision-performance.md) for the test conditions.
 
-Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](task-scheduling.md) for the test conditions and results.
+Run `make bench-scheduling` to measure flight time with one script and with eight scripts. See [Flight task measurements](research/task-scheduling.md) for the test conditions and results.
 
 Run `make experiment-power` to check [solar generation and battery events](solar-power.md) during time warp.
 
-See [pressure loads in flight](aerodynamic-flight.md) for the game model and [air loads after separation](aerodynamic-debris.md) for the contact tests. Run `make bench-aero` to compare [CPU methods for aerodynamic exposure](aerodynamic-experiment.md). See the [flight accuracy audit](aerodynamic-audit.md) for effects on fuel, mount failure and tick time.
+See [pressure loads in flight](aerodynamic-flight.md) for the game model and [air loads after separation](research/aerodynamic-debris.md) for the contact tests. Run `make bench-aero` to compare [CPU methods for aerodynamic exposure](research/aerodynamic-experiment.md). See the [flight accuracy audit](research/aerodynamic-audit.md) for effects on fuel, mount failure and tick time.
 
 Run `make test` without a display. It runs the flight checks once with the default pool. The [map replay](flight-design.md#active-vehicle-on-the-map) checks the preset ascent, a 90-day coast, one hour of attitude hold, a retrograde burn and the displayed point of entry. The [stage tests](../tests/game/stage_clock.crs) check two simultaneous orbits, the first entry into air and the effect of a burn on the other stage. The [encounter tests](../tests/game/encounters.crs) check the map marker, the transition to individual ticks and close passes that start and end within one tick. The [impact tests](../tests/game/collisions.crs) check momentum, energy loss, contact after release and mount failure on the ground. The [wreck tests](../tests/game/wreck.crs) check the energy and momentum of the fragments, a save during motion, a collision after a change of focus and time warp after the last fragment stops. The [landing tests](../tests/game/landing.crs) check support loads, sliding, tipping, failure of the engine mount, a strike on a stationary vehicle and a second liftoff. The [leg tests](../tests/game/legs.crs) check symmetry, extension, load distribution, rebound, failure of one leg, retraction and the deployed models.
 
@@ -324,11 +385,11 @@ Run `make bundle` to build the package for your system.
 | Linux | `build/apsides-linux-x86_64.tar.gz` |
 | Windows | `build/apsides-windows-x86_64.zip` |
 
-Each build replaces the complete package directory next to the archive. Keep your own files outside this directory. Run `make test-bundle` to check that the next archive excludes deleted files and keeps all other entries.
+Each build replaces the complete package directory next to the archive. Keep your own files outside this directory. The package includes the player, controller, part and vehicle file guides. Run `make test-bundle` to check that the next archive excludes deleted files and keeps all other entries.
 
 The [build workflow](../.github/workflows/build.yaml) builds both packages on each push and pull request. Each job checks the code layers, command line and archive contents. It extracts the archive and runs `--list-gpus` with the game. It then copies `apsides-tests` into the extracted directory and runs the flight test with software Vulkan. Download the package from the artifacts of the successful job.
 
-The Ubuntu 24.04 runner downloads the pinned LLVM archive, checks the digest and extracts the tools. The Linux job uses these tools to build the game in an Ubuntu 22.04 container. It checks the game and the supplied SDL3 library for symbols that require a glibc version later than 2.34. It tests the same archive on Ubuntu 22.04 and 24.04. Each test checks for the ALSA, PulseAudio and PipeWire drivers in SDL3 and uses the ALSA null device for playback.
+The Linux job checks the game and SDL3 for symbols that require a glibc version later than 2.34. It tests the same archive on each target distribution. Each test checks the ALSA, PulseAudio and PipeWire drivers in SDL3 and uses the ALSA null device for playback.
 
 ### Publish a release
 
@@ -357,14 +418,14 @@ Run `make test-planets` to check the catalogue generator. The game and the forec
 
 ### Rebuild the shaders
 
-The repository contains five vertex shaders and five fragment shaders in Crust and SPIR-V. The terrain and the opaque meshes have separate fragment shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](../crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
+The repository contains vertex and fragment shaders in Crust and SPIR-V. The terrain and the opaque meshes have separate fragment shaders. The default build checks their hashes and the source hashes. To change a shader, build the [Crust shader toolchain](../crust/examples/shader/README.md) and install SPIRV-Tools. Use the LLVM build with the SPIR-V target from the pinned Crust instructions.
 
 ```sh
 make shaders SHADER_LLVM="$LLVM_DIRECTORY" SPIRV_VAL="$(command -v spirv-val)"
 make smoke
 ```
 
-The shader build runs the Vulkan 1.2 validator on all ten modules.
+The shader build runs the Vulkan 1.2 validator on each module.
 
 ## Commit checks
 

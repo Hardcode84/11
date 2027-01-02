@@ -19,9 +19,7 @@ Keep the program in `controllers/` or a subdirectory, for example `controllers/c
 
 ## Automatic ascent
 
-The stock ascent script uses full throttle for the initial climb. During orbit insertion, the script limits the throttle request as the pointing error increases. The limit decreases smoothly from 100% at 0.4 rad to 10% at 0.6 rad. At 0.5 rad, the limit is 55%. The script can request less thrust.
-
-On consecutive guidance ticks, the throttle can change by up to 200 percentage points per second. At 60 Hz, this gives a maximum change of 3.33 percentage points per tick. The engine stops immediately at cutoff.
+The [ascent script](../controllers/ascent.crs) uses full throttle for the initial climb. During orbit insertion, it gradually reduces the throttle limit as the pointing error increases. It limits the rate of throttle change between guidance calls. At cutoff, it stops the engine immediately.
 
 ## Manage scripts in flight
 
@@ -34,7 +32,7 @@ On the pad, in flight or on the map, press **Alt+F7** or click **Manage Scripts*
 | Unload | Select a loaded script. Press **Delete**. You can do this even if the file is missing. |
 | Edit | Select a file and press **E**. Save it in CrVim and close the editor. Press **Enter** to apply the change. |
 | Refresh the file tree | Press **R**. |
-| Return to the flight or map | Press **Esc** or **F7**. |
+| Return to the flight or map | Press **Esc** or **Alt+F7**. |
 
 A reload reads the file from disk and starts a new instance, even if the file is unchanged. The new instance runs its top-level statements with the current measurements. It starts with new global data and subscriptions. If the file cannot load, compile or finish initialization, the previous instance keeps its state and commands.
 
@@ -175,7 +173,7 @@ Each active script receives the resume event first. Target and port selection ev
 
 ## Inputs
 
-Use `bodyId(name)` to get a stable `usize` key from the exact uppercase name in the [catalogue](../planets). This function calculates a key for any string. A key alone does not confirm that the body is present. Zero indicates no body. A chart row or an array index can change when you add a body.
+Use `bodyId(name)` to get a stable `usize` key from the exact uppercase name in the solar catalogue. This function calculates a key for any string. A key alone does not confirm that the body is present. Zero indicates no body. A chart row or an array index can change when you add a body.
 
 Use the `flight` record in all handlers. Use the event pointer only during its callback. Copy the field values to keep them. Part and row indices start at zero. The display adds one to the row index. Stage numbers start at one.
 
@@ -311,7 +309,7 @@ fn checkPath() -> unit {
 wakeAfter(1u64, checkPath);
 ```
 
-The forecast uses the [Vesper gravity model](forecast.md#use-the-vesper-system) for vacuum flight. Positions and velocities stay relative to the mission origin through a change of gravity region. A crossing of the terrain limit or an entry into an atmosphere ends the forecast. The calculation excludes planned nodes, pending controls and collisions between vehicles. The impulse applies only to the requesting vehicle.
+The forecast uses the gravity model for vacuum flight. Positions and velocities stay relative to the mission origin through a change of gravity region. A crossing of the terrain limit or an entry into an atmosphere ends the forecast. The calculation excludes planned nodes, pending controls and collisions between vehicles. The impulse applies only to the requesting vehicle.
 
 Read these fields from the `OrbitForecast` result.
 
@@ -361,7 +359,7 @@ Check `burnStatus` separately. A vehicle can reach the node and have insufficien
 
 An event supplies `subscription`, `nodeId` and the current `index`. For a deletion, use only the ID and token. Moving a node changes the time of its pending alarms. Deletion cancels its pending alarms. An alarm that has fired stays inactive until the script registers a new alarm.
 
-The [maneuver script](../controllers/maneuver.crs) subtracts the estimated coast turn time from the predicted ignition time. It adds 5 percent of the turn time and one second to the lead time. If the vehicle rotates, the script also checks the time for a reversal. It uses the longer estimate for the first alarm. At the alarm, it checks the node and the turn time again. It can delay the start of the turn. It keeps the inertial direction through cutoff. It measures the velocity change along this direction and subtracts the contribution of gravity. It reduces power for the final step and releases steering at cutoff. The [flight tests](../tests/game/burn.crs) compare the actual position, velocity, timing and fuel consumption with the map. They also check cancellation and a load during a burn.
+The [maneuver script](../controllers/maneuver.crs) subtracts the estimated coast turn time from the predicted ignition time. It adds 5 percent of the turn time and one second to the lead time. If the vehicle rotates, the script also checks the time for a reversal. It uses the longer estimate for the first alarm. At the alarm, it checks the node and the turn time again. It can delay the start of the turn. It keeps the inertial direction through cutoff. It measures the velocity change along this direction and subtracts the contribution of gravity. It reduces power for the final step and releases steering at cutoff.
 
 ## Turn time
 
@@ -421,40 +419,3 @@ Move the pointer over a failed script to see its diagnostic. The console gives t
 A trap, an invalid command or an exhausted poll allowance gives the script the status **Trapped**. The game discards all its commands for this step before it checks for conflicts. This includes commands from earlier handlers in the step. The game destroys the instance. Use **Reload** to create a new instance. Other scripts and the simulation continue at the selected speed. Retry starts a new flight.
 
 The instance has a 64 KiB arena and 64 call frames. Initialization has an allowance of 8,192 polls. All handlers of one script share 2,048 polls per step. The JIT polls at function entries, backward branches and after imports. Each turn estimate uses 256 additional polls. The poll allowance gives no time guarantee.
-
-## Host contract and verification
-
-The game owns the controllers. The host reads the selected files. The Crust task pool compiles changed scripts in parallel. At pad entry, each script has a separate initialization task. At each step, one task runs all callbacks for one script in sequence. The task can resume on another worker during a query. Keep persistent data in the script instance.
-
-The host waits for all script tasks before it checks commands or releases an instance. The physics state and saved vehicle contain no JIT handles. The host retains the compiled module, source and callback data for the required lifetimes. It destroys the instance before it releases the module. Each script arena has an additional 4,096 bytes of private padding. Host transfers stay within the logical size.
-
-The build embeds the interface, telemetry records and stage constants. The host and script use the same record declarations. The adapter checks input sizes and alignments. It writes the named inputs again before each handler. A script can change its input bytes through an alias. The host checks requests against its own measurements.
-
-The adapter compiles separately with the pinned Crust API. Keep the typed dispatchers at the start of the interface. The JIT searches by name and argument count on each start. The dispatcher calls the opaque function value with a checked signature. A function value belongs to its module. Rebuild the adapter with the library when the API changes.
-
-Run `make test` in the source tree with the supplied ascent program. The test runs eight copies of the event order program. Each copy must process both empty fuel sources in order. All eight copies must request the same stage and throttle. The vehicle must advance by one stage. Run `make smoke` with a display. For the JIT tests, run `make -C crust check-script`. For the proofs and emitter checks, run `make -C crust check-script-proof` with Lean.
-
-The [ascent test](../tests/game/controllers.crs) checks the steps for booster release, core separation and engine cutoff. The upper engine must start at full throttle on the step that releases the core. After cutoff, compare both apsides with the [reference orbit](../tests/game/smoke.crs) to within 1 m.
-
-### Controller measurements before the change in planet size
-
-The comparison used the preset vehicle with integral booster mounts and full initial throttle. On the 0° and 30° courses, the script and the native reference gave the same throttle, attitude commands and body count at each step.
-
-Before the change to the Crust task pool, a test on Linux x86-64 used 101 preset flights after two warm-up flights. Each flight supplied eleven consecutive batches of 600 ticks with exhaust simulation. Compilation and initialization were outside the timed interval.
-
-| Controller | Median per batch | 95th percentile |
-| --- | ---: | ---: |
-| Native reference | 1.574 ms | 2.187 ms |
-| Crust script | 1.704 ms | 2.224 ms |
-
-The median increase of 0.130 ms was below the 1 ms target. A separate set of 101 compilations took 56 µs at the median and 64 µs at the 95th percentile. A Valgrind allocation trace recorded no heap allocations during the 7,500-step replay.
-
-### JIT integration notes
-
-Use `crust_script_input` for the offsets of `flight` and `incoming`. Reserve any additional transfer space from `crust_script_data_start`. Install the poll function and write the inputs before `crust_script_initialize`. Only `CRUST_SCRIPT_DONE` permits publication. The JIT rejects a second initialization. At the poll after a prediction request, the JIT returns `CRUST_SCRIPT_YIELDED`. Keep the script instance, dispatch position and pending commands. Release all borrowed views before the import returns. Use the script arena offset to write the result. Call `crust_script_resume` with the same simulation state. A yield from poll exhaustion terminates the script.
-
-When several scripts are ready, the task returns the worker to the pool at a query. A single script task can continue on its worker. The game finishes all queries before it advances physics or saves the mission.
-
-Use `crust_script_start` with `dispatch` for a periodic call or `dispatchEvent` for an event. Supply one handler value. The event dispatcher passes the address of the event copy in the script arena. A rejected import traps at its call site. Use `in_interface` on the error or result to select the source for the byte offset. The host retains both sources for diagnostics. Keep the raw API records in the separate adapter. The game has a function named `length` that conflicts with an API parameter. The ownership checker also rejects the exposed pointers in the raw result and binding records.
-
-The initial dispatch test used Crust `6f7c722` and 1,000 script helpers. The median for 600 calls was 21.6 µs with the dispatcher first in the interface. It was 1,325.8 µs with the dispatcher last in the script. Crust `a5c9421` added direct calls for named imports. The flight comparison above used that revision.

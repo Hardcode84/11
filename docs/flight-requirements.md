@@ -2,9 +2,9 @@
 
 # Flight and mission requirements
 
-**Status — Draft for review.** The [simulation summary](development.md#simulation) describes the current game. The [vehicle physics design](vehicle-physics.md) gives possible methods. This document specifies the results that a player can observe.
+These requirements specify the results that a player can observe. See the [simulation summary](development.md#simulation) for implemented behaviour and the [vehicle design](vehicle-physics.md) for the equations.
 
-Section 1 records the requested capabilities and decisions. Sections 2 and 3 propose additions and tests. Section 4 lists the open questions.
+Section 1 records the flight requirements. Sections 2 and 3 give proposals for extensions and tests. Section 4 gives checks for a change to the design.
 
 ## 1. Requested capabilities
 
@@ -100,7 +100,9 @@ Record the initial world, timed commands and observed events. Compare normal spe
 | Warp with two missions | A distant probe reaches its burn before the selected craft arrives. Process the burn or stop for the player. A later impact on the probe does not stop the selected craft. |
 | Arrive at another star | After the longest supported trip, perform a short correction and approach a local target. Compare separation and relative speed with an equivalent test started near the target at the arrival time. |
 
-## 4. Open decisions before solver selection
+## 4. Design review
+
+For each change, record the operating limits and compare them with the acceptance flights. References such as F7 identify requirements in section 1.
 
 | Decision | Question to resolve |
 | --- | --- |
@@ -109,7 +111,7 @@ Record the initial world, timed commands and observed events. Compare normal spe
 | Structural response | What degree of flex, vibration and damping affects flight? How much detail should damage, collapse and debris from player-built structures have? |
 | World scale | What are the largest system separation, smallest contact feature, maximum flight and closing speeds, longest unattended coast and longest mission? |
 | Accuracy | Set separate tolerances for surface drift, contact penetration, docking speed, orbital phase, encounter distance and event time. Specify the reference case and duration for each tolerance. |
-| Warp and forecasts | The maximum warp factor and prediction horizon remain unset. Which events interrupt warp automatically? How much warning does the player need? |
+| Warp and forecasts | Specify the maximum warp factor and prediction horizon for the test. Which events interrupt warp automatically? How much warning does the player need? |
 | Control and persistence | Can unattended scripts execute burns? Which actions require confirmation? What happens to a script if its control part is destroyed? Can structures move or change the terrain? Which debris remains hazardous? |
 | Capacity and cost | Specify the vessel count, parts per vessel, debris count, active contacts and simultaneous forecasts for each test. Set limits for frame time, prediction latency, memory and save size on named hardware. |
 

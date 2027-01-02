@@ -6,7 +6,7 @@ Use `f32` for a new quantity. Before you select `f64`, identify the required dif
 
 For a positive normal value in the interval from 2^e to 2^(e+1), the spacing of `f32` is 2^(e−23). A change of less than half this distance can disappear. Conversion to `f64` after rounding cannot restore the change.
 
-First select the reference frame. The spacing of an absolute coordinate gives a bound for that representation only. The [local frame experiment](reference-frames.md) shows how the choice of origin changes the result. The requirements below apply to the current solver.
+First select the reference frame. The spacing of an absolute coordinate gives a bound for that representation only. The [local frame experiment](research/reference-frames.md) shows how the choice of origin changes the result. The requirements below apply to the current solver.
 
 ## Data boundaries
 
@@ -88,38 +88,24 @@ Compare the calculated load with the declared `f32` rating in `f64`. At 500,000 
 
 Rounding the fine control fraction of 0.1 changes it by 1.49×10^-9. The [control test](../tests/game/precision.crs) permits 10^-10. Keep the scaled command, attitude basis, angular rates and servo state in `f64`. The [actuator tests](../tests/game/actuators.crs) check the normalized servo command to 10^-12. The [jet mixer](../src/sim/jet_mix.crs) tests the determinant relative to the cube of the force scale at 10^-10. In a matrix with two nearly parallel columns, rounding 1 + 10^-9 to one can change a nonzero determinant to zero.
 
-[checkMeeting](../tests/game/rendezvous.crs) launches two Surveyors one orbital period and one tick apart. Calculate the expected lead from the launch interval and the orbit of the second vehicle. Compare the relative position vectors within 0.01 m. The original tank model gave 17.750198 m. In precision tests with that model and one worker, the range was 17.753722 m. In `pointNose`, conversion of the local direction and transverse length to `f32` gave 36.325516 m. Use of `f32` for only the angle calculation gave 46.445460 m. Both changes together gave 21.296226 m. Keep the local direction, transverse length and angle calculation in `f64`. Convert the resulting angle to `f32` for the steering gain.
+[checkMeeting](../tests/game/rendezvous.crs) launches two Surveyors one orbital period and one tick apart. Calculate the expected lead from the launch interval and the orbit of the second vehicle. Compare the relative position vectors within 0.01 m. Keep the direction, transverse length and angle in `f64` in `pointNose`. Convert the angle to `f32` for the steering gain.
 
-The flight raster uses the [RCS mesh](../src/render/rcs.crs). Keep the outlet radius factor of 0.32 in `f64` until you calculate the rim vertices. With this factor, the initial Surveyor range was 17.753722 m. Rounding only the factor to `f32` changed the range to 24.051410 m. For example, a rim coordinate of 1.32 rounds to 1.32000005 in `f32`. If you round the factor first, the coordinate rounds to 1.31999993. Use `f32` for particle sizes.
+The flight raster uses the [RCS mesh](../src/render/rcs.crs). Keep the outlet radius factor of 0.32 in `f64` until you calculate the rim vertices. For example, a rim coordinate of 1.32 rounds to 1.32000005 in `f32`. If you round the factor first, the coordinate rounds to 1.31999993. Use `f32` for particle sizes.
 
 ### Stock ascent replay
 
-Use [checkPresetSteps](../tests/game/controllers.crs) with the stock controller and the flight raster. Check that the controller releases each stage on the first callback after fuel depletion. Check that the engine stops on the first callback after the vehicle reaches a closed orbit with a periapsis above 80 km. The apoapsis must be below 110 km. See the [flight results](aerodynamic-flight.md#flight-results-with-one-force-calculation-per-tick) for a sample run.
+Use [checkPresetSteps](../tests/game/controllers.crs) with the stock controller and the flight raster. Check that the controller releases each stage on the first callback after fuel depletion. Check that the engine stops on the first callback after the vehicle reaches a closed orbit with a periapsis above 80 km. Use the [orbit check](../tests/game/smoke.crs) to verify that the apoapsis is below 110 km.
 
-The table gives results for the original tank model with a damping ratio of 0.1 and one worker. Each row changes one input or calculation from the reference run. For an input, round it to `f32` and convert it back before use.
+Compare event order and orbit error with an independent reference.
+A change in final range or cutoff time in a [rounding trial](research/sensitivity.md)
+can indicate sensitivity to an input. Use the error tolerance for the flight to select the type.
 
-| Change | Core separation tick | Cutoff tick | Apoapsis (m) |
-| --- | ---: | ---: | ---: |
-| Reference | 6039 | 14178 | 92627.672 |
-| Gimbal limit, 0.085 rad | 6037 | 14177 | 92650.640 |
-| Beam damping ratio, 0.1 | 6032 | 14175 | 92681.488 |
-| Servo speed, 1.8 rad/s | 6039 | 14178 | 92627.672 |
-| Sea level density, 1.2 kg/m³ | 6032 | 14175 | 92681.448 |
-| Exponential in the density calculation | 6031 | 14175 | 92683.288 |
-| Complete density calculation | 6036 | 14176 | 92664.024 |
+## Memory use
 
-These results measure sensitivity to rounding in this replay. Keep the gimbal limit, beam damping ratio, sea level density and density calculation in `f64`. Use `f32` for servo speed and the final density sample.
+Measure each record with `sizeof` on the target platform. Add the sizes of separate allocations.
+For example, include both tables that the [terrain atlas](../src/native/simulation.crs) owns.
 
-## Storage measurements
-
-These are Crust `sizeof` results in bytes for the Linux x86-64 build. The atlas has 396,294 cells.
-
-| Record | Before | After |
-| --- | ---: | ---: |
-| Part | 856 | 736 |
-| Blueprint | 272 | 168 |
-| GroundPoint | 56 | 48 |
-| Atlas | 12,681,416 | 6,340,708 |
+## Battery charge
 
 Use `f32` for panel ratings, projections, disc geometry, light levels
 and the HUD. Use the flight clock and orbit precision for the surface
@@ -127,6 +113,8 @@ frame, ephemeris and rotation phase. At 216,000 J, the spacing between
 `f32` values is 0.015625 J. One tick of a 10 W load uses 0.166667 J.
 Rounding each subtraction to 0.171875 J would increase demand by
 3.125 percent. Keep the energy integral and stored charge in `f64`.
-See [solar power](solar-power.md#precision-limits) for phase tests.
-
-The [mission format](development.md) stores the part and pilot data in version `APSMIS29`. The [vehicle file format](vehicle-files.md) uses one byte for the tank mixture.
+Keep time bounds, rates and phase reduction in `f64`.
+At 700,000 s, the spacing in `f32` is 62.5 ms. Rounding a rate of 0.15 rad/s to `f32`
+changes the phase by 0.00417 rad over this interval. This corresponds to 27.8 ms, more than one physics tick.
+Convert the reduced angles before local trigonometric calculations.
+See the [power trials](research/power-trials.md#precision-limits) for the energy and phase tests.

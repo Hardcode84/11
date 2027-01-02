@@ -76,4 +76,4 @@ In format G, each mount uses five bytes. The parent field uses one byte with the
 
 The [rover](../designs/Rover.ship) ends in `0AD`. It has zero scripts, automatic staging and three rows. The last mount, `+B4D0`, specifies an 11-byte ID, parent row 1, four copies, slot 3 and level 0. The ID is `stock.wheel`. The four wheels attach to the payload.
 
-The [decoder](../src/storage/vehicle.crs) also reads the original numeric files and versions A through F. These files can have up to 16 rows. Before version F, the pod was the assembly root and the order of the center parts specified their connections. The game writes version J for all new saves.
+The decoder also reads the original numeric files and versions A through F. These files can have up to 16 rows. Before version F, the pod was the assembly root and the order of the center parts specified their connections. The game writes version J for all new saves.

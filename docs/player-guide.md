@@ -15,45 +15,6 @@ Extract the complete archive to a directory that you can write to. Keep the game
 
 On GNOME Wayland, install libdecor and its GTK plugin for the title bar and window borders. On Ubuntu, the packages are `libdecor-0-0` and `libdecor-0-plugin-1-gtk`.
 
-### Build from source
-
-On Linux, install Git, GCC, GNU Make, binutils, Python 3, libffi development files, CMake, Ninja and the Vulkan loader. Install the [SDL3 build dependencies](https://wiki.libsdl.org/SDL3/README-linux) for your display system. For Wayland, install the libdecor development package (`libdecor-0-dev` on Ubuntu).
-
-For sound on Linux, install the development files for your audio system before you build SDL3. On Ubuntu, install `pkg-config`, `libasound2-dev`, `libpulse-dev` and `libpipewire-0.3-dev` to enable all three drivers.
-
-On Windows, install [MSYS2](https://www.msys2.org/). Open its **UCRT64** terminal. Use a local NTFS checkout. Install the build and package tools.
-
-```sh
-pacman -S --needed git make diffutils zip unzip \
-  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-libffi \
-  mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-cmake \
-  mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-vulkan-loader
-```
-
-On either system, run this command in the repository root.
-
-```sh
-make run
-```
-
-The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. Set `JOBS` to change the number of SDL build jobs. The default is eight.
-
-To set the number of workers for the game, use `make run WORKERS=6` or `./build/apsides --workers 6`. Put `--workers` and the count before other options. The count includes the main thread. Use `--workers 1` to run on the main thread alone.
-
-The first build downloads the LLVM release for [Linux](../tools/llvm/release.json) or [Windows](../tools/llvm/windows.json) and checks the SHA-256 digest of the archive. Use Python 3 with `tarfile.data_filter` to extract the archive. The tools use approximately 12 GiB on Linux or 4 GiB on Windows in `build/toolchains/llvm`. Subsequent builds use this local copy.
-
-On Ubuntu 22.04, the system Python can reject the relative link to `liblldb.so` during extraction. If this occurs, use an updated Python 3.12 to extract LLVM. Run these commands in the repository root, then run `make run` again.
-
-```sh
-mkdir -p build/toolchains/llvm
-cp tools/llvm/release.json build/toolchains/llvm/
-python3.12 crust/tools/fetch_llvm.py release --profile linux_x64 --locked --directory build/toolchains/llvm
-```
-
-After you pull changes, run `git submodule update --init` before you build. This command selects the compiler and SDL3 versions for this revision.
-
-On Wayland, use `wayland-scanner` 1.26.0 for a build without XML warnings. Version 1.22.0 generates the code but reports the `deprecated-since` and `frozen` attributes as unknown.
-
 ### Use the menus
 
 Select an item with the mouse, or use **Up** and **Down** and press **Enter**.
@@ -110,11 +71,11 @@ Vulkan uses vertical synchronization. It selects mailbox mode when the display s
 
 Start on **Lyra** for this procedure. To change the launch site, press **B** in the assembly bay or click the body name next to **Enter Pad**. Check **Lift TWR** after you change the site. A vehicle needs more thrust than its weight to lift off. A retry uses the original launch site.
 
-The preset ascent uses the local limits for a parking orbit. It selects a lower orbit on **Echo** and **Needle**. On **Hush**, it sets a periapsis target of 90 km to clear the atmosphere.
+The preset ascent script uses the parking orbit limits of the selected body.
 
 1. Select **Vehicle Assembly**. Keep the preset vehicle and its `ascent.crs` program. Press **]** twice to set a 30° inclination.
 2. Press **Enter** to move the vehicle to the pad. Drag with the right mouse button to look around the rocket.
-3. Press **Space** or click **Ignite**. Check that the mission clock starts and the altitude increases.
+3. Press **Space** or click **Ignite**. At liftoff, check that **T+** starts and the altitude increases.
 4. Press **M** to see the map. Press **.** three times for 10× time acceleration.
 5. Watch the boosters and the core separate. The [ascent program](../controllers/ascent.crs) cuts thrust when the orbit is closed and the periapsis exceeds its target.
 6. Find the lowest point (**PE**) and the highest point (**AP**). Check that **PE** is outside the thin blue circle for the atmosphere.
@@ -154,14 +115,14 @@ The top row shows the frame rate (**FPS**) at the right. After launch,
 click **<** or **>** to change the warp speed. Click the multiplier to
 return to 1×.
 
-**T+** in the top row shows the time since launch. Read the clock as hours,
+**T+** in the top row shows the time since liftoff. Read the clock as hours,
 minutes and seconds. After 24 hours, the clock shows full days (**D**)
 before the time. After 365 days, it also shows full years (**Y**).
 For example, `1Y 12D 03:04:05.6` means 1 year, 12 days, 3 hours,
 4 minutes and 5.6 seconds. All vehicles use the same time units on all bodies.
 The map, the flight log and the maneuver editor use this clock format.
 
-In **NAV**, **ALT M** gives the altitude of the centre of mass above the reference sphere of the current body. Near a solid surface, **AGL M** gives its height above the [local terrain](terrain.md). Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
+In **NAV**, **ALT M** gives the altitude of the centre of mass above the reference sphere of the current body. Near a solid surface, **AGL M** gives its height above the local terrain. Both values are in metres. The feet or engine can touch the ground while **AGL M** is positive. The ocean supports a vehicle like solid ground.
 
 **G** shows the acceleration that you feel in the vehicle. One g is 9.80665 m/s². On the pad, the reading depends on local gravity. In free fall, it is zero.
 
@@ -173,7 +134,7 @@ The graph shows the last 10 seconds of flight time. Each column gives the highes
 2. Keep the four fixed solar panels, saved heading, stages and three scripts. Press **Shift+Enter** in the bay. This activates the first stage at mission time zero. A delay on the pad will cause the program to miss the launch window.
 3. Press **M**. Zoom out and hold **Alt** while you click the moon **Loom**. Select the moon before 610 s of flight time. Keep it as the target until the return burn ends.
 4. Press **F3** to check for **LOOM TRANSFER**. Use **.** to accelerate time during coasts. Leave the maneuver nodes and controls unchanged. The [flight program](../controllers/loom.crs) uses the launch time and the stock parking orbit to set the departure.
-5. Watch the lander enter low orbit around Loom and extend its legs. After landing, the vehicle waits until flight time 109,000 s before liftoff. It returns to Lyra and opens the parachute below 1 km above terrain.
+5. Watch the lander enter low orbit around Loom and extend its legs. After landing, the vehicle waits for the return window before liftoff. It returns to Lyra and opens the parachute below 1 km above terrain.
 
 If you see **MISSED LOOM WINDOW** or **SELECT LOOM BY T+610**, the flight program has stopped. Start a new mission to repeat the procedure.
 
@@ -218,17 +179,9 @@ The list starts with Vesper. Planets follow in order of increasing orbit size. T
 
 Click a name or a marker to open a planetary system. Use **[** and **]** to select the previous or next body. Press **Backspace** to see all the planets. Drag with the right mouse button to rotate the view. Use the wheel to zoom.
 
-| System | What to look for |
-| --- | --- |
-| Cinder | This airless planet always keeps the same side towards Vesper. The launch pad stays in twilight. |
-| Flint | Pip follows a retrograde circle 6,200 km from the centre of Flint. Flint moves well above and below the orbit plane of Lyra. |
-| Lyra | Loom goes around the home planet in about 27 hours. The distance between their centres is 9,000 km. |
-| Reed | Reed and Bell orbit a point between them. Keel orbits the pair. |
-| Veld | Kiln moves near the equator. Spindle crosses the poles. Rime travels in the opposite direction to Kiln. |
-| Wisp | Echo follows a wide, inclined orbit around the ice world. |
-| Veil | Needle orbits in the gap between the rings. Anvil turns once in 10 minutes. Hush has dense air. Exile follows a long retrograde orbit. |
+Select **Reed** to see two bodies in orbit around their common centre of mass. Select **Veld** to compare the directions of its moons.
 
-Select a body to see its **Eccentricity**. A value of zero indicates a circle. Flint (0.24), Wisp (0.19) and Veil (0.30) follow ellipses about Vesper. Rime (0.23), Echo (0.34), Hush (0.06) and Exile (0.58) follow ellipses in their local systems. The speed is highest at the closest point of the orbit.
+Read **Eccentricity** for the selected body. Zero indicates a circle. On an elliptical orbit, the speed is highest at the closest point.
 
 Select **Veil** and zoom in to see the rings. The rings cast shadows. A vehicle can cross them without damage.
 
@@ -266,7 +219,7 @@ Above the atmosphere, the chart starts with the position and velocity of the act
 
 The chart starts the path in cyan. The colour changes when the vehicle enters or leaves the sphere of influence of a body. The cross marks the vehicle at the end of the path. Select the destination system to see the approach. For a stable local orbit, the chart shows up to one revolution before the selected time. The preview ends at the atmosphere, the terrain limit or the surface of the star. The cross shows the speed at this limit. Move the pointer along the chart path to see the estimated speed in m/s.
 
-Live flight and the chart use the same [Vesper gravity model](forecast.md#use-the-vesper-system). Preview burns and elapsed time apply only to the chart.
+Live flight and the chart use the same gravity model. Preview burns and elapsed time apply only to the chart.
 
 ### Fly a transfer
 
@@ -316,16 +269,13 @@ The flight display shows the present reference body, altitude in kilometres and 
 
 ### Land on another body
 
-You can launch and land on all 17 solid bodies. At low altitude, **AGL M** gives the height of the mass centre above the terrain. Extend the legs before contact. On a slope, wait for the vehicle to come to rest before you increase time acceleration.
+Select a solid planet or moon for launch and landing. At low altitude, **AGL M** gives the height of the mass centre above the terrain. Extend the legs before contact. On a slope, wait for the vehicle to come to rest before you increase time acceleration.
 
-| Bodies | Conditions |
-| --- | --- |
-| Lyra, Flint, Reed, Bell, Kiln, Spindle, Wisp, Hush | The atmosphere slows the vehicle. Check your speed during descent. Use thrust if the air is too thin for a parachute to slow the vehicle sufficiently. |
-| Cinder, Pip, Loom, Keel, Rime, Echo, Needle, Anvil, Exile | There is no atmosphere. Use thrust to slow the vehicle. |
-| Veld, Veil | Both giants have an atmosphere. You lose the vehicle if it reaches the lower limit of the cloud layer. |
-| Vesper | Contact with the star destroys the vehicle. |
+- On an airless body, use thrust to slow the vehicle.
+- In an atmosphere, check your descent speed. Use thrust if the air is too thin for a parachute to slow the vehicle sufficiently.
+- Keep clear of the star and the lower cloud limit of a gas giant. You lose the vehicle at these boundaries.
 
-On **Anvil**, match the speed of the ground before landing. At the equator, the ground moves at about 1,047 m/s. A vehicle at rest on the pad has zero surface speed. The apparent gravity at the reference radius is 1.03 m/s² at the equator and 12 m/s² at the poles. **Lift TWR** uses the effective gravity at the pad. For an ascent in the direction of rotation, select a course of 180° in the bay. Check for a heading of 270°.
+On **Anvil**, match the speed of the ground before landing. The rapid rotation reduces the apparent gravity near the equator. **Lift TWR** uses the effective gravity at the pad. For an ascent in the direction of rotation, select a course of 180° in the bay. Check for a heading of 270°.
 
 On an airless body, **Terrain Limit** marks the maximum terrain height. The solar chart stops at this height. Live flight uses the actual terrain. A hard impact can break the vehicle into parts. A vehicle at rest moves with the body until a force disturbs it.
 
@@ -595,8 +545,7 @@ Cooling between passes cannot replace the coating.
 
 On Cinder, the star stays in the same position in the sky. To try a launch,
 press **B** in the assembly bay until you see **CINDER**. On the pad you
-can see part of the star. In full sunlight a cold pod reaches its failure
-temperature in about 13.5 minutes. Land on the dark side to cool the
+can see part of the star. In full sunlight, monitor the pod temperature in **F5 SHIP**. Land on the dark side to cool the
 vehicle. Check the battery before descent. The panels cannot recharge
 there.
 
@@ -613,27 +562,19 @@ If the command module fails, you lose control.
 ## Nuclear transfer stages
 
 Select **LIQ** in the bay. Use a nuclear thermal rocket (NTR) for a
-long burn in space. Each engine has a specific impulse of 897 s.
+long burn in space.
 Set the connected tanks to **AUTO**. The engine uses only fuel
 (hydrogen). Oxidizer stays in the tank.
-
-| Engine | Mass | Length | Thrust | Heat at full power | Recommended pair |
-| --- | ---: | ---: | ---: | ---: | --- |
-| 2M NTR ATOM | 1,600 kg | 4.8 m | 64 kN | 20,275.2 kW | 2 × HEAT WING |
-| 3M NTR QUARK | 3,600 kg | 7.2 m | 144 kN | 45,619.2 kW | 2 × HEAT WING XL |
 
 The ATOM has yellow panels. The QUARK has orange panels. Both have
 a black diamond between two jaws above a band of diagonal stripes.
 For a pair of engines, select **2X** and click the tank wall.
-The reactor jacket attaches at the selected height. Allow space below it for the nozzle. Use the radiator
-quantity in the table for each engine.
+The reactor jacket attaches at the selected height. Allow space below it for the nozzle.
 
-Use an uncooled engine only for short corrections. In a test with a
-cold engine at 290 K and full throttle, the warning came after 30 s.
-The engine failed after 40 s. A folded pair on the engine added
-thermal mass. The warning then came after 47 s and the engine failed
-after 63 s. Folded wings on a tank gave no extra time. A hot restart
-gives you less time.
+Use two **HEAT WING** radiators for each **ATOM** engine.
+Use two **HEAT WING XL** radiators for each **QUARK** engine.
+For a different installation, compare the total cooling capacity with **TARGET W/K**.
+Use an engine without cooling only for short corrections. A hot engine gives you less time before the warning.
 
 1. Select the engine. Read **TARGET W/K** for the cooling rate at full power.
 2. Select **AUX** and set symmetry to **2X**.
@@ -645,11 +586,6 @@ gives you less time.
 6. Monitor the core temperature in **F5 SHIP**. The warning starts at
    770 K. Reduce throttle or press **X** to stop heating. The engine
    fails at 930 K. Leave the wings open to cool the engine after cutoff.
-
-| Radiator | Mass per wing | Span | Travel time | Cooling per open wing |
-| --- | ---: | ---: | ---: | ---: |
-| HEAT WING | 450 kg | 9.6 m | 8 s | 23,040 W/K |
-| HEAT WING XL | 1,012.5 kg | 14.4 m | 12 s | 51,840 W/K |
 
 The target assumes 290 K surroundings. It gives the radiator capacity
 that removes the full heat input at the warning temperature.
@@ -695,15 +631,8 @@ Allow space for the fins between the tank and any side boosters.
 Long fins increase drag and can hit other parts.
 
 Attach panels to the side of a tank. Use symmetry to put fixed panels
-on opposite sides. The table gives full output at the orbital distance
-of Lyra with the cells toward the star.
-
-| Part | Mass | Output | Extension | Travel time |
-| --- | ---: | ---: | ---: | ---: |
-| SOLAR PANEL | 12 kg | 200 W | Fixed | — |
-| SUN TRACKER | 32 kg | 320 W | 2.4 m | 3 s |
-| LARGE ARRAY | 80 kg | 1,000 W | 4.8 m | 5 s |
-| ORBIT ARRAY | 220 kg | 3,200 W | 9.6 m | 8 s |
+on opposite sides. Compare the power ratings in the parts list.
+The ratings apply at the orbital distance of Lyra with the cells toward the star.
 
 Press **P** in the assembly bay to see all folding panels at full extension.
 Solar arrays and radiator wings start folded on the pad.
@@ -993,18 +922,6 @@ Click a part in the list. If the part has size options, use the arrows
 in the **NEW** panel. All dimensions are in meters. The panel shows
 the dry mass and fuel capacity in kilograms.
 
-| Part | Diameter at each end (m) | Length (m) |
-| --- | --- | --- |
-| Fuel Tank | 1, 2, 3, 4 | 1.5, 3, 6, 9 |
-| Mono Tank | 1, 2, 3, 4 | 0.8, 1.5, 3 |
-| Structure | 1, 2, 3, 4 | 1.5, 2.25, 3, 6, 9 |
-| Solid Motor | 1, 2, 3, 4 | 3, 6, 9 |
-| Separator | 1, 2, 3, 4 | 0.5 |
-| Light Side | — | 0.5, 3, 6, 9 |
-| Side Decoup. | — | 0.9, 3, 6, 9 |
-| Heavy Side | — | 1.8, 3, 6, 9 |
-| Nose Cone | Automatic or 1, 2, 3, 4 at the base | 1, 2, 3 |
-
 * **LINKED** changes the two ends of a tank or structure together.
   Click **LINKED** to select **SPLIT**. Set **UPPER** and **LOWER**
   separately. Click **SPLIT** to give both ends the upper diameter.
@@ -1022,13 +939,6 @@ the dry mass and fuel capacity in kilograms.
 * The parts list keeps your settings for the next copy. On the first
   **ALL** page, press **1** to add a fuel tank. Set **LENGTH** to 6
   for a long tank. Key **2** adds a payload.
-
-| Diameter | Command module | Lift engine | Upper stage engine |
-| --- | --- | --- | --- |
-| 1 m | Probe | Kestrel, 52 kN | Wren, 11 kN |
-| 2 m | Crew Pod | Vector, 190 kN | Apogee, 52 kN |
-| 3 m | Cabin | Anvil, 460 kN | Zenith, 118 kN |
-| 4 m | Bridge | Titan, 850 kN | Horizon, 215 kN |
 
 Select a command module to replace the first row. Lift engines have
 an orange band. Upper stage engines have a blue band and use less
@@ -1076,8 +986,8 @@ engines can use. Open **F5 SHIP** and hold **Tab** to see the mass of each liqui
 1. Press **L**, select **Venture** and press **Enter**.
 2. Select **Lyra** as the launch site. Press **Enter** to go to the pad.
 3. Press **T** to switch on SAS. Keep full throttle and press **Space** to launch vertically. Without stabilization the vehicle can tumble.
-4. When the four solid boosters stop at approximately 78 s, press **Space** to release them.
-5. When the Titan stops at approximately 137 s, press **Space** to release the core and start the Apogee. Press **X** to stop thrust.
+4. When the four solid boosters stop, press **Space** to release them.
+5. When the Titan stops, press **Space** to release the core and start the Apogee. Press **X** to stop thrust.
 
 ### Build a center stack
 
@@ -1144,11 +1054,6 @@ Select a separator or a side decoupler. Use **STYLE** in **NEW** or
   upper stage. This is the default.
 * Use **FRAME** to save half the mass when the load pulls on the
   joint. Check the compression limit before launch.
-
-| 2 m separator | Mass | Tension | Compression | Shear |
-| --- | ---: | ---: | ---: | ---: |
-| SOLID | 140 kg | 1250 kN | 1500 kN | 220 kN |
-| FRAME | 70 kg | 1250 kN | 300 kN | 220 kN |
 
 The limits of a stack separator change with the square of its
 diameter. The panel shows the continuous limits in kN. **CRUSH**
@@ -1365,7 +1270,7 @@ In the assembly bay, press **S** or click **Save**. Type a name and press **Ente
 
 Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** and **Page Down** to select a design. Check the model, part count, mass and script count. Press **Enter** to load it or **Esc** to keep the current design. Press **U** after a load to restore the previous design.
 
-The **Stock** rows include **Cluster**, **Loom**, **Rocket**, **Rover**, **Station**, **Surveyor**, **Tandem** and **Venture** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
+The **Stock** rows show the designs from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
 
 The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Windows, open `%APPDATA%\FlightWorks\Apsides`. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 

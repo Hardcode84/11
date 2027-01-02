@@ -27,7 +27,7 @@ Use `f32` for part data with a decimal point, with these exceptions.
 - Use `f64` for the gimbal angle in `liquidEngine`.
 - Use `f64` for the damping ratio in `Beam`.
 
-Use `f32` for the wheel radius, leg damping and engine slew rate. See [Simulation precision](precision.md) for the test results.
+Use `f32` for the wheel radius, leg damping and engine slew rate.
 
 The game compiles each file with the Crust script JIT. Each file has private memory. It can contain functions, calculations and up to 128 part registrations. Each call to `registerPart` or `registerVariant` copies the current data. You can then use the same variable for a different part. Start each definition with `cylinder` or `adapter` to reset all fields.
 
@@ -72,7 +72,7 @@ addTube(6f32);
   use an empty name and `0f32`. Use the title character set and a
   maximum of nine characters for each name. Use values from 0 to
   999.999. The game rounds each value to the nearest 0.001 for the
-  selector and the [vehicle ID](vehicle-files.md#format-h).
+  selector and the [vehicle ID](vehicle-files.md).
 * Use `null(*u8)` for the last argument. To give one combination an
   additional ID, use a unique part ID in this position. The complete
   ID with the option values must fit in 47 bytes.
@@ -101,7 +101,7 @@ during flight.
 
 ## Match the stock sizes
 
-The [assembly guide](player-guide.md#select-a-size) gives the diameters and lengths. Use half the diameter for each radius. For example, use these values for a 2 m upper joint and a 4 m lower joint.
+Select a part in the [assembly bay](player-guide.md#select-a-size) to check its dimensions. Use half the diameter for each radius. For example, use these values for a 2 m upper joint and a 4 m lower joint.
 
 ```rust
 var joint: Blueprint = uninit;
@@ -221,7 +221,7 @@ Each skin keeps its own regions when cores share a temperature.
 
 A pump adds up to 16 times the active radiator rating on the parent
 core. The mount power limit applies to the combined transfer.
-See [heat transfer](flight-heat.md) for the calculation.
+See [heat during flight](player-guide.md#heat-during-flight) for the effect on the vehicle.
 
 For a [radial fin](../parts/stock/radiators.crs), set `p.mesh = bladeMesh`
 and `p.features = sideMount`. Set `heightM` along the wall.
@@ -278,7 +278,7 @@ Each part sets the limits for its attachment to its parent. The root part has no
 | `bending` | 650000 N·m | 45000 N·m·s |
 | `torsion` | 650000 N·m | 45000 N·m·s |
 
-The table gives the defaults. The 2 m stock fuel tanks, monopropellant tanks, engines and solid motors have a compression limit of 1500 kN. The tanks have a shear limit of 400 kN. The stock Vector engine has an axial impact limit of 75000 N·s for recovery on the engine. If a load exceeds one limit, the mount breaks. The example increases the shear limit for continuous loads and the torsion limit for impacts. A released stage keeps the limits of its remaining mounts.
+The table gives the defaults. See the [tank](../parts/stock/tanks.crs) and [engine](../parts/stock/engines.crs) definitions for examples of changes to these limits. If a load exceeds one limit, the mount breaks. The example increases the shear limit for continuous loads and the torsion limit for impacts. A released stage keeps the limits of its remaining mounts.
 
 ## Flexible mounts
 
@@ -296,7 +296,7 @@ body.beam = make Beam {
 
 Use N/m for axial and shear stiffness. For axial stiffness, use the larger of the tension and compression limits in the check below. Use N·m/rad for bending and torsion stiffness. Each stiffness must be between 1 and 10¹⁵. Set each stiffness to at least ten times the numerical value of the corresponding continuous load limit in SI units. This limits the static displacement at that load to 0.1 m or the rotation to 0.1 rad.
 
-Set the damping ratio to a value greater than zero and at most one. A ratio of one gives critical damping. Lower values let the mount oscillate. A stack mount uses the long axis of the vehicle. A side decoupler can increase the bending stiffness of a flexible part on its outer face. The support span depends on the height of the decoupler and the two attached parts. See the [flight model](vehicle-physics.md#elastic-response-in-flight).
+Set the damping ratio to a value greater than zero and at most one. A ratio of one gives critical damping. Lower values let the mount oscillate. A stack mount uses the long axis of the vehicle. A side decoupler can increase the bending stiffness of a flexible part on its outer face. The support span depends on the height of the decoupler and the two attached parts.
 
 On a tank or adapter, the axis of a side mount is perpendicular to the wall at the attachment point. Each copy in a group uses the slope at its own position. For example, on a flush adapter, a bracket on the straight side stays vertical. The opposite bracket tilts with the wall. A tank or booster attached to either bracket stays parallel to the main stack.
 
@@ -339,7 +339,7 @@ You can combine liquid fuel storage, a liquid engine and a decoupler on one part
 
 Use `sideDecoupler` on a separate part. The editor copies its attached cylinder and all subsequent parts to each matching mount. A side tank supplies the liquid engine on its own branch first. If the branch has no engine, fuel can flow through the side decoupler to the parent section. Separation stops this flow.
 
-Use `noseCone` on a separate part. The default diameter setting is `AUTO`. During assembly the base takes the top radius of the tank, adapter or flat solid booster. The dry mass and height stay constant. To use the specified base radius, set `p.fixedBase = 1u32`. The cone shields the top face in forward flight. The [pressure calculation](aerodynamic-flight.md) uses the exposed surfaces of both parts. See [the stock cone options](../parts/stock/noses.crs).
+Use `noseCone` on a separate part. The default diameter setting is `AUTO`. During assembly the base takes the top radius of the tank, adapter or flat solid booster. The dry mass and height stay constant. To use the specified base radius, set `p.fixedBase = 1u32`. The cone shields the top face in forward flight. The pressure calculation uses the exposed surfaces of both parts. See [the stock cone options](../parts/stock/noses.crs).
 
 Use `landingLeg` on a separate part. Keep `legMesh` for a leg with a foot. Use `cylinder` to set the mass of the complete leg and the size of the housing. Measure the position of the extended foot from the center of the housing.
 
@@ -352,7 +352,7 @@ Use `landingLeg` on a separate part. Keep `legMesh` for a leg with a foot. Use `
 | `damping` | Damping coefficient from 0 to 10⁹ N·s/m. |
 | `capacityN` | Positive finite limit for the normal force on one foot in N. |
 
-The mount has separate limits. The [stock leg](../parts/stock/legs.crs) has a force limit of 280 kN and a mount shear limit of 320 kN.
+Set the mount limits separately from the foot load limit. See the [stock leg](../parts/stock/legs.crs).
 
 For a wheel, measure `dropM` to the bottom of the tire with no load. Include the mass of the wheel in `dryKg`. See the [stock wheel](../parts/stock/wheels.crs). Use the same part for all positions. Each wheel turns about its own steering axis.
 

@@ -6,11 +6,11 @@ The flight view and the contact solver use the same surface on each solid body. 
 
 The [surface generator](../src/terrain/worlds.crs) uses the drainage atlas for Lyra. For the other solid bodies, it samples noise in three dimensions along the radial unit vector. The terrain type selects a profile for crater rims, ice ridges, volcanic plateaus or dunes. The profile changes gradually to a level surface around the launch pad. The grid level decreases on small bodies to keep the size of the contact triangles in the same range. The terrain caches use the seed to distinguish the surfaces.
 
-Veld, Veil and Vesper have no solid surface. For Veld and Veil, apply drag down to the reference radius. Anvil has a metallic equatorial ridge. Use the same rotating coordinates for its terrain, pad and contact points.
+The star and gas giants have no solid surface. Apply drag down to the reference radius of a gas giant. Use the same rotating coordinates for terrain, the pad and contact points.
 
-Cinder rotates once per orbit. Its spin axis is perpendicular to its circular orbit. Use the orbital phase at time zero to find the direction to Vesper in surface coordinates. The day side has plains and dark cracks. The night side has crater rims. At the reference radius the band of partial sunlight is approximately 55 km wide. The star has an angular diameter of 20.85°. Terrain can hide part of the disc in the flight view. The power and heat calculations use the reference sphere for the shadow.
+Cinder rotates once per orbit. Its spin axis is perpendicular to its circular orbit. Use the orbital phase at time zero to find the direction to Vesper in surface coordinates. The day side has plains and dark cracks. The night side has crater rims. Terrain can hide part of the disc in the flight view. The power and heat calculations use the reference sphere for the shadow.
 
-See the [surface colour audit](terrain-audit.md) for measurements of changes in detail on all bodies.
+See the [surface colour audit](research/terrain-audit.md) for measurements of changes in detail on all bodies.
 
 ## Lyra terrain viewer
 
@@ -119,11 +119,15 @@ For a roof landing, include rim points within 0.5 mm of the panel. Keep up to fo
 
 ## Verification
 
-Run `make test` to check [vehicle contact](../tests/game/terrain.crs). A rocket moves 13 m in one tick. Both ends of the step are clear of a ridge. Check that the engine rim hits the uphill slope before the tick ends. Repeat with the vehicle at the point of impact. Then start at the far end of the step. Reverse the velocity and add a sideways speed of 25 m/s and a roll rate of 2.87 rad/s. Check that the engine rim hits the other side of the ridge at 10.310 ms with a normal approach speed of 296.17 m/s. For a landing on a slope, check the load and position of each foot. Advance ten minutes and check that the vehicle stays at rest.
+Run `make test` to check [vehicle contact](../tests/game/terrain.crs).
+Move the vehicle across a ridge in one tick. Keep both ends of the step clear of the ridge.
+Check the time and approach speed at first contact with the engine rim.
+Reverse the motion and add lateral speed and roll. Check for contact with the opposite slope.
+On a slope, check each foot load and position. The vehicle must remain at rest during a coast.
 
 The [launch site tests](../tests/game/site.crs) move a rocket through the tower at 900 m/s. Check that the first impact breaks a mount before the end of the tick. Check a strike on the beacon and a pass beside the mast. Slide the rocket into a barrier. Start 0.3 mm from the barrier at 20 m/s. Check that the impact occurs after 15 microseconds. Check that a detached motor rebounds from the tower. Hit a hangar wall with one extended foot. Check that the other legs stay down. Land on the hangar roof with the engine and then with four legs. Check that the vehicle stays at rest and that the load on each leg is equal.
 
-The sliding test starts an empty motor on the terrain with the velocity from the recovery at tick 28,918. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Repeat with a damaged motor. The extra rolling resistance must decrease the final speed from 1.903 m/s to 1.898 m/s, with a tolerance of 0.001 m/s. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
+The sliding test starts an empty motor on the terrain with the velocity from the recovery test. Check that the gap is at most 0.5 mm and the overlap is at most 2 mm. The motor must complete the tick in at most 32 steps. Repeat with a damaged motor. The damaged motor must finish the tick at a lower speed than the intact motor. In both tests, the speed change must stay below 0.1 m/s. Compare the supported rocket with a second run that puts the motor above the terrain. The position, velocity, attitude and spin of the rocket must agree exactly.
 
 The [recovery test](../tests/game/landing.crs) starts a vehicle with its engine 8 mm below the pad. Check the depth after each of six ticks. The load must stay within 0.01% of the vehicle weight. The speed at the rim must stay below 0.1 mm/s. Check that the vehicle goes to sleep.
 
@@ -135,119 +139,8 @@ The [driving test](../tests/game/rendering.crs) advances the rover one tick per 
 
 The [regeneration checks](../experiments/terrain/checks.crs) compare every sample of a second planet with the first. They also force the cache to replace a tile and compare all 81 samples after its return. A repeated frame must load zero new tiles.
 
-## Measurements
-
-These measurements precede the change in planet size. The impact ticks in the tables apply to those flights. To repeat a comparison, use the same terrain and initial vehicle state in both builds.
-
-The test route includes 24 descent steps and eight large changes of site. The test repeats each frame once. Timing includes the radial query, tile selection, generation, visibility checks and preparation of changed vertices. It excludes GPU transfer, display and the wait for the next refresh.
-
-One run on an AMD Ryzen Threadripper PRO 7995WX gave these results at 1280 by 800 pixels.
-
-| Measurement | 8 workers | 1 worker |
-| --- | ---: | ---: |
-| Initial planet generation | 33.67 ms | 183.80 ms |
-| First orbit frame | 4.417 ms | 23.749 ms |
-| Maximum during descent | 1.615 ms | 8.479 ms |
-| Median for the route | 1.393 ms | 7.345 ms |
-| 95th percentile for the route | 4.918 ms | 29.925 ms |
-| Maximum for the route | 5.212 ms | 30.855 ms |
-| Mean for repeated frames | 0.277 ms | 0.595 ms |
-| New tiles per second during the route | 140,749 | 26,563 |
-
-The original route generated 7,602 tiles. At most 1,212 tiles were active at one time. The planet grid, the 4,096 cache slots and the active tile list used 31,531,240 bytes. With the [current data types](precision.md), `make test-terrain` reports 22,536,324 bytes. Drainage uses a further 3,235,888 bytes during generation. These counts exclude the draw lists, display buffers and task pool. The host also reserves 30.375 MiB for terrain vertex transfers and separate storage for the block lists. The game also reserves 1,024 blocks for each of the eight ground task lanes.
-
-With one worker, a large change of site can exceed the 16.67 ms available at 60 frames per second. The viewer waits for all required tiles. The table gives the times for the viewer. A flight frame also includes vehicle simulation, drawing and presentation.
-
-### Contact time during flight
-
-To measure the cost of debris impacts, run the [six-booster flight](../tests/game/orbit.crs) with the default task pool. Measure the elapsed time in `integrateTick`. Count calls to `stepBodies` in each tick. Exclude drawing and presentation.
-
-The table shows the effect of solving independent groups before the addition of gradual overlap correction. The first measurement of tick 26,104 was 368 ms with other tests in progress. For the comparison below, run each build separately. Start each tick from the same saved state. Record the first run and the median of three more runs with the terrain blocks in the cache.
-
-| Tick | First run before / after (ms) | Median before / after (ms) | Calls before / after |
-| ---: | ---: | ---: | ---: |
-| 25,769 | 269.4 / 10.9 | 263.6 / 6.2 | 69 / 69 |
-| 26,104 | 324.7 / 5.4 | 322.6 / 3.1 | 57 / 58 |
-| 28,918 | 262.1 / 10.4 | 261.8 / 9.6 | 617 / 15 |
-
-At tick 26,104, one body with eight support points moved only once. The previous solver used 4,096 passes for each of the 57 calls. At tick 28,918, the rim of a sliding motor crossed adjacent triangles. The previous solver treated each small gap as a new approach.
-
-In separate runs of the complete flight, the number of ticks above 16.67 ms fell from 383 to 12. The maximum fell from 322.70 ms to 38.44 ms. The longest tick after the change was 24,550. A high speed impact required 62 steps. Debris can follow different paths after contact, so use the saved states to compare individual ticks.
-
-### Gradual overlap correction
-
-For the second comparison, start with independent support groups. Run the same six-booster flight on each build. Time the complete test. For the peak and the number of late ticks, record each physics tick from tick 23,000 through the last debris contact.
-
-| Measurement | Immediate correction | Gradual correction and contact reuse |
-| --- | ---: | ---: |
-| Complete test | 8.16 s | 6.38 s |
-| Longest physics tick | 38.39 ms | 20.41 ms |
-| Ticks above 16.67 ms | 13 | 1 |
-| Steps at tick 24,550 | 62 | 51 |
-
-Both runs reached the same reported periapsis and inclination. All recovered debris came to rest. In both runs the same three mounts failed under axial load at ticks 24,550, 24,811 and 24,872. Only the first run had a fourth failure. At tick 25,707, the calculated shear load on part 18 reached 50.18 times its limit at a body speed of 0.80 m/s. The first run ended with 12 bodies and the second with 11.
-
-### Debris impact during ground contact
-
-At tick 25,777 of a flight from an intermediate build, a 430 kg motor struck a 20 kg side decoupler against the ground. Each ground reaction pushed the decoupler back into the motor. The clock stayed at 1.238328 ms from the start of the tick for 74 collisions.
-
-Start both builds from the same saved state. Record the first run. Then record the median of three runs with the terrain blocks in the cache.
-
-| Measurement at tick 25,777 | Separate solutions | Combined solution |
-| --- | ---: | ---: |
-| Collision events | 74 | 1 |
-| Calls to `stepBodies` | 235 | 89 |
-| First run | 36.97 ms | 12.05 ms |
-| Median with cached terrain | 30.05 ms | 6.25 ms |
-
-The [ground impact test](../tests/game/ground_strike.crs) uses the positions and velocities at the first contact. Check the total impulse, the separation speed and the balance of impulses and moments on each part. Repeat with both parts above the surface and an additional downward speed of 12 m/s. Check that the collision conserves linear momentum before touchdown.
-
-At tick 24,550, the high speed strike on the terrain required 62 steps in both builds. With the terrain blocks in the cache, this tick took 19.33 ms and 19.80 ms respectively. There was no collision between bodies in this tick.
-
-### Terrain block order
-
-For the next comparison, use the combined impact solver. Save the state before each of the three mount failures in the six-booster flight. Run each build separately from each saved state. Record the first run and the median of three more runs with the terrain blocks in the cache.
-
-At tick 24,550, both builds made 11,680 block checks. In 2,921 of these checks, the solver also had to examine individual cells. The change in order reduced the number of triangle checks from 3,652 to 2,546. The number of trial poses fell from 17,515 to 5,938. Each build took 51 steps. The complete simulation state after each of the three ticks was identical in both builds and with one worker.
-
-| Tick | First run in grid order (ms) | First run in travel order (ms) | Median in grid order (ms) | Median in travel order (ms) |
-| ---: | ---: | ---: | ---: | ---: |
-| 24,550 | 24.109 | 15.182 | 18.801 | 11.421 |
-| 24,811 | 14.272 | 13.013 | 10.619 | 9.310 |
-| 24,872 | 10.892 | 10.032 | 6.101 | 5.096 |
-
-Run the complete flight twice with each build. Reverse the order of the builds for the second pair of runs. Measure the physics time from tick 23,000 through tick 28,501.
-
-| Measurement | Grid order | Travel order and projection reuse |
-| --- | ---: | ---: |
-| Maximum tick time in the first run | 20.393 ms | 12.463 ms |
-| Maximum tick time in the second run | 20.025 ms | 12.764 ms |
-| Ticks above 16.67 ms per run | 1 | 0 |
-| Total physics time in the first run | 5.572 s | 5.558 s |
-| Total physics time in the second run | 5.583 s | 5.507 s |
-
-All four runs took 91,308 steps. The same three mounts failed at the same ticks. The reported load ratios, events and body counts agreed.
-
-### Rolling on the reference sphere
-
-Run the [two-booster flight](../tests/game/orbit.crs) with each build separately. Sum the elapsed time in `integrateTick` after tick 20,000. Count the calls to `stepBodies`. The time includes the recovery of all fragments. A change in the step size can change the final position and the time of rest.
-
-| Measurement | 10 mm limit | Moving contact point |
-| --- | ---: | ---: |
-| Physics time | 36.98 s | 12.29 s |
-| Steps | 2,336,442 | 928,819 |
-| Steps at tick 86,000 | 93 | 24 |
-| Ticks with more than 120 steps | 5,854 | 1,063 |
-| Last tick with local motion | 101,922 | 102,046 |
-
-For a comparison from the same state, save the flight at tick 86,000. The empty tank took 15,923 more ticks to rest with the 10 mm limit. It took 15,926 ticks with the [moving contact point](flight-design.md#ground-contact-and-relaunch) and 15,898 ticks with a 2.5 mm limit.
-
-In the first ten seconds of this replay, the step count fell from 55,031 to 13,932. With a 2.5 mm limit, the cosine of the tank tilt angle at ten seconds was 0.39133. With the larger steps and a fixed contact point it was 0.39842. With the moving point it was 0.38996.
+See the [terrain trials](research/terrain-trials.md) for timing and overlap measurements.
 
 ## Debris after launch from Anvil
 
 Launch the [stock rocket](../tests/game/rolling.crs) from Anvil with the default scripts. Select 200× and open the [diagnostic panel](player-guide.md#diagnose-slow-time-warp). After the last booster comes to rest, check that the simulation can advance many ticks in one batch.
-
-For a comparison with revision `42a035f`, run the flight update at 50 ms per frame with eight workers. Use idle controls and keep diagnostics on. Omit the frame deadline and rendering. Stop at 2,190 s of flight time.
-
-On a Ryzen Threadripper PRO 7995WX, the original run took 84.70 s. The last rolling part kept detailed physics active until approximately 2,155 s of flight time. With the new ground response, three runs took 1.56 to 1.58 s. All seven fragments were at rest by 600 s. At 690 s the update advanced 600 ticks in one batch.

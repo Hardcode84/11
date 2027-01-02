@@ -2,7 +2,7 @@
 
 # Standalone orbit forecast
 
-Use a source checkout. Run the commands from the repository root. See the [interplanetary flight audit](interplanetary-audit.md) for additional tests and results.
+Use a source checkout. Run the commands from the repository root. See the [interplanetary flight audit](research/interplanetary-audit.md) for additional tests and results.
 
 Run `make forecast` to build the Crust command line client and run the [two-vessel mission](flight-design.md#reference-mission). The client, live flight, the maneuver map and the solar chart share the system forecast. The local map uses the same two-body solution for an orbit inside one gravity region. The client requires the Crust toolchain. It runs without a display, SDL or Vulkan. By default, the [task pool](development.md#task-execution) uses up to two logical CPUs, including the host. Run `make test-forecast` to check the simulation with the default pool.
 
@@ -12,7 +12,7 @@ Run `make forecast` to build the Crust command line client and run the [two-vess
 ./build/forecast --pair 6e10 200000 630000 10 400000 0 0 0 447.213595499958 0 -400000 0 0 0 -424.26406871192853 0 3000
 ```
 
-The first command extends one forecast to three successive times in seconds. Both crossings of the 10 m threshold occur between 1,570 s and 1,571 s. The second command stops at the first event. Here the alarm occurs before the approach. The third command supplies two lunar orbits. A reaches the outer boundary at 2,640.759763 s. B continues to 3,000 s.
+The first command extends one forecast to three successive times in seconds. Both crossings of the 10 m threshold occur between 1,570 s and 1,571 s. The second command stops at the first event. Here the alarm occurs before the approach. The third command supplies two lunar orbits. A reaches the outer boundary after about 2,641 s. B continues to 3,000 s.
 
 Use `--help` for the order of the arguments. Give `--pair` the gravitational parameter in m³/s², the inner hazard radius, the outer radius and the encounter distance in meters. Then give each vessel's position in meters and velocity in m/s. Use three components per vector in nonrotating axes relative to the same body. Both orbits must be bound ellipses with nonzero angular momentum.
 
@@ -72,9 +72,9 @@ The first flight hits planet 2. One more tick of thrust at 60 Hz gives a flyby. 
 
 Run `make bench-forecast` to repeat the [fleet experiment](flight-design.md#fleet-experiment). It compares independent forecasts with the extra cost of encounter searches. Run `make bench-planning` for the [1, 7, 30 and 90 day forecasts](flight-design.md#maneuver-planning-over-days-and-months).
 
-Run `make bench-stellar` to measure the CPU time for 512 independent 90-day parking forecasts and one 2,600,000 s transfer. The last column gives the number of force evaluations for the transfer. The test excludes encounter searches.
+Run `make bench-stellar` to measure the CPU time for independent parking forecasts and a transfer. The last column gives the number of force evaluations for the transfer. The test excludes encounter searches.
 
-See [live map forecast time at 60 FPS](map-forecast-timing.md) for measurements that include flight and rendering.
+See [live map forecast time at 60 FPS](research/map-forecast-timing.md) for measurements that include flight and rendering.
 
 ## Use the Vesper system
 

@@ -6,8 +6,7 @@ See the [flight controls](player-guide.md#heat-during-flight) for shield
 installation, warnings and corrective action. The game uses heat from
 airflow, propulsion, generators and direct sunlight near the star.
 The maneuver forecast stops at atmospheric entry.
-See the [flight audit and design proposal](thermal-design.md) for the
-return tests and the coating trial.
+See the [thermal requirements](thermal-design.md) for the return tests and acceptance criteria.
 
 ## Heat input
 
@@ -50,12 +49,26 @@ the same pressure calculation.
 
 ## Stellar heat
 
-The [stellar heat calculation](../src/game/stellar_heat.crs) applies
-the same temperature rise to the skin and core of each intact part on
-one body. A part can receive heat without a solar panel. Use the
-[exposure model](star-heat.md#model) for the distance cutoff and the
-visible fraction of the stellar disc. Planets and moons can block the
-light. Vehicle geometry and orientation have no effect on stellar heat.
+Use one temperature rise S in kelvin for all intact parts of a body.
+A part can receive heat without a solar panel.
+
+Let F be the square of the ratio of the reference distance to the
+distance from the star. The [power calculation](../src/game/sun.crs) uses
+the flux distance from the [star definition](../planets/vesper.crs).
+Let V be the visible fraction of the stellar disc after occlusion by planets and moons.
+Ignore all vehicle geometry and orientation. For F at or below 4, skip the
+shadow calculation for heat.
+
+For constant illumination over t seconds, use the [stellar heat update](../src/game/stellar_heat.crs).
+
+    target = 290 × ((1 + V × max(0, F − 4))^(1/4) − 1)
+    S_next = S + (target − S) × (1 − exp(−t / 240))
+
+Full shadow sets the target to zero. The accumulated heat then decays.
+The stellar rise has a time constant of 240 s for all parts. Add S to
+each core and skin after the [heat transfer calculation](#cooling-and-failure).
+Subtract S before the next interval. The part cooling settings and
+radiators apply to the remaining temperature rise.
 
 The [scheduler](../src/game/scheduler.crs) prepares the positions of
 the star and planets once for power and heat. It checks all flights
@@ -145,7 +158,7 @@ and the hottest region of each part against the light intervals.
 The scheduler shortens the interval for all flights at the first event.
 Only the accepted interval changes the part temperatures.
 Run `make experiment-islands WORKERS=8` to compare with the
-[60 Hz reference](thermal-islands.md).
+[60 Hz reference](research/thermal-islands.md).
 
 The highest region or core temperature controls the warning and failure.
 The flight log records the region and the source at the event.
@@ -183,73 +196,20 @@ own trajectory.
 ## Flight checks
 
 Run `make audit-entry` for the [return flights](../benchmarks/entry.crs).
-For the parallel run, use `./build/entry-bench --test`. The test starts
-at the top of the atmosphere on Lyra. It uses retrograde hold and opens
-the parachute below 500 m when deployment is safe. The table gives
-the initial periapsis before drag. The clock runs at 60 ticks per second.
-The table gives the results with eight workers.
-
-| Speed (km/s) | Periapsis (km) | Shield | Result |
-| ---: | ---: | --- | --- |
-| 2.08 | 20 | No | The pod base reached 1,033.4 K and landed at tick 32,417. |
-| 2.95 | 20 | No | The log recorded a warning. The pod failed at 34.400 s. |
-| 2.95 | 20 | Yes | The shield reached 1,266.2 K. The pod stayed at 290 K and landed at tick 15,835. |
-| 2.95 | 51 | Yes | The shield reached 822.0 K and 882.7 K on two successive passes. It cooled to 290 K between passes. |
-
-The two shielded flights above used a reusable plate. The following
-tests stop at shield failure or when the speed falls below 400 m/s.
-The periapsis is the initial altitude before drag.
-
-| Module | Speed (km/s) | Periapsis (km) | Initial coating (kg) | Remaining (kg) | Peak (K) | Result |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Pod | 2.95 | 20 | 20 | 0 | 1,180.3 | Intact |
-| Pod | 3.60 | 20 | 60 | 1.67 | 949.9 | Intact |
-| Pod | 4.20 | 0 | 60 | 0 | 1,250 | Failed |
-| Pod | 4.20 | 0 | 140 | 64.71 | 1,049.9 | Intact |
-| Probe | 4.20 | 0 | 35 | 18.73 | 1,250 | Failed |
-| Cabin | 4.20 | 0 | 135 | 3.10 | 949.8 | Intact |
-| Bridge | 4.20 | 0 | 240 | 54.74 | 949.8 | Intact |
-
-The probe turned over. Airflow heated the uncoated back to the limit.
-All seven front regions still had coating. At 38 s, the back received
-229.6 kW of the 231.6 kW input. With initial roll angles of 0, 22.5,
-45, 67.5 and 90 degrees, the back failed between 39.22 s and 41.38 s.
-
-The 2.95 km/s coated pod test also saved the vehicle with less than 0.1 kg
-left. After a reload, the next 120 ticks gave the same final mass and
-one depletion event. The temperature difference was below 0.01 K.
-
-The fast exposed pod failed on the same tick after a reload at 30 s
-and a switch to 2× physical warp. During the fast shielded return,
-the angle from retrograde stayed below 0.4 degrees above 1 km/s.
-SAS corrects the attitude and angular velocity after a disturbance.
-The torque limits of the actuators apply. A larger aerodynamic
-moment can turn the vehicle.
+Compare a bare capsule, a reusable shield and a coated shield on the same path.
+Check the exposed regions, mass loss and order of failures.
+Repeat the pass after cooling and after a reload at physical warp.
+See the [flight trials](research/heat-trials.md) for the test conditions.
 
 The [game tests](../tests/game/heat.crs) compare 600 physical ticks
 after engine cutoff with a single coast of the same duration. The
 permitted difference is 0.001 K. The tests also check separation of
 a hot engine, failure of a parachute and a reload after failure.
-Run `make audit-loom` for the [full return from Loom](mission-audit.md#loom-round-trip).
-
-### Cost of the surface cuts
-
-For a 2 m pod with 140 kg of coating at 4.2 km/s, measure ticks 1,201
-through 2,700. Use eight workers. Alternate ten runs with four strips
-and ten with a disc and six sectors. Keep the uncoated back in both
-tests. The median tick time increased from 157 to 166 µs. The 95th
-percentile was 203 µs for both layouts. These times exclude rendering.
-
-An earlier trial used all visible pixels for the radial cuts. Its 95th
-percentile was 266 µs. With eight samples per span, the pod retained
-64.71 kg instead of 66.04 kg. Both tests kept the pod intact. In the
-probe test, the change in mass affected the attitude. With all pixels,
-the probe survived at 22.5 and 45 degrees of initial roll. Use several
-initial attitudes to test a vehicle near its control limit.
+Run `make audit-loom` for the [full return from Loom](research/mission-audit.md#loom-round-trip).
 
 ### Stellar tests
 
-Run `make experiment-star-heat` for the [stellar replays](star-heat.md).
+Run `make experiment-star-heat` for the [stellar replays](research/star-heat.md).
 The [game tests](../tests/game/stellar.crs) check the high warp stop,
 breakup, reload, a background flight and a planet eclipse with deployed
 solar panels.
