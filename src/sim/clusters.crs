@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const mountClearance: f64 = 0.04f64;
+fn ringEngine(k: i32) -> bool {
+    return engineActions(k) && !separator(k) && axial(k);
+}
+fn ringHost(plan: read Design, row: i32) -> bool {
+    if row < 0i32 {
+        return false;
+    }
+    var k: i32 = tableValue!(PartKey)(read plan.items, row as usize).features;
+    return axial(k) && !engineActions(k) && !upperMount(
+        tableValue!(Mount)(read plan.mounts, row as usize)
+    );
+}
+fn ringRadius(m: Mount) -> f64 {
+    return m.ringMM as f64 / 1000f64;
+}
+fn clusterHost(plan: read Design, row: i32) -> i32 {
+    if row < 0i32 {
+        return -1i32;
+    }
+    if ringEngine(tableValue!(PartKey)(read plan.items, row as usize).features) {
+        var m: Mount = tableValue!(Mount)(read plan.mounts, row as usize);
+        if m.count > 0i32 {
+            return -1i32;
+        }
+        row = m.parent;
+    }
+    var j: i32 = row + 1i32;
+    while j < plan.n {
+        var child: Mount = tableValue!(Mount)(read plan.mounts, j as usize);
+        if child.parent == row && child.ringMM > 0u32 {
+            return row;
+        }
+        j = j + 1i32;
+    }
+    return -1i32;
+}
+fn clusterDepth(plan: read Design, book: read Catalog, host: i32) -> f64 {
+    var depth: f64 = 0f64;
+    var row: i32 = host + 1i32;
+    while row < plan.n {
+        var m: Mount = tableValue!(Mount)(read plan.mounts, row as usize);
+        var key: PartKey = tableValue!(PartKey)(read plan.items, row as usize);
+        if m.parent == host && (
+            m.ringMM > 0u32 || (m.count == 0i32 && ringEngine(key.features))
+        ) {
+            depth = greater64(depth, definition(read book, key.index).spec.heightM);
+        }
+        row = row + 1i32;
+    }
+    return depth + 0.15f64;
+}
+fn mountRing(w: mut World, entry: read PartSpec, parent: i32, m: Mount, dir: Vec) -> unit {
+    var p: read Part = atRead!(Part)(read w.parts, parent as usize);
+    var radius: f64 = ringRadius(m);
+    if radius + mountRadius(read entry.spec) > bottomRadius(read p) + mountClearance + 1e-7f64 {
+        w.fit = err!(bool, Label)(caption("ENGINE OUTSIDE BASE"));
+    }
+    var joint: Vec = add(stackEndPoint(read p, false), mul(dir, radius));
+    drop p;
+    var pos: Vec = joint;
+    pos.y = joint.y - entry.spec.heightM * 0.5f64;
+    var index: usize = w.n as usize;
+    createPart(mut w, read entry, parent, pos, joint);
+    var mounted: mut Part = atMut!(Part)(mut w.parts, index);
+    mounted.radialDir = dir;
+    mounted.mountCopies = m.count as u8;
+}
+fn interstageSpan(p: read Part) -> f64 {
+    if p.features != separates || p.sideLink || p.parent < 0i32 {
+        return 0f64;
+    }
+    return greater64(0f64, p.joint.y - p.pos.y - p.half);
+}
+fn clearInterstage(w: read World, collar: read Part) -> bool {
+    var j: usize = 0usize;
+    while j < w.n as usize {
+        var p: read Part = atRead!(Part)(read w.parts, j);
+        j = j + 1usize;
+        var pos: Vec = boundsCenter(read p);
+        var half: f64 = mountedHalf(read p);
+        if pos.y - half >= collar.joint.y - 1e-7f64 || pos.y + half <= collar.pos.y + collar.half + 1e-7f64 {
+            continue;
+        }
+        var d: f64 = norm(pos.x - collar.pos.x, pos.z - collar.pos.z);
+        if d + p.width > collar.width + mountClearance + 1e-7f64 && d - p.width < collar.width + 0.12f64 {
+            return false;
+        }
+    }
+    return true;
+}
+fn checkInterstages(w: mut World) -> unit {
+    var j: usize = 0usize;
+    while j < w.n as usize {
+        var collar: read Part = atRead!(Part)(read w.parts, j);
+        if interstageSpan(read collar) > 1e-6f64 && !clearInterstage(read w, read collar) {
+            w.fit = err!(bool, Label)(caption("INTERSTAGE BLOCKED"));
+        }
+        j = j + 1usize;
+    }
+}

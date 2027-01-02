@@ -13,6 +13,7 @@ fn autoMount(plan: read Design, row: i32) -> Mount {
         tableValue!(PartKey)(read plan.items, row as usize).features & (stabilizer | landingGear)
     ) != 0i32 {
         return make Mount {
+            ringMM: 0u32,
             parent: parent,
             count: 4i32,
             slot: 3i32,
@@ -20,6 +21,7 @@ fn autoMount(plan: read Design, row: i32) -> Mount {
         };
     }
     return make Mount {
+        ringMM: 0u32,
         parent: parent,
         count: 2i32,
         slot: 0i32,
@@ -168,10 +170,10 @@ fn mountGap(w: read World, i: usize, j: usize) -> f64 {
     }
     var gap: f64 = 0f64;
     if (atRead!(Part)(read w.parts, i).features & stabilizer) == 0i32 {
-        gap = gap + 0.04f64;
+        gap = gap + mountClearance;
     }
     if (atRead!(Part)(read w.parts, j).features & stabilizer) == 0i32 {
-        gap = gap + 0.04f64;
+        gap = gap + mountClearance;
     }
     return gap;
 }
@@ -349,7 +351,7 @@ fn overlaps(w: read World, index: usize) -> bool {
         var delta: Vec = sub(a.center, b.center);
         var distance: f64 = sq(delta.x) + sq(delta.z);
         var width: f64 = a.radiusM + b.radiusM;
-        if distance < sq(width + 0.08f64) && distance < sq(
+        if distance < sq(width + 2f64 * mountClearance) && distance < sq(
             width + mountGap(read w, index, i - 1usize)
         ) * (1f64 - 1e-12f64) {
             return true;
@@ -378,6 +380,17 @@ fn railShear(p: mut Part, hostHalf: f64) -> unit {
         p.strength.shear = min(p.strength.shear, p.beam.shear * 0.1f32);
     }
 }
+fn copyDirection(p: read Part, m: Mount, member: i32) -> Vec {
+    var phase: f64 = member as f64;
+    if offAxis(read p) && m.ringMM == 0u32 && m.count % 2i32 == 0i32 {
+        phase = phase + 0.5f64;
+    }
+    var r: Rotation = rotation(
+        fullCircle * (m.slot as f64 / mountSlots as f64 + phase / m.count as f64)
+    );
+    var axis: Vec = profileDirection(p.radialDir);
+    return vec(axis.x * r.c - axis.z * r.s, 0f64, axis.z * r.c + axis.x * r.s);
+}
 fn mountCopy(w: mut World, entry: read PartSpec, parent: i32, m: Mount, member: i32) -> unit {
     if m.count == 0i32 && (
         entry.spec.features == dockingPort || isPort(
@@ -396,22 +409,11 @@ fn mountCopy(w: mut World, entry: read PartSpec, parent: i32, m: Mount, member: 
     var pos: Vec = p.pos;
     var joint: Vec = pos;
     if m.count > 0i32 {
-        var phase: f64 = member as f64;
-        if offAxis(read p) && m.count % 2i32 == 0i32 {
-            phase = phase + 0.5f64;
-        }
-        var r: Rotation = rotation(
-            fullCircle * (m.slot as f64 / mountSlots as f64 + phase / m.count as f64)
-        );
-        var localDir: Vec = vec(r.c, 0f64, r.s);
-        if !offAxis(read p) {
-            dir = localDir;
-        } else {
-            dir = vec(
-                dir.x * localDir.x - dir.z * localDir.z,
-                0f64,
-                dir.z * localDir.x + dir.x * localDir.z
-            );
+        dir = copyDirection(read p, m, member);
+        if m.ringMM > 0u32 {
+            drop p;
+            mountRing(mut w, read entry, parent, m, dir);
+            return;
         }
         pos.y = radialHeight(read p, mountHeight(read entry.spec), m.level);
     }
@@ -449,7 +451,24 @@ fn mountCopy(w: mut World, entry: read PartSpec, parent: i32, m: Mount, member: 
     mountedPart.sideLink = lateral;
     mountedPart.mountCopies = m.count as u8;
 }
-fn addBranch(w: mut World, entry: read PartSpec, m: Mount) -> unit {
+fn addBranch(
+    w: mut World,
+    entry: read PartSpec,
+    m: Mount,
+    plan: read Design,
+    book: read Catalog
+) -> unit {
+    var depth: f64 = 0f64;
+    if m.ringMM > 0u32 && !ringHost(read plan, m.parent) {
+        w.fit = err!(bool, Label)(caption("PICK A STACK BASE"));
+    }
+    if entry.spec.features == separates && m.count == 0i32 && !upperMount(m) {
+        var host: i32 = clusterHost(read plan, m.parent);
+        if host >= 0i32 {
+            m.parent = host;
+            depth = clusterDepth(read plan, read book, host);
+        }
+    }
     var end: i32 = w.n;
     var index: i32 = 0i32;
     while index < end {
@@ -457,6 +476,17 @@ fn addBranch(w: mut World, entry: read PartSpec, m: Mount) -> unit {
             var member: i32 = 0i32;
             while member == 0i32 || member < m.count {
                 mountCopy(mut w, read entry, index, m, member);
+                if depth > 0f64 {
+                    var i: usize = (w.n - 1i32) as usize;
+                    var radius: f64 = bottomRadius(
+                        atRead!(Part)(read w.parts, index as usize)
+                    );
+                    if absolute(radius - entry.spec.radiusM) > 1e-6f64 {
+                        w.fit = err!(bool, Label)(caption("MATCH SEPARATOR TO BASE"));
+                    }
+                    var collar: mut Part = atMut!(Part)(mut w.parts, i);
+                    collar.pos.y = collar.pos.y - depth;
+                }
                 member = member + 1i32;
             }
         }

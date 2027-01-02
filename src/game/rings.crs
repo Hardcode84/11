@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+
+const ringOff: i32 = -2i32;
+const chooseBase: i32 = -1i32;
+fn canPlaceRing(game: read Game) -> bool {
+    return game.ed.tool != 0i32 && ringEngine(toolFeatures(read game));
+}
+fn toggleRing(game: mut Game) -> unit {
+    if !canPlaceRing(read game) {
+        return;
+    }
+    if game.ed.ringPart == ringOff {
+        game.ed.ringPart = chooseBase;
+    } else {
+        game.ed.ringPart = ringOff;
+    }
+}
+fn chooseRingBase(game: mut Game, pick: Pick) -> unit {
+    if !ringHost(read game.plan, pick.row) {
+        game.notice = caption("PICK A STACK BASE");
+        return;
+    }
+    game.ed.ringPart = pick.part;
+    game.notice = caption("");
+}
+fn editInstalledRing(game: mut Game, row: i32) -> unit {
+    var m: Mount = tableValue!(Mount)(read game.plan.mounts, row as usize);
+    if m.ringMM == 0u32 {
+        return;
+    }
+    game.ed.count = m.count;
+    var i: i32 = 0i32;
+    while i < game.w.n {
+        if atRead!(Part)(read game.w.parts, i as usize).row == m.parent {
+            game.ed.ringPart = i;
+            return;
+        }
+        i = i + 1i32;
+    }
+    trap;
+}
+fn nearestRadius(r: f64, best: f64, candidate: f64, limit: f64) -> f64 {
+    if candidate > 0f64 && candidate <= limit && absolute(candidate - r) < absolute(best - r) {
+        return candidate;
+    }
+    return best;
+}
+fn clearanceSnap(game: read Game, m: Mount, width: f64, r: f64, limit: f64, best: f64) -> f64 {
+    var host: read Part = atRead!(Part)(read game.w.parts, game.ed.ringPart as usize);
+    var face: Vec = stackEndPoint(read host, false);
+    var j: usize = game.ed.ringPart as usize + 1usize;
+    while j < game.w.n as usize {
+        var p: read Part = atRead!(Part)(read game.w.parts, j);
+        j = j + 1usize;
+        if p.parent != game.ed.ringPart || p.sideLink || !engineActions(p.features) || (
+            p.row == game.ed.selected && !game.ed.duplicate
+        ) {
+            continue;
+        }
+        var delta: Vec = sub(p.joint, face);
+        var member: i32 = 0i32;
+        while member < m.count {
+            var dir: Vec = copyDirection(read host, m, member);
+            var along: f64 = inner(delta, dir);
+            var disc: f64 = sq(width + p.width + 2f64 * mountClearance) - sq(
+                delta.x * dir.z - delta.z * dir.x
+            );
+            if disc >= 0f64 {
+                var half: f64 = sqrt64(disc);
+                best = nearestRadius(
+                    r,
+                    best,
+                    ceiling((along + half) * 1000f64 - 1e-7f64) / 1000f64,
+                    limit
+                );
+                best = nearestRadius(
+                    r,
+                    best,
+                    -ceiling((half - along) * 1000f64 - 1e-7f64) / 1000f64,
+                    limit
+                );
+            }
+            member = member + 1i32;
+        }
+    }
+    return best;
+}
+fn snapRing(game: read Game, pick: Pick) -> Mount {
+    var host: read Part = atRead!(Part)(read game.w.parts, pick.part as usize);
+    var engine: PartSpec = definition(read game.catalog, game.ed.tool);
+    var width: f64 = mountRadius(read engine.spec);
+    var rim: f64 = bottomRadius(read host) - width;
+    var limit: f64 = greater64(0.001f64, rim + mountClearance);
+    var angle: f64 = atan2_64(pick.spot.z, pick.spot.x);
+    var m: Mount = socket(pick.row);
+    m.count = game.ed.count;
+    m.slot = (
+        (angle * mountSlots as f64 / fullCircle + mountSlots as f64 + 0.5f64) as i32 + game.ed.twist
+    ) % mountSlots;
+    var r: f64 = lesser64(limit, norm(pick.spot.x, pick.spot.z));
+    var minimum: f64 = 0.001f64;
+    if m.count > 1i32 {
+        minimum = ceiling(
+            1000f64 * (width + mountClearance) / sin64(0.5f64 * fullCircle / m.count as f64) - 1e-7f64
+        ) / 1000f64;
+    }
+    m.ringMM = (minimum * 1000f64 + 0.5f64) as u32;
+    var snap: f64 = bottomRadius(read host) * 0.055f64;
+    var best: f64 = nearestRadius(r, r + snap, rim, limit);
+    best = clearanceSnap(read game, m, width, r, limit, best);
+    if best < r + snap {
+        r = best;
+    }
+    if r > minimum {
+        m.ringMM = (1000f64 * r + 0.5f64) as u32;
+    }
+    return m;
+}
+
+fn separatorBase(plan: read Design, row: i32) -> i32 {
+    var m: Mount = tableValue!(Mount)(read plan.mounts, row as usize);
+    if m.ringMM > 0u32 {
+        return m.parent;
+    }
+    var host: i32 = clusterHost(read plan, row);
+    if host >= 0i32 {
+        return host;
+    }
+    return row;
+}
+fn separatorSocket(plan: read Design, row: i32) -> i32 {
+    if row < 0i32 {
+        return row;
+    }
+    var base: i32 = separatorBase(read plan, row);
+    if clusterHost(read plan, base) == base {
+        var child: i32 = socketChild(read plan, base);
+        if child >= 0i32 && ringEngine(
+            tableValue!(PartKey)(read plan.items, child as usize).features
+        ) {
+            return child;
+        }
+    }
+    return base;
+}

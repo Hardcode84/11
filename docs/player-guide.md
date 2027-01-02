@@ -1208,6 +1208,40 @@ Each row represents one group. The number in the vehicle list gives the total nu
 
 Side tanks supply the liquid engine in their section. For each liquid, the engine uses side tanks first. It takes equal quantities from the copies in the selected group that still have that liquid. An engine on the core wall shares the core tanks with the engine below the core. To give each side tank its own engine, select the engine and click the bottom ring of the side tank. Use **Esc** to clear the selection before you add a part to the center stack with a number key.
 
+### Fit an engine cluster
+
+Press **L** and load **Cluster** to try a two-stage rocket. The Titan
+starts at launch. Press **Space** again to release the lower stage
+and start nine Kestrels.
+
+For one center engine, select the engine and click the bottom socket.
+For a ring of engines, do these steps.
+
+1. Select the engine. Click **I RING** or press **I**.
+2. Click the bottom socket of the tank or other base.
+3. Press **X** or **Shift+X** to change the number of engines on each base.
+4. Move the pointer in **BOTTOM VIEW**. The distance from the center sets
+   the radius. The direction sets the angle in steps of 15°. Use **T**
+   for one more step. Use **Q** or **E** for a quarter turn.
+5. Check the preview. Gray circles show installed engines. Red circles
+   show an invalid position. **OVERHANG** shows when an engine extends
+   past the rim. Click in the view to install the group.
+
+Repeat the steps to add another ring. You can use a different engine
+type and a different number of engines. On a 4 m tank, try one center
+Kestrel and eight Kestrels at a radius of 1.50 m. For two rings, try
+two Wrens at 0.54 m and four Kestrels at 1.50 m. Turn the outer group
+45° from the inner pair.
+
+Select the row and press **M** to move a ring. Press **I** to go back
+to normal placement. Press **Esc** to cancel. Use the stage list to
+set the ignition stage for each engine.
+
+To add a lower stage, fit a separator of the same diameter as the base.
+Click the bottom socket of the base or an engine in the cluster. The
+separator frame extends around the engines. Attach the next tank to
+the bottom of the separator.
+
 ### Edit a stack
 
 Select a part in the left list. Rings show the attachment points. To
@@ -1240,6 +1274,7 @@ undo, you cannot redo the discarded edits.
 | Hold Tab | Show part data, height, mass center, top view, thrust, fuel and camera controls |
 | Move the pointer over a part in the list on the left | Show the data for that part |
 | Click a part in the list on the left | Start a placement preview |
+| I with an engine selected | Switch between normal placement and engine rings. |
 | Click a ring during placement | Insert a part at the joint. |
 | Click a cylinder wall during placement | Attach a tank, engine, booster or surface part to the side. |
 | Wheel over the vehicle list | Scroll the rows. |
@@ -1322,7 +1357,7 @@ In the assembly bay, press **S** or click **Save**. Type a name and press **Ente
 
 Press **L** or click **Load**. Click a row or use **Up**, **Down**, **Page Up** and **Page Down** to select a design. Check the model, part count, mass and script count. Press **Enter** to load it or **Esc** to keep the current design. Press **U** after a load to restore the previous design.
 
-The **Stock** rows include **Loom**, **Rocket**, **Rover**, **Station**, **Surveyor**, **Tandem** and **Venture** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
+The **Stock** rows include **Cluster**, **Loom**, **Rocket**, **Rover**, **Station**, **Surveyor**, **Tandem** and **Venture** from `designs/`. You can save a copy with the same name. The copy has the **Saved** label. If you have a `vehicle.txt` file from an earlier version, select **Previous vehicle** with the **Import** label. Save it under a name to create a separate `.ship` file.
 
 The game stores each [design file](vehicle-files.md) in the SDL preferences directory. On Windows, open `%APPDATA%\FlightWorks\Apsides`. On Linux, look in `$XDG_DATA_HOME/FlightWorks/Apsides/`. If you did not set `XDG_DATA_HOME`, use `~/.local/share/FlightWorks/Apsides/`. When you share a design, include the required custom parts and flight scripts.
 
