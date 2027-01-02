@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn stageFuel(w: read World) -> f32 {
+    var readings: FuelReport = emptyFuelReport();
+    requireSuccess(measureFuel(mut readings, read w, false));
+    return readings.activeKg;
+}
+fn checkFuelPane(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    removeGroup(mut game, 5i32);
+    selectRow(mut game, 4i32);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    var lists: DrawLists = newDrawLists();
+    var pane: Rect = paneRect(read view.panes, read game, h.area, fuelPane);
+    var toggle: Rect = fuelToggle(read game.w, pane).bounds;
+    h.mx = toggle.x + 5f32;
+    h.my = toggle.y + 32f32;
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    var pair: FuelRow = checkFuelPad(read lists);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, tickRate));
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    var first: f32 = lists.fuel.dryIn;
+    expect(
+        lists.fuel.nextDry == pair.first && ab(first - (4000f32 * 2600f32 / 190000f32 - 1f32)) < 0.02f32,
+        "Show the earliest cutoff at the current throttle"
+    );
+    game.w.throttle = 0.5f32;
+    setStores(atMut!(Part)(mut game.w.parts, 5usize), 0f64, 0f64);
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    pair = tableValue!(FuelRow)(read lists.fuel.rows, 0usize);
+    expect(
+        pair.lowest == 0f32 && pair.kg > 0f32 && lists.fuel.nextDry == 8i32 && ab(
+            lists.fuel.dryIn - 2f32 * first
+        ) < 0.02f32,
+        "Expose a dry side engine and time the other one independently"
+    );
+    clickAt(read jobs, mut game, mut view, h.mx, toggle.y + 6f32);
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    expect(
+        view.panes.individual && lists.fuel.count == 3usize && tableValue!(FuelRow)(
+            read lists.fuel.rows,
+            0usize
+        ).kg == 0f32 && tableValue!(FuelRow)(read lists.fuel.rows, 1usize).kg == pair.kg,
+        "Inspect asymmetric branches by part"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    handleKey(read jobs, mut game, mut view, read h, keyM);
+    renderMap(read jobs, mut lists, read game, read view, read h);
+    expect(
+        game.screen.kind == inOrbit && lists.fuel.count == 1usize && lists.fuel.nextDry == 2i32 && lists.fuel.activeKg == fuelLeft(
+            read game.w
+        ),
+        "Remove the released engines from the map readout"
+    );
+}
+fn checkClusterReadout(jobs: read Executor, game: read Game, view: read ViewState) -> unit {
+    var h: InputState = newInput();
+    var lists: DrawLists = newDrawLists();
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    var ringRow: FuelRow = tableValue!(FuelRow)(read lists.fuel.rows, 0usize);
+    var centerRow: FuelRow = tableValue!(FuelRow)(read lists.fuel.rows, 1usize);
+    var left: f32 = fuelLeft(read game.w);
+    expect(ab(lists.fuel.activeKg - left) < 0.01f32, "Count the shared supply only once");
+    if game.w.completed == 1u32 {
+        expect(
+            centerRow.shared && centerRow.kg == 0f32 && !ringRow.shared && ab(ringRow.kg - left) < 0.01f32,
+            "Mark a future engine on a live supply"
+        );
+    } else {
+        expect(
+            !centerRow.shared && ab(centerRow.kg * 9f32 - left) < 0.01f32 && ab(
+                ringRow.kg + centerRow.kg - left
+            ) < 0.01f32,
+            "Split a common supply by engine flow once both stages are lit"
+        );
+    }
+}
+
+fn markedMeshes(lists: read DrawLists, definitionIndex: i32, color: u32) -> usize {
+    var count: usize = 0usize;
+    var i: usize = 0usize;
+    while i < layerInstances(read lists, 1usize) {
+        var item: Placement = layerPlacement(read lists, 1usize, i);
+        if item.mesh == partMeshStart + definitionIndex as usize && item.transform.lens[2usize] == color as f32 {
+            count = count + 1usize;
+        }
+        i = i + 1usize;
+    }
+    return count;
+}
+fn checkEngineScroll(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    var r: Rect = paneRect(read view.panes, read game, h.area, fuelPane);
+    var toggle: Rect = fuelToggle(read game.w, r).bounds;
+    h.mx = toggle.x + 4f32;
+    h.my = toggle.y + 5f32;
+    handleClick(read jobs, mut game, mut view, read h);
+    h.my = toggle.y + 35f32;
+    h.wheel = -1i32;
+    screenMotion(mut game, mut view, mut h);
+    var lists: DrawLists = newDrawLists();
+    renderPad(read jobs, mut lists, read game, read view, read h);
+    expect(
+        lists.fuel.count == 9usize && view.panes.firstEngine == 1usize && h.wheel == 0i32 && markedMeshes(
+            read lists,
+            atRead!(Part)(read game.w.parts, 2usize).definition,
+            0xff4ddbu32
+        ) == 1usize,
+        "Scroll the engine list and inspect one engine"
+    );
+    expect(
+        markedMeshes(
+            read lists,
+            atRead!(Part)(read game.w.parts, 1usize).definition,
+            aqua
+        ) == 1usize,
+        "Show the common tank when a ring engine is selected"
+    );
+    clickAt(read jobs, mut game, mut view, h.mx, toggle.y + 5f32);
+    expect(
+        !view.panes.individual && view.panes.firstEngine == 0usize,
+        "Return to the first group"
+    );
+}
+fn checkFuelPad(lists: read DrawLists) -> FuelRow {
+    var pair: FuelRow = tableValue!(FuelRow)(read lists.fuel.rows, 0usize);
+    expect(
+        lists.fuel.count == 2usize && pair.ignition == 1u32 && pair.release == 2u32 && pair.kg == 8000f32 && pair.end - pair.first == 2i32 && lists.fuel.nextDry < 0i32,
+        "Group side engines by their own separation stage on the pad"
+    );
+    expect(
+        markedMeshes(read lists, tank, aqua) == 2usize && markedMeshes(
+            read lists,
+            motor,
+            0xff4ddbu32
+        ) == 2usize && markedMeshes(read lists, longTank, aqua) == 0usize,
+        "Highlight only the selected engines and their supply tanks"
+    );
+    return pair;
+}
+fn checkSolidReadout(jobs: read Executor) -> unit {
+    var game: Game = branchCraft(read jobs);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    dispatch(read jobs, mut game, press(actCut));
+    var readings: FuelReport = emptyFuelReport();
+    requireSuccess(measureFuel(mut readings, read game.w, false));
+    var booster: read Part = atRead!(Part)(read game.w.parts, 9usize);
+    expect(
+        game.w.throttle == 0f32 && readings.nextDry == 9i32 && near(
+            readings.dryIn as f64,
+            booster.fuel / engineFlow(booster.engine),
+            0.001f64
+        ),
+        "Time solid burnout with the liquid engines at zero throttle"
+    );
+    drop booster;
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(measureFuel(mut readings, read game.w, false));
+    expect(
+        readings.nextDry < 0i32 && readings.count == 1usize,
+        "Clear the countdown after releasing the only running engines"
+    );
+}

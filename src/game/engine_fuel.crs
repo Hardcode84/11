@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record EngineSupply {
+    budget: FeedBudget;
+    live: FeedBudget;
+    capacity: Mixture;
+    firstStage: u32;
+}
+record FuelRow {
+    first: i32;
+    end: i32;
+    ignition: u32;
+    release: u32;
+    kg: f32;
+    lowest: f32;
+    shared: bool;
+}
+record FuelReport {
+    feeds: Table!(EngineSupply);
+    rows: Table!(FuelRow);
+    count: usize;
+    activeKg: f32;
+    nextDry: i32;
+    dryIn: f32;
+}
+fn emptyFuelReport() -> FuelReport {
+    return make FuelReport {
+        feeds: emptyTable!(EngineSupply)(),
+        rows: emptyTable!(FuelRow)(),
+        count: 0usize,
+        activeKg: 0f32,
+        nextDry: -1i32,
+        dryIn: 0f32
+    };
+}
+fn fuelRowEnd(w: read World, first: i32, individual: bool) -> i32 {
+    var p: read Part = atRead!(Part)(read w.parts, first as usize);
+    var end: i32 = first + 1i32;
+    while !individual && end < w.n {
+        var other: read Part = atRead!(Part)(read w.parts, end as usize);
+        if other.body != 0i32 || other.row != p.row || other.activate != p.activate || other.releaseStage != p.releaseStage || other.lit != p.lit {
+            break;
+        }
+        end = end + 1i32;
+    }
+    return end;
+}
+fn nextDrive(w: read World, i: i32) -> i32 {
+    while i < w.n {
+        var p: read Part = atRead!(Part)(read w.parts, i as usize);
+        if p.body == 0i32 && engineActions(p.features) {
+            break;
+        }
+        i = i + 1i32;
+    }
+    return i;
+}
+fn fuelRowCount(w: read World, individual: bool) -> usize {
+    var i: i32 = nextDrive(read w, 0i32);
+    var n: usize = 0usize;
+    while i < w.n {
+        n = n + 1usize;
+        i = nextDrive(read w, fuelRowEnd(read w, i, individual));
+    }
+    return n;
+}
+fn feedPriority(w: read World, p: read Part) -> u32 {
+    if activeEngine(read w, read p) {
+        return 0u32;
+    }
+    if p.activate <= w.completed {
+        return ~0u32;
+    }
+    return p.activate;
+}
+fn collectSupplies(feeds: mut Table!(EngineSupply), w: read World) -> unit {
+    var budget: FeedBudget = emptyFeedBudget();
+    var i: i32 = 0i32;
+    while i < w.n {
+        var p: read Part = atRead!(Part)(read w.parts, i as usize);
+        if p.body == 0i32 && p.consumer >= 0i32 {
+            putValue!(EngineSupply)(
+                mut feeds,
+                p.consumer as usize,
+                make EngineSupply {
+                    budget: budget,
+                    live: budget,
+                    capacity: budget.stock,
+                    firstStage: ~0u32
+                }
+            );
+        }
+        i = i + 1i32;
+    }
+    i = 0i32;
+    while i < w.n {
+        var p: read Part = atRead!(Part)(read w.parts, i as usize);
+        i = i + 1i32;
+        if p.body != 0i32 || p.consumer < 0i32 {
+            continue;
+        }
+        var feed: mut EngineSupply = atMut!(EngineSupply)(mut feeds, p.consumer as usize);
+        if liquid(p.features) {
+            var stage: u32 = feedPriority(read w, read p);
+            if stage < feed.firstStage {
+                feed.firstStage = stage;
+                feed.budget.rate = budget.rate;
+                feed.budget.pure = 0f64;
+            }
+            if stage == feed.firstStage {
+                addFeedRate(mut feed.budget, p.engine, 1f64);
+            }
+            addFeedRate(
+                mut feed.live,
+                p.engine,
+                feedThrottle(read w, read p, feedFlight)
+            );
+        } else {
+            var full: Mixture = tankCapacity(read p);
+            feed.capacity.fuel = feed.capacity.fuel + full.fuel;
+            feed.capacity.oxidizer = feed.capacity.oxidizer + full.oxidizer;
+            feed.budget.stock.fuel = feed.budget.stock.fuel + p.fuel;
+            feed.budget.stock.oxidizer = feed.budget.stock.oxidizer + oxidizerKg(read p);
+            feed.live.stock = feed.budget.stock;
+        }
+    }
+}
+fn cutoffSeconds(w: read World, p: read Part, feed: read EngineSupply) -> f32 {
+    if !p.lit || drivePower(read p, w.throttle) <= 0f32 {
+        return 0f32;
+    }
+    if isBooster(p.features) {
+        return (p.fuel / engineFlow(p.engine)) as f32;
+    }
+    return feedCutoff(feed.live, p.engine.fuelPercent == 100u32) as f32;
+}
+fn addEngineSupply(row: mut FuelRow, w: read World, p: read Part, feed: read EngineSupply) -> unit {
+    var left: f64 = p.fuel;
+    var full: f64 = p.capacityKg as f64;
+    if liquid(p.features) {
+        var budget: FeedBudget = feed.budget;
+        if feedPriority(read w, read p) != feed.firstStage {
+            row.shared = true;
+            budget.rate = emptyFeedBudget().rate;
+            budget.pure = 0f64;
+            addFeedRate(mut budget, p.engine, 1f64);
+        }
+        var pure: bool = p.engine.fuelPercent == 100u32;
+        left = feedCutoff(budget, pure) * engineFlow(p.engine);
+        budget.stock = feed.capacity;
+        full = feedCutoff(budget, pure) * engineFlow(p.engine);
+    }
+    if !row.shared {
+        row.kg = row.kg + left as f32;
+    }
+    if full > 0f64 {
+        row.lowest = min(row.lowest, (left / full) as f32);
+    } else {
+        row.lowest = 0f32;
+    }
+}
+fn measureFuel(readings: mut FuelReport, w: read World, individual: bool) -> Result!(bool, Label) {
+    readings.count = fuelRowCount(read w, individual);
+    readings.activeKg = 0f32;
+    readings.nextDry = -1i32;
+    readings.dryIn = 0f32;
+    if readings.count == 0usize {
+        return ok!(bool, Label)(true);
+    }
+    let value(feedSpace) = growTable!(EngineSupply)(mut readings.feeds, w.n as usize) else error(
+        e
+    ) {
+        return err!(bool, Label)(move e);
+    }
+    let value(rowSpace) = growTable!(FuelRow)(mut readings.rows, readings.count) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    collectSupplies(mut readings.feeds, read w);
+    var i: i32 = nextDrive(read w, 0i32);
+    var index: usize = 0usize;
+    while i < w.n {
+        var drive: read Part = atRead!(Part)(read w.parts, i as usize);
+        var row: FuelRow = make FuelRow {
+            first: i,
+            end: fuelRowEnd(read w, i, individual),
+            ignition: drive.activate,
+            release: drive.releaseStage,
+            kg: 0f32,
+            lowest: 1f32,
+            shared: false
+        };
+        while i < row.end {
+            var p: read Part = atRead!(Part)(read w.parts, i as usize);
+            var feed: read EngineSupply = atRead!(EngineSupply)(
+                read readings.feeds,
+                p.consumer as usize
+            );
+            addEngineSupply(mut row, read w, read p, read feed);
+            var seconds: f32 = cutoffSeconds(read w, read p, read feed);
+            if seconds > 0f32 && (readings.nextDry < 0i32 || seconds < readings.dryIn) {
+                readings.dryIn = seconds;
+                readings.nextDry = i;
+            }
+            i = i + 1i32;
+        }
+        if activeEngine(read w, read drive) {
+            readings.activeKg = readings.activeKg + row.kg;
+        }
+        putValue!(FuelRow)(mut readings.rows, index, row);
+        index = index + 1usize;
+        i = nextDrive(read w, i);
+    }
+    return ok!(bool, Label)(true);
+}

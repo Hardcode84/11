@@ -986,6 +986,30 @@ the tanks at cutoff. In flight, **PROP KG** includes both liquids
 and solid propellant. **ACTIVE KG** shows the mass that the active
 engines can use. Open **F5 SHIP** and hold **Tab** to see the mass of each liquid.
 
+### Monitor the engines
+
+Open **F5 SHIP** in flight or on the map. **FIRE** gives the ignition
+stage. **DROP** gives the stage that releases the engine. An amber
+stage number identifies the next release. A dash means that the
+action has no stage.
+
+Each row groups adjacent engines from the same assembly row with the
+same ignition and release stages. **X** gives the engine count.
+**KG** gives the usable propellant for the group. Engines that use
+the same tanks share this mass in proportion to their flow at full
+throttle. **LINK** identifies a later group that uses the same supply.
+The bar and **MIN%** show the lowest usable percentage in the group.
+**DRY** means that at least one engine has no usable propellant.
+
+Select **BY PART** to see each engine and its part number (**P**).
+Use the mouse wheel to scroll. In flight, move the pointer over a row
+to highlight its engines in pink and their tanks in cyan. Select
+**BY GROUP** to restore the groups.
+
+**DRY IN** gives the time until the first running engine uses all
+available fuel or oxidizer that it needs. The estimate assumes that
+the throttle settings and tank connections stay the same.
+
 ### Try the heavy launcher
 
 1. Press **L**, select **Venture** and press **Enter**.
