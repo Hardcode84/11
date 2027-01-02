@@ -85,3 +85,62 @@ fn checkFlightCamera(jobs: read Executor) -> unit {
         "Retain the full depth range at orbital altitude"
     );
 }
+fn checkStageCamera(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    dispatchView(read jobs, mut game, mut view, press(actManual));
+    dispatchView(read jobs, mut game, mut view, press(actGoToPad));
+    dispatchView(read jobs, mut game, mut view, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    moveCameras(mut view, read game, mut h);
+    var now: u64 = clockUs();
+    var i: usize = 0usize;
+    while i < 2usize {
+        var shot: FlightCamera = flightCamera(read game, read view, h.area);
+        dispatchView(read jobs, mut game, mut view, press(actStage));
+        followFlight(mut view, read game, now);
+        var releasedShot: FlightCamera = flightCamera(read game, read view, h.area);
+        expect(
+            mag(sub(releasedShot.focus, shot.focus)) < 0.01f64 && mag(
+                sub(releasedShot.sight.eye, shot.sight.eye)
+            ) < 0.01f64,
+            "Keep the focus and camera position through consecutive releases"
+        );
+        var centerPos: Vec = atRead!(Body)(read game.w.bodies, 0usize).pos;
+        var gap: f64 = mag(sub(releasedShot.focus, centerPos));
+        now = now + reframeUs / 2u64;
+        followFlight(mut view, read game, now);
+        var midway: FlightCamera = flightCamera(read game, read view, h.area);
+        var remaining: f64 = mag(sub(midway.focus, centerPos));
+        expect(remaining > 0f64 && remaining < gap, "Ease toward the new center of mass");
+        i = i + 1usize;
+    }
+    var fresh: ViewState = startViews();
+    padView(mut fresh, read game);
+    var target: FlightCamera = flightCamera(read game, read fresh, h.area);
+    var during: FlightCamera = flightCamera(read game, read view, h.area);
+    expect(
+        during.lens.scale < target.lens.scale,
+        "Ease the automatic zoom after separation"
+    );
+    requireSuccess(simulate(read jobs, mut game, 6i32));
+    view.zoom = 1.5f32;
+    followFlight(mut view, read game, now + 100000u64);
+    var moving: FlightCamera = flightCamera(read game, read view, h.area);
+    var bodyPos: Vec = atRead!(Body)(read game.w.bodies, 0usize).pos;
+    expect(
+        mag(sub(moving.focus, bodyPos)) < mag(sub(during.focus, target.focus)) && moving.lens.scale >= during.lens.scale * view.zoom,
+        "Follow the rocket and apply manual zoom during the transition"
+    );
+    followFlight(mut view, read game, now + reframeUs);
+    var settled: FlightCamera = flightCamera(read game, read view, h.area);
+    expect(
+        mag(sub(settled.focus, bodyPos)) < 0.001f64 && near(
+            settled.lens.scale as f64,
+            (target.lens.scale * view.zoom) as f64,
+            0.001f64
+        ),
+        "Finish on the moving rocket with the pilot's zoom"
+    );
+}
