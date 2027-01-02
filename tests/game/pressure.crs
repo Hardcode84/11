@@ -144,3 +144,91 @@ fn checkClusterPressure(jobs: read Executor) -> unit {
     enterPad(read jobs, mut game);
     frameDrag(read jobs, mut game.w, 4usize, 13usize);
 }
+fn sampleAirLoads(
+    jobs: read Executor,
+    w: mut World,
+    id: usize,
+    crosswind: f64,
+    spin: Vec
+) -> f32 {
+    var b: mut Body = atMut!(Body)(mut w.bodies, id);
+    b.pose = identity();
+    b.vel = vec(crosswind, 0f64, 0f64);
+    b.spin = spin;
+    b.track.mode = localMotion;
+    var cursor: MemberRange = b.members;
+    drop b;
+    var plan: TickPlan = beginStep(read w, 1f64 / tickRate as f64);
+    requireSuccess(applyForces(read jobs, mut w, 0i32, mut plan));
+    totalForces(mut w, id as i32);
+    var watts: f32 = 0f32;
+    while cursor.begin < cursor.end {
+        var i: usize = nextMember(read w.members, mut cursor);
+        watts = watts + atRead!(Part)(read w.parts, i).heat.watts;
+    }
+    return watts;
+}
+fn checkSlowFlow(jobs: read Executor) -> unit {
+    var game: Game = recoveryCraft(read jobs);
+    enterPad(read jobs, mut game);
+    var w: mut World = mut game.w;
+    axialDrag(read jobs, mut w);
+    var rho: f32 = forceField(read w, 0i32).rho;
+    var threshold: f64 = sqrt(2f32 / rho) as f64;
+    expect(
+        sampleAirLoads(read jobs, mut w, 0usize, threshold * 1.01f64, zero()) > 0f32 && atRead!(
+            Body
+        )(read w.bodies, 0usize).force.x < 0f64,
+        "Apply pressure and heating above one pascal"
+    );
+    expect(
+        sampleAirLoads(read jobs, mut w, 0usize, threshold * 0.99f64, zero()) == 0f32 && atRead!(
+            Body
+        )(read w.bodies, 0usize).force.x == 0f64,
+        "Clear the previous raster loads below one pascal"
+    );
+    atMut!(Part)(mut w.parts, 2usize).vibration.shift = vec(3f64, 0f64, 0f64);
+    expect(
+        sampleAirLoads(read jobs, mut w, 0usize, 0.1f64, zero()) > 0f32,
+        "Keep pressure on a vibrating stack"
+    );
+    atMut!(Part)(mut w.parts, 2usize).vibration = undeformed();
+    var podChute: mut Part = atMut!(Part)(mut w.parts, 4usize);
+    podChute.chute = chuteOpen;
+    inflateCanopy(mut podChute, canopyTicks as u32);
+    drop podChute;
+    expect(
+        sampleAirLoads(read jobs, mut w, 0usize, 1f64, zero()) == 0f32 && atRead!(Body)(
+            read w.bodies,
+            0usize
+        ).force.x < -500f64,
+        "Keep the canopy load below the projection threshold"
+    );
+    atMut!(Body)(mut w.bodies, 0usize).pos = vec(0f64, worldRadius() + 69000f64, 0f64);
+    expect(
+        forceField(read w, 0i32).rho * 5000f32 < 1f32 && sampleAirLoads(
+            read jobs,
+            mut w,
+            0usize,
+            100f64,
+            zero()
+        ) > 0f32,
+        "Keep aerodynamic heating in thin air below one pascal"
+    );
+}
+fn checkSlowFragment(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var id: usize = spinningTank(read jobs, mut game);
+    var w: mut World = mut game.w;
+    atMut!(Body)(mut w.bodies, id).pos = vec(0f64, worldRadius() + 1000f64, 0f64);
+    expect(
+        sampleAirLoads(read jobs, mut w, id, 0.1f64, vec(0f64, 0f64, 1f64)) > 0f32,
+        "Project a slowly translating tank with fast spinning ends"
+    );
+    expect(
+        sampleAirLoads(read jobs, mut w, id, 0.1f64, vec(0f64, 0f64, 0.1f64)) == 0f32 && atRead!(
+            Body
+        )(read w.bodies, id).torque.z < 0f64,
+        "Keep angular damping when the tank leaves the pressure batch"
+    );
+}

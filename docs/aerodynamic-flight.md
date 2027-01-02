@@ -88,7 +88,8 @@ Use the separate parachute load for the open canopy.
    a scale of 0.43 gave the correct axial drag within 1%. It also
    reduced the height after steering by 5.5%. The second force term
    acts along the local flow. It permits a smaller normal force.
-5. At zero translation, omit the projection. At all speeds, use the
+5. At zero translation, omit the projection. For a moving body, use
+   the [projection limits](#projection-limits). At all speeds, use the
    velocity relative to the center of mass for additional damping.
    Limit the force so that it cannot add energy at the part center.
    Use the speed at the rim for angular damping. Apply the fin side
@@ -102,6 +103,31 @@ Use the separate parachute load for the open canopy.
 The projection gives one visibility direction per body. A rotation
 can change the local force without exposing a hidden surface.
 The test excludes wake recovery and shielding between separate bodies.
+
+## Projection limits
+
+Keep the pressure mesh active during powered flight. Small changes in
+the first few launch ticks can change the steering commands and the
+time of stage separation.
+
+For an unpowered body, skip the pressure mesh if the dynamic pressure
+is below 1 Pa and the estimated heat flux is below 1 W/m². Apply the
+same test to a detached part. Use air density ρ in kg/m³ and speed V
+in m/s.
+
+    dynamic pressure = 0.5 × ρ × V²
+    maximum heat flux at this speed = 0.0007 × √ρ × V³
+
+Check the center of mass first. If both values are below the limits,
+check each part. Include the motion of the mount from rotation and
+flex. For the speed estimate at the surface, add the angular speed
+of the part times its hull diameter. Include the length of the
+interstage frame in this distance. If any check reaches either limit,
+project the full body.
+
+When the [speed check](../src/aero/wind.crs) skips the mesh, set the
+pressure load and aerodynamic heat input to zero for this tick.
+Continue to apply fin loads, parachute loads and local damping.
 
 ## Parachute load
 
