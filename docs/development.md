@@ -25,7 +25,7 @@ On either system, run this command in the repository root.
 make run
 ```
 
-The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. Set `JOBS` to change the number of SDL build jobs.
+The build initializes the Crust and SDL3 submodules. It builds the Crust seed and the local SDL3 library. By default, Make and the SDL build can each run eight jobs. Use `make JOBS=4` to set both limits. An explicit `-j` option takes precedence for Make. Use `make -j1 JOBS=1` for a serial build.
 
 To set the number of workers for the game, use `make run WORKERS=6` or `./build/apsides --workers 6`. Put `--workers` and the count before other options. The count includes the main thread. Use `--workers 1` to run on the main thread alone.
 
@@ -62,6 +62,8 @@ Use `f32` by default. For each use of `f64`, give a numerical error bound or a t
 [build.crs](../build.crs) specifies the game sources, libraries, tools and release targets. [tests.crs](../tests.crs) specifies the test programs and fixtures. [benchmarks.crs](../benchmarks.crs) specifies the benchmarks and experiments. The Makefile builds the Crust seed compiler and runs the root script. GNU Make executes the rules that the script supplies.
 
 Use `make` to build the game. Use `make harness` to build `apsides-tests`. The two programs share the flight and graphics code. The game reads player input. The test program can run the flight checks or supply a sequence of actions to the graphics loop. The release archive contains only the game, its data, libraries, licenses and documentation.
+
+Each program has one main object. Make can compile it in parallel with the support libraries. A change to a library alone requires only a rebuild of that library and a new link. The linker uses a fixed input order. The build replaces the executable after the link succeeds.
 
 | Directory | Responsibility |
 | --- | --- |
