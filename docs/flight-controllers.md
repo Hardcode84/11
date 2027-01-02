@@ -30,28 +30,48 @@ script list and adds the selected file if necessary. In flight, it loads
 or restarts only the selected script from disk on the current vehicle.
 A failed reload leaves the previous instance and its settings in operation.
 
-Declare parameters at startup. For example, use the following statements
-to get a percentage and a switch.
+Put one `// @param` comment per line at the top of the file. Put all
+declarations before the first line of code. The picker reads the header
+without compiling or running the script. It shows eight rows at a time.
+Use the mouse wheel or **Page Up** and **Page Down** to see more rows.
+Press **Space** to change a switch. Use **Left** and **Right** to select
+an option.
 
 ```crs
-var power: i32 = parameter("Power percent", 65i32, 0i32, 100i32, 5i32);
-var automatic: bool = toggle("Automatic", true);
+// @param altitude i32 80000 50000 500000 1000 "Target altitude (m)"
+// @param power f32 0.65 0 1 0.05 "Initial throttle"
+// @param automatic bool true "Automatic throttle"
+// @param mode enum normal [gentle,normal,fast] "Ascent profile"
+
+fn adjust() -> unit {
+    if params.automatic && params.mode == mode_gentle {
+        throttle(params.power);
+    }
+}
+eachNthTick(1u32, adjust);
 ```
 
-* `parameter(name, default, minimum, maximum, step)` returns an `i32`.
-  Use a positive step and a maximum greater than the minimum. The default
-  and the maximum must each be a whole number of steps from the minimum.
-* `toggle(name, default)` returns a `bool`. The picker shows 0 for off
-  and 1 for on.
-* Use up to eight names per file. Use 1 to 23 printable ASCII characters
-  per name. Do not start or end a name with a space. Names are case-sensitive.
-* Keep the declarations the same at each start. The picker runs a separate
-  instance with the defaults to get the names and ranges. It discards this
-  instance before the first callback.
-* The game saves changes by file path and parameter name. You can change
-  the order of the declarations. If a saved name or value becomes invalid,
-  initialization fails. Open **Params**, check the values and press **Enter**
-  to remove obsolete settings.
+* Start each declaration with the field ID and its type. Put the display
+  label in double quotes at the end. Use 1 to 31 printable ASCII characters
+  in the label. Exclude double quotes and spaces at the ends.
+* For `i32` and `f32`, specify the default, minimum, maximum and step in
+  that order. Use a positive step and a maximum larger than the minimum.
+  The default and maximum must be whole steps from the minimum.
+  Use decimal notation with up to nine fractional digits for `f32`.
+  The picker uses the same decimal scale for all four numbers. At that
+  scale, each number must fit in a signed 32-bit integer.
+* For `bool`, specify `true` or `false`.
+* For `enum`, specify the default and a list of two or more different
+  options. The script receives an `i32`. Compare it with the generated
+  constant for the option, for example `mode_gentle`.
+* Use unique field IDs. Use ASCII letters, digits and underscores for
+  IDs and options. Start with a letter or underscore. Use up to 31
+  characters. Use different names for script symbols and generated constants.
+* Read the fields of `params` at startup or in callbacks. The game saves
+  changes by script path and field ID. It saves an enum selection by
+  option name. You can change labels and reorder fields and options.
+  If a saved ID, type or value becomes invalid, the script cannot load.
+  Open **Params**, check the values and press **Enter** to remove obsolete settings.
 
 See [soft-start.crs](../controllers/custom/soft-start.crs) for a complete example.
 

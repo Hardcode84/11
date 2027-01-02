@@ -1,71 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn parameterIndex(values: read ParameterValues, key: read ParameterKey) -> usize {
-    var i: usize = 0usize;
-    while i < values.count && !equalParameterKeys(read values.entries[i].key, read key) {
-        i = i + 1usize;
-    }
-    return i;
-}
-fn sameSettings(a: read ParameterValues, b: read ParameterValues) -> bool {
-    if a.count != b.count {
-        return false;
-    }
-    var i: usize = 0usize;
-    while i < a.count {
-        var j: usize = parameterIndex(read b, read a.entries[i].key);
-        if j == b.count || b.entries[j].value != a.entries[i].value {
-            return false;
-        }
-        i = i + 1usize;
-    }
-    return true;
-}
-fn scriptSettings(set: read ScriptSet, name: read ScriptName) -> ParameterValues {
-    var i: usize = scriptIndex(read set, read name);
-    if i < set.count {
-        return set.settings[i];
-    }
-    return emptyParameters().values;
-}
-fn mergeSettings(params: mut ScriptParameters, saved: read ParameterValues) -> bool {
-    var matched: usize = 0usize;
-    var i: usize = 0usize;
-    while i < params.values.count {
-        var j: usize = parameterIndex(read saved, read params.values.entries[i].key);
-        var r: ParameterRange = params.ranges[i];
-        if j < saved.count && parameterFits(
-            r.low,
-            r.high,
-            r.step,
-            saved.entries[j].value
-        ) {
-            params.values.entries[i].value = saved.entries[j].value;
-            matched = matched + 1usize;
-        }
-        i = i + 1usize;
-    }
-    return matched == saved.count;
-}
-fn overrides(params: read ScriptParameters) -> ParameterValues {
-    var result: ParameterValues = emptyParameters().values;
-    var i: usize = 0usize;
-    while i < params.values.count {
-        if params.values.entries[i].value != params.ranges[i].initial {
-            result.entries[result.count] = params.values.entries[i];
-            result.count = result.count + 1usize;
-        }
-        i = i + 1usize;
-    }
-    return result;
-}
-fn openParameters(jobs: read Executor, game: mut Game) -> unit {
-    if visibleScene(game.screen) == inAssembly && !game.launch.ok && (
-        game.w.nb == 0i32 || atRead!(Body)(read game.w.bodies, 0usize).mass == 0f64
-    ) {
-        game.notice = game.launch.data.error;
-        return;
-    }
+fn openParameters(game: mut Game) -> unit {
     if !canEditSource(read game.picker) {
         game.notice = caption("SELECT A SCRIPT");
         return;
@@ -82,25 +17,22 @@ fn openParameters(jobs: read Executor, game: mut Game) -> unit {
         game.notice = e;
         return;
     }
-    var probeAuto: Autopilot = emptyAutopilot();
-    if !startRevision(
-        read jobs,
-        mut game,
-        mut probeAuto,
-        name,
-        move file,
-        emptyParameters().values
-    ) {
+    readParameterPage(mut game, read file, read saved);
+}
+fn readParameterPage(game: mut Game, file: read Bytes, saved: read ParameterValues) -> unit {
+    let value(params) = parseParameters(read file) else error(e) {
+        game.notice = e;
         return;
     }
-    var params: ScriptParameters = controllerParameters(read probeAuto.controllers);
-    if !mergeSettings(mut params, read saved) {
+    game.notice = caption("");
+    if !mergeSettings(mut params, read saved, 0usize) {
         game.notice = caption("STALE SETTINGS   APPLY TO REMOVE");
-    } else if params.values.count == 0usize {
+    } else if params.count == 0usize {
         game.notice = caption("THIS SCRIPT HAS NO PARAMETERS");
         return;
     }
-    game.picker.parameters = params;
+    replaceParameters(mut game.picker.parameters, move params);
+    game.picker.parameterFirst = 0usize;
     game.picker.parameterRow = 0i32;
 }
 fn applyParameters(jobs: read Executor, game: mut Game) -> unit {
@@ -113,38 +45,52 @@ fn applyParameters(jobs: read Executor, game: mut Game) -> unit {
             draft.names[index] = name;
             draft.count = index + 1usize;
         }
-        draft.settings[index] = settings;
-        var selected: ScriptSet = draft;
+        setSettings(mut draft, index, read settings);
+        var selected: ScriptSet = copyScripts(read draft);
         drop draft;
         leavePicker(mut game);
-        setScripts(read jobs, mut game, selected);
+        setScripts(read jobs, mut game, move selected);
         return;
     } else {
         let value(file) = controllerFile(read name) else error(e) {
             game.notice = e;
             return;
         }
-        installRevision(read jobs, mut game, name, move file, settings);
-        game.picker.draft = game.mission.current.plan.scripts;
+        installRevision(read jobs, mut game, name, move file, read settings);
+        replaceScripts(
+            mut game.picker.draft,
+            copyScripts(read game.mission.current.plan.scripts)
+        );
     }
     game.picker.parameterRow = -1i32;
 }
 fn parameterCommand(jobs: read Executor, game: mut Game, cmd: Command) -> unit {
     if cmd.kind == cmdParameter {
         game.picker.parameterRow = cmd.parameter.row as i32;
-        game.picker.parameters.values.entries[cmd.parameter.row].value = cmd.parameter.value;
+        atMut!(ParameterSpec)(mut game.picker.parameters.rows, cmd.parameter.row).value = cmd.parameter.value;
+        revealParameter(mut game.picker);
     } else if cmd.kind == cmdAction {
         if cmd.action == actCancel {
             game.picker.parameterRow = -1i32;
         } else if cmd.action == actDefaults {
             var params: mut ScriptParameters = mut game.picker.parameters;
             var i: usize = 0usize;
-            while i < params.values.count {
-                params.values.entries[i].value = params.ranges[i].initial;
+            while i < params.count {
+                var r: mut ParameterSpec = atMut!(ParameterSpec)(mut params.rows, i);
+                r.value = r.initial;
                 i = i + 1usize;
             }
         } else if cmd.action == actConfirmScript {
             applyParameters(read jobs, mut game);
         }
+    }
+}
+const parameterPage: usize = 8usize;
+fn revealParameter(picker: mut ScriptPicker) -> unit {
+    var row: usize = picker.parameterRow as usize;
+    if row < picker.parameterFirst {
+        picker.parameterFirst = row;
+    } else if row >= picker.parameterFirst + parameterPage {
+        picker.parameterFirst = row + 1usize - parameterPage;
     }
 }

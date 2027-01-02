@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record ParameterLine {
+    text: *u8;
+    pos: usize;
+    end: usize;
+}
+opaque;
+fn parameterSpaces(p: mut ParameterLine) -> unit {
+    while p.pos < p.end && (
+        p.text[p.pos] == 32u8 || p.text[p.pos] == 9u8 || p.text[p.pos] == 13u8
+    ) {
+        p.pos = p.pos + 1usize;
+    }
+}
+fn consumeParam(p: mut ParameterLine, c: u8) -> bool {
+    if p.pos >= p.end || p.text[p.pos] != c {
+        return false;
+    }
+    p.pos = p.pos + 1usize;
+    return true;
+}
+fn parameterSpace(p: read ParameterLine) -> bool {
+    return p.pos < p.end && (p.text[p.pos] == 32u8 || p.text[p.pos] == 9u8);
+}
+fn parameterWord(p: mut ParameterLine, s: *u8) -> bool {
+    parameterSpaces(mut p);
+    var n: usize = strSize(s);
+    if p.end - p.pos < n || compareBytes(&p.text[p.pos], s, n) != 0i32 {
+        return false;
+    }
+    if p.pos + n < p.end && p.text[p.pos + n] != 32u8 && p.text[p.pos + n] != 9u8 {
+        return false;
+    }
+    p.pos = p.pos + n;
+    return true;
+}
+fn parameterIdentifier(p: mut ParameterLine, key: mut ParameterKey) -> bool {
+    parameterSpaces(mut p);
+    var n: usize = 0usize;
+    while p.pos < p.end && parameterChar(p.text[p.pos], n) {
+        if n >= 31usize {
+            return false;
+        }
+        key.bytes[n] = p.text[p.pos];
+        n = n + 1usize;
+        p.pos = p.pos + 1usize;
+    }
+    key.bytes[n] = 0u8;
+    return n != 0usize;
+}
+fn parameterTitle(p: mut ParameterLine, key: mut ParameterKey) -> bool {
+    parameterSpaces(mut p);
+    if !consumeParam(mut p, 34u8) {
+        return false;
+    }
+    var n: usize = 0usize;
+    while p.pos < p.end && p.text[p.pos] != 34u8 {
+        var c: u8 = p.text[p.pos];
+        if n == 31usize || c < 32u8 || c > 126u8 {
+            return false;
+        }
+        key.bytes[n] = c;
+        p.pos = p.pos + 1usize;
+        n = n + 1usize;
+    }
+    key.bytes[n] = 0u8;
+    if !consumeParam(mut p, 34u8) {
+        return false;
+    }
+    parameterSpaces(mut p);
+    return p.pos == p.end && n > 0usize && key.bytes[0usize] != 32u8 && key.bytes[n - 1usize] != 32u8;
+}
+record ParamNumber {
+    v: i64;
+    places: u8;
+}
+fn readParamNumber(p: mut ParameterLine, isDecimal: bool, parsedNumber: mut ParamNumber) -> bool {
+    parameterSpaces(mut p);
+    var negative: bool = consumeParam(mut p, 45u8);
+    var hasPoint: bool = false;
+    var start: usize = p.pos;
+    parsedNumber.v = 0i64;
+    parsedNumber.places = 0u8;
+    while p.pos < p.end {
+        var c: u8 = p.text[p.pos];
+        if c == 46u8 && isDecimal && !hasPoint {
+            hasPoint = true;
+        } else if c >= 48u8 && c <= 57u8 {
+            parsedNumber.v = parsedNumber.v * 10i64 + (c - 48u8) as i64;
+            if parsedNumber.v > 2147483648i64 {
+                return false;
+            }
+            if hasPoint {
+                if parsedNumber.places == 9u8 {
+                    return false;
+                }
+                parsedNumber.places = parsedNumber.places + 1u8;
+            }
+        } else {
+            break;
+        }
+        p.pos = p.pos + 1usize;
+    }
+    if negative {
+        parsedNumber.v = -parsedNumber.v;
+    }
+    return p.pos > start && (!hasPoint || parsedNumber.places != 0u8) && parameterSpace(read p);
+}
+fn parameterBounds(p: mut ParameterLine, row: mut ParameterSpec) -> bool {
+    var nums: [ParamNumber; 4] = uninit;
+    var i: usize = 0usize;
+    while i < 4usize {
+        if !readParamNumber(mut p, row.kind == paramDecimal, mut nums[i]) {
+            return false;
+        }
+        if nums[i].places > row.decimals {
+            row.decimals = nums[i].places;
+        }
+        i = i + 1usize;
+    }
+    i = 0usize;
+    while i < 4usize {
+        var v: i64 = nums[i].v * parameterScale(row.decimals - nums[i].places);
+        if v < -2147483648i64 || v > 2147483647i64 {
+            return false;
+        }
+        nums[i].v = v;
+        i = i + 1usize;
+    }
+    row.initial = nums[0usize].v as i32;
+    row.low = nums[1usize].v as i32;
+    row.high = nums[2usize].v as i32;
+    row.step = nums[3usize].v as i32;
+    return row.low < row.high && row.step > 0i32 && parameterFits(read row, row.initial) && parameterFits(
+        read row,
+        row.high
+    );
+}
+fn readChoices(p: mut ParameterLine, params: mut ScriptParameters, row: mut ParameterSpec) -> bool {
+    var first: ParameterKey = uninit;
+    if !parameterIdentifier(mut p, mut first) {
+        return false;
+    }
+    parameterSpaces(mut p);
+    if !consumeParam(mut p, 91u8) {
+        return false;
+    }
+    row.start = params.options;
+    row.initial = -1i32;
+    while true {
+        var key: ParameterKey = uninit;
+        if !parameterIdentifier(mut p, mut key) {
+            return false;
+        }
+        var i: usize = row.start;
+        while i < params.options {
+            if equalParameterKeys(
+                read key,
+                atRead!(ParameterKey)(read params.choices, i)
+            ) {
+                return false;
+            }
+            i = i + 1usize;
+        }
+        if equalParameterKeys(read first, read key) {
+            row.initial = (params.options - row.start) as i32;
+        }
+        ensureTable!(ParameterKey)(mut params.choices, params.options + 1usize);
+        putValue!(ParameterKey)(mut params.choices, params.options, key);
+        params.options = params.options + 1usize;
+        parameterSpaces(mut p);
+        if !consumeParam(mut p, 44u8) {
+            break;
+        }
+    }
+    row.high = (params.options - row.start - 1usize) as i32;
+    return consumeParam(mut p, 93u8) && row.initial >= 0i32 && row.high > 0i32;
+}
+fn readParameterLine(p: mut ParameterLine, params: mut ScriptParameters) -> Result!(bool, Label) {
+    var row: ParameterSpec = uninit;
+    clear(&row as *u8, sizeof(ParameterSpec));
+    if !parameterIdentifier(mut p, mut row.key) {
+        return err!(bool, Label)(caption("INVALID PARAMETER ID"));
+    }
+    if parameterIndex(read params, read row.key) < params.count {
+        return err!(bool, Label)(caption("DUPLICATE PARAMETER ID"));
+    }
+    row.step = 1i32;
+    row.high = 1i32;
+    if parameterWord(mut p, "bool") {
+        row.kind = paramSwitch;
+        if parameterWord(mut p, "true") {
+            row.initial = 1i32;
+        } else if !parameterWord(mut p, "false") {
+            return err!(bool, Label)(caption("EXPECTED TRUE OR FALSE"));
+        }
+    } else if parameterWord(mut p, "enum") {
+        row.kind = paramChoice;
+        if !readChoices(mut p, mut params, mut row) {
+            return err!(bool, Label)(caption("INVALID ENUM CHOICES"));
+        }
+    } else {
+        if parameterWord(mut p, "f32") {
+            row.kind = paramDecimal;
+        } else if !parameterWord(mut p, "i32") {
+            return err!(bool, Label)(caption("UNKNOWN PARAMETER TYPE"));
+        }
+        if !parameterBounds(mut p, mut row) {
+            return err!(bool, Label)(caption("INVALID PARAMETER RANGE OR STEP"));
+        }
+    }
+    if !parameterTitle(mut p, mut row.title) {
+        return err!(bool, Label)(caption("INVALID PARAMETER LABEL"));
+    }
+    row.value = row.initial;
+    ensureTable!(ParameterSpec)(mut params.rows, params.count + 1usize);
+    putValue!(ParameterSpec)(mut params.rows, params.count, row);
+    params.count = params.count + 1usize;
+    return ok!(bool, Label)(true);
+}
+fn parseParameters(file: read Bytes) -> Result!(ScriptParameters, Label) {
+    var params: ScriptParameters = emptyParameters();
+    var decl: ParameterLine = make ParameterLine {
+        text: file.ptr,
+        pos: 0usize,
+        end: 0usize
+    };
+    while decl.pos < file.size {
+        while decl.end < file.size && file.ptr[decl.end] != 10u8 {
+            decl.end = decl.end + 1usize;
+        }
+        parameterSpaces(mut decl);
+        if decl.pos < decl.end {
+            if !consumeParam(mut decl, 47u8) || !consumeParam(mut decl, 47u8) {
+                break;
+            }
+            if parameterWord(mut decl, "@param") {
+                let value(parsed) = readParameterLine(mut decl, mut params) else error(e) {
+                    return err!(ScriptParameters, Label)(move e);
+                }
+            }
+        }
+        decl.pos = decl.end + 1usize;
+        decl.end = decl.pos;
+    }
+    return ok!(ScriptParameters, Label)(move params);
+}
+fn replaceParameters(dest: mut ScriptParameters, value: ScriptParameters) -> unit {
+    var p: *ScriptParameters = &dest;
+    var old: ScriptParameters = move p[0usize];
+    p[0usize] = move value;
+    drop old;
+}

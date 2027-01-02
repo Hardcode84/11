@@ -9,9 +9,7 @@ record Runtime {
     capacity: usize;
     request: Request;
     registering: bool;
-    settings: *ParameterValues;
-    parameters: *ScriptParameters;
-    matched: usize;
+    parameters: CrustScriptInput;
     step: u64;
     next: u32;
     writes: u32;
@@ -39,13 +37,26 @@ fn ctlRelease(rt: *Runtime) -> bool {
     rt -> capacity = 0usize;
     return releaseModule(&rt -> code);
 }
-fn ctlCompile(rt: *Runtime, source: *u8, n: usize, name: *ScriptName) -> *u8 {
-    var problem: *u8 = compileModule(&rt -> code, source, n, name, scriptInterface);
+fn ctlInterface() -> *u8 {
+    return scriptInterface;
+}
+fn ctlCompile(rt: *Runtime, source: *u8, n: usize, name: *ScriptName, api: *u8) -> *u8 {
+    if api == null(*u8) {
+        api = scriptInterface;
+    }
+    var problem: *u8 = compileModule(&rt -> code, source, n, name, api);
     if problem != null(*u8) {
         return problem;
     }
     if !crust_script_has_initializer(rt -> code.program) {
         return diagnostic(&rt -> code, "COMPILE", 0usize, false, "NO CONTROLLER INITIALIZER");
+    }
+    if api != scriptInterface && !crust_script_input(
+        rt -> code.program,
+        "params",
+        &rt -> parameters
+    ) {
+        trap;
     }
     if !crust_script_input(rt -> code.program, "flight", &rt -> flight) || !crust_script_input(
         rt -> code.program,
@@ -123,7 +134,6 @@ fn bindController(rt: *Runtime, bindings: *CrustScriptBinding) -> unit {
     bind(rt, &bindings[30usize], "setLegs", legsRequest);
     bind(rt, &bindings[31usize], "readLanding", landingRequest);
     bind(rt, &bindings[32usize], "setPanel", panelRequest);
-    bind(rt, &bindings[33usize], "parameter", declareParameter);
 }
 fn ctlSnapshotSize(rt: *Runtime) -> usize {
     return crust_script_snapshot_size(rt -> code.instance);
@@ -145,7 +155,7 @@ fn ctlRestore(
     if rt -> code.instance != null(*u8) {
         trap;
     }
-    var bindings: [CrustScriptBinding; 34] = uninit;
+    var bindings: [CrustScriptBinding; 33] = uninit;
     bindController(rt, &bindings[0usize]);
     rt -> code.instance = crust_script_restore(
         rt -> code.program,
@@ -174,8 +184,8 @@ fn ctlRestore(
 }
 fn ctlStart(
     rt: *Runtime,
-    settings: *ParameterValues,
-    parameters: *ScriptParameters,
+    data: *u8,
+    size: usize,
     sample: *Flight,
     table: *Subscriptions,
     turn: fn(*u8, f64, f64, f64, bool) -> f64,
@@ -187,7 +197,7 @@ fn ctlStart(
     if rt -> code.instance != null(*u8) {
         trap;
     }
-    var bindings: [CrustScriptBinding; 34] = uninit;
+    var bindings: [CrustScriptBinding; 33] = uninit;
     bindController(rt, &bindings[0usize]);
     rt -> code.instance = crust_script_create(
         rt -> code.program,
@@ -217,10 +227,16 @@ fn ctlStart(
     rt -> phase = "INIT";
     resetRequest(rt);
     rt -> registering = true;
-    rt -> settings = settings;
-    rt -> parameters = parameters;
-    parameters -> values.count = 0usize;
-    rt -> matched = 0usize;
+    if size != 0usize && (
+        size != rt -> parameters.size || !crust_script_write(
+            rt -> code.instance,
+            rt -> parameters.offset,
+            data,
+            size
+        )
+    ) {
+        trap;
+    }
     rt -> code.problem = null(*u8);
     rt -> code.budget = 8192u32;
     var event: FlightEvent = make FlightEvent {

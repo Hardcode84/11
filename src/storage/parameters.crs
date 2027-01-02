@@ -1,67 +1,102 @@
 // SPDX-License-Identifier: Apache-2.0
 
-fn writeSettings(data: mut DesignData, values: read ParameterValues) -> unit {
-    putValue!(u8)(mut data.bytes, data.size, values.count as u8);
-    data.size = data.size + 1usize;
+fn writeSettingKey(data: mut DesignData, key: read ParameterKey) -> unit {
+    var n: usize = 0usize;
+    while keyByte(read key, n) != 0u8 {
+        putValue!(u8)(mut data.bytes, data.size + 1usize + n, keyByte(read key, n));
+        n = n + 1usize;
+    }
+    putValue!(u8)(mut data.bytes, data.size, n as u8);
+    data.size = data.size + 1usize + n;
+}
+fn writeSettings(data: mut DesignData, values: read ParameterValues, slot: usize) -> unit {
+    var start: usize = data.size;
+    data.size = start + 4usize;
+    var n: u32 = 0u32;
     var i: usize = 0usize;
     while i < values.count {
-        var entry: read ParameterValue = read values.entries[i];
-        var n: usize = 0usize;
-        while entry.key.bytes[n] != 0u8 {
-            putValue!(u8)(mut data.bytes, data.size + 1usize + n, entry.key.bytes[n]);
-            n = n + 1usize;
+        var entry: read ParameterValue = atRead!(ParameterValue)(read values.entries, i);
+        if entry.slot == slot {
+            n = n + 1u32;
+            writeSettingKey(mut data, read entry.key);
+            putValue!(u8)(mut data.bytes, data.size, entry.kind);
+            data.size = data.size + 1usize;
+            if entry.kind == paramChoice {
+                writeSettingKey(mut data, read entry.choice);
+            } else {
+                putValue!(u8)(mut data.bytes, data.size, entry.decimals);
+                var pos: usize = data.size + 1usize;
+                writeIndex(mut data, pos, entry.value as u32);
+                data.size = pos + 4usize;
+            }
         }
-        putValue!(u8)(mut data.bytes, data.size, n as u8);
-        data.size = data.size + n + 1usize;
-        var position: usize = data.size;
-        writeIndex(mut data, position, entry.value as u32);
-        data.size = data.size + 4usize;
         i = i + 1usize;
     }
+    writeIndex(mut data, start, n);
 }
-fn readSettings(values: mut ParameterValues, data: read DesignData, offset: usize) -> usize {
+fn readSettingKey(key: mut ParameterKey, data: read DesignData, pos: usize) -> usize {
     var end: usize = trailer(read data);
-    if offset >= end {
+    if pos >= end {
         return 0usize;
     }
-    var count: usize = tableValue!(u8)(read data.bytes, offset) as usize;
-    offset = offset + 1usize;
-    if count > parameterLimit {
+    var n: usize = tableValue!(u8)(read data.bytes, pos) as usize;
+    if n == 0usize || n > 31usize || pos + 1usize + n > end {
         return 0usize;
     }
-    while values.count < count {
-        if offset >= end {
+    var i: usize = 0usize;
+    while i < n {
+        var c: u8 = tableValue!(u8)(read data.bytes, pos + 1usize + i);
+        if !parameterChar(c, i) {
             return 0usize;
         }
-        var n: usize = tableValue!(u8)(read data.bytes, offset) as usize;
-        offset = offset + 1usize;
-        if n == 0usize || n >= 24usize || offset + n + 4usize > end {
-            return 0usize;
-        }
-        var key: ParameterKey = values.entries[values.count].key;
-        var i: usize = 0usize;
-        while i < n {
-            var c: u8 = tableValue!(u8)(read data.bytes, offset + i);
-            if c < 32u8 || c > 126u8 {
-                return 0usize;
-            }
-            key.bytes[i] = c;
-            i = i + 1usize;
-        }
-        key.bytes[n] = 0u8;
-        if key.bytes[0usize] == 32u8 || key.bytes[n - 1usize] == 32u8 || parameterIndex(
-            read values,
-            read key
-        ) < values.count {
-            return 0usize;
-        }
-        offset = offset + n;
-        values.entries[values.count] = make ParameterValue {
-            key: key,
-            value: readIndex(read data, offset) as i32
-        };
-        values.count = values.count + 1usize;
-        offset = offset + 4usize;
+        setKeyByte(mut key, i, c);
+        i = i + 1usize;
     }
-    return offset;
+    return pos + 1usize + n;
+}
+fn readSetting(entry: mut ParameterValue, data: read DesignData, pos: usize) -> usize {
+    var end: usize = trailer(read data);
+    pos = readSettingKey(mut entry.key, read data, pos);
+    if pos == 0usize || pos >= end {
+        return 0usize;
+    }
+    entry.kind = tableValue!(u8)(read data.bytes, pos);
+    pos = pos + 1usize;
+    if entry.kind == paramChoice {
+        return readSettingKey(mut entry.choice, read data, pos);
+    }
+    if entry.kind > paramSwitch || pos + 5usize > end {
+        return 0usize;
+    }
+    entry.decimals = tableValue!(u8)(read data.bytes, pos);
+    entry.value = readIndex(read data, pos + 1usize) as i32;
+    if entry.decimals > 9u8 || (entry.kind != paramDecimal && entry.decimals != 0u8) || (
+        entry.kind == paramSwitch && (entry.value < 0i32 || entry.value > 1i32)
+    ) {
+        return 0usize;
+    }
+    return pos + 5usize;
+}
+fn readSettings(
+    values: mut ParameterValues,
+    slot: usize,
+    data: read DesignData,
+    pos: usize
+) -> usize {
+    if pos + 4usize > trailer(read data) {
+        return 0usize;
+    }
+    var count: usize = readIndex(read data, pos) as usize;
+    pos = pos + 4usize;
+    while count > 0usize {
+        var entry: ParameterValue = blankSetting();
+        entry.slot = slot;
+        pos = readSetting(mut entry, read data, pos);
+        if pos == 0usize || savedIndex(read values, slot, read entry.key) < values.count {
+            return 0usize;
+        }
+        appendSetting(mut values, entry);
+        count = count - 1usize;
+    }
+    return pos;
 }

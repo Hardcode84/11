@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+
+extern fn ctlInterface() -> *u8 = "ctlInterface";
+record ParameterWriter {
+    ptr: *u8;
+    length: usize;
+}
+opaque;
+fn parameterText(w: mut ParameterWriter, s: *u8) -> unit {
+    var n: usize = strSize(s);
+    if w.ptr != null(*u8) {
+        copy(&w.ptr[w.length], s, n);
+    }
+    w.length = w.length + n;
+}
+fn parameterConstants(
+    w: mut ParameterWriter,
+    params: read ScriptParameters,
+    r: read ParameterSpec
+) -> unit {
+    var i: i32 = 0i32;
+    while i <= r.high {
+        var option: read ParameterKey = atRead!(ParameterKey)(
+            read params.choices,
+            r.start + i as usize
+        );
+        var digits: [u8; 16] = uninit;
+        parameterText(mut w, "const ");
+        parameterText(mut w, &r.key.bytes[0usize]);
+        parameterText(mut w, "_");
+        parameterText(mut w, &option.bytes[0usize]);
+        parameterText(mut w, ":i32=");
+        parameterText(mut w, intText(i, &digits[0usize], 10i32));
+        parameterText(mut w, "i32;\n");
+        i = i + 1i32;
+    }
+}
+fn parameterField(w: mut ParameterWriter, r: read ParameterSpec) -> unit {
+    parameterText(mut w, &r.key.bytes[0usize]);
+    if r.kind == paramDecimal {
+        parameterText(mut w, ":f32;\n");
+    } else if r.kind == paramSwitch {
+        parameterText(mut w, ":bool;\n");
+    } else {
+        parameterText(mut w, ":i32;\n");
+    }
+}
+fn writeInputField(data: *u8, at: usize, r: read ParameterSpec) -> unit {
+    if r.kind == paramSwitch {
+        data[at] = r.value as u8;
+    } else if r.kind == paramDecimal {
+        *(&data[at] as *f32) = r.value as f32 / parameterScale(r.decimals) as f32;
+    } else {
+        *(&data[at] as *i32) = r.value;
+    }
+}
+fn parameterLayout(w: mut ParameterWriter, params: read ScriptParameters, data: *u8) -> usize {
+    var i: usize = 0usize;
+    parameterText(mut w, ctlInterface());
+    parameterText(mut w, "\n");
+    while i < params.count {
+        var r: read ParameterSpec = atRead!(ParameterSpec)(read params.rows, i);
+        if r.kind == paramChoice {
+            parameterConstants(mut w, read params, read r);
+        }
+        i = i + 1usize;
+    }
+    parameterText(mut w, "record ScriptParameters {\n");
+    var offset: usize = 0usize;
+    var align: usize = 1usize;
+    i = 0usize;
+    while i < params.count {
+        var r: read ParameterSpec = atRead!(ParameterSpec)(read params.rows, i);
+        parameterField(mut w, read r);
+        var n: usize = 1usize;
+        if r.kind != paramSwitch {
+            align = 4usize;
+            n = 4usize;
+            offset = (offset + 3usize) & ~3usize;
+        }
+        if data != null(*u8) {
+            writeInputField(data, offset, read r);
+        }
+        offset = offset + n;
+        i = i + 1usize;
+    }
+    parameterText(mut w, "}\nvar params:ScriptParameters=uninit;\n");
+    return (offset + align - 1usize) & ~(align - 1usize);
+}
+fn parameterInput(c: mut Controller, params: read ScriptParameters) -> Result!(bool, Label) {
+    var w: ParameterWriter = make ParameterWriter {
+        ptr: null(*u8),
+        length: 0usize
+    };
+    var n: usize = parameterLayout(mut w, read params, null(*u8));
+    let value(buf) = array(1u32, n + w.length + 1usize) else error(e) {
+        diagnose(read e);
+        return err!(bool, Label)(caption("PARAMETER ALLOCATION FAILED"));
+    }
+    w.ptr = &buf.ptr[n];
+    w.length = 0usize;
+    parameterLayout(mut w, read params, buf.ptr);
+    c.input = buf.ptr;
+    c.inputSize = n;
+    buf.ptr = null(*u8);
+    return ok!(bool, Label)(true);
+}

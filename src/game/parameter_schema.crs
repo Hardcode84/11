@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+
+record ParameterSpec {
+    key: ParameterKey;
+    title: ParameterKey;
+    kind: u8;
+    decimals: u8;
+    start: usize;
+    value: i32;
+    initial: i32;
+    low: i32;
+    high: i32;
+    step: i32;
+}
+record ScriptParameters {
+    rows: Table!(ParameterSpec);
+    choices: Table!(ParameterKey);
+    count: usize;
+    options: usize;
+}
+fn emptyParameters() -> ScriptParameters {
+    return make ScriptParameters {
+        rows: emptyTable!(ParameterSpec)(),
+        choices: emptyTable!(ParameterKey)(),
+        count: 0usize,
+        options: 0usize
+    };
+}
+fn parameterChar(c: u8, i: usize) -> bool {
+    return c == 95u8 || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || (
+        i != 0usize && c >= 48u8 && c <= 57u8
+    );
+}
+fn parameterScale(places: u8) -> i64 {
+    var scale: i64 = 1i64;
+    while places > 0u8 {
+        scale = scale * 10i64;
+        places = places - 1u8;
+    }
+    return scale;
+}
+fn parameterFits(r: read ParameterSpec, v: i32) -> bool {
+    return v >= r.low && v <= r.high && (v as i64 - r.low as i64) % r.step as i64 == 0i64;
+}
+fn parameterIndex(params: read ScriptParameters, key: read ParameterKey) -> usize {
+    var i: usize = 0usize;
+    while i < params.count && !equalParameterKeys(
+        read atRead!(ParameterSpec)(read params.rows, i).key,
+        read key
+    ) {
+        i = i + 1usize;
+    }
+    return i;
+}
+fn savedIndex(values: read ParameterValues, slot: usize, key: read ParameterKey) -> usize {
+    var i: usize = 0usize;
+    while i < values.count {
+        var e: read ParameterValue = atRead!(ParameterValue)(read values.entries, i);
+        if e.slot == slot && equalParameterKeys(read e.key, read key) {
+            break;
+        }
+        i = i + 1usize;
+    }
+    return i;
+}
+fn sameSettings(a: read ParameterValues, b: read ParameterValues) -> bool {
+    if a.count != b.count {
+        return false;
+    }
+    var i: usize = 0usize;
+    while i < a.count {
+        var x: read ParameterValue = atRead!(ParameterValue)(read a.entries, i);
+        var j: usize = savedIndex(read b, x.slot, read x.key);
+        if j == b.count {
+            return false;
+        }
+        var y: read ParameterValue = atRead!(ParameterValue)(read b.entries, j);
+        if x.kind != y.kind || x.decimals != y.decimals || x.value != y.value || !equalParameterKeys(
+            read x.choice,
+            read y.choice
+        ) {
+            return false;
+        }
+        i = i + 1usize;
+    }
+    return true;
+}
+fn scriptSettings(set: read ScriptSet, name: read ScriptName) -> ParameterValues {
+    var slot: usize = scriptIndex(read set, read name);
+    var result: ParameterValues = emptySettings();
+    var i: usize = 0usize;
+    while i < set.settings.count {
+        var e: ParameterValue = tableValue!(ParameterValue)(read set.settings.entries, i);
+        if e.slot == slot {
+            e.slot = 0usize;
+            appendSetting(mut result, e);
+        }
+        i = i + 1usize;
+    }
+    return move result;
+}
+fn restoreParameter(params: mut ScriptParameters, entry: read ParameterValue) -> bool {
+    var i: usize = parameterIndex(read params, read entry.key);
+    if i == params.count {
+        return false;
+    }
+    var r: mut ParameterSpec = atMut!(ParameterSpec)(mut params.rows, i);
+    if r.kind != entry.kind {
+        return false;
+    }
+    if r.kind == paramChoice {
+        var j: i32 = 0i32;
+        while j <= r.high {
+            if equalParameterKeys(
+                atRead!(ParameterKey)(read params.choices, r.start + j as usize),
+                read entry.choice
+            ) {
+                r.value = j;
+                return true;
+            }
+            j = j + 1i32;
+        }
+        return false;
+    }
+    var n: i64 = entry.value as i64 * parameterScale(r.decimals);
+    var d: i64 = parameterScale(entry.decimals);
+    var v: i64 = n / d;
+    if n % d != 0i64 || v < r.low as i64 || v > r.high as i64 || !parameterFits(read r, v as i32) {
+        return false;
+    }
+    r.value = v as i32;
+    return true;
+}
+fn mergeSettings(params: mut ScriptParameters, saved: read ParameterValues, slot: usize) -> bool {
+    var okAll: bool = true;
+    var i: usize = 0usize;
+    while i < saved.count {
+        var e: read ParameterValue = atRead!(ParameterValue)(read saved.entries, i);
+        if e.slot == slot && !restoreParameter(mut params, read e) {
+            okAll = false;
+        }
+        i = i + 1usize;
+    }
+    return okAll;
+}
+fn overrides(params: read ScriptParameters) -> ParameterValues {
+    var result: ParameterValues = emptySettings();
+    var i: usize = 0usize;
+    while i < params.count {
+        var r: read ParameterSpec = atRead!(ParameterSpec)(read params.rows, i);
+        if r.value != r.initial {
+            var e: ParameterValue = blankSetting();
+            e.key = r.key;
+            e.kind = r.kind;
+            if r.kind == paramChoice {
+                e.choice = tableValue!(ParameterKey)(
+                    read params.choices,
+                    r.start + r.value as usize
+                );
+            } else {
+                e.value = r.value;
+                e.decimals = r.decimals;
+            }
+            appendSetting(mut result, e);
+        }
+        i = i + 1usize;
+    }
+    return move result;
+}

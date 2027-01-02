@@ -13,11 +13,11 @@ extern fn ctlRestore(
 extern fn ctlSize() -> usize = "ctlSize";
 extern fn ctlStop(rt: *u8) -> bool = "ctlStop";
 extern fn ctlRelease(rt: *u8) -> bool = "ctlRelease";
-extern fn ctlCompile(rt: *u8, source: *u8, n: usize, name: *ScriptName) -> *u8 = "ctlCompile";
+extern fn ctlCompile(rt: *u8, source: *u8, n: usize, name: *ScriptName, api: *u8) -> *u8 = "ctlCompile";
 extern fn ctlStart(
     rt: *u8,
-    settings: *ParameterValues,
-    parameters: *ScriptParameters,
+    data: *u8,
+    size: usize,
     sample: *Flight,
     table: *Subscriptions,
     turn: fn(*u8, f64, f64, f64, bool) -> f64,
@@ -70,8 +70,8 @@ fn queryOrbit(
 }
 extern fn compareBytes(a: *u8, b: *u8, n: usize) -> i32 = "memcmp";
 record Controller {
-    settings: ParameterValues;
-    parameters: ScriptParameters;
+    input: *u8;
+    inputSize: usize;
     compileError: *u8;
     state: *u8;
     source: *u8;
@@ -100,6 +100,7 @@ fn releaseSlot(bank: mut Controllers, index: usize) -> unit {
         free(c.state);
     }
     free(c.source);
+    free(c.input);
     clear(&c as *u8, sizeof(Controller));
 }
 fn newControllers() -> Controllers {
@@ -119,14 +120,20 @@ fn emptyRequest() -> Request {
     clear(&request as *u8, sizeof(Request));
     return request;
 }
-fn loadController(bank: mut Controllers, index: usize, name: read ScriptName) -> Result!(
+fn loadController(bank: mut Controllers, index: usize, names: read ScriptSet) -> Result!(
     bool,
     Label
 ) {
-    let value(file) = controllerFile(read name) else error(e) {
+    let value(file) = controllerFile(read names.names[index]) else error(e) {
         return err!(bool, Label)(move e);
     }
-    return prepareController(mut bank, index, move file, read name);
+    return prepareController(
+        mut bank,
+        index,
+        move file,
+        read names.names[index],
+        read names.settings
+    );
 }
 fn controllerFile(name: read ScriptName) -> Result!(Bytes, Label) {
     let value(dir) = scriptDirectory() else error(e) {
@@ -148,8 +155,15 @@ fn prepareController(
     bank: mut Controllers,
     index: usize,
     file: Bytes,
-    name: read ScriptName
+    name: read ScriptName,
+    settings: read ParameterValues
 ) -> Result!(bool, Label) {
+    let value(params) = parseParameters(read file) else error(e) {
+        return err!(bool, Label)(move e);
+    }
+    if !mergeSettings(mut params, read settings, index) {
+        return err!(bool, Label)(caption("INVALID SAVED PARAMETER   OPEN SETTINGS"));
+    }
     var c: mut Controller = mut bank.slots[index];
     if c.state == null(*u8) {
         c.state = alloc(1usize, ctlSize());
@@ -166,6 +180,15 @@ fn prepareController(
             return err!(bool, Label)(caption("CONTROLLER RELEASE FAILED"));
         }
         free(c.source);
+        free(c.input);
+        c.source = null(*u8);
+        c.input = null(*u8);
+        c.inputSize = 0usize;
+        if params.count != 0usize {
+            let value(packed) = parameterInput(mut c, read params) else error(e) {
+                return err!(bool, Label)(move e);
+            }
+        }
         c.source = file.ptr;
         c.size = file.size;
         file.ptr = null(*u8);
@@ -176,10 +199,21 @@ fn prepareController(
     if c.compileError != null(*u8) {
         return err!(bool, Label)(caption(c.compileError));
     }
+    if params.count != 0usize {
+        var w: ParameterWriter = make ParameterWriter {
+            ptr: null(*u8),
+            length: 0usize
+        };
+        parameterLayout(mut w, read params, c.input);
+    }
     return ok!(bool, Label)(false);
 }
 fn compileController(c: mut Controller) -> Result!(bool, Label) {
-    c.compileError = ctlCompile(c.state, c.source, c.size, &c.name);
+    var api: *u8 = null(*u8);
+    if c.input != null(*u8) {
+        api = &c.input[c.inputSize];
+    }
+    c.compileError = ctlCompile(c.state, c.source, c.size, &c.name, api);
     if c.compileError != null(*u8) {
         return err!(bool, Label)(caption(c.compileError));
     }
@@ -236,8 +270,8 @@ fn runInvocation(
     } else if call.initializing {
         problem = ctlStart(
             c.state,
-            &c.settings,
-            &c.parameters,
+            c.input,
+            c.inputSize,
             &sample,
             &slot.subscriptions,
             queryTurn,
@@ -348,17 +382,6 @@ fn clearScriptState(slot: mut ScriptState) -> unit {
     clear(&slot as *u8, sizeof(ScriptState));
 }
 
-fn configureController(bank: mut Controllers, index: usize, settings: ParameterValues) -> unit {
-    bank.slots[index].settings = settings;
-}
-fn controllerParameters(bank: read Controllers) -> ScriptParameters {
-    return bank.slots[0usize].parameters;
-}
-fn emptyParameters() -> ScriptParameters {
-    var params: ScriptParameters = uninit;
-    clear(&params as *u8, sizeof(ScriptParameters));
-    return params;
-}
 fn parameterLabel(key: read ParameterKey) -> Label {
     return caption(&key.bytes[0usize]);
 }
