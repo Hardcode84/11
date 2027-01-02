@@ -106,24 +106,24 @@ The test excludes wake recovery and shielding between separate bodies.
 
 ## Projection limits
 
-Keep the pressure mesh active during powered flight. Small changes in
-the first few launch ticks can change the steering commands and the
-time of stage separation.
-
-For an unpowered body, skip the pressure mesh if the dynamic pressure
-is below 1 Pa and the estimated heat flux is below 1 W/m². Apply the
-same test to a detached part. Use air density ρ in kg/m³ and speed V
-in m/s.
+Apply the same limits to powered vehicles, coasting vehicles and
+detached parts. Use air density ρ in kg/m³ and speed V in m/s.
 
     dynamic pressure = 0.5 × ρ × V²
     maximum heat flux at this speed = 0.0007 × √ρ × V³
 
-Check the center of mass first. If both values are below the limits,
-check each part. Include the motion of the mount from rotation and
-flex. For the speed estimate at the surface, add the angular speed
-of the part times its hull diameter. Include the length of the
-interstage frame in this distance. If any check reaches either limit,
-project the full body.
+Check the center of mass first. Use the full load if the dynamic
+pressure is at least 2 Pa or the estimated heat flux is at least
+1 W/m². Otherwise, check each part. Include the motion of the mount
+from rotation and flex. To estimate the speed at the surface, add
+the angular speed of the part times its hull diameter. Include the
+length of the interstage frame in this distance.
+
+Use the highest speed estimate for the full body. If the estimated
+heat flux reaches 1 W/m², use the full load. At lower heat flux,
+skip projection at or below 1 Pa. Between 1 and 2 Pa, increase the
+pressure load smoothly. At 1.5 Pa, apply half the calculated force
+and torque. Apply the full heat input whenever the mesh is active.
 
 When the [speed check](../src/aero/wind.crs) skips the mesh, set the
 pressure load and aerodynamic heat input to zero for this tick.
@@ -165,14 +165,14 @@ the mesh at 304². Both rockets reached orbit with all mounts intact.
 | Measurement | Reference | Mesh |
 | --- | ---: | ---: |
 | Axial drag area at 150 m/s, m² | 1.66027 | 1.58340 |
-| Height at 60 s, m | 19,949.18 | 19,943.80 |
+| Height at 60 s, m | 19,949.18 | 19,943.88 |
 | Booster separation, tick | 3,523 | 3,523 |
-| Lower stage separation, tick | 5,710 | 6,033 |
-| Cutoff, tick | 14,092 | 14,181 |
-| Fuel at cutoff, kg | 1,765.476 | 1,773.245 |
-| Periapsis, m | 80,004.81 | 80,008.71 |
-| Apoapsis, m | 93,550.24 | 92,808.86 |
-| Peak mount load, kN | 207.42 | 205.52 |
+| Lower stage separation, tick | 5,710 | 6,030 |
+| Cutoff, tick | 14,092 | 14,180 |
+| Fuel at cutoff, kg | 1,765.476 | 1,772.978 |
+| Periapsis, m | 80,004.81 | 80,008.60 |
+| Apoapsis, m | 93,550.24 | 92,822.52 |
+| Peak mount load, kN | 207.42 | 205.53 |
 
 At a transverse speed of 900 m/s, the rocket split into three bodies
 with the reference model and four with the mesh. The 304² and 1,024²
