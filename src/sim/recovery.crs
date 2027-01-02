@@ -4,6 +4,8 @@ const chutePacked: u8 = 0u8;
 const chuteOpen: u8 = 1u8;
 const chuteArmed: u8 = 2u8;
 const chuteSpent: u8 = 3u8;
+const chuteContactTicks: u8 = 15u8;
+const collapseTicks: u8 = 60u8;
 const canopyTicks: u8 = 180u8;
 
 fn inflateCanopy(p: mut Part, ticks: u32) -> unit {
@@ -37,15 +39,77 @@ fn hasOpenChute(w: read World, id: i32) -> bool {
     }
     return false;
 }
-fn collapseChutes(w: mut World, id: i32) -> unit {
-    var remaining: MemberRange = atRead!(Body)(read w.bodies, id as usize).members;
+fn cutCanopy(
+    p: mut Part,
+    history: mut FlightLog,
+    event: mut u32,
+    time: f64,
+    index: usize
+) -> unit {
+    if p.body == 0i32 && event == evDeployed {
+        event = logChuteCut;
+    }
+    p.chute = chuteSpent;
+    p.contactTicks = 0u8;
+    if p.inflation > 0u8 {
+        p.collapseLeft = collapseTicks;
+    }
+    timedEvent(mut history, time, logChuteCut, index as i32);
+}
+fn cutActiveChutes(w: mut World) -> unit {
+    var remaining: MemberRange = atRead!(Body)(read w.bodies, 0usize).members;
     while remaining.begin < remaining.end {
         var i: usize = nextMember(read w.members, mut remaining);
         var p: mut Part = atMut!(Part)(mut w.parts, i);
-        if (p.chute == chuteOpen || p.chute == chuteArmed) {
-            p.chute = chuteSpent;
-            p.inflation = 0u8;
+        if p.chute == chuteOpen || p.chute == chuteArmed {
+            cutCanopy(mut p, mut w.history, mut w.event, w.elapsed, i);
+            if !w.crashed {
+                w.event = logChuteCut;
+            }
         }
+    }
+}
+fn recoverCanopy(
+    p: mut Part,
+    history: mut FlightLog,
+    event: mut u32,
+    time: f64,
+    index: usize,
+    supported: bool
+) -> unit {
+    if !supported {
+        p.contactTicks = 0u8;
+        return;
+    }
+    p.contactTicks = p.contactTicks + 1u8;
+    if p.contactTicks >= chuteContactTicks {
+        cutCanopy(mut p, mut history, mut event, time, index);
+    }
+}
+fn advanceCanopy(
+    p: mut Part,
+    b: read Body,
+    history: mut FlightLog,
+    event: mut u32,
+    time: f64,
+    index: usize,
+    ticks: u32
+) -> unit {
+    if b.grounded && b.anchors == 0usize && (p.chute == chuteOpen || p.chute == chuteArmed) {
+        cutCanopy(mut p, mut history, mut event, time, index);
+    }
+    if p.chute == chuteOpen {
+        inflateCanopy(mut p, ticks);
+    } else if p.collapseLeft > 0u8 {
+        deflateCanopy(mut p, ticks);
+    }
+}
+fn deflateCanopy(p: mut Part, ticks: u32) -> unit {
+    if ticks >= p.collapseLeft as u32 {
+        p.collapseLeft = 0u8;
+        p.inflation = 0u8;
+    } else {
+        p.collapseLeft = p.collapseLeft - ticks as u8;
     }
 }
 fn openChute(p: mut Part, history: mut FlightLog, time: f64, index: usize) -> unit {

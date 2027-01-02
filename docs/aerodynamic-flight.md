@@ -128,10 +128,11 @@ time t in seconds since deployment.
     effective area = 1200 m² × spread² / (1 + (V / 14)²)
     force = −0.5 × air density × V × effective area × v
 
-At the same speed, the load after 1.5 s is one quarter of the load
-after 3 s. At 14 m/s, the effective area after 3 s is 600 m². The
-speed term limits the load during a fast descent. The moment arm
-extends from the center of mass to the displaced mount.
+For a radial pack, use half this area. At a constant speed, the load
+after 1.5 s is one quarter of the load after 3 s. At 14 m/s, the
+effective area after 3 s is 600 m² for a top pack and 300 m² for a
+radial pack. The speed term limits the load during a fast descent.
+The moment arm extends from the center of mass to the displaced mount.
 
 The [canopy model](../src/render/canopy.crs) shows the change in
 effective area. Its dimensions are for display. The lines extend
@@ -139,6 +140,13 @@ over 0.9 s. The canopy tilts with the flow during descent. Side
 mounts spread the canopies apart. These angles have no effect on
 the force. The flight solver excludes the fabric and lines from
 the pressure raster. It uses no separate mass for the canopy.
+
+Count [surface support](../src/sim/contact.crs) once per physics tick.
+The surface must carry a load and remain in contact at the end of the
+tick. A load from another vehicle alone cannot start the timer. Reset
+the timer when the vehicle loses support. At release, remove the load
+immediately. The [collapse animation](../src/render/canopy.crs) changes
+the camera framing and the fabric geometry only.
 
 ## Detached parts
 

@@ -120,4 +120,118 @@ fn checkCanopyFlight(jobs: read Executor) -> unit {
         "Apply the parachute load at its mount"
     );
     checkCanopyImage(read jobs, read game, drag, arm, area as f32);
+    checkManualCut(read jobs, mut game, packed, drag, arm, area as f32);
+}
+fn checkManualCut(
+    jobs: read Executor,
+    game: mut Game,
+    packed: Body,
+    drag: Vec,
+    arm: Vec,
+    area: f32
+) -> unit {
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyF1);
+    clickFlightButton(read jobs, mut game, mut view, actCutChutes);
+    expect(game.w.event == logChuteCut, "Replace the open message on release");
+    var cut: Body = recoveryLoad(read jobs, mut game.w);
+    expect(
+        !hasOpenChute(read game.w, 0i32) && mag(sub(cut.force, packed.force)) < 0.1f64 && mag(
+            sub(cut.torque, packed.torque)
+        ) < 0.5f64,
+        "Remove drag and torque on the cut command"
+    );
+    checkCanopyImage(read jobs, read game, drag, arm, area);
+    expect(
+        !visibleButton(actCutChutes, read game),
+        "Hide the release after cutting the chutes"
+    );
+    advanceDeployments(mut game.w, 30u32);
+    var files: SaveFixture = saveFixture("/chute-collapse.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    var payout: f32 = canopyFraming(read game.w, packed.members);
+    expect(
+        payout > 0f32 && payout < 1f32 && !hasOpenChute(read game.w, 0i32),
+        "Restore the falling canopy without restoring drag"
+    );
+    advanceDeployments(mut game.w, 600u32);
+    expect(
+        canopyFraming(read game.w, packed.members) == 0f32 && !visibleCanopy(
+            atRead!(Part)(read game.w.parts, 1usize)
+        ),
+        "Clear canopy and camera offset across a warp batch"
+    );
+}
+
+fn checkChuteContact(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    dispatch(read jobs, mut game, press(actNew));
+    quickAdd(mut game, chute);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 60i32));
+    dispatch(read jobs, mut game, press(actCut));
+    dispatch(read jobs, mut game, press(actStage));
+    advanceDeployments(mut game.w, canopyTicks as u32);
+    var hit: Contact = ground(
+        planetData(read game.planet.atlas),
+        bodyCache(mut game.planet.maps, 0usize),
+        read game.w,
+        0i32
+    );
+    var body: mut Body = atMut!(Body)(mut game.w.bodies, 0usize);
+    body.pos.y = body.pos.y - hit.gap as f64 + 0.02f64;
+    body.vel = vec(0f64, -0.5f64, 0f64);
+    drop body;
+    requireSuccess(simulate(read jobs, mut game, 10i32));
+    var touched: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    expect(
+        touched.chute == chuteOpen && touched.contactTicks > 0u8,
+        "Keep drag through brief contact"
+    );
+    atMut!(Body)(mut game.w.bodies, 0usize).vel.y = 2f64;
+    requireSuccess(simulate(read jobs, mut game, 10i32));
+    var lifted: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    expect(
+        lifted.chute == chuteOpen && lifted.contactTicks == 0u8,
+        "Reset the cut delay on a bounce"
+    );
+    var deadline: u64 = game.w.ticks + 120u64;
+    while game.w.ticks < deadline && atRead!(Part)(read game.w.parts, 1usize).contactTicks == 0u8 {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+    }
+    var files: SaveFixture = saveFixture("/chute-support.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    expect(
+        atRead!(Part)(read game.w.parts, 1usize).contactTicks > 0u8,
+        "Resume the contact delay"
+    );
+    dispatch(read jobs, mut game, press(actPause));
+    while game.w.ticks < deadline && hasOpenChute(read game.w, 0i32) {
+        requireSuccess(simulate(read jobs, mut game, 1i32));
+    }
+    expect(game.w.event != evDeployed, "Clear the open message on touchdown");
+    var cut: Part = tableValue!(Part)(read game.w.parts, 1usize);
+    expect(
+        !game.w.crashed && !atRead!(Body)(read game.w.bodies, 0usize).grounded && cut.chute == chuteSpent && visibleCanopy(
+            read cut
+        ),
+        "Cut after sustained support before sleep"
+    );
+    requireSuccess(simulate(read jobs, mut game, 90i32));
+    expect(
+        !visibleCanopy(atRead!(Part)(read game.w.parts, 1usize)) && eventCount(
+            read game.w.history,
+            logChuteCut,
+            1i32
+        ) == 1i32,
+        "Finish the collapse while parked and record one cut"
+    );
 }

@@ -54,6 +54,7 @@ record VesselStep {
     warm: bool;
     flexible: bool;
     shared: bool;
+    surfaceSupport: bool;
     restPart: i32;
     motion: u32;
     offset: f64;
@@ -118,6 +119,7 @@ fn vesselStep(b: read Body, now: u64, dt: f64) -> VesselStep {
         warm: false,
         flexible: false,
         shared: false,
+        surfaceSupport: false,
         restPart: -1i32,
         motion: b.track.mode,
         offset: 0f64,
@@ -245,6 +247,7 @@ fn nearbyBodies(land: read Atlas, w: mut World, first: i32, plan: mut TickPlan) 
             bufferMut!(VesselStep)(mut plan.spans, id as usize).warm = false;
             bufferMut!(VesselStep)(mut plan.spans, id as usize).flexible = false;
             bufferMut!(VesselStep)(mut plan.spans, id as usize).shared = false;
+            bufferMut!(VesselStep)(mut plan.spans, id as usize).surfaceSupport = false;
             bufferMut!(VesselStep)(mut plan.spans, id as usize).restPart = -1i32;
             var body: mut Body = atMut!(Body)(mut w.bodies, id as usize);
             body.force = zero();
@@ -429,6 +432,7 @@ fn splitFailed(w: mut World, plan: mut TickPlan) -> unit {
             recordBreak(mut w.breaks, w.ticks + 1u64, index, read p);
             timedEvent(mut w.history, plan.start + span.offset, evBroken, index as i32);
             span.entry = false;
+            span.surfaceSupport = false;
             span.seconds = span.left;
             bufferPut!(VesselStep)(mut plan.spans, p.body as usize, span);
             bufferPut!(VesselStep)(mut plan.spans, next, span);
@@ -702,6 +706,31 @@ fn remainingSteps(plan: mut TickPlan, w: read World) -> bool {
     }
     return pending;
 }
+fn finishTickParts(w: mut World, plan: read TickPlan) -> unit {
+    var id: i32 = 0i32;
+    while id < w.nb {
+        drain(mut w, id, plan.duration);
+        id = id + 1i32;
+    }
+    var i: usize = 0usize;
+    while i < w.n as usize {
+        var p: mut Part = atMut!(Part)(mut w.parts, i);
+        if p.chute == chuteOpen || p.chute == chuteArmed {
+            var owner: usize = p.body as usize;
+            var supported: bool = bufferRead!(VesselStep)(read plan.spans, owner).surfaceSupport;
+            recoverCanopy(mut p, mut w.history, mut w.event, w.elapsed, i, supported);
+        }
+        drop p;
+        if atRead!(Part)(read w.parts, i).power > 0f32 && burnSource(read w, i as i32) < 0i32 {
+            atMut!(Part)(mut w.parts, i).power = 0f32;
+        }
+        if w.rcs.propellant == 0f64 && atRead!(Part)(read w.parts, i).mesh == rcsMesh {
+            atMut!(Part)(mut w.parts, i).jets = closedJets();
+        }
+        i = i + 1usize;
+    }
+    logPartEvents(mut w);
+}
 fn integrateTick(
     land: read Atlas,
     maps: mut GroundMaps,
@@ -733,7 +762,7 @@ fn integrateTick(
     if sleeping && w.phase == flying {
         w.elapsed = plan.start + dt;
     }
-    finishFuel(mut w, dt);
+    finishTickParts(mut w, read plan);
     coolFlight(mut w, dt as f32, 1u64);
     return ok!(bool, Label)(true);
 }

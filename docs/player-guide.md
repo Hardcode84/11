@@ -909,7 +909,7 @@ A hard surface impact leaves scorch marks and exposed metal on all parts of the 
 
 The clock keeps running. Detached sections can bounce, roll and hit other vehicles. Use the usual camera and time controls to watch the debris. Press **[** or **]** to select another vehicle. Press **R** to retry from the pad or **B** to keep the wreck and return to the bay. To clear a blocked pad, select the wreck, press **Esc** and select **Discard Flight**.
 
-Cut thrust and wait for **LANDED**. You can leave SAS on if the vehicle holds its attitude without a correction. The parachute collapses and the flight clock continues. The vehicle stays at rest until you apply thrust, steer, separate a stage or receive an impact.
+Cut thrust and wait for **LANDED**. You can leave SAS on if the vehicle holds its attitude without a correction. The flight clock continues after landing. The vehicle stays at rest until you apply thrust, steer, separate a stage or receive an impact.
 
 Press **/** to select 1×. If the vehicle is upright and the engine still has fuel, press **Z** to lift off again. Press **U** to retract the legs after liftoff. The vehicle keeps its remaining fuel and stage assignments. You can use the parachute only once.
 
@@ -1047,8 +1047,15 @@ speed, the canopy stays narrow. It gets wider as the vehicle slows
 down. Each parachute applies drag at its mount. A single parachute on
 one side can turn the vehicle.
 
-Keep the pod clear of the lower stage during descent. The parachutes
-on each body collapse when that body comes to rest.
+Keep the pod clear of the lower stage during descent. Each stage cuts
+its own parachutes after a quarter of a second of continuous ground
+support. A bounce before the cut starts the delay again. The vehicle
+can still roll or slide after the cut.
+
+To cut all open parachutes on the active vehicle, press **Alt+C** or
+select **CUT CHUTES** in the **F1 LAND** pane. Drag stops immediately.
+The canopies collapse over the next second. You cannot open a cut
+parachute again. Packed parachutes stay available for later stages.
 
 ### Select a separator
 
