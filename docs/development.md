@@ -279,6 +279,8 @@ The host acquires a swapchain image. A task records changes to the [terrain buff
 4. Draw the exhaust from back to front. Test the particle depth and keep the depth buffer unchanged.
 5. Draw the interface and orbit paths. The CPU builds this geometry each frame. The fragment shader calculates glyph coverage for each pixel.
 
+Use a [procedural texture](../shaders/paint.crs) for surface markings. Each triangle has one [texture ID](../shaders/markings.crs). Set the U and V bits at each corner to select the ends of the texture axes. On round parts, use the local radius and direction for horizontal placement. The pressure solver uses the triangles of many part meshes. Extra polygons for markings can change the drag.
+
 The [port camera](../src/ui/port_camera.crs) looks from the base of the active docking port along the normal of its face. The axes include the rotation of the mount. The camera uses the flight projection and the same view for the sky, terrain and vehicles. Omit the active main body from this view. Keep the detached parts visible.
 
 The [docking instruments](../src/ui/port_instruments.crs) use the relative state of the two faces. Project the center of the target from the camera eye. Measure the lateral error from the active face. Use the opposite of the target normal as the desired direction. Resolve the shortest rotation into horizontal and vertical corrections. The length of this vector is the angle between the two opposing normals. The inner rings use the same limits as the capture check. The [camera checks](../tests/game/port_camera.crs) compare the sight line with the mesh projection and test translation, rotation, view changes and a wide viewport.
