@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 fn axialDrag(jobs: read Executor, w: mut World) -> f64 {
+    return dragArea(read jobs, mut w, vec(0f64, 1f64, 0f64));
+}
+fn dragArea(jobs: read Executor, w: mut World, direction: Vec) -> f64 {
     var podBody: mut Body = atMut!(Body)(mut w.bodies, 0usize);
     podBody.pose = identity();
-    podBody.vel = vec(0f64, 150f64, 0f64);
+    podBody.vel = mul(direction, 150f64);
     podBody.spin = zero();
     podBody.pos = vec(0f64, worldRadius() + 1000f64, 0f64);
     podBody.track.mode = localMotion;
@@ -21,7 +24,9 @@ fn axialDrag(jobs: read Executor, w: mut World) -> f64 {
     totalForces(mut w, 0i32);
     var field: ForceField = forceField(read w, 0i32);
     var b: read Body = atRead!(Body)(read w.bodies, 0usize);
-    return -(b.force.y - b.mass * field.gravity.y) / (0.5f64 * field.rho as f64 * sq(150f64));
+    return -inner(sub(b.force, mul(field.gravity, b.mass)), direction) / (
+        0.5f64 * field.rho as f64 * sq(150f64)
+    );
 }
 fn checkPressure(jobs: read Executor) -> unit {
     var game: Game = newGame(read jobs);
@@ -31,7 +36,7 @@ fn checkPressure(jobs: read Executor) -> unit {
     requireSuccess(saveMission(mut game, read path, inFlight, false));
     var area: f64 = axialDrag(read jobs, mut game.w);
     report("Launch drag area", area as f32, 6i32);
-    expect(near(area, 1.425836f64, 0.001f64), "Use the pressure mesh on the launch pad");
+    expect(near(area, 1.58340f64, 0.001f64), "Use the pressure mesh on the launch pad");
     requireSuccess(loadMission(read jobs, mut game, read path));
     expect(
         near(axialDrag(read jobs, mut game.w), area, 1e-6f64),
@@ -42,4 +47,100 @@ fn checkPressure(jobs: read Executor) -> unit {
         near(axialDrag(read jobs, mut game.w), area, 1e-6f64),
         "Preserve drag after retry"
     );
+}
+fn frameDrag(jobs: read Executor, w: mut World, first: usize, collar: usize) -> f64 {
+    var area: f64 = dragArea(read jobs, mut w, vec(1f64, 0f64, 0f64));
+    var p: read Part = atRead!(Part)(read w.parts, collar);
+    expect(
+        interstageSpan(read p) > 0f64 && p.heat.watts > 0f32 && p.force.x < 0f64,
+        "Apply the crosswind load and heating to the separator"
+    );
+    while first < collar {
+        var engine: read Part = atRead!(Part)(read w.parts, first);
+        expect(
+            ringEngine(engine.features) && engine.heat.watts == 0f32 && engine.force.x == 0f64,
+            "Shield each engine inside the frame from the crosswind"
+        );
+        first = first + 1usize;
+    }
+    return area;
+}
+fn checkSingleFrame(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    var view: ViewState = startViews();
+    quickAdd(mut game, tank);
+    var engine: i32 = partIndexFor(read game, scriptName("stock.kestrel"));
+    quickAdd(mut game, engine);
+    var face: Vec = stackEndPoint(atRead!(Part)(read game.w.parts, 2usize), false);
+    clickMount(read jobs, mut game, mut view, ring, face);
+    expect(
+        game.w.n == 4i32 && tableValue!(Mount)(read game.plan.mounts, 3usize).parent == 2i32 && atRead!(
+            Part
+        )(read game.w.parts, 3usize).parent == 1i32 && atRead!(Part)(
+            read game.w.parts,
+            3usize
+        ).width == 1f64 && clusterMeshes(read jobs, read game, read view, interstageMesh) == 1usize,
+        "Fit a full diameter frame over one small engine"
+    );
+    var area: f64 = frameDrag(read jobs, mut game.w, 2usize, 3usize);
+    selectRow(mut game, 3i32);
+    clickSize(read jobs, mut game, mut view, actSizeDown + 3u32);
+    var framed: f64 = frameDrag(read jobs, mut game.w, 2usize, 3usize);
+    expect(
+        atRead!(Part)(read game.w.parts, 3usize).mesh == frameMesh && near(
+            framed,
+            area,
+            1e-6f64
+        ),
+        "Use the same pressure cylinder for the two separator styles"
+    );
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    dispatch(read jobs, mut game, press(actStage));
+    dragArea(read jobs, mut game.w, vec(1f64, 0f64, 0f64));
+    expect(
+        game.w.nb == 2i32 && clusterMeshes(read jobs, read game, read view, interstageMesh) == 0usize && atRead!(
+            Part
+        )(read game.w.parts, 2usize).heat.watts > 0f32,
+        "Remove the frame and expose the upper engine at separation"
+    );
+}
+fn checkRailPressure(jobs: read Executor) -> unit {
+    var game: Game = railVehicle(read jobs, 2i32);
+    axialDrag(read jobs, mut game.w);
+    var rail: read Part = atRead!(Part)(read game.w.parts, 3usize);
+    var drag: f64 = rail.mass * forceField(read game.w, 0i32).gravity.y - rail.force.y;
+    expect(
+        drag > 0f64 && mag(rail.torque) < 0.01f64 * drag,
+        "Center the axial pressure load within one centimeter of the rail axis"
+    );
+    drop rail;
+    var view: ViewState = startViews();
+    var wind: Vec = normal(
+        wedge(
+            atRead!(Part)(read game.w.parts, 3usize).radialDir,
+            vec(0f64, 1f64, 0f64)
+        )
+    );
+    var area: f64 = dragArea(read jobs, mut game.w, wind);
+    selectRow(mut game, 3i32);
+    clickSize(read jobs, mut game, mut view, actSizeDown + 3u32);
+    var framed: f64 = dragArea(read jobs, mut game.w, wind);
+    expect(
+        near(framed, area, 1e-6f64) && atRead!(Part)(read game.w.parts, 3usize).heat.watts > 0f32,
+        "Cover the full rail in both separator styles"
+    );
+}
+fn checkClusterPressure(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    expect(
+        selectStockDesign(read jobs, mut game, mut view, read h, shipName("Cluster")),
+        "Load the engine cluster"
+    );
+    enterPad(read jobs, mut game);
+    frameDrag(read jobs, mut game.w, 4usize, 13usize);
 }

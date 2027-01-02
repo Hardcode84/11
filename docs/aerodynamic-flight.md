@@ -28,10 +28,34 @@ allocation or a task fails, return the error to the simulation
 caller before integration.
 
 Run the [launch check](../tests/game/pressure.crs) at 150 m/s and
-1 km altitude. The axial drag area must stay at 1.425836 m² after
+1 km altitude. The axial drag area must stay at 1.58340 m² after
 a load and a retry. The [port check](../tests/game/port_stack.crs)
 measures both sections before and after a load and a change of focus.
 The upper and lower areas are 0.724614 m² and 1.540789 m².
+
+## Pressure shapes
+
+Use a closed cylinder with 32 sides for each stack separator. Use a
+second closed cylinder for the frame around one or more engines.
+Its radius is 0.06 m larger than the base radius. Its ends are at the
+base and the top of the separator. Apply the load and heat from both
+cylinders to the separator. Remove the second cylinder when the joint
+opens. Use a closed box for a side decoupler. The two styles of each
+decoupler have the same pressure shape.
+
+The [crosswind tests](../tests/game/pressure.crs) use a speed of
+150 m/s at 1 km. Check the load on the separator and the exposure of
+the engines. With the open frame mesh, five of the nine engines on
+**Cluster** received heat. With the closed cylinder, all nine have
+zero aerodynamic heat input. The test with one engine also checks
+exposure after separation.
+
+Use the part meshes for the other pressure surfaces. The tank,
+adapter, capsule and nose models include end faces. The docking
+target fills the gaps between the rings of the port. The engine
+nozzles have open outlets. Use the current positions of the bells,
+landing gear and panels. Keep the gaps between separate components.
+Use the separate parachute load for the open canopy.
 
 ## Calculate the loads
 
@@ -107,22 +131,25 @@ the pressure raster. It uses no separate mass for the canopy.
 ## Flight results with one force calculation per tick
 
 Run the [wind trials](../experiments/aero/replay.crs) with eight workers.
-The reference model uses the analytic drag calculation. The game uses
+The reference model adds the projected area of the exposed frame rim
+to the fixed drag model. For axial flow, multiply the area of the
+annulus by the drag coefficient of a flat face. The game uses
 the mesh at 304². Both rockets reached orbit with all mounts intact.
 
 | Measurement | Reference | Mesh |
 | --- | ---: | ---: |
-| Height at 60 s, m | 20,226.75 | 20,056.55 |
+| Axial drag area at 150 m/s, m² | 1.66027 | 1.58340 |
+| Height at 60 s, m | 19,949.18 | 19,943.80 |
 | Booster separation, tick | 3,523 | 3,523 |
-| Lower stage separation, tick | 5,736 | 6,034 |
-| Cutoff, tick | 14,049 | 14,175 |
-| Fuel at cutoff, kg | 1,781.146 | 1,772.447 |
-| Periapsis, m | 80,006.68 | 80,002.85 |
-| Apoapsis, m | 93,551.14 | 92,679.30 |
-| Peak mount load, kN | 206.20 | 202.08 |
+| Lower stage separation, tick | 5,710 | 6,033 |
+| Cutoff, tick | 14,092 | 14,181 |
+| Fuel at cutoff, kg | 1,765.476 | 1,773.245 |
+| Periapsis, m | 80,004.81 | 80,008.71 |
+| Apoapsis, m | 93,550.24 | 92,808.86 |
+| Peak mount load, kN | 207.42 | 205.52 |
 
-At a transverse speed of 900 m/s, the rocket split into four bodies
-with the reference model and six with the mesh. The 304² and 1,024²
+At a transverse speed of 900 m/s, the rocket split into three bodies
+with the reference model and four with the mesh. The 304² and 1,024²
 runs each used one pressure projection in the breakup tick.
 Both recorded the failure of part 14. See the [debris tests](aerodynamic-debris.md)
 for pressure checks after separation.

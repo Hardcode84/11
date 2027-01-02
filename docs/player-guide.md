@@ -1237,10 +1237,14 @@ Select the row and press **M** to move a ring. Press **I** to go back
 to normal placement. Press **Esc** to cancel. Use the stage list to
 set the ignition stage for each engine.
 
-To add a lower stage, fit a separator of the same diameter as the base.
-Click the bottom socket of the base or an engine in the cluster. The
-separator frame extends around the engines. Attach the next tank to
-the bottom of the separator.
+To add a lower stage, select a separator. Click the bottom socket of
+the upper engine. For an engine ring, you can also click the base.
+Use the diameter of the base, even for one small engine. Attach the
+next tank to the bottom of the separator.
+
+A frame extends around the upper engines. It protects them from air
+pressure and aerodynamic heating until separation. Both **SOLID** and
+**FRAME** separators give this protection.
 
 ### Edit a stack
 
