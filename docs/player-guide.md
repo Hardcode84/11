@@ -1244,7 +1244,11 @@ next tank to the bottom of the separator.
 
 A frame extends around the upper engines. It protects them from air
 pressure and aerodynamic heating until separation. Both **SOLID** and
-**FRAME** separators give this protection.
+**FRAME** separators give this protection. At separation, the frame
+splits into petals that move away from the engines. After seven seconds
+of flight time, the petals start to fade. They disappear one second
+later. The petals have no effect on collisions or air pressure. The
+game excludes them from saved flights.
 
 ### Edit a stack
 

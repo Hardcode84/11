@@ -84,6 +84,11 @@ from the part ID, set `omitZero` to `1u8` on the last option for
 all combinations. This option must follow at least one other option.
 See the [stock separators](../parts/stock/systems.crs).
 
+When a stack separator releases, the frame around the engines splits
+into four petals. To change the number of petals, set `p.petals` to
+`2u32`, `4u32` or `8u32` after you call `decoupler(&p)` and before
+you register the part. This setting changes only the visual effect.
+
 For each part with `adapterMesh`, the game adds the **STRAIGHT** and
 **FLUSH** profiles to the size panel. Register the part once. The
 profiles have the same mass and capacity. The flat side of a flush

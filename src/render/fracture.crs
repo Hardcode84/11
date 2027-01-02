@@ -50,7 +50,7 @@ fn breakParticle(
         solidFuel: false
     };
 }
-fn clampParticle(
+fn separationJet(
     originState: State,
     out: Vec,
     radius: f64,
@@ -89,18 +89,26 @@ fn clampParticle(
         solidFuel: false
     };
 }
-fn burst(cloud: mut Exhaust, p: read Part, b: read Body, rng: Rng, start: usize) -> unit {
-    var joint: Vec = flexPoint(read p, p.joint);
-    var arm: Vec = sub(joint, b.center);
-    var pos: Vec = add(b.pos, global(read b.pose, arm));
-    var flex: Vec = flexSpeed(read p, sub(joint, partCenter(read p)));
-    var vel: Vec = add(
-        b.vel,
-        global(read b.pose, add(wedge(b.spin, arm), flex))
+fn putBurst(cloud: mut Exhaust, index: usize, particle: Particle) -> unit {
+    var slot: usize = index % 6144usize;
+    cloud.particles[slot] = particle;
+    if slot == cloud.count {
+        cloud.count = cloud.count + 1usize;
+    }
+}
+fn releaseMotion(b: read Body, p: read Part, offset: Vec) -> State {
+    var arm: Vec = add(sub(partCenter(read p), b.center), offset);
+    var vel: Vec = velocityAtOffset(flexSpeed(read p, offset), b.spin, arm);
+    return motionState(
+        add(b.pos, global(read b.pose, arm)),
+        add(b.vel, global(read b.pose, vel))
     );
-    var originState: State = motionState(pos, vel);
+}
+fn burst(cloud: mut Exhaust, p: read Part, b: read Body, rng: Rng, start: usize) -> unit {
+    var offset: Vec = flexAxis(read p, sub(p.joint, p.pos));
+    var originState: State = releaseMotion(read b, read p, offset);
     var body: CelestialBody = groundWorld(read b).body;
-    var distance: f64 = mag(pos);
+    var distance: f64 = mag(originState.pos);
     var air: f32 = particleAir(body, distance);
     var width: f32 = clamp(p.width as f32, 0.2f32, 2f32);
     var radius: f64 = particleGround(body.radius, distance);
@@ -108,51 +116,57 @@ fn burst(cloud: mut Exhaust, p: read Part, b: read Body, rng: Rng, start: usize)
     var out: Vec = global(read b.pose, p.radialDir);
     var i: usize = 0usize;
     while i < burstSize {
-        var slot: usize = (start + i) % 6144usize;
+        var particle: Particle = uninit;
         if released {
-            cloud.particles[slot] = clampParticle(
-                originState,
-                out,
-                radius,
-                width,
-                air,
-                i,
-                mut rng
-            );
+            particle = separationJet(originState, out, radius, width, air, i, mut rng);
         } else {
-            cloud.particles[slot] = breakParticle(
-                originState,
-                radius,
-                width,
-                air,
-                i,
-                mut rng
-            );
+            particle = breakParticle(originState, radius, width, air, i, mut rng);
         }
-        if slot == cloud.count {
-            cloud.count = cloud.count + 1usize;
-        }
+        putBurst(mut cloud, start + i, particle);
         i = i + 1usize;
     }
 }
 fn emitSites(
     cloud: mut Exhaust,
+    game: read Game,
     active: read Body,
     w: read World,
+    tickId: u64,
     first: usize,
     count: usize
 ) -> usize {
-    if w.breaks.tick != w.ticks {
+    if w.breaks.tick != tickId {
         return count;
     }
     var j: usize = 0usize;
     while j < w.breaks.count && count < breakSiteLimit {
-        var i: usize = w.breaks.parts[j];
+        var eventSite: BreakSite = w.breaks.sites[j];
+        var i: usize = eventSite.part as usize;
         var p: read Part = atRead!(Part)(read w.parts, i);
         var b: read Body = atRead!(Body)(read w.bodies, p.body as usize);
         if b.localFrame == active.localFrame && mag(sub(b.pos, active.pos)) < 2000f64 + b.hullRadius {
-            var rng: Rng = eventRng(w.ticks, i as u32, fractureStream);
-            burst(mut cloud, read p, read b, rng, first + count * burstSize);
+            var start: usize = first + count * burstSize;
+            if eventSite.span > 1e-6f32 {
+                var entry: PartSpec = definition(read game.catalog, p.definition);
+                releasePetals(
+                    mut cloud,
+                    read p,
+                    read b,
+                    entry.spec.petals as usize,
+                    eventSite.span as f64,
+                    game.mission.ticks,
+                    eventRng(tickId, i as u32, petalStream),
+                    start
+                );
+            } else {
+                burst(
+                    mut cloud,
+                    read p,
+                    read b,
+                    eventRng(tickId, i as u32, fractureStream),
+                    start
+                );
+            }
             count = count + 1usize;
         }
         j = j + 1usize;
@@ -162,11 +176,27 @@ fn emitSites(
 fn emitBreaks(cloud: mut Exhaust, game: read Game) -> unit {
     var active: read Body = atRead!(Body)(read game.w.bodies, 0usize);
     var first: usize = cloud.count;
-    var count: usize = emitSites(mut cloud, read active, read game.w, first, 0usize);
+    var count: usize = emitSites(
+        mut cloud,
+        read game,
+        read active,
+        read game.w,
+        game.w.ticks,
+        first,
+        0usize
+    );
     var i: usize = 0usize;
     while i < flightCount(read game.mission.others) && count < breakSiteLimit {
         var craft: read StoredFlight = storedFlight(read game.mission.others, i);
-        count = emitSites(mut cloud, read active, read craft.w, first, count);
+        count = emitSites(
+            mut cloud,
+            read game,
+            read active,
+            read craft.w,
+            craft.w.ticks,
+            first,
+            count
+        );
         i = i + 1usize;
     }
 }

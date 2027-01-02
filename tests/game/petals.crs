@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkPetalDraw(
+    jobs: read Executor,
+    game: read Game,
+    cloud: read Exhaust,
+    mesh: usize,
+    count: usize
+) -> unit {
+    var lists: DrawLists = newDrawLists();
+    var h: InputState = newInput();
+    var view: ViewState = startViews();
+    let value(drawn) = display(
+        read jobs,
+        mut lists,
+        read game,
+        read view,
+        read h,
+        read cloud
+    ) else error(e) {
+        diagnose(read e);
+        trap;
+    }
+    expect(
+        meshCopies(read lists.plan, mesh) == count && meshCopies(
+            read lists.plan,
+            interstageMesh
+        ) == 0usize,
+        "Submit the released petals once and remove the intact frame"
+    );
+}
+fn checkPetalMotion(game: read Game, cloud: read Exhaust) -> unit {
+    var body: read Body = atRead!(Body)(read game.w.bodies, 1usize);
+    var m: Camera = camera(0f32, 0f32, 1f32, 0f32, 0f32, 0f32);
+    var i: usize = 0usize;
+    while i < cloud.debris.count {
+        var piece: read VisualFragment = read cloud.debris.items[i];
+        var pivot: Vec = global(read piece.pose, widen(piece.pivot));
+        var outward: Vec = normal(
+            sub(pivot, mul(piece.pose.y, piece.pivot.y as f64))
+        );
+        var kick: Vec = sub(
+            piece.state.vel,
+            pointVelocity(read body, piece.state.pos)
+        );
+        expect(
+            inner(outward, kick) > 3.9f64 && inner(piece.pose.y, kick) < -0.7f64,
+            "Carry the lower stage velocity and eject outward and aft"
+        );
+        var now: u64 = game.mission.ticks;
+        var start: Camera = fragmentCamera(read m, body.pos, read piece, now);
+        var mid: Camera = fragmentCamera(read m, body.pos, read piece, now + 30u64);
+        var fade: Camera = fragmentCamera(read m, body.pos, read piece, now + 450u64);
+        expect(
+            start.material == 0f32 && near(fade.material as f64, -0.25f64, 1e-6f64) && mag(
+                sub(mid.pose.y, start.pose.y)
+            ) > 0.05f64,
+            "Tumble about each piece and fade only in the last second"
+        );
+        i = i + 1usize;
+    }
+}
+fn checkPetalRelease(jobs: read Executor, name: ScriptName, mesh: usize, count: usize) -> unit {
+    var game: Game = partsGame(read jobs);
+    var collar: i32 = partIndexFor(read game, name);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    quickAdd(mut game, collar);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    var cloud: Exhaust = emptyExhaust();
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, tickRate));
+    expect(
+        game.w.nb == 1i32 && cloud.debris.count == 0usize,
+        "Keep the frame until separation"
+    );
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 1i32));
+    expect(
+        game.w.nb == 2i32 && game.w.n == 6i32 && cloud.debris.count == count && countParticles(
+            read cloud,
+            spark,
+            false
+        ) > 0usize,
+        "Split one frame into visual petals and keep only two physical stages"
+    );
+    checkPetalDraw(read jobs, read game, read cloud, mesh, count);
+    checkPetalMotion(read game, read cloud);
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 479i32));
+    expect(cloud.debris.count == count, "Keep the same petals for eight seconds");
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 1i32));
+    expect(cloud.debris.count == 0usize, "Retire the petals at the end of the fade");
+    checkPetalDraw(read jobs, read game, read cloud, mesh, 0usize);
+}
+fn checkPetalStages(jobs: read Executor) -> unit {
+    var game: Game = partsGame(read jobs);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    quickAdd(mut game, ring);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    quickAdd(mut game, ring);
+    quickAdd(mut game, tank);
+    quickAdd(mut game, motor);
+    enterPad(read jobs, mut game);
+    var cloud: Exhaust = emptyExhaust();
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 30i32));
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 30i32));
+    expect(cloud.debris.count == 4usize, "Release only the lower interstage");
+    dispatch(read jobs, mut game, press(actStage));
+    presentReleases(mut cloud, mut game);
+    checkPetalDraw(read jobs, read game, read cloud, quarterFrameMesh, 8usize);
+    dispatch(read jobs, mut game, press(actFaster));
+    requireSuccess(replayFrame(read jobs, mut game, mut cloud, idlePilot(), 25000u64));
+    expect(
+        game.actual == 2f32 && cloud.debris.count == 8usize,
+        "Keep one set per release through physical time warp"
+    );
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 448i32));
+    expect(
+        cloud.debris.count == 4usize,
+        "Expire each set of petals from its own release time"
+    );
+    requireSuccess(simulateFlight(read jobs, mut game, mut cloud, 30i32));
+    expect(cloud.debris.count == 0usize, "Clear the last release");
+}
