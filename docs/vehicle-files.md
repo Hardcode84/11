@@ -2,23 +2,30 @@
 
 # Vehicle design files
 
-The [assembly bay](player-guide.md#save-files) uses one file per design. The file name gives the design name. A file contains the assembly instructions, launch direction, script paths and stage assignments. The game reads part definitions and script source from separate files. Flight position, velocity, fuel levels and script memory stay in the flight session.
+The [assembly bay](player-guide.md#save-files) uses one file per design. The file name gives the design name. A file contains the assembly instructions, script paths, script parameters and stage assignments. The game reads part definitions and script source from separate files. Flight position, velocity, fuel levels and script memory stay in the flight session.
 
-## Format J
+## Format K
 
-Read the file as a sequence of bytes. Read the last four bytes first to get the number of assembly rows. Read all four-byte values as unsigned integers in little-endian order. Do not add a line break at the end. In the table, a quoted character gives its ASCII value. Each sum gives one byte.
+Read the file as a sequence of bytes. Read the last four bytes first to get the number of assembly rows. Read four-byte integers in little-endian order. Only parameter values are signed. Do not add a line break at the end. In the table, a quoted character gives its ASCII value. Each sum gives one byte.
 
 | Field in file order | Size | Value |
 |---|---|---|
-| Version | 1 | `'J'` |
-| Launch direction | 1 | `'G' + degrees / 15`, from −165° to +180° in steps of 15° |
+| Version | 1 | `'K'` |
+| Reserved | 1 | Zero |
 | Mounts | 13 per row | Part ID length plus 32, parent row (4 bytes), `'0' + copy count`, `'A' + slot`, `'0' + level`, mixture, ring radius (4 bytes). Row numbers start at zero. |
 | Part IDs | 1 to 48 per row | Read each ID in row order. Use the lengths from the mounts. |
 | Script count | 1 | `'0' + count`, from 0 to 8 |
-| Script paths | 1 plus path length per script | Read the length byte and subtract 32. Read that many bytes as a path relative to `controllers/`. The maximum path length is 223 bytes. |
+| Scripts | Variable | For each script, read the path and its parameter changes together. |
 | Custom stages | 4 per action | For custom staging, read the stage number of each action in row order. Zero means no stage. For automatic staging, skip this field. |
 | Stage mode | 1 | `'A'` for automatic or `'C'` for custom |
 | Row count | 4 | Number of assembly rows, including the pod |
+
+For each script, subtract 32 from the first byte to get the path length.
+Read that many bytes as a path relative to `controllers/` (maximum 223 bytes).
+Read one byte for the number of parameter changes (0 to 8).
+For each change, read one byte for the name length (1 to 23), the name
+in printable ASCII and a signed four-byte value. Use each name only once
+per file. Omit parameters that have the default value.
 
 Use mixture byte 0 for automatic fill. To set a liquid tank manually,
 add 1 to the fuel percentage by mass. Byte 1 gives pure oxidizer.
@@ -68,6 +75,10 @@ A design has one name. A mission save records the flight numbers and the origina
 
 ## Earlier formats
 
+Format J uses 13 bytes per mount. The second byte gives the course as
+`'G' + degrees / 15`. Each script record contains only the path length
+and the path.
+
 Format I uses nine bytes per mount. It omits the ring radius. All mounts in earlier formats have radius zero.
 
 Format H uses eight bytes per mount. It omits the mixture byte. The game selects automatic fill for all tanks in earlier formats.
@@ -76,4 +87,6 @@ In format G, each mount uses five bytes. The parent field uses one byte with the
 
 The [rover](../designs/Rover.ship) ends in `0AD`. It has zero scripts, automatic staging and three rows. The last mount, `+B4D0`, specifies an 11-byte ID, parent row 1, four copies, slot 3 and level 0. The ID is `stock.wheel`. The four wheels attach to the payload.
 
-The decoder also reads the original numeric files and versions A through F. These files can have up to 16 rows. Before version F, the pod was the assembly root and the order of the center parts specified their connections. The game writes version J for all new saves.
+The decoder also reads the original numeric files and versions A through F. These files can have up to 16 rows. Before version F, the pod was the assembly root and the order of the center parts specified their connections. The game writes version K for all new saves. Versions A to J store a vehicle course.
+For a custom course, set the heading in the ascent script after you load the design.
+Subtract the old course from 90° and add 360° if the result is negative.

@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+
+fn checkParameters(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var view: ViewState = startViews();
+    var h: InputState = newInput();
+    handleKey(read jobs, mut game, mut view, read h, keyG);
+    handleKey(read jobs, mut game, mut view, read h, keyP);
+    expect(
+        game.picker.parameterRow == 0i32 && game.picker.parameters.values.entries[0usize].value == 90i32,
+        "Show default east heading"
+    );
+    h.shift = true;
+    handleKey(read jobs, mut game, mut view, read h, keyRight);
+    h.shift = false;
+    expect(
+        game.picker.parameters.values.entries[0usize].value == 100i32,
+        "Advance ten steps"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyR);
+    expect(
+        game.picker.parameters.values.entries[0usize].value == 90i32,
+        "Reset the parameter page"
+    );
+    clickAt(read jobs, mut game, mut view, 719f32, 220f32);
+    expect(
+        game.picker.parameters.values.entries[0usize].value == 359i32,
+        "Select the last heading on the scale"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    expect(
+        game.picker.draft.settings[0usize].count == 0usize && game.ed.used == 0i32,
+        "Discard edits"
+    );
+    clickScript(read jobs, mut game, mut view, scriptName("custom"));
+    clickScript(read jobs, mut game, mut view, scriptName("custom/soft-start.crs"));
+    clickAt(read jobs, mut game, mut view, 574f32, 125f32);
+    expect(game.picker.parameters.values.count == 2usize, "Read soft start controls");
+    clickAt(read jobs, mut game, mut view, 920f32, 220f32);
+    handleKey(read jobs, mut game, mut view, read h, keyDown);
+    handleKey(read jobs, mut game, mut view, read h, keyLeft);
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    var set: ScriptSet = game.plan.scripts;
+    expect(
+        game.screen.kind == inAssembly && set.count == 2usize && set.settings[0usize].count == 0usize && set.settings[
+            1usize
+        ].entries[0usize].value == 55i32 && set.settings[1usize].entries[1usize].value == 110i32,
+        "Add a configured script without changing ascent"
+    );
+    dispatch(read jobs, mut game, press(actUndo));
+    expect(game.plan.scripts.count == 1usize, "Undo list and values together");
+    removeScriptName(mut set, 0usize);
+    setScripts(read jobs, mut game, set);
+    var data: DesignData = encode(read game.plan, read game.catalog);
+    var restored: Design = blankDesign();
+    expect(
+        decoded(decodeData(mut restored, read game.catalog, read data)) && sameScripts(
+            read restored.scripts,
+            read set
+        ),
+        "Save both settings with their file after reordering"
+    );
+    var invalid: usize = trailer(read data) - 15usize;
+    putValue!(u8)(mut data.bytes, invalid, 255u8);
+    expect(
+        !decoded(decodeData(mut restored, read game.catalog, read data)),
+        "Reject an invalid parameter name"
+    );
+    checkParameterFlight(read jobs, mut game, mut view);
+}
+fn checkParameterFlight(jobs: read Executor, game: mut Game, view: mut ViewState) -> unit {
+    var h: InputState = newInput();
+    enterPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 55i32));
+    expect(
+        ab(game.w.throttle - 0.775f32) < 0.0001f32,
+        "Fly with the configured starting power and duration"
+    );
+    altKey(read jobs, mut game, mut view, read h, keyF7);
+    handleKey(read jobs, mut game, mut view, read h, keyP);
+    expect(
+        game.picker.parameters.values.entries[0usize].value == 55i32,
+        "Preview the live settings"
+    );
+    handleKey(read jobs, mut game, mut view, read h, keyRight);
+    handleKey(read jobs, mut game, mut view, read h, keyEnter);
+    handleKey(read jobs, mut game, mut view, read h, keyEscape);
+    expect(
+        game.mission.current.plan.scripts.settings[0usize].entries[0usize].value == 60i32 && game.plan.scripts.settings[
+            0usize
+        ].entries[0usize].value == 55i32,
+        "Configure the flight independently of the bay"
+    );
+    var files: SaveFixture = saveFixture("/settings.bin");
+    var path: Bytes = fixturePath(read files);
+    requireSuccess(saveMission(mut game, read path, inFlight, false));
+    requireSuccess(loadMission(read jobs, mut game, read path));
+    dispatch(read jobs, mut game, press(actPause));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        ab(game.w.throttle - (0.6f32 + 0.4f32 * 56f32 / 110f32)) < 0.0001f32,
+        "Restore script globals with live settings"
+    );
+    retryFlight(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 55i32));
+    expect(ab(game.w.throttle - 0.8f32) < 0.0001f32, "Retry with saved flight parameters");
+    var name: ScriptName = game.mission.current.plan.scripts.names[0usize];
+    var revised: Label = caption(
+        "var d:i32=parameter(\"Ramp ticks\",120i32,10i32,600i32,10i32);var p:i32=parameter(\"Start percent\",50i32,0i32,100i32,5i32);fn f()->unit{if d!=110i32||p!=60i32{trap;} throttle(0.25f32);}eachNthTick(1u32,f);"
+    );
+    loadRevision(read jobs, mut game, name, testSource(read revised));
+    var bad: Label = caption("fn f()->unit{} eachNthTick(1u32,f);");
+    loadRevision(read jobs, mut game, name, testSource(read bad));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.picker.failure[0usize] != 0u8 && game.w.throttle == 0.25f32,
+        "Resolve values by name and retain the instance on a stale reload"
+    );
+}
+fn checkParameterErrors(jobs: read Executor) -> unit {
+    checkRejectedProgram(
+        read jobs,
+        caption("parameter(\"x\",1i32,0i32,4i32,2i32);"),
+        caption("INVALID PARAMETER RANGE")
+    );
+    checkRejectedProgram(
+        read jobs,
+        caption("toggle(\"x\",false); toggle(\"x\",true);"),
+        caption("DUPLICATE PARAMETER NAME")
+    );
+    checkScriptFault(
+        read jobs,
+        caption("fn f()->unit{toggle(\"x\",true);} eachNthTick(1u32,f);"),
+        caption("PARAMETERS REQUIRE INITIALIZATION")
+    );
+}
+fn checkPrivateParameters(jobs: read Executor) -> unit {
+    var game: Game = newGame(read jobs);
+    var first: Label = caption(
+        "var x:i32=parameter(\"Trim\",0i32,-30i32,30i32,5i32);var enabled:bool=toggle(\"Hold\",false);fn f()->unit{if x != -25i32 || !enabled {trap;} throttle(0.3f32);}eachNthTick(1u32,f);"
+    );
+    var second: Label = caption(
+        "var x:i32=parameter(\"Trim\",5i32,0i32,10i32,1i32);var enabled:bool=toggle(\"Hold\",false);fn f()->unit{if x != 5i32 || enabled {trap;}}eachNthTick(1u32,f);"
+    );
+    var probeAuto: Autopilot = emptyAutopilot();
+    var name: ScriptName = game.plan.scripts.names[0usize];
+    expect(
+        startRevision(
+            read jobs,
+            mut game,
+            mut probeAuto,
+            name,
+            testSource(read first),
+            emptyParameters().values
+        ),
+        "Read two parameter types"
+    );
+    var params: ScriptParameters = controllerParameters(read probeAuto.controllers);
+    params.values.entries[0usize].value = -25i32;
+    params.values.entries[1usize].value = 1i32;
+    game.plan.scripts.settings[0usize] = overrides(read params);
+    game.plan.scripts.names[1usize] = scriptName("second.crs");
+    game.plan.scripts.count = 2usize;
+    var file: DesignData = encode(read game.plan, read game.catalog);
+    expect(
+        decoded(decodeData(mut game.plan, read game.catalog, read file)),
+        "Read a negative value and a switch"
+    );
+    game.auto.count = 2usize;
+    installProgram(read jobs, mut game, 0usize, first);
+    installProgram(read jobs, mut game, 1usize, second);
+    startOnPad(read jobs, mut game);
+    dispatch(read jobs, mut game, press(actStage));
+    requireSuccess(simulate(read jobs, mut game, 1i32));
+    expect(
+        game.auto.slots[0usize].status == scriptOn && game.auto.slots[1usize].status == scriptOn && game.w.throttle == 0.3f32,
+        "Keep identically named parameters private to each controller"
+    );
+}

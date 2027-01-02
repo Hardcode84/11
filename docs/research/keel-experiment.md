@@ -11,7 +11,7 @@ of Reed and Bell.
 ## Flight test
 
 Launch the [stock Loom vehicle](mission-audit.md#loom-round-trip) on a
-heading of 180°. Use the stock ascent and maneuver controllers. Remove the
+heading of 270°. Use the stock ascent and maneuver controllers. Remove the
 controller that sets the fixed departure for Loom. At 620 s, save the
 parking orbit. Fly two departures from this save. Set the target height
 to 17 km above the reference surface of Keel.

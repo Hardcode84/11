@@ -280,7 +280,7 @@ Select a solid planet or moon for launch and landing. At low altitude, **AGL M**
 - In an atmosphere, check your descent speed. Use thrust if the air is too thin for a parachute to slow the vehicle sufficiently.
 - Keep clear of the star and the lower cloud limit of a gas giant. You lose the vehicle at these boundaries.
 
-On **Anvil**, match the speed of the ground before landing. The rapid rotation reduces the apparent gravity near the equator. **Lift TWR** uses the effective gravity at the pad. For an ascent in the direction of rotation, select a course of 180° in the bay. Check for a heading of 270°.
+On **Anvil**, match the speed of the ground before landing. The rapid rotation reduces the apparent gravity near the equator. **Lift TWR** uses the effective gravity at the pad. For an ascent in the direction of rotation, set **Heading deg** to 270 in the parameters of `ascent.crs`.
 
 On an airless body, **Terrain Limit** marks the maximum terrain height. The solar chart stops at this height. Live flight uses the actual terrain. A hard impact can break the vehicle into parts. A vehicle at rest moves with the body until a force disturbs it.
 
@@ -1244,7 +1244,6 @@ undo, you cannot redo the discarded edits.
 | Ctrl+Y or Ctrl+Shift+Z | Redo an edit |
 | Esc | Cancel placement, clear the selection or close the stage list. When no tool or selection is active, return to the main menu. |
 | Right drag, middle drag, wheel | Rotate, move the view vertically or zoom |
-| [ or ] | Change the course in 15° steps around a full circle. Zero is east. Positive angles turn north. **HDG** gives the heading from north. **INC** gives the planned inclination from the zero-course orbit. |
 | F | List and resume flights in this mission |
 | C | Start a new vehicle with one pod |
 | S | Save a design by name |
@@ -1281,6 +1280,8 @@ If scripts request different values for one control in the same step, the game r
 
 Press **Alt+F7** or click **Manage Scripts** in **F7 CMD** to [manage scripts on this vehicle](flight-controllers.md#manage-scripts-in-flight). The simulation pauses. Select a file or press **1** to **8** to select a loaded script. Press **Enter** to load the file or restart it from disk. Press **Delete** to unload it. Changes take effect immediately. Press **Esc** or **F7** to return to the flight.
 
+Press **P** to change [script parameters](flight-controllers.md#script-parameters). Use the arrow keys or click the scale. Press **Enter** to apply the values. In flight, this restarts the selected script from disk. For `ascent.crs`, set **Heading deg** to a compass heading from 0° to 359°. The default is 90° east.
+
 Press **E** to edit the selected file. In flight, save the file, close CrVim and press **Enter** to run the new code. In the bay, the game reloads an assigned script when you close CrVim after a save. See the [flight controller guide](flight-controllers.md) for `eachNthTick`, `onEvent`, measurements and commands.
 
 ## Add parts
@@ -1296,7 +1297,7 @@ Put Crust files in `parts/custom/` and start the game again. See the [part guide
 3. Press **Enter** to confirm or **Esc** to cancel. A save replaces the previous save. A load replaces all flights and the design in the bay.
 4. If you saved during flight or on the map, press **Esc** to resume. Check the time multiplier first. If you saved from the bay, the game opens the bay.
 
-The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS29`. The game rejects earlier missions. Version 29 stores the engine heat factor, pump conductance, thermal ratings and rounding remainders for heat transfer. It stores the temperature and remaining coating of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format I](vehicle-files.md). Earlier designs use **AUTO** for each tank. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
+The game has one mission file, `mission.bin`, in the SDL preferences directory. It contains the mission clock, the vehicles, their detached parts and the state of each flight script. Each flight keeps the script versions in use when you saved the mission. This build requires mission format `APSMIS30`. The game rejects earlier missions. Version 30 stores the parameters for each script. It also stores the engine heat factor, pump conductance, thermal ratings and rounding remainders for heat transfer. It stores the temperature and remaining coating of each skin region. It identifies celestial bodies by name. It stores separate limits for tension and compression. It stores the common origin of all flight coordinates. It stores stellar heat for each vehicle and each detached section. It also stores part temperatures, warnings, thermal damage, array selection and the position, hinge angle and requested direction of each array. New vehicle designs use [format K](vehicle-files.md). If an earlier design has a custom course, set the heading in the script and save the design again. A load leaves your script files unchanged. The game resets the camera, exhaust particles and undo history.
 
 Keep this file private. Load only missions that you saved on this computer. The game can reject a save if a required part changed or the Crust runtime cannot restore a script. If the load fails, you keep your current mission.
 

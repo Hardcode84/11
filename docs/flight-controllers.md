@@ -4,7 +4,7 @@
 
 ## Assign scripts
 
-The preset uses `controllers/ascent.crs`. A new vehicle starts in **Manual** mode. Assign up to eight different files. The vehicle file stores the relative paths in slot order and the stage assignments.
+The preset uses `controllers/ascent.crs`. A new vehicle starts in **Manual** mode. Assign up to eight different files. The vehicle file stores the relative paths in slot order, the parameter changes for each file and the stage assignments.
 
 1. In the assembly bay, press **G** or click **Script**.
 2. Click a folder to open or close it. Click a file to see its path.
@@ -17,7 +17,48 @@ Use the mouse wheel to scroll. Use **Up**, **Down**, **Page Up** and **Page Down
 
 Keep the program in `controllers/` or a subdirectory, for example `controllers/custom/soft-start.crs`. Use a relative path of at most 223 printable ASCII characters after `controllers/`. Use `/` between names. Exclude colons, backslashes, empty names, `.` and `..`. Give the file a name and the lowercase extension `.crs`.
 
+## Script parameters
+
+In the bay, press **G**. In flight, press **Alt+F7**. Select a file and
+press **P** or click **Params**. Use **Up** and **Down** to select a row.
+Click the scale or use **Left** and **Right** to change the value. Hold
+**Shift** for ten steps. **R** sets all values on this page to their defaults.
+Press **Esc** to discard the changes.
+
+Press **Enter** to apply the values. In the bay, this also applies the
+script list and adds the selected file if necessary. In flight, it loads
+or restarts only the selected script from disk on the current vehicle.
+A failed reload leaves the previous instance and its settings in operation.
+
+Declare parameters at startup. For example, use the following statements
+to get a percentage and a switch.
+
+```crs
+var power: i32 = parameter("Power percent", 65i32, 0i32, 100i32, 5i32);
+var automatic: bool = toggle("Automatic", true);
+```
+
+* `parameter(name, default, minimum, maximum, step)` returns an `i32`.
+  Use a positive step and a maximum greater than the minimum. The default
+  and the maximum must each be a whole number of steps from the minimum.
+* `toggle(name, default)` returns a `bool`. The picker shows 0 for off
+  and 1 for on.
+* Use up to eight names per file. Use 1 to 23 printable ASCII characters
+  per name. Do not start or end a name with a space. Names are case-sensitive.
+* Keep the declarations the same at each start. The picker runs a separate
+  instance with the defaults to get the names and ranges. It discards this
+  instance before the first callback.
+* The game saves changes by file path and parameter name. You can change
+  the order of the declarations. If a saved name or value becomes invalid,
+  initialization fails. Open **Params**, check the values and press **Enter**
+  to remove obsolete settings.
+
+See [soft-start.crs](../controllers/custom/soft-start.crs) for a complete example.
+
 ## Automatic ascent
+
+Use **Heading deg** in `ascent.crs` to select the initial direction.
+Use 0 for north, 90 for east, 180 for south or 270 for west. The default is east.
 
 The [ascent script](../controllers/ascent.crs) uses full throttle for the initial climb. During orbit insertion, it gradually reduces the throttle limit as the pointing error increases. It limits the rate of throttle change between guidance calls. At cutoff, it stops the engine immediately.
 
@@ -190,8 +231,7 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.referenceBody` | `usize` | ID of the current reference body. For example, compare it with `bodyId("LYRA")`. |
 | `flight.orbitFloor` | `f32` | Upper limit of terrain or air in metres above the reference radius. Keep periapsis above this altitude. |
 | `flight.orbitCeiling` | `f32` | Limit of the inner gravity region in metres above the reference radius. Keep apoapsis below this altitude. |
-| `flight.lateral` | `f32` | Speed across the selected course in m/s. The positive direction is the cross product of `up` and `courseDirection`. |
-| `flight.vertical`, `flight.horizontal`, `flight.circular` | `f32` | Outward speed, speed along the selected course and circular speed in m/s. |
+| `flight.vertical`, `flight.circular` | `f32` | Outward speed and circular speed in m/s. |
 | `flight.targetId` | `u64` | Launch ID of the selected vehicle. Zero for all other targets. |
 | `flight.targetBody` | `usize` | ID of the target body. Use `bodyId("LOOM")` for Loom. Use the planet ID for a stellar point and the moon ID for a lunar point. Zero for a vehicle or no target. |
 | `flight.targetPoint` | `u32` | Lagrange point number from 1 to 5. Zero for all other targets. |
@@ -205,7 +245,8 @@ Use the `flight` record in all handlers. Use the event pointer only during its c
 | `flight.position`, `flight.velocity` | `Vec` | Mission position and velocity relative to the centre of the first launch body in nonrotating axes. All vehicles in the fleet use this origin. Use SI units. |
 | `flight.gravity` | `Vec` | Gravitational acceleration in m/s². Local flight uses the acceleration in the surface frame. On Anvil this includes centrifugal and Coriolis acceleration. Solar flight uses the acceleration relative to the mission origin. |
 | `flight.forward`, `flight.right`, `flight.dorsal` | `Vec` | Pod axes +Y, +X and +Z in the planet frame. |
-| `flight.up`, `flight.courseDirection` | `Vec` | Local vertical and horizontal course unit vectors. |
+| `flight.up`, `flight.east` | `Vec` | Unit vectors for local up and east. |
+| `flight.localVelocity` | `Vec` | Velocity relative to the reference body in m/s. In the surface frame, this includes the correction for rotation. Use `dot(&flight.localVelocity, &flight.east)` for the east component. |
 | `flight.angularVelocity`, `flight.inertia` | `Vec` | Body rates in rad/s and the diagonal moments of inertia in kg m². |
 | `flight.periapsis`, `flight.apoapsis` | `f32` | Apsis heights in metres. An open trajectory has an apoapsis of −1. |
 | `flight.engine`, `flight.hasFuel` | `i32`, `bool` | Index of the active liquid engine on the center stack, or the first active side engine if the center engine is off. The index is −1 if no liquid engine is active. The flag is true if any active liquid engine has all required propellants. Before the first command, the game uses the engines in the first group. |

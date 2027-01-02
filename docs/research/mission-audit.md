@@ -66,7 +66,7 @@ The [controller](../../controllers/ascent.crs) reads the launch body, the upper 
 
 The [bay](../../src/ui/assembly.crs) and the [launch check](../../src/sim/contact.crs) use the same pad position and effective gravity. On Anvil, the preset has 1.032 m/s² of downward acceleration. The reference gravity is 12 m/s². The [site regression](../../tests/game/worlds.crs) compares the bay value with the acceleration on each pad.
 
-The [course selector](../../src/game/assembly.crs) has 24 positions at intervals of 15°. The test saves and loads all 24 positions. Course 180° gives heading 270° at the fixed equatorial pad. The extra Anvil launch reached a prograde orbit with apsides at 80.005 km and 93.310 km.
+Set **Heading deg** in the [ascent script](../../controllers/ascent.crs) to 270° for a westward launch. The extra Anvil launch reached a prograde orbit with apsides at 80.005 km and 93.310 km.
 
 ### Docked assemblies
 
@@ -162,7 +162,7 @@ The test uses the flight scheduler and the [map forecast](../../benchmarks/loom/
 
 The 60 Wh probe supplies its 10 W load for six hours in darkness. Four fixed panels on the lander tank add 48 kg. They can supply power after separation. The replay checks for at least one hour of stored power at the end of each scheduled batch on the active lander. The map marks the departure as dependent on sunlight. The probe had 57.68 Wh after landing on Loom and 60.00 Wh after landing on Lyra.
 
-The revised vehicle reached a parking orbit of 80.005 × 87.382 km with 2,414.12 kg of propellant. The program commands 762.6453 m/s at 82,689.75 s. A descent burn of 222 m/s fits the remaining propellant in the transfer stage. The previous 240 m/s burn exceeded that supply.
+The revised vehicle reached a parking orbit of 80.005 × 87.382 km with 2,414.12 kg of propellant. That test used a burn of 762.6453 m/s at 82,689.75 s. See the [flight script](../../controllers/loom.crs) for the current departure. A descent burn of 222 m/s fits the remaining propellant in the transfer stage. The previous 240 m/s burn exceeded that supply.
 
 All four burns started and ended on the predicted ticks. Each fuel error was below 0.001 kg. The forecast uses the local acceleration at each end of the burn for the half-tick velocity correction. On a control flight with a 762.6772 m/s departure, use of ignition gravity at both ends gave an approach error of 1,032 m. With the correction, the error was 23 m. On the stock flight, the predicted incoming periapsis was 16,974.6 m. At 105,000 s the measured value was 16,998.3 m.
 

@@ -15,8 +15,8 @@ ascent and maneuver controllers. Remove the controller that sets the fixed
 departure. Launch the vehicle and start the search at 620 s of flight.
 Use the position, velocity, mass, active engine and fuel from the flight.
 
-Use the stock departure as a control in each case. The control applies
-762.6453 m/s along the velocity vector at 82,689.75 s of flight. At launch time
+Use the stock departure as a control in each case. Use the departure time and speed change
+from the [Loom controller](../../controllers/loom.crs). At launch time
 zero, fly the control and the new plans from the same saved parking orbit.
 For the other launch times, check the control with the same forecast.
 
@@ -67,12 +67,12 @@ in all three cases with a later launch.
 
 | Launch (s) | Heading | Plan | Departure (s) | Arrival (s) | Planned delta V (m/s) | Fuel used (kg) |
 | ---: | ---: | --- | ---: | ---: | ---: | ---: |
-| 0 | 180° | Fixed departure | 82,689.75 | 105,403.32 | 1,064.33 | 1,202.84 |
-| 0 | 180° | Shortest flight | 38,617.86 | 55,437.76 | 1,060.78 | 1,199.49 |
-| 0 | 180° | Minimum delta V | 36,523.85 | 54,868.44 | 1,038.45 | 1,178.36 |
-| 27,000 | 180° | Minimum delta V | 9,871.34 | 28,182.25 | 1,038.39 | 1,178.30 |
-| 604,800 | 180° | Minimum delta V | 16,047.16 | 34,222.33 | 1,038.71 | 1,178.61 |
-| 604,800 | 165° | Minimum delta V | 1,393.22 | 19,760.45 | 1,042.72 | 1,182.35 |
+| 0 | 270° | Fixed departure | 82,689.75 | 105,403.32 | 1,064.33 | 1,202.84 |
+| 0 | 270° | Shortest flight | 38,617.86 | 55,437.76 | 1,060.78 | 1,199.49 |
+| 0 | 270° | Minimum delta V | 36,523.85 | 54,868.44 | 1,038.45 | 1,178.36 |
+| 27,000 | 270° | Minimum delta V | 9,871.34 | 28,182.25 | 1,038.39 | 1,178.30 |
+| 604,800 | 270° | Minimum delta V | 16,047.16 | 34,222.33 | 1,038.71 | 1,178.61 |
+| 604,800 | 285° | Minimum delta V | 1,393.22 | 19,760.45 | 1,042.72 | 1,182.35 |
 
 At launch time zero, the shortest flight took 1,525 s less than the
 minimum delta V flight. It arrived 569 s later. Show the arrival date
@@ -81,12 +81,12 @@ The minimum delta V plan gave 549.03 m/s.
 
 | Launch (s), heading | Plan | Incoming error (m) | Original periapsis / apoapsis (m) | Revised periapsis / apoapsis (m) |
 | --- | --- | ---: | ---: | ---: |
-| 0, 180° | Fixed departure | +23 | 16,944 / 17,008 | 16,955 / 16,969 |
-| 0, 180° | Shortest flight | −14 | 16,957 / 17,055 | 16,981 / 16,994 |
-| 0, 180° | Minimum delta V | +17 | 16,970 / 17,009 | 16,973 / 16,985 |
-| 27,000, 180° | Minimum delta V | +18 | 16,982 / 17,019 | 16,984 / 16,995 |
-| 604,800, 180° | Minimum delta V | +17 | 16,980 / 17,017 | 16,988 / 16,988 |
-| 604,800, 165° | Minimum delta V | +18 | 17,007 / 17,051 | 17,015 / 17,021 |
+| 0, 270° | Fixed departure | +23 | 16,944 / 17,008 | 16,955 / 16,969 |
+| 0, 270° | Shortest flight | −14 | 16,957 / 17,055 | 16,981 / 16,994 |
+| 0, 270° | Minimum delta V | +17 | 16,970 / 17,009 | 16,973 / 16,985 |
+| 27,000, 270° | Minimum delta V | +18 | 16,982 / 17,019 | 16,984 / 16,995 |
+| 604,800, 270° | Minimum delta V | +17 | 16,980 / 17,017 | 16,988 / 16,988 |
+| 604,800, 285° | Minimum delta V | +18 | 17,007 / 17,051 | 17,015 / 17,021 |
 
 The error is the incoming periapsis from the live orbit minus the forecast
 before departure. Its sign changed with the transfer. Recalculate the
@@ -108,10 +108,10 @@ at the end of a call and the time to finish all windows.
 
 | Launch (s), heading | Windows | Trials | Pairs | First pair (ms) | Total (ms) | Calls | 95th percentile (ms) | Maximum (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0, 180° | 8 | 131 | 16 | 14.3 | 214.5 | 184 | 1.29 | 1.32 |
-| 27,000, 180° | 8 | 131 | 14 | 13.7 | 215.0 | 184 | 1.29 | 1.32 |
-| 604,800, 180° | 8 | 127 | 14 | 26.5 | 208.4 | 179 | 1.29 | 1.33 |
-| 604,800, 165° | 6 | 98 | 12 | 11.7 | 160.9 | 137 | 1.28 | 1.31 |
+| 0, 270° | 8 | 131 | 16 | 14.3 | 214.5 | 184 | 1.29 | 1.32 |
+| 27,000, 270° | 8 | 131 | 14 | 13.7 | 215.0 | 184 | 1.29 | 1.32 |
+| 604,800, 270° | 8 | 127 | 14 | 26.5 | 208.4 | 179 | 1.29 | 1.33 |
+| 604,800, 285° | 6 | 98 | 12 | 11.7 | 160.9 | 137 | 1.28 | 1.31 |
 
 The run with one worker gave the same printed flight results and trial
 counts. The longest call in that run took 1.32 ms. The timing values
